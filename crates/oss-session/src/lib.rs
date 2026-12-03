@@ -1095,6 +1095,19 @@ impl Session {
         self.cfg.resolution = resolution;
     }
 
+    /// [`Session::server_ticks`] in milliseconds: the ticks times ten plus
+    /// the milliseconds since the last tick. Wraps with the ticks (ten times
+    /// 2^31 is a whole number of 2^32).
+    pub fn server_clock_ms(&self, now_ms: u64) -> u32 {
+        let since_tick = match self.replay_clock {
+            Some((base_ms, _)) => now_ms.saturating_sub(base_ms) % 10,
+            None => now_ms % 10,
+        };
+        self.server_ticks(now_ms)
+            .wrapping_mul(10)
+            .wrapping_add(since_tick as u32)
+    }
+
     /// Server time in ticks (1/100 s), from the transport's clock sync (or, playing
     /// a replay, from the recording's clock).
     pub fn server_ticks(&self, now_ms: u64) -> u32 {
@@ -5046,6 +5059,21 @@ mod tests {
             (104, 1_002, None)
         );
         assert_eq!(s.players[&8].position, Some(moved[1]));
+    }
+
+    /// The millisecond clock is the tick clock times ten, plus the
+    /// milliseconds since the tick.
+    #[test]
+    fn the_millisecond_clock_follows_the_ticks() {
+        let s = pos_granted();
+        for now in [50_000u64, 50_003, 50_009, 50_010] {
+            assert_eq!(
+                s.server_clock_ms(now),
+                s.server_ticks(now).wrapping_mul(10) + (now % 10) as u32,
+                "{now}"
+            );
+        }
+        assert_eq!(s.server_clock_ms(50_009) - s.server_clock_ms(50_000), 9);
     }
 
     /// An update that arrives after a newer one from the same player is not

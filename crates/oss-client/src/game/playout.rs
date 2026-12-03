@@ -29,17 +29,22 @@
 //! The buffer sits after the session has decoded a report, so it treats one
 //! that came as a single position, in a batch or in a `POS_EXT` frame alike.
 //! Your own ship is never in it.
+//!
+//! The buffer keeps time in milliseconds of the server's clock, not in its
+//! 10 ms ticks: a report is released at the first frame at or after the
+//! millisecond it is due, rather than at the first frame after the next
+//! tick boundary, which held every report about half a frame longer.
 
 use std::collections::{HashMap, VecDeque};
 
-/// Ticks per second (the server's clock).
-const TICKS_PER_SEC: u32 = 100;
-/// How fast the transit floor creeps up while nothing beats it: a tick in
-/// this many.
-const FLOOR_CREEP: u32 = TICKS_PER_SEC;
-/// How fast the margin falls once reports stop arriving late: a tick in this
-/// many.
-const MARGIN_DECAY: u32 = TICKS_PER_SEC / 2;
+/// Milliseconds per tick of the server's clock.
+const MS_PER_TICK: u32 = 10;
+/// How fast the transit floor creeps up while nothing beats it: a tick
+/// (10 ms) every this many milliseconds.
+const FLOOR_CREEP: u32 = 1000;
+/// How fast the margin falls once reports stop arriving late: a tick (10 ms)
+/// every this many milliseconds.
+const MARGIN_DECAY: u32 = 500;
 /// The most reports held per player. More means the clock has gone wrong; the
 /// oldest is then applied at once.
 const MAX_QUEUED: usize = 64;
@@ -152,7 +157,8 @@ pub struct PlayoutStats {
 struct Lane<T> {
     /// Waiting reports, oldest first, by server time.
     queue: VecDeque<(u32, T)>,
-    /// The transit floor in ticks, and the server time it was set at.
+    /// The transit floor in milliseconds, and the server time (ms) it was
+    /// set at.
     floor: u32,
     floor_at: u32,
     /// The server time of the newest report applied, to drop older ones.
@@ -162,7 +168,7 @@ struct Lane<T> {
 impl<T> Lane<T> {
     fn floor(&self, now: u32) -> u32 {
         // A clock that stepped back (a resync) counts as no time passed.
-        self.floor + diff(now, self.floor_at).max(0) as u32 / FLOOR_CREEP
+        self.floor + diff(now, self.floor_at).max(0) as u32 / FLOOR_CREEP * MS_PER_TICK
     }
 }
 
@@ -172,10 +178,14 @@ impl<T> Lane<T> {
 pub struct Playout<T> {
     mode: Mode,
     lanes: HashMap<i16, Lane<T>>,
-    /// The margin in ticks, and the server time it was last raised.
+    /// The margin in milliseconds, and the server time (ms) it was last
+    /// raised.
     margin: u32,
     margin_at: u32,
     stats: PlayoutStats,
+    /// The clock at the last [`release_ms`](Self::release_ms): the previous
+    /// frame, after which anything pushed now arrived.
+    last_release: Option<u32>,
 }
 
 impl<T> Default for Playout<T> {
@@ -185,13 +195,16 @@ impl<T> Default for Playout<T> {
     }
 }
 
-/// `a - b` in server ticks, as a signed difference (the clock wraps).
+/// `a - b` in server ticks or milliseconds, as a signed difference (the
+/// clock wraps).
 fn diff(a: u32, b: u32) -> i32 {
     a.wrapping_sub(b) as i32
 }
 
-fn ticks(ms: u32) -> u32 {
-    ms.div_ceil(1000 / TICKS_PER_SEC)
+/// A server time in ticks, in milliseconds. It wraps with the tick clock:
+/// ten times 2^31 ticks is a whole number of 2^32 ms.
+fn ms(ticks: u32) -> u32 {
+    ticks.wrapping_mul(MS_PER_TICK)
 }
 
 impl<T> Playout<T> {
@@ -202,6 +215,7 @@ impl<T> Playout<T> {
             margin: 0,
             margin_at: 0,
             stats: PlayoutStats::default(),
+            last_release: None,
         };
         p.set_mode(mode);
         p
@@ -213,24 +227,24 @@ impl<T> Playout<T> {
         self.mode = mode;
         self.margin = self.margin.clamp(self.min_margin(), self.max_margin());
         if let Mode::Fixed(ms) = mode {
-            self.margin = ticks(ms);
+            self.margin = ms;
         }
-        self.stats.margin_ms = self.margin * 10;
+        self.stats.margin_ms = self.margin;
     }
 
     fn min_margin(&self) -> u32 {
         match self.mode {
             Mode::Off => 0,
-            Mode::Fixed(ms) => ticks(ms),
-            Mode::Auto { min_ms, .. } => ticks(min_ms),
+            Mode::Fixed(ms) => ms,
+            Mode::Auto { min_ms, .. } => min_ms,
         }
     }
 
     fn max_margin(&self) -> u32 {
         match self.mode {
             Mode::Off => 0,
-            Mode::Fixed(ms) => ticks(ms),
-            Mode::Auto { min_ms, max_ms } => ticks(max_ms.max(min_ms)),
+            Mode::Fixed(ms) => ms,
+            Mode::Auto { min_ms, max_ms } => max_ms.max(min_ms),
         }
     }
 
@@ -239,9 +253,38 @@ impl<T> Playout<T> {
     }
 
     /// Takes a report from `pid` stamped `stamp` (server ticks) that arrived
-    /// at `now` (server ticks, as the client reckons them).
+    /// at `now` (server ticks, as the client reckons them). See
+    /// [`push_ms`](Self::push_ms) for a clock finer than a tick.
     pub fn push(&mut self, pid: i16, stamp: u32, now: u32, item: T) {
-        let age = diff(now, stamp).max(0) as u32;
+        let now = ms(now);
+        self.push_at(pid, stamp, now, now, 0, item);
+    }
+
+    /// [`push`](Self::push) with `now` in milliseconds of the server's clock
+    /// (its ticks times ten, plus the milliseconds since the last tick).
+    ///
+    /// The client reads the network once a frame, so a report pushed now
+    /// arrived some time since the last [`release_ms`](Self::release_ms),
+    /// and its stamp is a whole tick, so the zone had it up to a tick after
+    /// it says. Neither is jitter: how late a report is, which sets the
+    /// margin, is taken from the earliest it could have arrived and the
+    /// latest its stamp can mean. Otherwise the margin would rise to a frame
+    /// and a tick on a path with no jitter at all, and hold every report a
+    /// frame.
+    pub fn push_ms(&mut self, pid: i16, stamp: u32, now: u32, item: T) {
+        let since = self
+            .last_release
+            .filter(|&l| diff(now, l) >= 0)
+            .unwrap_or(now);
+        self.push_at(pid, stamp, now, since, MS_PER_TICK - 1, item);
+    }
+
+    /// Takes a report that was read at `now` and arrived at `since` or
+    /// later, stamped `stamp` (a tick that may stand for up to `slack` ms
+    /// later).
+    fn push_at(&mut self, pid: i16, stamp: u32, now: u32, since: u32, slack: u32, item: T) {
+        let age = diff(now, ms(stamp)).max(0) as u32;
+        let least_age = diff(since, ms(stamp).wrapping_add(slack)).max(0) as u32;
         let max_margin = self.max_margin();
         let lane = self.lanes.entry(pid).or_insert_with(|| Lane {
             queue: VecDeque::new(),
@@ -257,7 +300,7 @@ impl<T> Playout<T> {
             lane.floor = age;
             lane.floor_at = now;
         }
-        let lateness = age - age.min(lane.floor(now));
+        let lateness = least_age - least_age.min(lane.floor(now));
         if lateness > self.margin {
             // later than the buffer allowed for when it came, so shown at
             // once, even if it now raises the margin for those after it
@@ -282,26 +325,39 @@ impl<T> Playout<T> {
         }
     }
 
-    /// The reports due at `now`, oldest first per player. Call it once a
-    /// frame, after pushing what arrived.
+    /// The reports due at `now` (server ticks), oldest first per player.
+    /// Call it once a frame, after pushing what arrived. See
+    /// [`release_ms`](Self::release_ms) for a clock finer than a tick.
     pub fn release(&mut self, now: u32) -> Vec<Due<T>> {
+        self.release_ms(ms(now))
+    }
+
+    /// [`release`](Self::release) with `now` in milliseconds of the server's
+    /// clock, as for [`push_ms`](Self::push_ms). A report's age is still
+    /// whole ticks (rounded down), as the simulation carries it forward.
+    pub fn release_ms(&mut self, now: u32) -> Vec<Due<T>> {
+        self.last_release = Some(now);
         if let Mode::Auto { .. } = self.mode {
             let since = diff(now, self.margin_at).max(0) as u32;
             if self.margin > self.min_margin() && since >= MARGIN_DECAY {
                 let steps = since / MARGIN_DECAY;
-                self.margin = self.margin.saturating_sub(steps).max(self.min_margin());
+                self.margin = self
+                    .margin
+                    .saturating_sub(steps * MS_PER_TICK)
+                    .max(self.min_margin());
                 self.margin_at = self.margin_at.wrapping_add(steps * MARGIN_DECAY);
             }
             self.margin = self.margin.max(self.min_margin());
         }
-        self.stats.margin_ms = self.margin * 10;
+        self.stats.margin_ms = self.margin;
         let off = self.mode == Mode::Off;
         let margin = self.margin;
         let mut out = Vec::new();
         for (&pid, lane) in &mut self.lanes {
             let hold = lane.floor(now) + margin;
             while let Some(&(stamp, _)) = lane.queue.front() {
-                let due = off || lane.queue.len() > MAX_QUEUED || diff(now, stamp) >= hold as i32;
+                let due =
+                    off || lane.queue.len() > MAX_QUEUED || diff(now, ms(stamp)) >= hold as i32;
                 if !due {
                     break;
                 }
@@ -311,7 +367,7 @@ impl<T> Playout<T> {
                 lane.played = Some(stamp);
                 out.push(Due {
                     pid,
-                    age: diff(now, stamp).max(0) as u32,
+                    age: diff(now, ms(stamp)).max(0) as u32 / MS_PER_TICK,
                     item,
                 });
             }
@@ -339,7 +395,8 @@ impl<T> Playout<T> {
     pub fn clear(&mut self) {
         self.lanes.clear();
         self.margin = self.min_margin();
-        self.stats.margin_ms = self.margin * 10;
+        self.stats.margin_ms = self.margin;
+        self.last_release = None;
     }
 }
 
@@ -542,6 +599,79 @@ mod tests {
         p.push(1, 1020, 1025, ());
         assert!(p.release(1025).is_empty(), "the floor did not jump");
         assert_eq!(p.release(1031).len(), 1);
+    }
+
+    /// On a millisecond clock a report leaves at the millisecond it is due,
+    /// not at the next tick boundary; its age is still whole ticks.
+    #[test]
+    fn release_is_to_the_millisecond() {
+        let mut p = Playout::new(Mode::Fixed(25));
+        // stamped at tick 100 (1000 ms), arrived at 1043 ms: floor 43 ms
+        p.push_ms(4, 100, 1_043, 'a');
+        assert!(p.release_ms(1_067).is_empty(), "due at 1043 + 25 = 1068");
+        let due = p.release_ms(1_068);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].age, 6, "68 ms is 6 whole ticks");
+        assert_eq!(p.stats().margin_ms, 25, "not rounded up to a tick");
+    }
+
+    /// A steady path seen a frame at a time: reports sent every 7 ticks
+    /// take 43 ms, but the client reads them only at its 60 Hz frames, so
+    /// each is seen 0-16 ms after it came. That spread, and the tick a stamp
+    /// may stand for, is not jitter: the margin stays at nothing and every
+    /// report is released at the frame that reads it. Jitter beyond a frame
+    /// still raises the margin.
+    #[test]
+    fn reading_once_a_frame_is_not_jitter() {
+        let frames = |late: &dyn Fn(u32) -> u32| {
+            let mut p = Playout::new(Mode::default());
+            let mut held = 0;
+            let mut next = 0u32;
+            let mut frame = 0u32;
+            let mut margin = 0;
+            while next < 60 {
+                let now = frame * 50 / 3; // 60 Hz in ms
+                let mut pushed = 0;
+                while next < 60 && next * 70 + 43 + late(next) <= now {
+                    p.push_ms(9, next * 7, now, next);
+                    next += 1;
+                    pushed += 1;
+                }
+                held += pushed - p.release_ms(now).len().min(pushed);
+                margin = margin.max(p.stats().margin_ms);
+                frame += 1;
+            }
+            (held, margin)
+        };
+        assert_eq!(frames(&|_| 0), (0, 0), "steady: none held, no margin");
+        let (_, margin) = frames(&|n| if n % 2 == 1 { 60 } else { 0 });
+        assert!(margin >= 30, "60 ms of jitter still counts: {margin}");
+    }
+
+    /// If the clock steps back between frames (a resync), a report pushed
+    /// after it is judged as if it came at `now`: no lateness made up from
+    /// a previous frame that is now in the future.
+    #[test]
+    fn a_frame_clock_stepping_back_is_read_as_now() {
+        let mut p = Playout::new(Mode::default());
+        p.push_ms(2, 100, 1_040, 'a'); // floor 40 ms
+        p.release_ms(1_040);
+        p.release_ms(2_000); // the previous frame, then the clock went back
+        p.push_ms(2, 110, 1_150, 'b'); // 50 ms old: 10 ms over the floor
+        assert!(p.stats().margin_ms <= 10, "{:?}", p.stats());
+        assert_eq!(p.release_ms(1_160).len(), 1);
+    }
+
+    /// Both clocks wrap together: ten times 2^31 ticks is a whole number of
+    /// 2^32 ms, so a report stamped just before the tick clock wraps is due
+    /// just after.
+    #[test]
+    fn the_millisecond_clock_wraps_with_the_ticks() {
+        let mut p = Playout::new(Mode::Fixed(20));
+        let last = 0x7FFF_FFFFu32; // the tick clock's last value
+        p.push_ms(1, last, 0, 'a'); // 10 ms old, at the wrap: due at 20 ms
+        assert!(p.release_ms(19).is_empty());
+        assert_eq!(p.release_ms(20).len(), 1);
     }
 
     #[test]

@@ -93,6 +93,12 @@ fn main() {
     // The session's server clock at wall time `us`.
     let (at0, now0) = (first.at, first.now);
     let ticks = |us: i64| now0.wrapping_add(((us - at0).div_euclid(10_000)) as u32);
+    // and in milliseconds, as the client's jitter buffer keeps time since
+    // oss-client#82 (taking the first rx as falling on a tick)
+    let clock_ms = |us: i64| {
+        now0.wrapping_mul(10)
+            .wrapping_add(((us - at0).div_euclid(1_000)) as u32)
+    };
     let frame_us = (1e6 / fps) as i64;
 
     let mut buffer: Playout<usize> = Playout::new(mode);
@@ -108,6 +114,7 @@ fn main() {
     let end = rx.last().map_or(at0, |r| r.at) + 2_000_000;
     while frame <= end {
         let now = ticks(frame);
+        let now_ms = clock_ms(frame);
         // decode everything that arrived by this frame
         let mut events = Vec::new();
         while next < rx.len() && rx[next].at <= frame {
@@ -139,9 +146,9 @@ fn main() {
             };
             rows[i].1 = item as i64;
             pushed_by.entry(item).or_default().push(i);
-            buffer.push(rx[i].pid, stamp, now, item);
+            buffer.push_ms(rx[i].pid, stamp, now_ms, item);
         }
-        for due in buffer.release(now) {
+        for due in buffer.release_ms(now_ms) {
             for &i in pushed_by.get(&due.item).into_iter().flatten() {
                 rows[i].2 = frame;
                 rows[i].3 = i64::from(due.age + rx[due.item].uplink);

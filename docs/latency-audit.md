@@ -20,7 +20,7 @@ said otherwise (p50/p95):
 | 5 | Two updates from one player in one frame: only the newer is drawn, so a weapon in the older one never appears. **Fixed since, by oss-client#84.** | 1.5% of weapons lost (100 ms), 5.8% (180 ms), with `position_rate` | push every update (oss-client#81) | no shots lost this way |
 | 6 | Remote shots start at the shooter's drawn position with no age, so they are late on the victim's screen by the whole path. | shooter-hit / victim-miss in 8–11% of shots at 180 ms | advance by age (oss-core#33) | 11 → 6% with POS_EXT at 180 ms; elsewhere within the noise |
 | 7 | POS_EXT records wait for the zone's 10 ms tick; 0x28 goes out at once. | zone residence 6/14 ms vs 0/1 ms | flush per inbound batch (oss-server#48) | about 5 ms p50, 10 ms p95 |
-| 8 | The jitter buffer releases on whole ticks, so it holds a frame even on a steady path. | frame → release 17 ms even at 0 ms jitter (POS_EXT) | release by ms (oss-client#82) | about 5–8 ms p50 on steady paths |
+| 8 | The jitter buffer releases on whole ticks, so it holds a frame even on a steady path. | frame → release 17 ms even at 0 ms jitter (POS_EXT) | release by ms (oss-client#82) | about 5–8 ms p50 on steady paths. **Fixed since, by oss-client#95**: the hold came from the client reading the network once a frame, which the margin took for jitter; frame → release p50 is now 0 at 0 and 100 ms, sent → drawn p50 1–16 ms less |
 
 Not ours to fix, for scale: the network itself (one way each leg, about half
 the profile's round trip) and waiting for the next frame (60 Hz: 8/16 ms).

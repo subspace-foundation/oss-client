@@ -1506,6 +1506,9 @@ impl Sandbox {
             );
         }
         let now_ticks = net.session.server_ticks(net.now_ms());
+        // the jitter buffer keeps time in ms, so a report leaves it at the
+        // first frame after it is due, not after the next tick boundary
+        let now_ms = net.session.server_clock_ms(net.now_ms());
         let mut sim_events = Vec::new();
         for ev in events {
             match ev {
@@ -1570,7 +1573,7 @@ impl Sandbox {
                     }
                 }
                 SessionEvent::PlayerMoved { pid, pos } => {
-                    buffer_update(&mut self.playout, self.me_id, pid, pos, now_ticks);
+                    buffer_update(&mut self.playout, self.me_id, pid, pos, now_ms);
                 }
                 SessionEvent::LateWeapon { pid, pos } => {
                     fire_late(
@@ -1920,14 +1923,16 @@ impl Sandbox {
         for (name, data) in files {
             self.load_lvz(&name, &data);
         }
-        self.play_out(now_ticks, &mut sim_events);
+        self.play_out(now_ms, &mut sim_events);
         self.handle_events(&sim_events);
     }
 
     /// Applies the other players' positions that are due now (see
     /// [`super::playout`]): each carried forward to now by its age.
-    fn play_out(&mut self, now_ticks: u32, sim_events: &mut Vec<Event>) {
-        for due in self.playout.release(now_ticks) {
+    /// `now_ms` is the server's clock in milliseconds
+    /// ([`oss_session::Session::server_clock_ms`]).
+    fn play_out(&mut self, now_ms: u32, sim_events: &mut Vec<Event>) {
+        for due in self.playout.release_ms(now_ms) {
             let (pid, pos) = (due.pid, due.item);
             let Some(i) = self
                 .world
@@ -3261,16 +3266,17 @@ fn fire_late(
 /// Hands one decoded position update to the jitter buffer, as decoded: every
 /// update, not the player's newest position. Two from one player can arrive
 /// in one pump, and a weapon fired in the first is only seen if the first is
-/// pushed too. Your own ship is not drawn from the buffer.
+/// pushed too. Your own ship is not drawn from the buffer. `now_ms` is the
+/// server's clock in milliseconds.
 fn buffer_update(
     playout: &mut super::playout::Playout<oss_session::RemotePosition>,
     me: u16,
     pid: i16,
     pos: oss_session::RemotePosition,
-    now_ticks: u32,
+    now_ms: u32,
 ) {
     if pid as u16 != me {
-        playout.push(pid, pos.server_ticks, now_ticks, pos);
+        playout.push_ms(pid, pos.server_ticks, now_ms, pos);
     }
 }
 
@@ -3377,12 +3383,12 @@ mod tests {
             ..Default::default()
         };
         for pos in [first, second] {
-            buffer_update(&mut playout, 1, 8, pos, 1_010);
+            buffer_update(&mut playout, 1, 8, pos, 10_100);
         }
         // and your own ship never goes in
-        buffer_update(&mut playout, 1, 1, first, 1_010);
+        buffer_update(&mut playout, 1, 1, first, 10_100);
         let out: Vec<_> = playout
-            .release(1_010)
+            .release_ms(10_100)
             .into_iter()
             .map(|d| (d.pid, d.item))
             .collect();
