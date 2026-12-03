@@ -2,3 +2,4 @@
 //! `oss-pack run`.
 
 pub mod packs;
+pub mod probe;
