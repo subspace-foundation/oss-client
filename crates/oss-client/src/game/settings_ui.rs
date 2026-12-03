@@ -678,7 +678,24 @@ impl SettingsUi {
         self.scroll = self.scroll.min(len.saturating_sub(self.visible));
     }
 
-    /// A click at (`x`, `y`) in UI pixels, against what the last frame drew.
+    /// The scale this window is drawn at on a `screen` whose pixel scale is
+    /// `base`: see [`window_scale`]. It follows the interface size being
+    /// chosen, so a player picking a larger interface sees it before saving,
+    /// as with the palette.
+    pub fn scale(&self, screen: (u32, u32), base: u32) -> u32 {
+        window_scale(screen, base, self.cfg.ui_scale)
+    }
+
+    /// A pointer position in the pixel scale's units (where every screen
+    /// keeps it) in this window's own units, for [`SettingsUi::click`] and
+    /// [`SettingsUi::draw`].
+    pub fn pointer(&self, screen: (u32, u32), base: u32, at: (f32, f32)) -> (f32, f32) {
+        let ratio = base.max(1) as f32 / self.scale(screen, base) as f32;
+        (at.0 * ratio, at.1 * ratio)
+    }
+
+    /// A click at (`x`, `y`) in the window's own units (see
+    /// [`SettingsUi::pointer`]), against what the last frame drew.
     pub fn click(&mut self, x: f32, y: f32) -> UiAction {
         // A key is being waited for: a click stops waiting rather than doing
         // something else underneath the question.
@@ -1168,6 +1185,24 @@ const HEAD_H: f32 = 16.0;
 const FOOT_H: f32 = 56.0;
 /// The fewest and the most lines a section shows at once.
 const MIN_LINES: usize = 6;
+
+/// The scale the window is drawn at: the pixel scale `base` plus the interface
+/// size `extra`, as the HUD is, stepped back towards `base` until the whole
+/// window fits on a `screen` of that many physical pixels. A window that ran
+/// off the screen could not be used to make the interface smaller again.
+pub fn window_scale(screen: (u32, u32), base: u32, extra: u32) -> u32 {
+    let base = base.max(1);
+    let (min_w, min_h) = (
+        COLS * 8.0 + 8.0,
+        TITLE_H + HEAD_H + MIN_LINES as f32 * PITCH + FOOT_H + 8.0,
+    );
+    let fits = |s: u32| screen.0 as f32 / s as f32 >= min_w && screen.1 as f32 / s as f32 >= min_h;
+    let mut s = base + extra.min(INTERFACE_MAX as u32);
+    while s > base && !fits(s) {
+        s -= 1;
+    }
+    s
+}
 const MAX_LINES: usize = 18;
 
 #[cfg(test)]
@@ -1521,6 +1556,41 @@ mod tests {
         assert_eq!(ui.section, Section::Accessibility);
         assert_eq!(ui.click(60.0, 65.0), UiAction::Close);
         assert_eq!(ui.click(500.0, 500.0), UiAction::None, "outside everything");
+    }
+
+    /// The window grows with the interface size, as the HUD does, but never
+    /// past what the screen can hold: a window off the screen could not be
+    /// used to shrink it again.
+    #[test]
+    fn the_window_follows_the_interface_size_while_it_fits() {
+        assert_eq!(window_scale((1920, 1080), 1, 0), 1);
+        assert_eq!(window_scale((1920, 1080), 1, 2), 3);
+        assert_eq!(window_scale((1920, 1080), 2, 1), 3);
+        // 1920 / 4 = 480 is narrower than the window's 584.
+        assert_eq!(window_scale((1920, 1080), 1, 4), 3);
+        // A screen too small even for the pixel scale keeps the pixel scale.
+        assert_eq!(window_scale((400, 300), 2, 3), 2);
+    }
+
+    /// Under a larger interface the pointer, kept in the pixel scale's units,
+    /// still lands on the control drawn under it.
+    #[test]
+    fn a_click_under_a_larger_interface_lands_on_what_is_drawn_there() {
+        let mut ui = SettingsUi::new(Config {
+            ui_scale: 2,
+            ..Config::default()
+        });
+        assert_eq!(ui.scale((1920, 1080), 1), 3);
+        // Save drawn at (100, 200)-(140, 213) in the window's units is at
+        // (300, 600)-(420, 639) in the pixel scale's.
+        ui.spots = vec![(Rect::new(100.0, 200.0, 40.0, 13.0), Spot::Foot(Foot::Save))];
+        let (x, y) = ui.pointer((1920, 1080), 1, (330.0, 620.0));
+        assert_eq!(ui.click(x, y), UiAction::Save);
+        // Unconverted, the same pointer misses it.
+        assert_eq!(ui.click(330.0, 620.0), UiAction::None);
+        // At the default size nothing is converted.
+        ui.cfg.ui_scale = 0;
+        assert_eq!(ui.pointer((1920, 1080), 1, (330.0, 620.0)), (330.0, 620.0));
     }
 
     /// A button along a line is pressed by clicking it, and a click while a
