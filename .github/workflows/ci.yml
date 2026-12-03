@@ -125,6 +125,40 @@ jobs:
           xvfb-run -a -s "-screen 0 1280x1024x24"
           cargo test -p oss-client --test render_smoke -- --ignored --nocapture
 
+  # scripts/playtest.sh with no window: builds oss-server beside this
+  # repository and checks the zone and its two bots stay up for 20 s with the
+  # Voice Menu pack, so the launcher a person runs by hand does not rot.
+  playtest-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: oss-client
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/oss-core
+          path: oss-core
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/oss-server
+          path: oss-server
+      - name: Linux system libraries (windowing, audio, gamepad)
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_PINNED }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            oss-client
+            oss-server
+      - run: bash -n oss-client/scripts/playtest.sh
+      - name: Play test, headless
+        run: oss-client/scripts/playtest.sh --no-client --seconds 20 "$RUNNER_TEMP/playtest"
+      - name: Logs
+        if: always()
+        run: tail -n 40 "$RUNNER_TEMP"/playtest/*.log || true
+
   docs:
     runs-on: ubuntu-latest
     defaults:
