@@ -45,6 +45,9 @@ Play online:
                             Players are asked in a box instead, and never need
                             this. Subgame forgets its accounts when the zone
                             restarts, so every name is new to one just started
+  --no-extensions           Offer no extensions after login: play the zone as a
+                            classic client would, to compare the two (F12's net
+                            graph shows which position encoding arrives)
   --ship <1-8|spec>         Ship to enter in (default spec online, 1 offline)
   --freq <n>                Team to join (in game: type =n)
   --follow <name>           Spectate, following this player
@@ -180,6 +183,7 @@ fn parse_args(
     let mut password: Option<String> = None;
     let mut arena = None;
     let mut new_user = false;
+    let mut no_extensions = false;
     let mut ship: Option<u8> = None;
     let mut freq: Option<i16> = None;
     let mut continuum_dir = None;
@@ -227,6 +231,7 @@ fn parse_args(
             "--password" => password = Some(value("--password")?),
             "--arena" => arena = Some(value("--arena")?),
             "--new-user" => new_user = true,
+            "--no-extensions" => no_extensions = true,
             "--freq" => {
                 freq = Some(
                     value("--freq")?
@@ -504,6 +509,7 @@ fn parse_args(
                 identities: None,
                 machine_id_file: None,
                 new_user,
+                no_extensions,
             });
             // A zone named with no password goes by way of the start-up screen,
             // filled in, which plays by itself once the password store has
@@ -850,9 +856,11 @@ mod tests {
     /// `--record` and then used the form got no recording and no complaint.
     #[test]
     fn the_start_up_screen_is_given_what_the_command_line_asked_for() {
-        let o = parse("--record visit.ossr --freq 3 --follow Ace --attach Mate --new-user")
-            .unwrap()
-            .unwrap();
+        let o = parse(
+            "--record visit.ossr --freq 3 --follow Ace --attach Mate --new-user --no-extensions",
+        )
+        .unwrap()
+        .unwrap();
         let app::Mode::Login(z) = &o.mode else {
             panic!("no --server: the start-up screen")
         };
@@ -864,6 +872,15 @@ mod tests {
         assert_eq!(z.follow.as_deref(), Some("Ace"));
         assert_eq!(z.attach.as_deref(), Some("Mate"));
         assert!(z.new_user);
+        assert!(
+            z.no_extensions,
+            "--no-extensions reaches the session's options"
+        );
+
+        let app::Mode::Login(z) = &parse("--new-user").unwrap().unwrap().mode else {
+            panic!("the start-up screen")
+        };
+        assert!(!z.no_extensions, "extensions are offered unless turned off");
 
         // And when a zone was named but no name was found anywhere, the screen is
         // asked for the name -- not for everything else over again.

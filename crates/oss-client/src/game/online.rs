@@ -108,6 +108,10 @@ pub struct ServerOptions {
     /// not know ([`SessionConfig::new_user`]). The graphical client asks the
     /// player instead; this is for scripted runs.
     pub new_user: bool,
+    /// Send no extension `CAPS` after login and stay a classic client
+    /// ([`SessionConfig::extensions`]): `--no-extensions`, for comparing a
+    /// zone's original protocol with its extensions.
+    pub no_extensions: bool,
 }
 
 /// Everything but the password, which prints as `<redacted>`. Redacted at the
@@ -130,7 +134,53 @@ impl fmt::Debug for ServerOptions {
             .field("identities", &self.identities)
             .field("machine_id_file", &self.machine_id_file)
             .field("new_user", &self.new_user)
+            .field("no_extensions", &self.no_extensions)
             .finish()
+    }
+}
+
+/// The extension events a zone sends during login, kept until the game
+/// screen exists to act on them.
+///
+/// A zone grants extensions and sends its packs straight after login, while
+/// the connecting screen drives [`Online::pump`] and drops what it returns
+/// (it has no pack host and no game). Dropped, a zone's pack downloaded and
+/// was cached but never started: its key was never bound and its data went
+/// nowhere. So until [`Online::game_started`] these are held, in arrival
+/// order, and handed over first once the game is pumping.
+#[derive(Debug, Default)]
+struct HeldForGame {
+    started: bool,
+    events: Vec<SessionEvent>,
+}
+
+impl HeldForGame {
+    /// `Some(ev)` to pass on now, or `None` when it is kept for the game.
+    fn offer(&mut self, ev: SessionEvent) -> Option<SessionEvent> {
+        let for_the_game = matches!(
+            ev,
+            SessionEvent::ExtGranted { .. }
+                | SessionEvent::PackReady { .. }
+                | SessionEvent::PackFailed { .. }
+                | SessionEvent::ExtData { .. }
+                | SessionEvent::TileLayer(_)
+                | SessionEvent::ShipVisual(_)
+        );
+        if for_the_game && !self.started {
+            self.events.push(ev);
+            None
+        } else {
+            Some(ev)
+        }
+    }
+
+    /// What was held, once the game has started; nothing before.
+    fn release(&mut self) -> Vec<SessionEvent> {
+        if self.started {
+            std::mem::take(&mut self.events)
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -176,6 +226,9 @@ pub struct Online {
     /// `NO_SCORES` reports it there -- so those lines are kept here and the game
     /// takes them with [`Online::take_early_chat`] when it starts.
     early_chat: Vec<SessionEvent>,
+    /// The extension events (grant, packs, pack data) that arrive while the
+    /// connecting screen is up, kept for the game screen: see [`HeldForGame`].
+    held: HeldForGame,
     /// OpenSec keys on record, and whether this server's was already known.
     known: KnownServers,
     pinned: bool,
@@ -229,6 +282,11 @@ impl Online {
             machine_id: oss_session::machine::machine_id(opts.machine_id_file.as_deref()),
             want_lvz: true,
             new_user: opts.new_user,
+            extensions: if opts.no_extensions {
+                None
+            } else {
+                SessionConfig::default().extensions
+            },
             client: supplied
                 .client
                 .clone()
@@ -318,6 +376,7 @@ impl Online {
             attach: opts.attach.clone(),
             files: Vec::new(),
             early_chat: Vec::new(),
+            held: HeldForGame::default(),
             downloads: Downloads::default(),
             progress: None,
             known,
@@ -363,6 +422,7 @@ impl Online {
             attach: None,
             files: Vec::new(),
             early_chat: Vec::new(),
+            held: HeldForGame::default(),
             downloads: Downloads::default(),
             progress: None,
             known: KnownServers::default(),
@@ -422,9 +482,12 @@ impl Online {
                 }
             }
         }
-        let mut out = Vec::new();
+        let mut out = self.held.release();
         let mut redirect = None;
         while let Some(ev) = self.session.poll_event() {
+            let Some(ev) = self.held.offer(ev) else {
+                continue;
+            };
             match &ev {
                 // The zone has sent the player on, and the session has hung up
                 // on it: whatever else it reported goes with it. Followed once
@@ -678,6 +741,9 @@ impl Online {
             Ok(mut next) => {
                 next.redirects = count;
                 next.early_chat = std::mem::take(&mut self.early_chat);
+                // A redirect from inside the game keeps the same game screen,
+                // which will not say it started again.
+                next.held.started = self.held.started;
                 next.status = format!("The zone sent you on to {server}. Connecting...");
                 *self = next;
             }
@@ -706,6 +772,13 @@ impl Online {
     /// during login is lost.
     pub fn take_early_chat(&mut self) -> Vec<SessionEvent> {
         std::mem::take(&mut self.early_chat)
+    }
+
+    /// The game screen has started and pumps from now on: the extension events
+    /// held while connecting come out of the next [`Online::pump`], ahead of
+    /// anything newer, and nothing more is held.
+    pub fn game_started(&mut self) {
+        self.held.started = true;
     }
 
     /// The yes to the zone's offer to create the name ([`Online::new_account`]):
@@ -857,7 +930,46 @@ mod tests {
     use oss_session::test_zone::dummy_mechanism;
     use oss_session::{ClientProfile, LoginForm, Profile, SecurityAnswer, SecurityChallenge};
 
-    use super::{Downloads, Online, ServerOptions, Supplied, redirect_recording, size_text};
+    use super::{
+        Downloads, HeldForGame, Online, ServerOptions, Supplied, redirect_recording, size_text,
+    };
+    use oss_session::SessionEvent;
+
+    /// A zone's pack data sent during login reaches the game screen, in order and
+    /// ahead of anything newer, instead of being dropped by the connecting screen
+    /// (which left a zone's pack downloaded but never started). Other events pass
+    /// straight on, and once the game pumps nothing more is held.
+    #[test]
+    fn extension_events_wait_for_the_game_screen() {
+        let data = |n: u8| SessionEvent::ExtData {
+            pack_idx: 0,
+            payload: vec![n],
+        };
+        let mut held = HeldForGame::default();
+        assert!(held.offer(data(1)).is_none(), "held while connecting");
+        assert!(matches!(
+            held.offer(SessionEvent::LoggedIn),
+            Some(SessionEvent::LoggedIn)
+        ));
+        assert!(held.offer(data(2)).is_none());
+        assert!(
+            held.release().is_empty(),
+            "nothing comes out before the game"
+        );
+
+        held.started = true;
+        let out = held.release();
+        let payloads: Vec<_> = out
+            .iter()
+            .map(|e| match e {
+                SessionEvent::ExtData { payload, .. } => payload[0],
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect();
+        assert_eq!(payloads, [1, 2], "in arrival order");
+        assert!(held.release().is_empty(), "handed over once");
+        assert!(held.offer(data(3)).is_some(), "passed straight on in game");
+    }
 
     /// A recording carries on beside the first after a redirect, never over it.
     #[test]
@@ -908,6 +1020,7 @@ mod tests {
             identities: None,
             machine_id_file: None,
             new_user: false,
+            no_extensions: false,
         }
     }
 

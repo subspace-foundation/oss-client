@@ -180,6 +180,7 @@ impl Default for Login {
                 identities: None,
                 machine_id_file: None,
                 new_user: false,
+                no_extensions: false,
             }),
         }
     }
@@ -793,6 +794,7 @@ mod tests {
             identities: Some(PathBuf::from("ids.txt")),
             machine_id_file: Some(PathBuf::from("mid.txt")),
             new_user: true,
+            no_extensions: true,
         };
 
         let mut l = Login::load(None, Some("Ace"), Box::new(base.clone()));
