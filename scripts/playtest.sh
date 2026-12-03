@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# A local play test: a zone of your own with the Voice Menu pack on offer and
-# extended positions on, two bots flying in it, and the graphical client
+# A local play test: a zone of your own with the example packs on offer
+# (Voice Menu, Arena Clock and Chimes, all optional) and extended positions on, two bots flying in it, and the graphical client
 # joined to it, so the new pieces can be tried by hand.
 #
 #   1. builds oss-server and oss-bot, and oss-client unless --no-client
 #      (release);
 #   2. copies oss-server's sample zone into the work directory, offers
-#      examples/voice-menu.zip in its catalog and turns on positions_ext;
+#      the zips in examples/ in its catalog and turns on positions_ext;
 #   3. starts the zone and two bots that fly and shoot at random (one of them
 #      asks the Voice Menu for a clip every half minute), then the client;
 #   4. prints what to try and where things are;
@@ -151,14 +151,25 @@ rm -rf "$zone"
 cp -R "$server_src/zone" "$zone"
 [ ! -d "$work/zone-data" ] || mv "$work/zone-data" "$zone/data"
 mkdir -p "$zone/packs"
+# The other example packs, at the version their folder says: each is copied
+# into the zone's packs/ under the name the zone looks for.
+others=(arena-clock chimes)
+offered="example.voice-menu $pack_version"
+for p in "${others[@]}"; do
+	id=$(sed -n 's/^pack_id = "\(.*\)"$/\1/p' "$repo/examples/$p/manifest.toml")
+	ver=$(sed -n 's/^version = "\(.*\)"$/\1/p' "$repo/examples/$p/manifest.toml")
+	[ -n "$id" ] && [ -n "$ver" ] || fail "no pack_id or version in examples/$p/manifest.toml"
+	cp "$repo/examples/$p.zip" "$zone/packs/$id-$ver.zip"
+	offered="$offered, $id $ver"
+done
 sed -i.orig -e "s/^Port = 5000$/Port = $port/" \
-	-e "s/^; Optional = example.voice-menu 1.0.0$/Optional = example.voice-menu $pack_version/" \
+	-e "s/^; Optional = example.voice-menu 1.0.0$/Optional = $offered/" \
 	-e 's/^; PositionsExt = 1$/PositionsExt = 1/' \
 	"$zone/conf/global.conf"
 grep -q "^Port = $port$" "$zone/conf/global.conf" ||
 	fail "could not set the port in $zone/conf/global.conf"
-grep -q "^Optional = example.voice-menu $pack_version$" "$zone/conf/global.conf" ||
-	fail "could not offer the pack in $zone/conf/global.conf"
+grep -q "^Optional = $offered$" "$zone/conf/global.conf" ||
+	fail "could not offer the packs in $zone/conf/global.conf"
 grep -q "^PositionsExt = 1$" "$zone/conf/global.conf" ||
 	fail "could not turn on positions_ext in $zone/conf/global.conf"
 pack_zip=$zone/packs/example.voice-menu-$pack_version.zip
@@ -230,6 +241,10 @@ if [ -n "$no_client" ]; then
 			fail "Bot-$b never reached the arena (see $work/bot-$b.log)"
 		grep -q "pack example.voice-menu $pack_version ready" "$work/bot-$b.log" ||
 			fail "Bot-$b has no Voice Menu pack (see $work/bot-$b.log)"
+		for id in example.arena-clock example.chimes; do
+			grep -q "pack $id [0-9.]* ready" "$work/bot-$b.log" ||
+				fail "Bot-$b has no $id pack (see $work/bot-$b.log)"
+		done
 		if grep -q "panicked" "$work/bot-$b.log"; then fail "Bot-$b panicked (see $work/bot-$b.log)"; fi
 	done
 	if grep -q "panicked" "$work/zone.log"; then fail "the zone panicked (see $work/zone.log)"; fi
@@ -279,6 +294,13 @@ $([ -n "$classic" ] && echo "Classic run: the client offers no extensions, so it
                default keys (it prefers F3, which fires rockets). Press it,
                then 1-3 plays a clip to everyone holding the pack.
                Bot-Alpha asks for one every 30 s, so you hear them too.
+  Arena Clock  a panel at the top: time in this arena, players in view.
+               F9 (or the first free of F9-F11) hides and shows it.
+  Chimes       tones on entering the arena, changing ship (Esc, then 1-8)
+               and a player coming into view. Their volume is Pack sounds
+               in the settings (Esc, then O).
+  Packs menu   Esc, then P: every pack, what it is doing, and a switch to
+               turn each one off (all three are optional here) or mute it.
   Net graph    F12 three times: ping, jitter, loss, traffic, and the
                packets carrying positions by encoding. With extensions they
                arrive as POS_EXT; with --classic as the original packets.

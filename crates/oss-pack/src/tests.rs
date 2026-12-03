@@ -297,3 +297,56 @@ fn an_offline_run_reports_a_failing_script() {
         "{lines:?}"
     );
 }
+
+/// `examples/README.md` lists every example zip with its id, version and
+/// SHA-256, and each zip is its folder, packed: same files, same manifest
+/// fields, a current `[files]`.
+#[test]
+fn the_examples_list_matches_the_zips() {
+    let dir = examples();
+    let readme = std::fs::read_to_string(dir.join("README.md")).unwrap();
+    let rows: Vec<Vec<String>> = readme
+        .lines()
+        .filter(|l| l.starts_with("| ["))
+        .map(|l| {
+            l.trim_matches('|')
+                .split('|')
+                .map(|c| c.trim().trim_matches('`').to_string())
+                .collect()
+        })
+        .collect();
+    let mut zips: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| {
+            let name = e.unwrap().file_name().to_string_lossy().into_owned();
+            name.strip_suffix(".zip").map(String::from)
+        })
+        .collect();
+    zips.sort();
+    let mut listed = Vec::new();
+    for row in &rows {
+        let [link, id, version, sha] = row.as_slice() else {
+            panic!("a row of four cells: {row:?}");
+        };
+        let name = link
+            .split_once("](")
+            .and_then(|(_, rest)| rest.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("a link to the folder: {link}"));
+        listed.push(name.to_string());
+        let zip = dir.join(format!("{name}.zip"));
+        let bytes = std::fs::read(&zip).unwrap();
+        assert_eq!(
+            &pack::hex(&pack::sha256(&bytes)),
+            sha,
+            "{name}.zip's SHA-256"
+        );
+        let packed = validate(&zip).unwrap_or_else(|p| panic!("{p}"));
+        assert_eq!(&packed.manifest.pack_id, id, "{name}");
+        assert_eq!(&packed.manifest.version, version, "{name}");
+        let folder = validate(&dir.join(name)).unwrap_or_else(|p| panic!("{p}"));
+        assert_eq!(folder.manifest, packed.manifest, "{name}: folder and zip");
+        assert_eq!(folder.files, packed.files, "{name}: folder and zip");
+    }
+    listed.sort();
+    assert_eq!(listed, zips, "every example zip is listed once");
+}

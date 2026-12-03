@@ -1087,7 +1087,7 @@ mod tests {
     }
 
     /// The Voice Menu's clips play in the voice category, reloaded or not;
-    /// other packs' sounds are interface sounds.
+    /// other packs' sounds are pack sounds.
     #[test]
     fn voice_menu_clips_play_in_the_voice_category() {
         use crate::audio::Category;
@@ -1096,7 +1096,118 @@ mod tests {
             assert_eq!(Category::of_sound(&key), Category::Voice, "{key}");
         }
         let other = super::sound_key("example.lights", 0, "sounds/clip2.wav");
-        assert_eq!(Category::of_sound(&other), Category::Ui);
+        assert_eq!(Category::of_sound(&other), Category::Packs);
+    }
+
+    fn load_example(name: &str) -> Pack {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples")
+            .join(name);
+        oss_session::pack::load_local(&dir).expect("the example pack loads")
+    }
+
+    fn player(pid: i64, ship: i64) -> oss_sandbox::client::Player {
+        oss_sandbox::client::Player {
+            pid: Some(pid),
+            name: Some(format!("Pilot{pid}")),
+            ship: Some(ship),
+            freq: Some(0),
+            x: Some(512.0),
+            y: Some(512.0),
+        }
+    }
+
+    /// The sounds asked for, by pack path.
+    fn sounds(out: &[Request]) -> Vec<String> {
+        out.iter()
+            .filter_map(|r| match r {
+                Request::Sound { key, data, .. } if !data.is_empty() => {
+                    key.rsplit(':').next().map(String::from)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `examples/arena-clock`: its panel names the arena, counts the time
+    /// there and the other players in view, and its key hides it.
+    #[test]
+    fn the_arena_clock_counts_time_and_players() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("arena-clock"), 4, reserved());
+        assert!(
+            packs.console_text().iter().any(|m| m.contains("F9 hides")),
+            "{:?}",
+            packs.console_text()
+        );
+        packs.arena(Some("Arena One"));
+        let me = player(1, 0);
+        let seen = [player(1, 0), player(2, 3), player(3, 8)];
+        packs.tick(75.4, Some(me), &seen, Some("Arena One"), &reserved());
+        assert_eq!(
+            hud_text(&mut packs),
+            ["Arena One", "Here 1:15", "2 in view"]
+        );
+        packs.tick(3600.0, None, &[], Some("Arena One"), &reserved());
+        assert_eq!(hud_text(&mut packs)[1], "Here 1:01:15");
+        // A new arena starts the clock again.
+        packs.arena(Some("Arena Two"));
+        assert_eq!(hud_text(&mut packs)[..2], ["Arena Two", "Here 0:00"]);
+        assert!(packs.key("F9", true).0);
+        assert!(hud_text(&mut packs).is_empty(), "F9 hides it");
+        packs.key("F9", false);
+        packs.key("F9", true);
+        assert_eq!(hud_text(&mut packs).len(), 3, "and shows it again");
+    }
+
+    /// `examples/chimes`: a tone on entering an arena, on the ship changing,
+    /// and on a player coming into view, in the pack sounds category.
+    #[test]
+    fn chimes_play_on_game_events() {
+        use crate::audio::Category;
+        let mut packs = Packs::default();
+        packs.start(&load_example("chimes"), 4, reserved());
+        let out = packs.arena(Some("Arena One"));
+        assert_eq!(sounds(&out), ["sounds/arena.wav"]);
+        let key = match &out[..] {
+            [Request::Sound { key, .. }] => key.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(Category::of_sound(&key), Category::Packs);
+
+        let r = reserved();
+        let spec = player(1, 8);
+        let tick = |packs: &mut Packs, dt: f64, me: &oss_sandbox::client::Player, seen: &[_]| {
+            sounds(&packs.tick(dt, Some(me.clone()), seen, Some("Arena One"), &r))
+        };
+        // Players already in view on arrival make no blip.
+        assert!(tick(&mut packs, 0.1, &spec, &[spec.clone(), player(2, 0)]).is_empty());
+        assert!(tick(&mut packs, 2.0, &spec, &[spec.clone(), player(2, 0)]).is_empty());
+        // Into a ship.
+        let flying = player(1, 0);
+        assert_eq!(
+            tick(&mut packs, 0.1, &flying, std::slice::from_ref(&flying)),
+            ["sounds/ship.wav"]
+        );
+        assert!(tick(&mut packs, 0.1, &flying, std::slice::from_ref(&flying)).is_empty());
+        // Someone comes into view; a second one straight after waits its turn.
+        assert_eq!(
+            tick(&mut packs, 0.1, &flying, &[flying.clone(), player(5, 2)]),
+            ["sounds/contact.wav"]
+        );
+        assert!(
+            tick(
+                &mut packs,
+                0.1,
+                &flying,
+                &[flying.clone(), player(5, 2), player(6, 1)]
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            tick(&mut packs, 1.0, &flying, &[flying.clone(), player(7, 1)]),
+            ["sounds/contact.wav"]
+        );
     }
 
     /// The console keeps its newest lines and goes away after a while.
