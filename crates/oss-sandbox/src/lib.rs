@@ -1095,9 +1095,29 @@ impl<A: Api> Script<A> {
     /// count, and its load hook runs. A reload of a disabled script starts it
     /// again.
     pub fn reload(&mut self, source: &[u8], now_ms: u64) -> Outcome {
+        self.try_reload(source, None, now_ms)
+            .unwrap_or_else(|failed| failed)
+    }
+
+    /// Like [`reload`](Self::reload), and with new pack files for `require`
+    /// when `files` is given. Returns `Ok` when the new version took over
+    /// (its load hook may still have failed) and `Err` when its main chunk
+    /// failed and the old version, with its old files, keeps running.
+    pub fn try_reload(
+        &mut self,
+        source: &[u8],
+        files: Option<BTreeMap<String, Vec<u8>>>,
+        now_ms: u64,
+    ) -> Result<Outcome, Outcome> {
+        let old_files = files.map(|f| std::mem::replace(&mut self.files, Rc::new(f)));
         let (state, outcome) = match self.start(source, now_ms) {
             Ok(started) => started,
-            Err(outcome) => return outcome,
+            Err(outcome) => {
+                if let Some(old) = old_files {
+                    self.files = old;
+                }
+                return Err(outcome);
+            }
         };
         let unload = if self.is_running() {
             self.run_hook(self.api.unload_hook(), now_ms)
@@ -1110,7 +1130,7 @@ impl<A: Api> Script<A> {
         self.cpu = (0, Duration::ZERO, false);
         self.api.reloaded();
         let load = self.run_hook(self.api.load_hook(), now_ms);
-        merge(merge(outcome, unload), load)
+        Ok(merge(merge(outcome, unload), load))
     }
 
     /// Stops the script: runs its unload hook and disables it.

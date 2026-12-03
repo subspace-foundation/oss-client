@@ -6,8 +6,14 @@
 //! drew, and carries out its sends and sounds. A pack never touches the ship:
 //! the keys it can bind are the ones the game does not use, and when a script
 //! overruns its budget three times it is disabled and the player flies on.
+//!
+//! What a script prints and every error it raises (with its line number and
+//! traceback) go to the log and to a console overlay at the top of the
+//! screen, which stays up for a few seconds after its newest line. A pack
+//! can be [reloaded](Packs::reload) in place: if the new version fails to
+//! load, the old one keeps running.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Instant;
 
 use oss_sandbox::client::{ClientApi, ClientState, Pack as Script, Player, Screen, UiEvent};
@@ -18,9 +24,69 @@ use super::start_spots::Rect;
 use super::view::{Canvas, color};
 use crate::gfx::{Region, Renderer, TextureId};
 
-/// Script log lines shown in chat per pack per second; the rest go to the log
-/// only.
-const PRINTS_PER_SECOND: u32 = 5;
+/// Lines the console overlay keeps.
+const CONSOLE_LINES: usize = 12;
+/// How long the console stays up after its newest line, in milliseconds.
+const CONSOLE_SHOW_MS: u64 = 10_000;
+/// Longest console line kept, in bytes.
+const CONSOLE_LINE_BYTES: usize = 200;
+/// Lines of one error kept in the console: its message and the top of its
+/// traceback.
+const ERROR_LINES: usize = 8;
+
+/// A line of the console overlay.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ConsoleLine {
+    pub text: String,
+    /// An error (drawn red) rather than something the script printed.
+    pub error: bool,
+}
+
+/// What pack scripts printed and the errors they raised, newest last.
+#[derive(Default)]
+pub(super) struct Console {
+    lines: VecDeque<ConsoleLine>,
+    /// Host time of the newest line.
+    last: Option<u64>,
+}
+
+impl Console {
+    /// Adds `text` from the pack called `pack`. A print keeps its first line;
+    /// an error keeps up to [`ERROR_LINES`] lines (message and traceback).
+    fn push(&mut self, pack: &str, text: &str, error: bool, now: u64) {
+        let keep = if error { ERROR_LINES } else { 1 };
+        let lines = text
+            .lines()
+            .map(str::trim_end)
+            .filter(|l| !l.trim().is_empty());
+        for (i, line) in lines.take(keep).enumerate() {
+            let text = if i == 0 {
+                format!("[{pack}] {line}")
+            } else {
+                format!("    {}", line.trim_start())
+            };
+            self.lines.push_back(ConsoleLine {
+                text: oss_sandbox::truncate(text, CONSOLE_LINE_BYTES),
+                error,
+            });
+            if self.lines.len() > CONSOLE_LINES {
+                self.lines.pop_front();
+            }
+        }
+        self.last = Some(now);
+    }
+
+    /// The lines, oldest first.
+    pub fn lines(&self) -> impl Iterator<Item = &ConsoleLine> {
+        self.lines.iter()
+    }
+
+    /// Whether the overlay is up at host time `now`.
+    pub fn visible(&self, now: u64) -> bool {
+        self.last
+            .is_some_and(|t| !self.lines.is_empty() && now.saturating_sub(t) < CONSOLE_SHOW_MS)
+    }
+}
 
 /// Something the game does for a pack.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,9 +105,14 @@ pub(super) enum Request {
     Message { text: String, color: u32 },
 }
 
-/// The audio cache key a pack's sound plays under.
-pub(super) fn sound_key(pack_id: &str, path: &str) -> String {
-    format!("pack:{pack_id}:{path}")
+/// The audio cache key a pack's sound plays under. `generation` counts the
+/// pack's reloads, so a reloaded sound is not served from the cache.
+pub(super) fn sound_key(pack_id: &str, generation: u32, path: &str) -> String {
+    format!("pack:{pack_id}:{generation}:{path}")
+}
+
+fn sounds(files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<String> {
+    files.keys().filter(|p| is_sound(p)).cloned().collect()
 }
 
 fn is_sound(path: &str) -> bool {
@@ -102,12 +173,13 @@ struct Running {
     pack_id: String,
     api: ClientApi,
     script: Script,
-    files: std::collections::BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, Vec<u8>>,
+    /// How many times the pack was reloaded.
+    generation: u32,
     hud: Vec<DrawOp>,
     world: Vec<DrawOp>,
     buttons: Vec<(Rect, String)>,
     told_disabled: bool,
-    prints: (u64, u32),
 }
 
 /// A pack image uploaded to the GPU, with its width and height.
@@ -118,6 +190,9 @@ pub(super) struct Packs {
     started: Instant,
     list: Vec<Running>,
     images: HashMap<(String, String), Option<Image>>,
+    /// Textures of a reloaded pack's old images, freed at the next render.
+    stale: Vec<TextureId>,
+    console: Console,
 }
 
 impl Default for Packs {
@@ -126,6 +201,8 @@ impl Default for Packs {
             started: Instant::now(),
             list: Vec::new(),
             images: HashMap::new(),
+            stale: Vec::new(),
+            console: Console::default(),
         }
     }
 }
@@ -163,7 +240,7 @@ impl Packs {
         self.list.retain(|p| p.pack_id != pack.manifest.pack_id);
         let api = ClientApi::new(ClientState {
             pack_idx,
-            sounds: pack.files.keys().filter(|p| is_sound(p)).cloned().collect(),
+            sounds: sounds(&pack.files),
             reserved_keys,
             ..Default::default()
         });
@@ -181,11 +258,11 @@ impl Packs {
             api,
             script,
             files: pack.files.clone(),
+            generation: 0,
             hud: Vec::new(),
             world: Vec::new(),
             buttons: Vec::new(),
             told_disabled: false,
-            prints: (0, 0),
         };
         let mut out = Vec::new();
         if running.script.is_running() {
@@ -194,9 +271,116 @@ impl Packs {
                 color: color::GREEN,
             });
         }
-        running.take(&outcome, now, &mut out);
+        running.take(&outcome, now, &mut out, &mut self.console);
         self.list.push(running);
         out
+    }
+
+    /// Whether a pack with this id was started (running or not).
+    pub fn has(&self, pack_id: &str) -> bool {
+        self.list.iter().any(|p| p.pack_id == pack_id)
+    }
+
+    /// Reloads a started pack with a new version of its files, without
+    /// reconnecting. If the new script fails to load, the old version keeps
+    /// running with its old files and the error goes to the console. A pack
+    /// that was stopped (it failed to load, or overran) starts again.
+    pub fn reload(&mut self, pack: &Pack) -> Vec<Request> {
+        let now = self.now();
+        let mut out = Vec::new();
+        let Some(p) = self
+            .list
+            .iter_mut()
+            .find(|p| p.pack_id == pack.manifest.pack_id)
+        else {
+            return out;
+        };
+        let Some(source) = pack.entry.as_ref().and_then(|e| pack.files.get(e)) else {
+            self.console.push(
+                &p.name,
+                "reload failed: the new version has no script; the previous version keeps running",
+                true,
+                now,
+            );
+            return out;
+        };
+        match p.script.try_reload(source, Some(pack.files.clone()), now) {
+            Ok(o) => {
+                p.name.clone_from(&pack.manifest.name);
+                p.files.clone_from(&pack.files);
+                p.generation += 1;
+                p.told_disabled = false;
+                p.hud.clear();
+                p.world.clear();
+                p.buttons.clear();
+                p.api.update(|s| s.sounds = sounds(&pack.files));
+                let id = p.pack_id.clone();
+                let stale = &mut self.stale;
+                self.images.retain(|(pack_id, _), tex| {
+                    if *pack_id != id {
+                        return true;
+                    }
+                    if let Some((t, _, _)) = tex {
+                        stale.push(*t);
+                    }
+                    false
+                });
+                log::info!("[{id}] reloaded version {}", pack.manifest.version);
+                self.console.push(
+                    &p.name,
+                    &format!("reloaded version {}", pack.manifest.version),
+                    false,
+                    now,
+                );
+                p.take(&o, now, &mut out, &mut self.console);
+            }
+            Err(o) => {
+                log::warn!(
+                    "[{}] reload failed; the previous version keeps running",
+                    p.pack_id
+                );
+                self.console.push(
+                    &p.name,
+                    "reload failed; the previous version keeps running",
+                    true,
+                    now,
+                );
+                p.take(&o, now, &mut out, &mut self.console);
+            }
+        }
+        out
+    }
+
+    /// An error about a pack that is not a script's own (its files could not
+    /// be read, say), for the log and the console.
+    pub fn console_error(&mut self, pack: &str, text: &str) {
+        let now = self.now();
+        log::warn!("[{pack}] {text}");
+        self.console.push(pack, text, true, now);
+    }
+
+    /// Draws the console overlay while it is up.
+    pub fn render_console(&self, ui: &Canvas, r: &mut Renderer) {
+        if !self.console.visible(self.now()) {
+            return;
+        }
+        let lines: Vec<&ConsoleLine> = self.console.lines().collect();
+        let w = (ui.view_w * 0.7).clamp(240.0, 960.0).min(ui.view_w - 16.0);
+        let x = ((ui.view_w - w) / 2.0).floor();
+        let y = 24.0;
+        let cols = ((w - 8.0) / 8.0).max(1.0) as usize;
+        ui.panel(r, x, y, w, lines.len() as f32 * 12.0 + 8.0);
+        for (i, line) in lines.iter().enumerate() {
+            let text: String = line.text.chars().take(cols).collect();
+            let c = if line.error { color::RED } else { color::WHITE };
+            ui.text(r, x + 4.0, y + 4.0 + i as f32 * 12.0, c, &text);
+        }
+    }
+
+    /// The console's lines (for tests).
+    #[cfg(test)]
+    fn console_text(&self) -> Vec<String> {
+        self.console.lines().map(|l| l.text.clone()).collect()
     }
 
     /// Updates what the packs see, calls `on_tick` and fires due timers.
@@ -221,9 +405,9 @@ impl Packs {
                 s.reserved_keys.clone_from(reserved);
             });
             let o = p.script.tick(dt, now);
-            p.take(&o, now, &mut out);
+            p.take(&o, now, &mut out, &mut self.console);
             let o = p.script.advance_to(now);
-            p.take(&o, now, &mut out);
+            p.take(&o, now, &mut out, &mut self.console);
         }
         out
     }
@@ -244,7 +428,7 @@ impl Packs {
                     },
                     now,
                 );
-                p.take(&o, now, &mut out);
+                p.take(&o, now, &mut out, &mut self.console);
             }
         }
         (taken, out)
@@ -267,7 +451,7 @@ impl Packs {
             },
             now,
         );
-        p.take(&o, now, &mut out);
+        p.take(&o, now, &mut out, &mut self.console);
         (true, out)
     }
 
@@ -287,7 +471,7 @@ impl Packs {
                 .map(|(_, id)| id.clone())
             {
                 let o = p.script.ui_event(&UiEvent::Click { id }, now);
-                p.take(&o, now, &mut out);
+                p.take(&o, now, &mut out, &mut self.console);
                 return (true, out);
             }
         }
@@ -301,7 +485,7 @@ impl Packs {
         for p in &mut self.list {
             if p.script.is_running() && p.api.pack_idx() == pack_idx {
                 let o = p.script.ext(payload, now);
-                p.take(&o, now, &mut out);
+                p.take(&o, now, &mut out, &mut self.console);
             }
         }
         out
@@ -319,7 +503,7 @@ impl Packs {
                 }
                 None => p.script.call("on_arena_leave", &[], now),
             };
-            p.take(&o, now, &mut out);
+            p.take(&o, now, &mut out, &mut self.console);
         }
         out
     }
@@ -330,7 +514,7 @@ impl Packs {
         let mut out = Vec::new();
         for p in &mut self.list {
             let o = p.script.unload(now);
-            p.take(&o, now, &mut out);
+            p.take(&o, now, &mut out, &mut self.console);
             p.told_disabled = true;
         }
         self.list.clear();
@@ -366,7 +550,7 @@ impl Packs {
                 Layer::Hud => p.hud = ops,
                 Layer::World => p.world = ops,
             }
-            p.take(&o, now, &mut out);
+            p.take(&o, now, &mut out, &mut self.console);
         }
         out
     }
@@ -374,6 +558,9 @@ impl Packs {
     /// Draws what the packs drew: the world layer through `world` (world
     /// pixels), the HUD layer in `ui` pixels.
     pub fn render(&mut self, layer: Layer, ui: &Canvas, r: &mut Renderer) {
+        for t in self.stale.drain(..) {
+            r.free_texture(t);
+        }
         let images = &mut self.images;
         for p in &mut self.list {
             let ops = match layer {
@@ -466,23 +653,13 @@ impl Packs {
 impl Running {
     /// Turns a call's outcome into requests: sends, sounds, script log lines,
     /// errors and, once, why the pack stopped.
-    fn take(&mut self, o: &Outcome, now: u64, out: &mut Vec<Request>) {
+    fn take(&mut self, o: &Outcome, now: u64, out: &mut Vec<Request>, console: &mut Console) {
         let failed_hard = matches!(o.error(), Some(ErrorClass::Budget | ErrorClass::Memory));
         for e in &o.effects {
             match e {
                 Effect::Print(line) => {
                     log::info!("[{}] {line}", self.pack_id);
-                    let second = now / 1000;
-                    if self.prints.0 != second {
-                        self.prints = (second, 0);
-                    }
-                    if self.prints.1 < PRINTS_PER_SECOND {
-                        self.prints.1 += 1;
-                        out.push(Request::Message {
-                            text: format!("[{}] {line}", self.name),
-                            color: color::BLUE,
-                        });
-                    }
+                    console.push(&self.name, line, false, now);
                 }
                 // What a call asked for before it ran out of budget or memory
                 // is dropped: a runaway call does nothing.
@@ -491,7 +668,7 @@ impl Running {
                     payload: payload.clone(),
                 }),
                 Effect::Sound { asset, volume, pos } if !failed_hard => out.push(Request::Sound {
-                    key: sound_key(&self.pack_id, asset),
+                    key: sound_key(&self.pack_id, self.generation, asset),
                     data: self.files.get(asset).cloned().unwrap_or_default(),
                     volume: *volume as f32,
                     at: pos.map(|(x, y)| (x as f32, y as f32)),
@@ -502,7 +679,13 @@ impl Running {
         if let Err(f) = &o.result
             && f.class != ErrorClass::Disabled
         {
-            log::warn!("pack {}: {}: {}", self.pack_id, f.class, f.message);
+            log::warn!("[{}] {}: {}", self.pack_id, f.class, f.message);
+            console.push(
+                &self.name,
+                &format!("{}: {}", f.class, f.message),
+                true,
+                now,
+            );
         }
         if !self.script.is_running() && !self.told_disabled {
             self.told_disabled = true;
@@ -590,7 +773,11 @@ mod tests {
             said.iter().any(|m| m.contains("script running")),
             "{said:?}"
         );
-        assert!(said.iter().any(|m| m.contains("press F8")), "{said:?}");
+        let console = packs.console_text();
+        assert!(
+            console.iter().any(|m| m.contains("press F8")),
+            "{console:?}"
+        );
         assert!(!packs.key("F3", true).0, "F3 stays the game's");
 
         packs.draw_hooks(Layer::Hud, SCREEN);
@@ -619,7 +806,7 @@ mod tests {
         // The zone's PLAY plays the pack's own sound.
         let out = packs.ext(9, &[0x02, 0x03]);
         assert!(
-            matches!(&out[..], [Request::Sound { key, data, .. }] if key == "pack:example.voice-menu:sounds/clip3.wav" && !data.is_empty())
+            matches!(&out[..], [Request::Sound { key, data, .. }] if key == "pack:example.voice-menu:0:sounds/clip3.wav" && !data.is_empty())
         );
         // DATA for another index is not this pack's.
         assert!(packs.ext(8, &[0x02, 0x01]).is_empty());
@@ -696,11 +883,121 @@ mod tests {
     fn packs_cannot_take_flying_firing_or_chat_keys() {
         let mut packs = Packs::default();
         let src = "function on_load() local t = {} for _, k in ipairs({'Up', 'Ctrl', 'F3', 'Enter', 'A', '1', 'F9'}) do t[#t + 1] = tostring(oss.bind_key(k)) end print(table.concat(t, ',')) end";
-        let said = messages(&packs.start(&script_pack(src), 1, reserved()));
+        packs.start(&script_pack(src), 1, reserved());
+        let said = packs.console_text();
         assert!(
             said.iter()
                 .any(|m| m.ends_with("false,false,false,false,false,false,true")),
             "{said:?}"
         );
+    }
+
+    /// The text a pack's HUD layer drew.
+    fn hud_text(packs: &mut Packs) -> Vec<String> {
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        packs.list[0]
+            .hud
+            .iter()
+            .filter_map(|op| match op {
+                DrawOp::Panel { title: Some(t), .. } => Some(t.clone()),
+                DrawOp::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    const MENU: &str =
+        "function on_draw_hud(ui) ui.panel(10, 10, 100, 40, { title = 'TITLE' }) end";
+
+    /// Edit the script, reload: the menu text changes, with no reconnect.
+    #[test]
+    fn a_reload_changes_the_menu_text() {
+        let mut packs = Packs::default();
+        packs.start(&script_pack(&MENU.replace("TITLE", "Voice")), 3, reserved());
+        assert_eq!(hud_text(&mut packs), ["Voice"]);
+
+        let out = packs.reload(&script_pack(&MENU.replace("TITLE", "Voices")));
+        assert!(messages(&out).is_empty(), "{:?}", messages(&out));
+        assert_eq!(hud_text(&mut packs), ["Voices"]);
+        assert!(
+            packs.console_text().iter().any(|l| l.contains("reloaded")),
+            "{:?}",
+            packs.console_text()
+        );
+        // The pack keeps its index; its sounds get a fresh cache key.
+        assert_eq!(packs.list[0].api.pack_idx(), 3);
+        assert_eq!(packs.list[0].generation, 1);
+    }
+
+    /// A syntax error in the new version goes to the console, with its line,
+    /// and the old version keeps running.
+    #[test]
+    fn a_failed_reload_keeps_the_previous_version() {
+        let mut packs = Packs::default();
+        packs.start(&script_pack(&MENU.replace("TITLE", "Voice")), 3, reserved());
+        let broken = format!("{}\nfunction oops(", MENU.replace("TITLE", "Broken"));
+        packs.reload(&script_pack(&broken));
+        assert!(packs.any());
+        assert_eq!(hud_text(&mut packs), ["Voice"]);
+        let console = packs.console_text();
+        assert!(
+            console.iter().any(|l| l.contains("reload failed")),
+            "{console:?}"
+        );
+        assert!(
+            console.iter().any(|l| l.contains("main:2")),
+            "the error names its line: {console:?}"
+        );
+        assert!(packs.console.visible(packs.now()));
+    }
+
+    /// A pack whose first version does not load shows the error and stays
+    /// off; fixing it and reloading starts it.
+    #[test]
+    fn a_pack_that_failed_to_load_starts_on_reload() {
+        let mut packs = Packs::default();
+        packs.start(&script_pack("function ("), 3, reserved());
+        assert!(!packs.any());
+        assert!(
+            packs.console_text().iter().any(|l| l.contains("main:1")),
+            "{:?}",
+            packs.console_text()
+        );
+        packs.reload(&script_pack(&MENU.replace("TITLE", "Fixed")));
+        assert!(packs.any());
+        assert_eq!(hud_text(&mut packs), ["Fixed"]);
+    }
+
+    /// A runtime error shows its traceback in the console, kept to a few
+    /// lines, and the pack keeps running.
+    #[test]
+    fn a_runtime_error_goes_to_the_console() {
+        let mut packs = Packs::default();
+        let src = "local function inner() error('boom') end\nfunction on_tick() inner() end";
+        packs.start(&script_pack(src), 3, reserved());
+        packs.tick(0.01, None, &[], None, &reserved());
+        let console = packs.console_text();
+        assert!(
+            console
+                .iter()
+                .any(|l| l.contains("boom") && l.contains("main:1")),
+            "{console:?}"
+        );
+        assert!(console.len() <= super::ERROR_LINES);
+        assert!(packs.any());
+    }
+
+    /// The console keeps its newest lines and goes away after a while.
+    #[test]
+    fn the_console_keeps_its_newest_lines_for_a_while() {
+        let mut c = super::Console::default();
+        for i in 0..30 {
+            c.push("P", &format!("line {i}"), false, 100);
+        }
+        let lines: Vec<String> = c.lines().map(|l| l.text.clone()).collect();
+        assert_eq!(lines.len(), super::CONSOLE_LINES);
+        assert_eq!(lines.last().unwrap(), "[P] line 29");
+        assert!(c.visible(100 + super::CONSOLE_SHOW_MS - 1));
+        assert!(!c.visible(100 + super::CONSOLE_SHOW_MS));
     }
 }

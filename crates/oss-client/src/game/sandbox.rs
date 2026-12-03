@@ -106,7 +106,7 @@ pub struct Sandbox {
     pub(super) statbox_corner: (f32, f32),
     pub(super) lvz: Lvz,
     /// Packs ready to use: downloaded from the zone or loaded with `--pack`.
-    /// Nothing runs their scripts yet.
+    /// Their scripts run in `pack_host`.
     pub(super) packs: Vec<oss_session::pack::Pack>,
     /// The packs' scripts, running in the sandbox.
     pack_host: Packs,
@@ -114,6 +114,8 @@ pub struct Sandbox {
     pack_reserved: BTreeSet<String>,
     /// `--pack` packs waiting for the first frame, which knows the key table.
     pack_pending: Vec<oss_session::pack::Pack>,
+    /// `--pack-watch`: the `--pack` paths to reload when their files change.
+    pack_watch: Option<scripts::PackWatch>,
     pub(super) flags: Flags,
     pub(super) balls: Balls,
     /// The chat box, its log and its history.
@@ -412,6 +414,7 @@ impl Sandbox {
             pack_host: Packs::default(),
             pack_reserved: packs::always_reserved(),
             pack_pending: Vec::new(),
+            pack_watch: None,
             flags: Flags::new(flag_tiles),
             flag_deadline: None,
             dropped_for_silence: false,
@@ -737,6 +740,7 @@ impl Sandbox {
                 .start(&pack, LOCAL_PACK_IDX, self.pack_reserved.clone());
             self.pack_requests(started);
         }
+        self.poll_pack_watch();
         let strokes = self.route_pack_keys(strokes);
         self.ui_input(&mut edges, &strokes, mods);
         // While the menu is up the keys that type are the menu's, so they must
@@ -2257,7 +2261,11 @@ impl Sandbox {
     /// downloaded one (a directory may omit `[files]`). A bad pack is
     /// reported and left out; the game goes on.
     pub fn load_local_pack(&mut self, path: &std::path::Path) {
-        match oss_session::pack::load_local(path) {
+        let loaded = oss_session::pack::load_local(path);
+        if let Some(w) = self.pack_watch.as_mut() {
+            w.add(path, loaded.as_ref().ok());
+        }
+        match loaded {
             Ok(pack) => {
                 self.message(
                     format!(
