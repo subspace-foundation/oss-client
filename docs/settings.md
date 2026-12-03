@@ -94,6 +94,28 @@ the whole window. Two windows of different sizes under the same cap see the same
 With no cap from the zone, `[video] max_view_width` and `max_view_height` set one of your own,
 to see what a capped zone looks like. 0 (the default) is no cap.
 
+## Other players' movement (the jitter buffer)
+
+Each other player's position arrives some time after they sent it, and that time varies:
+one report may take 50 ms, the next 110. Shown the moment it arrives, a ship whose
+reports are late by different amounts moves unevenly. So the client holds every report
+back until it is a steady age (the quickest that player's reports have lately arrived,
+plus a margin) and then shows it, carried forward to now along its velocity. Reports then
+come in evenly and the ship moves evenly. Your own ship is never held back.
+
+`[network] jitter_buffer` chooses the margin:
+
+- `auto` (the default) follows the jitter. It rises at once to cover a report that came
+  late and falls back by 10 ms every half second after that, between `jitter_buffer_min`
+  (default 0) and `jitter_buffer_max` (default 150) milliseconds. On a steady connection
+  it is 0, and nothing is held back.
+- `off` shows each report as it arrives, as clients without a buffer do.
+- A number holds every report that many milliseconds past the quickest, whatever the
+  jitter.
+
+The net graph (F12 three times) shows the margin as `buffer`, with the share of reports
+that came later than it allowed for in that second.
+
 ## Where graphics and sounds come from
 
 Each file is looked up, one at a time, in this order — so a folder that holds only a few

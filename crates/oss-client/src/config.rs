@@ -98,6 +98,12 @@ pub struct Config {
     pub security: String,
     /// Offer zones an OpenSec identity key (one per zone) they can use for bans.
     pub identity: bool,
+    /// The jitter buffer for other players' positions (see
+    /// [`crate::game::playout`]).
+    pub jitter_buffer: crate::game::playout::Buffer,
+    /// Its least and most delay, in milliseconds, when it is automatic.
+    pub jitter_buffer_min: u32,
+    pub jitter_buffer_max: u32,
 }
 
 impl Default for Config {
@@ -119,6 +125,9 @@ impl Default for Config {
             directories: DEFAULT_DIRECTORIES.iter().map(|&s| s.to_owned()).collect(),
             security: oss_session::security::AUTO.to_owned(),
             identity: true,
+            jitter_buffer: crate::game::playout::Buffer::Auto,
+            jitter_buffer_min: 0,
+            jitter_buffer_max: 150,
         }
     }
 }
@@ -227,6 +236,15 @@ impl Config {
                     .ok_or_else(|| format!("unknown palette `{value}`")),
                 ("accessibility", "ui_scale") => number(value, 0, 4).map(|n| c.ui_scale = n),
                 ("network", "identity") => flag(value).map(|b| c.identity = b),
+                ("network", "jitter_buffer") => {
+                    crate::game::playout::Buffer::from_word(value).map(|b| c.jitter_buffer = b)
+                }
+                ("network", "jitter_buffer_min") => {
+                    number(value, 0, 500).map(|n| c.jitter_buffer_min = n)
+                }
+                ("network", "jitter_buffer_max") => {
+                    number(value, 0, 500).map(|n| c.jitter_buffer_max = n)
+                }
                 // Kept as written: which words are good depends on the mechanisms
                 // the build has, and a word this build does not know is not this
                 // build's to throw away.
@@ -359,10 +377,19 @@ impl Config {
              security = {}\n\
              ; Offer each zone an OpenSec identity key of its own (kept in\n\
              ; identities.txt), which zones may use for bans.\n\
-             identity = {}\n\n",
+             identity = {}\n\
+             ; Other players' positions are held back a little so that late ones\n\
+             ; play out evenly: auto follows the jitter (F12 three times shows it),\n\
+             ; off shows each as it arrives, a number holds that many ms.\n\
+             jitter_buffer = {}\n\
+             jitter_buffer_min = {}   ; ms, the least auto holds back\n\
+             jitter_buffer_max = {}   ; ms, the most auto holds back\n\n",
             names.join(", "),
             self.security,
-            self.identity
+            self.identity,
+            self.jitter_buffer.word(),
+            self.jitter_buffer_min,
+            self.jitter_buffer_max
         );
         s += &format!(
             "[directory]\n\
@@ -651,6 +678,9 @@ mod tests {
             directories: vec!["127.0.0.1:4990".into(), "localhost:4991".into()],
             security: "opensec".into(),
             identity: false,
+            jitter_buffer: crate::game::playout::Buffer::Fixed(40),
+            jitter_buffer_min: 10,
+            jitter_buffer_max: 90,
             ..Config::default()
         };
         assert_eq!(
