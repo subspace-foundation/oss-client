@@ -181,8 +181,15 @@ impl Canvas {
 
     /// UI position (game pixels from the top-left of the screen) of world pixel (x, y).
     pub fn world_to_ui(&self, x: f32, y: f32) -> (f32, f32) {
+        self.world_to(self, x, y)
+    }
+
+    /// Where world pixel (x, y), as this canvas places it, falls in `ui`'s
+    /// pixels. For drawing on a canvas with a larger scale (the interface, when
+    /// it is drawn larger than the world) at a place in the world.
+    pub fn world_to(&self, ui: &Canvas, x: f32, y: f32) -> (f32, f32) {
         let (px, py) = self.to_screen(x, y);
-        (px / self.scale, py / self.scale)
+        (px / ui.scale, py / ui.scale)
     }
 
     /// Draws `region` with its top-left at world pixel (x, y).
@@ -821,6 +828,23 @@ mod tests {
         let w = world_rect((1920, 1080), 1, (1280, 0));
         assert_eq!(w.view, (1280.0, 1080.0));
         assert_eq!(w.bars.len(), 2);
+    }
+
+    /// A world point lands on the same screen pixel whether it is read in the
+    /// world's pixels or, through `world_to`, in a larger interface's: what a
+    /// pack draws at a place in the world stays there when the interface is
+    /// scaled up.
+    #[test]
+    fn world_points_stay_put_under_a_larger_interface() {
+        let art = Art::default();
+        let cam = (500.0, 500.0);
+        let world = Canvas::new(&art, TextureId::for_test(0), (1920, 1080), 1, cam);
+        let ui = Canvas::new(&art, TextureId::for_test(0), (1920, 1080), 3, cam);
+        let (wx, wy) = world.world_to_ui(560.0, 470.0);
+        let (ux, uy) = world.world_to(&ui, 560.0, 470.0);
+        assert_eq!((ux * ui.scale, uy * ui.scale), (wx, wy));
+        // Projecting with the interface's own scale would put it elsewhere.
+        assert_ne!(ui.world_to_ui(560.0, 470.0), (ux, uy));
     }
 
     /// Limiting a canvas leaves its centre and scale alone and narrows only
