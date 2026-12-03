@@ -1728,6 +1728,11 @@ impl Session {
     /// [`SessionConfig::extensions`] is `None`. A recording played back sends
     /// nothing but remembers the offer, so the `CAPS_ACK` in the recording is
     /// checked against it the same way.
+    ///
+    /// The offer lists the packs in the pack cache, most recently used first,
+    /// as many as fit in the frame (the spec's pack list is a hint). The zone
+    /// counts a listed pack as held, so an arena that requires it lets the
+    /// player in without a download.
     fn offer_extensions(&mut self) {
         let Some(caps) = self.cfg.extensions.clone() else {
             return;
@@ -1735,15 +1740,30 @@ impl Session {
         if self.ext_offer.is_some() {
             return;
         }
-        let offer = ext::Caps {
+        let mut offer = ext::Caps {
             ext_protocol: ext::PROTO,
             // No pack script API is implemented yet; the field must be
             // non-zero, and 1 is the first version.
             api_version: 1,
             caps,
-            // Installed packs come with the pack cache.
             packs: Vec::new(),
         };
+        if let Some(cache) = self.pack_cache.as_ref() {
+            for installed in cache.installed(pack::API_VERSION, ext::PROTO) {
+                offer.packs.push(ext::PackEntry {
+                    id: installed.pack_id,
+                    version: installed.version,
+                    sha256: installed.sha256,
+                });
+                let fits = ext::Frame::control(ext::Message::Caps(offer.clone()))
+                    .encode(ext::Via::DATAGRAM)
+                    .is_ok();
+                if !fits {
+                    offer.packs.pop();
+                    break;
+                }
+            }
+        }
         match ext::Frame::control(ext::Message::Caps(offer.clone())).encode(ext::Via::DATAGRAM) {
             Ok(bytes) => {
                 self.ext_offer = Some(offer);
@@ -1868,12 +1888,20 @@ impl Session {
     }
 
     /// After a grant: every listed pack, required ones first, comes from the
-    /// cache when a checked copy is there, and is asked for with one
-    /// `PACK_WANT` otherwise.
+    /// cache when a checked copy is there and this session's `CAPS` listed
+    /// it, and is asked for with one `PACK_WANT` otherwise. A cached pack that
+    /// didn't fit in the `CAPS` is fetched all the same: the zone only knows
+    /// a client has a pack it listed or was sent, and an arena that requires
+    /// it would never let the player in.
     fn fetch_packs(&mut self) {
         let Some(granted) = self.ext_grant.as_ref() else {
             return;
         };
+        let offered: std::collections::BTreeSet<[u8; 32]> = self
+            .ext_offer
+            .as_ref()
+            .map(|o| o.packs.iter().map(|p| p.sha256).collect())
+            .unwrap_or_default();
         let mut listed = granted.packs.clone();
         listed.sort_by_key(|p| !p.required);
         for listing in listed {
@@ -1884,6 +1912,7 @@ impl Session {
             let cached = self
                 .pack_cache
                 .as_ref()
+                .filter(|_| offered.contains(&sha))
                 .and_then(|c| c.load(&sha, pack::API_VERSION, ext::PROTO));
             if let Some(found) = cached {
                 self.events.push_back(SessionEvent::PackReady {

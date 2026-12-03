@@ -910,8 +910,38 @@ impl PackCache {
                 path.display()
             );
             let _ = std::fs::remove_file(&path);
+        } else {
+            touch(&path);
         }
         valid
+    }
+
+    /// The packs held here, most recently used first, each checked as
+    /// [`load`](Self::load) checks it: what a client lists in `CAPS`. Lazy, so
+    /// a caller that stops early (the frame is full) reads no more archives
+    /// than it lists.
+    pub fn installed(&self, api: u8, ext: u8) -> impl Iterator<Item = InstalledPack> + '_ {
+        let mut found: Vec<([u8; 32], std::time::SystemTime)> = std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name();
+                let sha = parse_hex32(name.to_str()?.strip_suffix(".zip")?)?;
+                let used = e.metadata().ok()?.modified().ok()?;
+                Some((sha, used))
+            })
+            .collect();
+        found.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        found.into_iter().filter_map(move |(sha, _)| {
+            let pack = self.load(&sha, api, ext)?;
+            let version = parse_version(&pack.manifest.version)?;
+            Some(InstalledPack {
+                pack_id: pack.manifest.pack_id,
+                version,
+                sha256: sha,
+            })
+        })
     }
 
     /// Stores an archive that has already passed its checks. Written to a
@@ -923,6 +953,47 @@ impl PackCache {
         std::fs::write(&tmp, bytes)?;
         std::fs::rename(&tmp, &path)
     }
+}
+
+/// A pack in the cache, as `CAPS` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledPack {
+    pub pack_id: String,
+    pub version: [u16; 3],
+    pub sha256: [u8; 32],
+}
+
+/// Marks a cached archive as just used, for [`PackCache::installed`]'s
+/// order. A cache on a read-only disk still works, in no particular order.
+fn touch(path: &Path) {
+    let _ = std::fs::File::options()
+        .append(true)
+        .open(path)
+        .and_then(|f| f.set_modified(std::time::SystemTime::now()));
+}
+
+/// `"1.2.3"` as numbers; `None` for anything [`is_version`] refuses.
+fn parse_version(v: &str) -> Option<[u16; 3]> {
+    if !is_version(v) {
+        return None;
+    }
+    let mut out = [0u16; 3];
+    for (o, part) in out.iter_mut().zip(v.split('.')) {
+        *o = part.parse().ok()?;
+    }
+    Some(out)
+}
+
+/// 64 lower-case hex digits as 32 bytes (a cache file name).
+fn parse_hex32(s: &str) -> Option<[u8; 32]> {
+    if s.len() != 64 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = u8::from_str_radix(&s[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(out)
 }
 
 /// The per-user pack cache: `packs/` under the same root as the map cache
@@ -971,6 +1042,75 @@ mod tests {
         cache.store(&k, &junk).unwrap();
         assert_eq!(cache.load(&k, 1, 1), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `installed` lists the valid archives, most recently used first; a
+    /// load counts as a use, and stray or damaged files are left out.
+    #[test]
+    fn installed_lists_valid_packs_most_recent_first() {
+        let fixture = |name: &str| {
+            std::fs::read(
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/vectors/pack-format/fixtures")
+                    .join(name),
+            )
+            .unwrap()
+        };
+        let dir = std::env::temp_dir().join(format!("oss-pack-installed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = PackCache::new(&dir);
+        assert_eq!(cache.installed(API_VERSION, 1).count(), 0, "no directory");
+        let voice = fixture("voice-menu.zip");
+        let skin = fixture("asset-only.zip");
+        let (v, s) = (sha256(&voice), sha256(&skin));
+        cache.store(&v, &voice).unwrap();
+        cache.store(&s, &skin).unwrap();
+        // Strays: a damaged archive, a name that is not a hash, a temp file.
+        cache.store(&[9; 32], b"damaged").unwrap();
+        std::fs::write(dir.join("notes.zip"), b"x").unwrap();
+        std::fs::write(dir.join(format!("{}.tmp1", hex(&v))), b"x").unwrap();
+        let age = |sha: &[u8; 32], secs: u64| {
+            std::fs::File::options()
+                .append(true)
+                .open(cache.path(sha))
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
+                .unwrap();
+        };
+        age(&v, 1_000);
+        age(&s, 2_000);
+        let listed: Vec<_> = cache.installed(API_VERSION, 1).collect();
+        assert_eq!(
+            listed,
+            [
+                InstalledPack {
+                    pack_id: "example.skin".into(),
+                    version: [0, 2, 0],
+                    sha256: s,
+                },
+                InstalledPack {
+                    pack_id: "example.voice-menu".into(),
+                    version: [1, 0, 0],
+                    sha256: v,
+                },
+            ]
+        );
+        assert!(!cache.path(&[9; 32]).exists(), "the damaged one is removed");
+        // Using the older pack moves it to the front.
+        assert!(cache.load(&v, API_VERSION, 1).is_some());
+        let first = cache.installed(API_VERSION, 1).next().unwrap();
+        assert_eq!(first.sha256, v);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hashes_and_versions_parse() {
+        let v = [0xab; 32];
+        assert_eq!(parse_hex32(&hex(&v)), Some(v));
+        assert_eq!(parse_hex32(&hex(&v).to_uppercase()), None);
+        assert_eq!(parse_hex32("ab"), None);
+        assert_eq!(parse_version("1.2.3"), Some([1, 2, 3]));
+        assert_eq!(parse_version("1.02.3"), None);
     }
 
     /// A loose directory may omit `[files]`, resolves `scripts/main.lua` as
