@@ -799,7 +799,7 @@ impl SettingsUi {
                 "Screen pixels to each game pixel. The zoom keys change it in game.".into()
             }
             Row::Fullscreen => "Borderless fullscreen. Applies when saved.".into(),
-            Row::Vsync => "Caps the frame rate to the display's. Applies at the next start.".into(),
+            Row::Vsync => "Caps the frame rate to the display's. Applies when saved.".into(),
             Row::Mute => {
                 "No sound at all. Applies when saved; sound off at start-up needs a restart.".into()
             }
@@ -955,9 +955,6 @@ impl SettingsUi {
                 Kind::Toggle => {
                     c.text(r, px, ry, label_colour, &self.label(row));
                     c.text(r, vx, ry, color::WHITE, &self.value(row));
-                    if matches!(row, Row::Vsync) {
-                        c.text(r, vx + 6.0 * 8.0, ry, color::GREEN, "(next start)");
-                    }
                 }
                 Kind::Number | Kind::Choice => {
                     c.text(r, px, ry, label_colour, &self.label(row));
