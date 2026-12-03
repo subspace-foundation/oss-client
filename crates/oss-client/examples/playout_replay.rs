@@ -3,23 +3,28 @@
 //! have handled them (docs/latency-audit.md).
 //!
 //! ```text
-//! cargo run --release -p oss-client --example playout_replay -- TRACE [FPS] [auto|off|<ms>]
+//! cargo run --release -p oss-client --example playout_replay -- [--coalesce] TRACE [FPS] [auto|off|<ms>]
 //! ```
 //!
 //! The client handles the network once a frame: everything that arrived
-//! since the last frame is decoded, and each decoded update raises a
-//! `PlayerMoved` event; for each event the client pushes the player's
-//! *current* position (the newest one decoded) into the buffer, then
+//! since the last frame is decoded, each decoded update (unless older than
+//! one the session already has from that player) raises a `PlayerMoved`
+//! event carrying it, and the client pushes each into the buffer, then
 //! releases what is due and draws. This replays exactly that against a frame
 //! clock of FPS frames a second (default 60), so an update that arrives
-//! between frames waits for the next one, and two updates from one player in
-//! one frame are pushed as the newer one twice, as the client does.
+//! between frames waits for the next one.
+//!
+//! `--coalesce` replays the client as it was before oss-client#84, which
+//! pushed the player's *newest* position for every event, so two updates
+//! from one player in one frame were pushed as the newer one twice (how the
+//! figures in docs/latency-audit.md were measured).
 //!
 //! It prints CSV on stdout, one line per `rx` line of the trace, in order:
 //! `rx,frame_us,pushed,release_us,age`, where `rx` numbers the trace's `rx`
 //! lines from 0, `frame_us` is the frame that handled it, `pushed` is the
-//! `rx` whose position was pushed for it (itself, or a newer one from the
-//! same frame; -1 if the session dropped it as older than one it had), and
+//! `rx` whose position was pushed for it (itself; with `--coalesce`, maybe a
+//! newer one from the same frame; -1 if the session dropped it as older than
+//! one it had), and
 //! `release_us` / `age` (ticks) say when the pushed position left the buffer
 //! (-1 if never, or not by that line's own push).
 
@@ -36,9 +41,13 @@ struct Rx {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let coalesce = args.first().is_some_and(|a| a == "--coalesce");
+    if coalesce {
+        args.remove(0);
+    }
     let Some(path) = args.first() else {
-        eprintln!("usage: playout_replay TRACE [FPS] [auto|off|<ms>]");
+        eprintln!("usage: playout_replay [--coalesce] TRACE [FPS] [auto|off|<ms>]");
         std::process::exit(2);
     };
     let fps: f64 = args.get(1).and_then(|f| f.parse().ok()).unwrap_or(60.0);
@@ -99,9 +108,14 @@ fn main() {
             }
             next += 1;
         }
-        // one push per event, of the player's newest position
+        // one push per event: of the update itself, or (--coalesce) of the
+        // player's newest position
         for i in events {
-            let (stamp, item) = newest[&rx[i].pid];
+            let (stamp, item) = if coalesce {
+                newest[&rx[i].pid]
+            } else {
+                (rx[i].stamp, i)
+            };
             rows[i].1 = item as i64;
             pushed_by.entry(item).or_default().push(i);
             buffer.push(rx[i].pid, stamp, now, item);
