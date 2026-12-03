@@ -11,6 +11,7 @@ pub mod input;
 pub mod login;
 pub mod lvz;
 pub mod online;
+pub mod packs;
 pub mod palette;
 pub mod remember;
 pub mod sandbox;

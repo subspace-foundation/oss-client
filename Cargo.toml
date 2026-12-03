@@ -17,6 +17,7 @@ oss-sim = { path = "../oss-core/crates/oss-sim" }
 oss-assets = { path = "crates/oss-assets" }
 oss-session = { path = "crates/oss-session" }
 oss-credstore = { path = "crates/oss-credstore" }
+oss-sandbox = { path = "crates/oss-sandbox" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
