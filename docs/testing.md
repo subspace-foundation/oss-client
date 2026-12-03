@@ -82,6 +82,41 @@ hold the same files. After changing a file there, put its new SHA-256 in the man
 cd examples/voice-menu && zip -X -D -r ../voice-menu.zip manifest.toml scripts sounds
 ```
 
+## A play test by hand
+
+`scripts/playtest.sh` starts a zone of your own and joins the graphical client to it, with two
+bots flying there, so the new pieces can be tried by hand. It needs an
+[oss-server](https://github.com/osubspace/oss-server) checkout beside this one (or named by
+`OSS_SERVER_DIR`), with oss-core beside both as they expect:
+
+```sh
+OSS_SERVER_DIR=../oss-server scripts/playtest.sh
+```
+
+It builds oss-server, oss-bot and the client (release), copies the server's sample zone into a
+work directory (default `$TMPDIR/oss-playtest`, kept between runs), offers
+`examples/voice-menu.zip` in its catalog and turns on extended positions (`PositionsExt`).
+Then it starts the zone and two bots, Bot-Alpha and Bot-Beta, that fly and shoot at random
+(Bot-Alpha asks the Voice Menu for a clip every 30 seconds), prints what to try, and opens the
+client in a ship. Closing the client stops the zone and the bots.
+
+| Option | Does |
+|---|---|
+| `--classic` | Start the client with `--no-extensions`: the zone's original protocol, for an A/B. F12's net graph shows which position encoding arrives |
+| `--pack-version <v>` | Serve the Voice Menu as version `<v>`: a new version is downloaded again, the one already in the cache is not |
+| `--pack-dev` | Also load a copy of `examples/voice-menu` (in the work directory) with `--pack-watch`: edit its Lua and the client reloads it on save |
+| `--no-client` | No window: run the zone and the bots for `--seconds` (default 20), check they stayed up and hold the pack, and stop. CI runs this |
+
+The client's map and pack caches (`cache/open-subspace/packs`) and its settings folder
+(`config/open-subspace`) go in the work directory too, so a play test neither uses nor fills
+the usual ones: the zone's OpenSec key is pinned in the play test's own `known_servers.txt`.
+The settings start as a copy of yours, made on the first run. The zone is copied afresh each
+run, but its `data` folder, which holds its key, is kept, so the pin keeps matching; delete the
+whole work directory to start over. `PLAYTEST_PORT` picks the zone's port
+(default 5360) and `PLAYTEST_NAME` your name (default Playtester). The zone, each bot, the
+client and the builds keep a log in the work directory; if a build fails, or the zone or a
+bot stops before the client is closed, the script exits non-zero and names the log to read.
+
 ## A minimal relay zone
 
 For tests that should not need a real server — login, one arena, map download, position and
