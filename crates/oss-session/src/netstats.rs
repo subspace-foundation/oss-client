@@ -62,7 +62,7 @@ pub struct Traffic {
 }
 
 impl Traffic {
-    fn add(&mut self, len: usize) {
+    pub(crate) fn add(&mut self, len: usize) {
         self.packets += 1;
         self.bytes += len as u64;
     }
@@ -82,6 +82,13 @@ pub struct NetCounters {
     pub reliable_out: u64,
     /// Interarrival jitter of remote positions, in ms (see [`JitterMeter`]).
     pub jitter_ms: f32,
+    /// Your own position packets sent (also counted in `game_out`).
+    pub positions_out: Traffic,
+    /// Ticks between your regular position updates, at the time of reading
+    /// ([`crate::Session::position_interval`]).
+    pub position_interval: u32,
+    /// Whether the zone granted `position_rate`, at the time of reading.
+    pub position_rate: bool,
 }
 
 impl NetCounters {
