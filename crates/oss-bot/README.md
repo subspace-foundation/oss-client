@@ -11,7 +11,10 @@ arrive. It is built on `oss-session`, the same session layer the graphical
 [oss-client](https://github.com/osubspace/oss-client) uses, so what it proves about a server
 applies to the client too.
 
-It draws nothing and plays no sound, so it needs no graphics or sound files.
+It draws nothing and plays no sound, so it needs no graphics or sound files. A zone's
+[packs](../../examples/voice-menu) still run in it: the bot downloads them (or takes them from
+`--pack-cache`), runs their scripts in the same sandbox as the graphical client, presses the keys
+`--key` names for them, and logs each sound a pack plays instead of playing it.
 
 ## Run it
 
@@ -39,6 +42,9 @@ takes every option below, and the list it prints is the one to trust. The main o
 | `--chat <text>` | say this once in the arena |
 | `--duration <secs>` | leave after this long, instead of running until Ctrl+C |
 | `--security <mode>` | which encryption to use: `auto` (the default) negotiates exactly as the graphical client does, trying the automatic order and stepping down when a server does not answer; a mechanism's name (`vie`, `opensec`, `none`) uses that one alone. `--help` lists the names this build has |
+| `--pack-cache <dir>` | keep downloaded packs here; a pack already there is not downloaded again |
+| `--key <secs>:<key>` | press a key for the packs' scripts that long after entering the arena (repeatable) |
+| `--no-extensions` | stay a classic client: ask for no packs |
 | `--version` | print the program's name and version, and leave |
 
 A swarm of three ships flying around a local zone:

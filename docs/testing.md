@@ -34,6 +34,54 @@ bot declines), and `--identity
 `oss-bot` is built on `oss-session`, the same session layer the graphical client uses, so
 what it proves about a server applies to the client too.
 
+### Packs in a bot
+
+A bot that asks for extensions takes the zone's packs and runs their scripts headless.
+`--pack-cache <dir>` keeps them between runs; `--key <secs>:<key>` presses a key for them that
+many seconds after the bot reaches the arena. A pack's sound is a log line:
+
+```sh
+oss-bot --server 127.0.0.1:5000 --new-user --pack-cache /tmp/packs --key 2:F3 --key 2.5:2
+```
+
+```
+[oss-bot] pack example.voice-menu 1.0.0 ready (downloaded)
+[oss-bot] [example.voice-menu] Voice Menu: press F3
+[oss-bot] key F3
+[oss-bot] key 2
+[oss-bot] pack example.voice-menu plays sounds/clip2.wav
+```
+
+### The Voice Menu end to end
+
+`scripts/voice-menu-e2e.sh` runs the Voice Menu pack against a local
+[oss-server](https://github.com/osubspace/oss-server), with bots for clients. It needs an
+oss-server checkout (with oss-core beside it, as for this repository), `zip` and `unzip`:
+
+```sh
+OSS_SERVER_DIR=../oss-server scripts/voice-menu-e2e.sh /tmp/voice-e2e
+```
+
+It builds `oss-bot` and `oss-server`, copies the server's sample zone into the work directory,
+offers `examples/voice-menu.zip` in its catalog, and checks that:
+
+1. two clients holding the pack both play clip 2 when one of them opens the menu and asks for
+   it, and a classic client (`--no-extensions`) in the same arena gets nothing and stays on;
+2. an empty pack cache downloads the pack, and a reconnect with the same hash takes it from the
+   cache;
+3. a new version (1.0.1) is downloaded again.
+
+It stops at the first failed check, naming the log to read; the zone's and every bot's logs stay
+in the work directory. `VOICE_E2E_PORT` picks the zone's port (default 5350).
+
+`examples/voice-menu.zip` is the `examples/voice-menu` directory zipped, and a test checks they
+hold the same files. After changing a file there, put its new SHA-256 in the manifest's
+`[files]` table and zip the directory again from inside it:
+
+```sh
+cd examples/voice-menu && zip -X -D -r ../voice-menu.zip manifest.toml scripts sounds
+```
+
 ## A minimal relay zone
 
 For tests that should not need a real server — login, one arena, map download, position and

@@ -11,6 +11,7 @@ repository.workspace = true
 oss-session.workspace = true
 oss-sim.workspace = true
 oss-proto.workspace = true
+oss-sandbox.workspace = true
 log = "0.4"
 env_logger = "0.11"
 
