@@ -119,7 +119,7 @@ impl Section {
     /// over its name.
     fn hint(self) -> &'static str {
         match self {
-            Section::Video => "Pixel scale, fullscreen and vsync.",
+            Section::Video => "Pixel scale, fullscreen, vsync and effects only you see.",
             Section::Audio => "Sound on or off, and how loud.",
             Section::Accessibility => "Colours for colour-blind players, and text size.",
             Section::Keys => "The keys for every action.",
@@ -135,6 +135,10 @@ enum Row {
     Scale,
     Fullscreen,
     Vsync,
+    /// Client-only effects ([`crate::config::Cosmetics`]).
+    Trails,
+    RadarView,
+    EnginePitch,
     Mute,
     Volume,
     /// The loudness of one kind of sound, on top of the volume.
@@ -192,7 +196,12 @@ impl Row {
     fn kind(self) -> Kind {
         match self {
             Row::Scale | Row::Volume | Row::Mix(_) | Row::InterfaceSize => Kind::Number,
-            Row::Fullscreen | Row::Vsync | Row::Mute => Kind::Toggle,
+            Row::Fullscreen
+            | Row::Vsync
+            | Row::Trails
+            | Row::RadarView
+            | Row::EnginePitch
+            | Row::Mute => Kind::Toggle,
             Row::Palette => Kind::Choice,
             Row::Key(_) | Row::Pad(_) | Row::Macro(_) => Kind::Parts,
             Row::RestoreKeys | Row::RestorePad | Row::AddMacro => Kind::Button,
@@ -392,10 +401,17 @@ impl SettingsUi {
     /// The lines of the section on show, in order.
     fn rows(&self) -> Vec<Row> {
         match self.section {
-            Section::Video => vec![Row::Scale, Row::Fullscreen, Row::Vsync],
+            Section::Video => vec![
+                Row::Scale,
+                Row::Fullscreen,
+                Row::Vsync,
+                Row::Trails,
+                Row::RadarView,
+            ],
             Section::Audio => [Row::Mute, Row::Volume]
                 .into_iter()
                 .chain(Category::ALL.into_iter().map(Row::Mix))
+                .chain([Row::EnginePitch])
                 .collect(),
             Section::Accessibility => vec![Row::Palette, Row::InterfaceSize],
             Section::Keys => Action::ALL
@@ -617,6 +633,11 @@ impl SettingsUi {
         match row {
             Row::Fullscreen => self.cfg.fullscreen = !self.cfg.fullscreen,
             Row::Vsync => self.cfg.vsync = !self.cfg.vsync,
+            Row::Trails => self.cfg.cosmetics.trails = !self.cfg.cosmetics.trails,
+            Row::RadarView => self.cfg.cosmetics.radar_view = !self.cfg.cosmetics.radar_view,
+            Row::EnginePitch => {
+                self.cfg.cosmetics.engine_pitch = !self.cfg.cosmetics.engine_pitch;
+            }
             Row::Mute => self.cfg.mute = !self.cfg.mute,
             _ => {}
         }
@@ -717,6 +738,9 @@ impl SettingsUi {
             Row::Scale => "Pixel scale".into(),
             Row::Fullscreen => "Fullscreen".into(),
             Row::Vsync => "Vsync".into(),
+            Row::Trails => "Bomb trails".into(),
+            Row::RadarView => "Radar view box".into(),
+            Row::EnginePitch => "Engine pitch".into(),
             Row::Mute => "Mute".into(),
             Row::Volume => "Volume".into(),
             Row::Mix(cat) => match cat {
@@ -750,6 +774,9 @@ impl SettingsUi {
             },
             Row::Fullscreen => on(self.cfg.fullscreen),
             Row::Vsync => on(self.cfg.vsync),
+            Row::Trails => on(self.cfg.cosmetics.trails),
+            Row::RadarView => on(self.cfg.cosmetics.radar_view),
+            Row::EnginePitch => on(self.cfg.cosmetics.engine_pitch),
             Row::Mute => on(self.cfg.mute),
             Row::Volume => self.cfg.volume.to_string(),
             Row::Mix(cat) => self.cfg.mix.get(cat).to_string(),
@@ -800,6 +827,16 @@ impl SettingsUi {
             }
             Row::Fullscreen => "Borderless fullscreen. Applies when saved.".into(),
             Row::Vsync => "Caps the frame rate to the display's. Applies when saved.".into(),
+            Row::Trails => {
+                "Bombs, mines and thors leave a trail. Only you see it. Applies when saved.".into()
+            }
+            Row::RadarView => {
+                "Outlines the part of the map on screen. Only you see it. Applies when saved."
+                    .into()
+            }
+            Row::EnginePitch => {
+                "The engine sound rises with your speed. Applies when saved.".into()
+            }
             Row::Mute => {
                 "No sound at all. Applies when saved; sound off at start-up needs a restart.".into()
             }
@@ -1202,7 +1239,11 @@ mod tests {
         let mut ui = SettingsUi::new(Config::default());
         assert_eq!(ui.current(), Some(Row::Scale));
         press(&mut ui, &[KeyCode::ArrowUp]);
-        assert_eq!(ui.current(), Some(Row::Vsync), "Up from the top goes round");
+        assert_eq!(
+            ui.current(),
+            Some(Row::RadarView),
+            "Up from the top goes round"
+        );
         press(&mut ui, &[KeyCode::ArrowDown]);
         assert_eq!(ui.current(), Some(Row::Scale));
 
@@ -1218,6 +1259,26 @@ mod tests {
         // Enter steps up and goes round, so one key reaches every value.
         press(&mut ui, &[KeyCode::Enter]);
         assert_eq!(ui.cfg.scale, None);
+    }
+
+    /// The client-only effects are toggles, off by default: trails and the
+    /// radar view box at the foot of Video, engine pitch at the foot of Audio.
+    #[test]
+    fn the_effects_toggle() {
+        let mut ui = SettingsUi::new(Config::default());
+        press(&mut ui, &[KeyCode::ArrowUp, KeyCode::ArrowUp]);
+        assert_eq!(ui.current(), Some(Row::Trails));
+        assert_eq!(ui.value(Row::Trails), "Off");
+        press(
+            &mut ui,
+            &[KeyCode::Enter, KeyCode::ArrowDown, KeyCode::Enter],
+        );
+        assert!(ui.cfg.cosmetics.trails && ui.cfg.cosmetics.radar_view);
+        press(&mut ui, &[KeyCode::Tab, KeyCode::ArrowUp]);
+        assert_eq!(ui.current(), Some(Row::EnginePitch));
+        press(&mut ui, &[KeyCode::Enter]);
+        assert!(ui.cfg.cosmetics.engine_pitch);
+        assert_eq!(ui.value(Row::EnginePitch), "On");
     }
 
     /// Each kind of sound has its own line under the volume, and moving one

@@ -592,12 +592,20 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
     s.lvz
         .draw(layer::AFTER_WEAPONS, c, ui, r, t, &s.screen_refs);
 
-    // --- Exhaust (under ships) -----------------------------------------------------------
-    for e in s
-        .effects
-        .iter()
-        .filter(|e| matches!(e.kind, EffectKind::Exhaust | EffectKind::RocketExhaust))
-    {
+    // --- Exhaust and trails (under ships) ------------------------------------------------
+    for e in s.effects.iter().filter(|e| {
+        matches!(
+            e.kind,
+            EffectKind::Exhaust | EffectKind::RocketExhaust | EffectKind::Trail(_)
+        )
+    }) {
+        if let EffectKind::Trail(level) = e.kind {
+            let (_, _, dur) = e.kind.params();
+            if let Some(region) = trail_frame(a.trail, level, t - e.start, dur) {
+                c.world_centered(r, region, e.x, e.y);
+            }
+            continue;
+        }
         let (sheet, fw, n, dur) = match e.kind {
             EffectKind::RocketExhaust => (a.rocket, 24, a.rocket.frame_count(24, 24), 0.3),
             _ => (a.exhaust, 16, a.exhaust.frame_count(16, 16) / 2, 0.3),
@@ -668,7 +676,7 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
             EffectKind::ShipExplosion => a.explode1,
             EffectKind::Warp => a.warp,
             EffectKind::Repel => a.repel,
-            EffectKind::Exhaust | EffectKind::RocketExhaust => continue,
+            EffectKind::Exhaust | EffectKind::RocketExhaust | EffectKind::Trail(_) => continue,
         };
         let (fw, fh, dur) = e.kind.params();
         if let Some(region) = once_frame(sheet, fw, fh, dur, t - e.start) {
@@ -679,9 +687,45 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
     s.lvz.draw(layer::AFTER_SHIPS, c, ui, r, t, &s.screen_refs);
 }
 
+/// The frame of a trail puff `dt` seconds into its `dur`: `trail.bm2` has a
+/// row of 16-pixel frames per weapon level, played left to right. `None` once
+/// the puff is over, or when the sheet is missing.
+pub fn trail_frame(sheet: Region, level: u8, dt: f32, dur: f32) -> Option<Region> {
+    let (cols, rows) = (sheet.w / 16, sheet.h / 16);
+    if cols == 0 || rows == 0 || !(0.0..dur).contains(&dt) {
+        return None;
+    }
+    let row = u32::from(level).min(rows - 1);
+    let i = ((dt / dur * cols as f32) as u32).min(cols - 1);
+    Some(sheet.frame(16, 16, row * cols + i))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The shipped sheet is 160x80: ten frames a row, a row per level.
+    #[test]
+    fn trail_frames_follow_level_and_age() {
+        let sheet = Region {
+            x: 100,
+            y: 200,
+            w: 160,
+            h: 80,
+        };
+        let at = |level, dt| trail_frame(sheet, level, dt, 0.4).map(|r| (r.x, r.y));
+        assert_eq!(at(0, 0.0), Some((100, 200)));
+        assert_eq!(at(2, 0.0), Some((100, 232)));
+        assert_eq!(at(1, 0.39), Some((100 + 9 * 16, 216)), "the last frame");
+        assert_eq!(
+            at(9, 0.0),
+            Some((100, 264)),
+            "levels past the sheet use its last row"
+        );
+        assert_eq!(at(0, 0.4), None, "over");
+        let empty = Region::default();
+        assert_eq!(trail_frame(empty, 0, 0.0, 0.4), None);
+    }
 
     /// Two windows of different shapes, same cap, same world: the wide one
     /// gets bars, the one that already fits gets none.

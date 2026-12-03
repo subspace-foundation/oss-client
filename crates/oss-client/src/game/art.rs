@@ -27,6 +27,9 @@ pub struct Art {
     pub explode2: Region,
     pub warp: Region,
     pub exhaust: Region,
+    /// `trail.bm2`: weapon trails, 16-pixel frames, a row per weapon level.
+    /// Drawn only with the trails effect on ([`crate::config::Cosmetics`]).
+    pub trail: Region,
     pub over1: Region,
     pub over2: Region,
     pub over3: Region,
@@ -64,8 +67,9 @@ pub struct Art {
 /// besides `ship1`..`ship8`. Mirrors the graphics nullspace lets zones override.
 pub const OVERRIDABLE: &[&str] = &[
     "ships", "bullets", "bombs", "mines", "explode0", "explode1", "explode2", "warp", "exhaust",
-    "goal", "flag", "prizes", "shrapnel", "warppnt", "repel", "shield", "super", "empburst",
-    "rocket", "powerb", "over1", "over2", "over3", "over4", "over5", "wall", "gradient",
+    "trail", "goal", "flag", "prizes", "shrapnel", "warppnt", "repel", "shield", "super",
+    "empburst", "rocket", "powerb", "over1", "over2", "over3", "over4", "over5", "wall",
+    "gradient",
 ];
 
 /// Whether an LVZ file named `stem` (no extension, lowercase) replaces a standard sheet.
@@ -209,6 +213,7 @@ pub fn load_with(
     art.explode2 = sheet("explode2", false)?;
     art.warp = sheet("warp", false)?;
     art.exhaust = sheet("exhaust", false)?;
+    art.trail = sheet("trail", false)?;
     art.over1 = sheet("over1", false)?;
     art.over2 = sheet("over2", false)?;
     art.over3 = sheet("over3", false)?;
