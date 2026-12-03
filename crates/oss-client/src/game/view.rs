@@ -636,7 +636,8 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
         if !is_me && let Some(label) = s.player_label(ship.id) {
             // Continuum puts the name and bounty at the ship's lower right, in team
             // colour (yellow for your team, blue for enemies).
-            let (ux, uy) = c.world_to_ui(x + 14.0, y + 10.0);
+            let (lx, ly) = ship_label_anchor(region, x, y);
+            let (ux, uy) = c.world_to_ui(lx, ly);
             let col = if ship.freq == me.freq {
                 color::YELLOW
             } else {
@@ -644,13 +645,8 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
             };
             labels.push((ux, uy, col, label));
         }
-        c.world_tint(
-            r,
-            region,
-            (x - 18.0).round(),
-            (y - 18.0).round(),
-            [1.0, 1.0, 1.0, alpha_tint],
-        );
+        let (ox, oy) = ship_origin(region, x, y);
+        c.world_tint(r, region, ox, oy, [1.0, 1.0, 1.0, alpha_tint]);
     }
 
     for (ux, uy, col, label) in labels {
@@ -687,6 +683,26 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
     s.lvz.draw(layer::AFTER_SHIPS, c, ui, r, t, &s.screen_refs);
 }
 
+/// Where a ship frame's top-left goes so that the frame is centred on the
+/// ship at world pixel (x, y), whatever its size: the stock 36×36 frames, an
+/// LVZ replacement sheet's, or a non-square one.
+pub fn ship_origin(frame: Region, x: f32, y: f32) -> (f32, f32) {
+    (
+        (x - frame.w as f32 / 2.0).round(),
+        (y - frame.h as f32 / 2.0).round(),
+    )
+}
+
+/// Where a ship's name and bounty start, in world pixels: Continuum puts them
+/// at the frame's lower right, 4 pixels in from its right edge and 8 up from
+/// its bottom (14 and 10 from the centre of a stock 36×36 frame).
+pub fn ship_label_anchor(frame: Region, x: f32, y: f32) -> (f32, f32) {
+    (
+        x + frame.w as f32 / 2.0 - 4.0,
+        y + frame.h as f32 / 2.0 - 8.0,
+    )
+}
+
 /// The frame of a trail puff `dt` seconds into its `dur`: `trail.bm2` has a
 /// row of 16-pixel frames per weapon level, played left to right. `None` once
 /// the puff is over, or when the sheet is missing.
@@ -703,6 +719,40 @@ pub fn trail_frame(sheet: Region, level: u8, dt: f32, dur: f32) -> Option<Region
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn frame(w: u32, h: u32) -> Region {
+        Region { x: 0, y: 0, w, h }
+    }
+
+    /// The stock frame keeps the old fixed offsets: 18 to the top-left,
+    /// the label 14 right and 10 down.
+    #[test]
+    fn a_stock_ship_is_drawn_where_it_always_was() {
+        assert_eq!(ship_origin(frame(36, 36), 100.0, 200.0), (82.0, 182.0));
+        assert_eq!(
+            ship_label_anchor(frame(36, 36), 100.0, 200.0),
+            (114.0, 210.0)
+        );
+    }
+
+    /// A 96×96 frame is centred on the ship, as is a non-square one.
+    #[test]
+    fn any_frame_is_centred_on_the_ship() {
+        for (w, h) in [(96, 96), (64, 96), (17, 9)] {
+            let (ox, oy) = ship_origin(frame(w, h), 1000.0, 2000.0);
+            let centre = (ox + w as f32 / 2.0, oy + h as f32 / 2.0);
+            assert!(
+                (centre.0 - 1000.0).abs() <= 0.5 && (centre.1 - 2000.0).abs() <= 0.5,
+                "{w}x{h}: centred at {centre:?}"
+            );
+        }
+        assert_eq!(ship_origin(frame(96, 96), 1000.0, 2000.0), (952.0, 1952.0));
+        // the label stays at the frame's lower right
+        assert_eq!(
+            ship_label_anchor(frame(96, 96), 1000.0, 2000.0),
+            (1044.0, 2040.0)
+        );
+    }
 
     /// The shipped sheet is 160x80: ten frames a row, a row per level.
     #[test]
