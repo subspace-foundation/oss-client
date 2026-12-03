@@ -714,6 +714,49 @@ fn draw_messages(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
     ) {
         c.text(r, 4.0, fps_line_y(s.statbox_corner.1), color::WHITE, &line);
     }
+    if s.fps_view == FpsView::Net {
+        draw_net_graph(c, r, s, fps_line_y(s.statbox_corner.1) + LINE);
+    }
+}
+
+/// Height of one text line.
+const LINE: f32 = 12.0;
+
+/// Height of each of the net graph's two bar strips.
+const STRIP: f32 = 20.0;
+
+/// The net graph under the frame-rate line, from `top`: its figures, then the
+/// last minute as bars (see [`super::netgraph`]).
+fn draw_net_graph(c: &Canvas, r: &mut Renderer, s: &Sandbox, top: f32) {
+    let Some(graph) = s.net_graph() else {
+        c.text(r, 4.0, top, color::WHITE, "net: offline");
+        return;
+    };
+    let lines = graph.lines();
+    for (i, line) in lines.iter().enumerate() {
+        c.text(r, 4.0, top + i as f32 * LINE, color::WHITE, line);
+    }
+    let y0 = top + lines.len() as f32 * LINE + 2.0;
+    c.rect(
+        r,
+        4.0,
+        y0,
+        super::netgraph::HISTORY as f32,
+        STRIP * 2.0 + 2.0,
+        [0.0, 0.0, 0.0, 0.6],
+    );
+    for (x, y, w, h, color) in super::netgraph::bars(graph, STRIP) {
+        c.rect(r, 4.0 + x, y0 + y, w, h, color);
+    }
+}
+
+/// How far below the frame-rate line the F12 block reaches, for whatever is
+/// drawn under it: one line, or the net graph's figures and bars as well.
+pub(super) fn fps_block_height(view: FpsView) -> f32 {
+    match view {
+        FpsView::Net => LINE * 4.0 + 2.0 + STRIP * 2.0 + 2.0,
+        _ => LINE,
+    }
 }
 
 /// What the frame-rate key shows. Each press moves to the next.
@@ -736,6 +779,10 @@ pub enum FpsView {
     /// The plain line, then the pixel scale, how frames reach the screen, and
     /// the game's tick count.
     Detail,
+    /// The plain line, and under it the net graph: ping, jitter, loss, traffic
+    /// in and out, and the packets carrying positions split by encoding, with the last
+    /// minute as bars (see [`super::netgraph`]).
+    Net,
 }
 
 impl FpsView {
@@ -744,7 +791,8 @@ impl FpsView {
         match self {
             FpsView::Off => FpsView::Plain,
             FpsView::Plain => FpsView::Detail,
-            FpsView::Detail => FpsView::Off,
+            FpsView::Detail => FpsView::Net,
+            FpsView::Net => FpsView::Off,
         }
     }
 }
@@ -772,7 +820,7 @@ fn fps_line(
     }
     match view {
         FpsView::Off => None,
-        FpsView::Plain => Some(line),
+        FpsView::Plain | FpsView::Net => Some(line),
         FpsView::Detail => Some(format!(
             "{line}  scale {scale}x  present {present}  tick {tick}"
         )),
@@ -1114,8 +1162,14 @@ mod tests {
             Some("60 fps  ping <10 ms")
         );
         assert_eq!(fps_line(FpsView::Off, 60.0, None, 2.0, "Fifo", 1), None);
-        // Three presses go round to off.
-        assert_eq!(FpsView::Off.next().next().next(), FpsView::Off);
+        assert_eq!(
+            fps_line(FpsView::Net, 259.6, Some(42), 1.0, "Mailbox", 842_498).as_deref(),
+            Some("260 fps  ping 42 ms"),
+            "the net graph keeps the plain line above it"
+        );
+        // Four presses go round to off, through the net graph.
+        assert_eq!(FpsView::Off.next().next().next(), FpsView::Net);
+        assert_eq!(FpsView::Off.next().next().next().next(), FpsView::Off);
     }
 
     /// F12 was reported twice as doing nothing. It worked; the line was drawn at
