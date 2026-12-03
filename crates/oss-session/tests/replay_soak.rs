@@ -344,8 +344,8 @@ fn observe(session: &Session, ev: &SessionEvent) -> Option<Obs> {
         // A client's own movement reaches a playback session from the recorded
         // client packets and reaches a live one from nowhere at all, so it is
         // compared on its own (`Observed::own`), not in this stream.
-        SessionEvent::PlayerMoved(pid) if Some(*pid) == session.pid() => return None,
-        SessionEvent::PlayerMoved(pid) => Obs::Moved(*pid),
+        SessionEvent::PlayerMoved { pid, .. } if Some(*pid) == session.pid() => return None,
+        SessionEvent::PlayerMoved { pid, .. } => Obs::Moved(*pid),
         SessionEvent::ShipChanged { pid, ship, freq } => Obs::ShipChanged {
             pid: *pid,
             ship: *ship,
@@ -1376,7 +1376,7 @@ fn play_back(bytes: &[u8], checkpoints: &[u32], end_ms: u32) -> Result<Observed,
                         }
                     }
                     SessionEvent::Chat { kind, text, .. } => chat.push((*kind, text.clone())),
-                    SessionEvent::PlayerMoved(pid) if Some(*pid) == session.pid() => {
+                    SessionEvent::PlayerMoved { pid, .. } if Some(*pid) == session.pid() => {
                         if let Some(q) = session.me().and_then(|p| p.position) {
                             let q = (q.x, q.y, q.rotation, q.bounty);
                             own.push(q);
