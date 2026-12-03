@@ -31,6 +31,111 @@ which about 100 ms is the network. Fixes 1, 7 and 8 take about 25–30 ms off
 that; fixes 2 and 4 make what is drawn closer to the truth rather than
 earlier.
 
+## After the fixes
+
+The full audit was run again on 2026-12-03, after the fixes merged. It used the same harness, the same 12 cells and the same settings (75 s per cell, a shot every 50 ticks). The code was this repository at 57ac63c, oss-core at 3c06b35 and oss-server at b993062. Fixes since the first run:
+
+- oss-client#84: every update pushed
+- oss-client#88: send on steering change
+- oss-client#90: relayed uplink
+- oss-client#93: late weapons fired
+- oss-client#94: remote shots aged
+- oss-client#95: jitter buffer by milliseconds
+- oss-client#96: glide pin
+- oss-core#34: 60 ms resend floor
+- oss-core#35: shots from the report
+- oss-core#39: glide over the report interval
+
+The machine was otherwise idle apart from one unrelated program using one core.
+
+Each "before" figure is from the first run's tables under Results; each "after" is from the re-run.
+- Times are ms, p50/p95/p99, and aim error is pixels.
+- *Aim error* is where the shooter's client drew a moving target when it fired.
+- *Weapons lost* are weapons never fired on the other client.
+- *Hit disagreement* is the share of shots where shooter and victim call the hit differently. Before, the victim's client is modelled as it was (the shot from the drawn ship, not advanced). After, it is modelled as it is now (from the reported position, advanced by its age).
+- About 250 shots per cell, so hit differences of a few points are noise. The 150 s runs with pooled shots under oss-client#94 resolve them better.
+
+### Headlines (100 ms ±20, 1% loss, `position_rate`)
+
+- **A steering change reaches the wire at once:** steering change → packet sent is 0 ms p50, against about 24 ms p50 (and up to 50) before. A turn by one player is drawn on the other's screen about 117 ms p50 after it is made, about 38 ms sooner than the 155 ms before.
+- **The age is nearly right:** the shortfall went from 40/56 to 3/15 ms.
+  - Aim error at a moving target is 3/7/9 px instead of 7/17/22.
+  - At 180 ms it is 6/10/16 instead of 12/27/32.
+- **End to end:** sent → drawn is 13 ms sooner at p50 (117 against 130) and 12 ms at p95.
+- **No weapons lost:** a weapon superseded in the same frame was lost before, up to 16 in 276 (5.8%) at 180 ms. Now none are lost in any cell, and late weapons are fired (3 at 180 ms).
+- **Hit disagreement:** 6% → 1.6% of shots. At 180 ms it went from 14–17% to 3–8%.
+
+### Before and after, per profile
+
+#### 0 ms
+
+| measure | original 0x28: before → after | POS_EXT: before → after | POS_EXT + position_rate: before → after |
+|---|---|---|---|
+| input → packet sent | 86/187/197 → 82/182/192 | 85/185/195 → 81/181/191 | 23/43/44 → 24/45/46 |
+| sent → drawn (end to end) | 8/24/25 → 15/24/25 | 25/28/28 → 18/26/26 | 16/29/32 → 18/25/29 |
+| age short of real age | 1/13/14 → 7/15/16 | 3/12/13 → 9/17/18 | 11/15/17 → 9/15/19 |
+| aim error at a moving target (px) | 3/6/20 → 3/5/9 | 4/7/10 → 3/6/8 | 2/5/7 → 2/7/9 |
+| weapon fired → drawn, p99 | 23 → 17 | 23 → 27 | 33 → 31 |
+| weapons lost (superseded) | 0/280 → 0/243 | 0/268 → 0/258 | 0/244 → 0/290 |
+| hit disagreement | 4% (of 269) → 0.9% (of 233) | 4% (of 262) → 3.2% (of 245) | 2% (of 236) → 1.8% (of 277) |
+
+#### 40 ms ±5
+
+| measure | original 0x28: before → after | POS_EXT: before → after | POS_EXT + position_rate: before → after |
+|---|---|---|---|
+| input → packet sent | 82/183/199 → 85/186/198 | 82/182/192 → 81/187/198 | 23/43/44 → 24/45/51 |
+| sent → drawn (end to end) | 67/78/86 → 53/69/70 | 73/88/90 → 64/80/82 | 71/87/90 → 62/71/77 |
+| age short of real age | 19/33/36 → 3/13/19 | 16/29/30 → 12/25/27 | 16/28/32 → 1/16/21 |
+| aim error at a moving target (px) | 5/12/15 → 5/7/9 | 5/10/15 → 5/9/11 | 4/9/11 → 2/5/7 |
+| weapon fired → drawn, p99 | 93 → 68 | 90 → 82 | 92 → 72 |
+| weapons lost (superseded) | 0/277 → 0/273 | 0/280 → 0/263 | 0/278 → 0/258 |
+| hit disagreement | 4% (of 268) → 0.8% (of 259) | 3% (of 263) → 1.6% (of 254) | 3% (of 268) → 1.2% (of 244) |
+
+#### 100 ms ±20, 1% loss
+
+| measure | original 0x28: before → after | POS_EXT: before → after | POS_EXT + position_rate: before → after |
+|---|---|---|---|
+| input → packet sent | 88/189/199 → 82/183/198 | 83/185/196 → 81/185/195 | 24/45/51 → 27/49/50 |
+| sent → drawn (end to end) | 130/141/149 → 120/137/141 | 133/151/155 → 122/139/149 | 130/147/152 → 117/135/141 |
+| age short of real age | 45/53/60 → 3/14/21 | 46/58/63 → 8/21/25 | 40/56/58 → 3/15/20 |
+| aim error at a moving target (px) | 9/20/24 → 7/10/11 | 9/22/25 → 8/11/14 | 7/17/22 → 3/7/9 |
+| weapon fired → drawn, p99 | 148 → 238 | 156 → 151 | 155 → 221 |
+| weapons lost (superseded) | 0/255 → 0/264 | 0/265 → 0/251 | 4/270 → 0/270 |
+| hit disagreement | 8% (of 250) → 4.4% (of 253) | 14% (of 263) → 6.7% (of 240) | 6% (of 258) → 1.6% (of 260) |
+
+#### 180 ms ±40, 3% loss
+
+| measure | original 0x28: before → after | POS_EXT: before → after | POS_EXT + position_rate: before → after |
+|---|---|---|---|
+| input → packet sent | 89/189/199 → 82/185/196 | 81/186/196 → 82/183/193 | 24/45/51 → 22/49/50 |
+| sent → drawn (end to end) | 218/238/255 → 199/229/394 | 220/243/254 → 203/235/246 | 217/241/252 → 202/226/237 |
+| age short of real age | 78/97/105 → 6/19/26 | 87/108/117 → 2/19/25 | 65/85/91 → 6/16/22 |
+| aim error at a moving target (px) | 14/35/55 → 11/19/30 | 14/33/52 → 11/19/27 | 12/27/32 → 6/10/16 |
+| weapon fired → drawn, p99 | 467 → 446 | 475 → 461 | 467 → 483 |
+| weapons lost (superseded) | 0/253 → 0/249 | 1/269 → 0/263 | 16/276 → 0/263 |
+| hit disagreement | 14% (of 250) → 8.3% (of 240) | 17% (of 253) → 5.3% (of 247) | 14% (of 267) → 3.1% (of 259) |
+
+### What got worse
+
+- **0 ms profile, classic encoding:** sent → drawn p50 rose from 8 to 15 ms, and the age shortfall from 1 to 7 ms. p95 is unchanged, and POS_EXT improved (25 → 18). This is within a frame and only shows on a perfect path; it is being looked into in oss-client#98.
+- **Weapon fired → drawn p99 at 100 ms**, 148 → 238 ms (classic) and 155 → 221 (`position_rate`): not a regression. About 255 weapons give a p99 that rests on two or three samples.
+  - This run had 3–4 weapons resent after a loss, about the 1–2% that 1% loss each way gives.
+  - Each now arrives about 115 ms after the median, instead of the 250 ms or more the old resend floor cost.
+  - The first run happened to have no resent weapon in its top 1%. The same resends explain the classic sent → drawn p99 at 180 ms (255 → 394).
+- **Kill seen p95 at 180 ms, classic,** 196 → 460 ms: three of 16 kills needed a resend (3% loss each way), each about 250 ms late, which is one RTO at 180 ms RTT (oss-core#40).
+
+### Delays left over 10 ms
+
+| delay (100 ms profile, p50/p95) | what | issue |
+|---|---|---|
+| age short of real age 3–8/14–21 ms (12/25 at 40 ms, POS_EXT) | POS_EXT records without a latency field add no uplink; plus about a tick of bias | oss-client#99 |
+| steering change → packet sent 0/22–28 ms | rate limit of one such send per 3 ticks | oss-client#100 |
+| a lost weapon or kill: +115 ms at 100 ms RTT, +250 ms at 180 ms | one RTO per loss | oss-core#40 |
+| POS_EXT zone residence 5–6/11–13 ms | records wait for the zone's 10 ms tick | kept by design (oss-server#53) |
+| decoded → frame picks up 8–9/16 ms | the client reads the network once a frame (60 Hz) | not ours to fix: the frame |
+| frame → jitter buffer releases 0/17 ms (lossy profiles 0/17/33) | margin for measured jitter | the buffer's purpose |
+| input → packet sent 82/183 ms on classic zones | ticks with no steering change wait for the send interval; nothing new is lost, as the receiver extrapolates the same path | none needed |
+
 ## Method
 
 `scripts/latency-audit.sh` runs everything; it takes about 16 minutes:
