@@ -229,6 +229,8 @@ pub struct Options {
     pub lvz: Vec<PathBuf>,
     /// `--pack`: loose packs (a directory or a zip) to load, for development.
     pub packs: Vec<PathBuf>,
+    /// `--pack-watch`: reload `--pack` packs when their files change.
+    pub pack_watch: bool,
     /// Player name from the settings file (the login screen's default).
     pub player_name: Option<String>,
     /// Where the login screen remembers the last zone and name.
@@ -561,6 +563,9 @@ impl ApplicationHandler for App {
                                 Ok(data) => s.load_lvz(&path.display().to_string(), &data),
                                 Err(e) => log::warn!("{e}"),
                             }
+                        }
+                        if self.options.pack_watch {
+                            s.watch_packs();
                         }
                         for path in &self.options.packs {
                             s.load_local_pack(path);
@@ -1241,6 +1246,9 @@ impl App {
                             Ok(data) => s.load_lvz(&path.display().to_string(), &data),
                             Err(e) => log::warn!("{e}"),
                         }
+                    }
+                    if self.options.pack_watch {
+                        s.watch_packs();
                     }
                     for path in &self.options.packs {
                         s.load_local_pack(path);
