@@ -24,11 +24,14 @@
 //! lines from 0, `frame_us` is the frame that handled it, `pushed` is the
 //! `rx` whose position was pushed for it (itself; with `--coalesce`, maybe a
 //! newer one from the same frame; -1 if the session dropped it as older than
-//! one it had), and
+//! one it had; -2 if it dropped the position but raised the update's weapon
+//! as a `LateWeapon`, which the client fires at once, oldest-copy-only, as
+//! it has since oss-client#85), and
 //! `release_us` / `age` (ticks) say when the pushed position left the buffer
 //! and how far the client carries it forward (its age by the zone's stamp
 //! plus the sender's relayed uplink, as the client does since oss-client#79)
-//! (-1 if never, or not by that line's own push).
+//! (-1 if never, or not by that line's own push). For a late weapon (-2),
+//! `release_us` is the frame that fired it and `age` its age then.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -43,6 +46,8 @@ struct Rx {
     /// The sender's relayed uplink (ticks), which the client adds to the age
     /// it carries a report forward by (oss-client#79); 0 in an older trace.
     uplink: u32,
+    /// The weapon word, 0 for none.
+    weapon: u32,
 }
 
 fn main() {
@@ -77,6 +82,7 @@ fn main() {
             pid: f[2].parse().expect("rx pid"),
             stamp: f[8].parse().expect("rx stamp"),
             now: f[10].parse().expect("rx now"),
+            weapon: f[9].parse().expect("rx weapon"),
             uplink: f.get(11).map_or(0, |u| u.parse().expect("rx uplink")),
         });
     }
@@ -95,6 +101,8 @@ fn main() {
     // which rx line pushed each item, so a release is booked to it
     let mut pushed_by: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut newest: HashMap<i16, (u32, usize)> = HashMap::new();
+    // weapons raised so far, so a copy fires at most once
+    let mut weapons_seen: std::collections::HashSet<(i16, u32, u32)> = Default::default();
     let mut next = 0;
     let mut frame = at0 - at0.rem_euclid(frame_us) + frame_us;
     let end = rx.last().map_or(at0, |r| r.at) + 2_000_000;
@@ -108,9 +116,16 @@ fn main() {
             let older = newest
                 .get(&r.pid)
                 .is_some_and(|&(s, _)| (r.stamp.wrapping_sub(s) as i32) < 0);
+            let new_weapon = r.weapon != 0 && weapons_seen.insert((r.pid, r.stamp, r.weapon));
             if !older {
                 newest.insert(r.pid, (r.stamp, next));
                 events.push(next);
+            } else if new_weapon {
+                // the client fires it this frame, from the shooter's ship
+                rows[next].1 = -2;
+                rows[next].2 = frame;
+                rows[next].3 =
+                    i64::from(now.wrapping_sub(r.stamp) as i32).max(0) + i64::from(r.uplink);
             }
             next += 1;
         }

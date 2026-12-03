@@ -1563,6 +1563,9 @@ impl Sandbox {
                 SessionEvent::PlayerMoved { pid, pos } => {
                     buffer_update(&mut self.playout, self.me_id, pid, pos, now_ticks);
                 }
+                SessionEvent::LateWeapon { pid, pos } => {
+                    fire_late(&mut self.world, self.me_id, pid, &pos, &mut sim_events);
+                }
                 SessionEvent::Kill {
                     killer,
                     killed,
@@ -3208,6 +3211,31 @@ fn full_age(age: u32, pos: &oss_session::RemotePosition) -> u32 {
     age + u32::from(pos.uplink)
 }
 
+/// Fires the weapon from an update that arrived after a newer one from the
+/// same player ([`SessionEvent::LateWeapon`]). It is already later than
+/// anything the jitter buffer holds back for, so it is fired now; the ship
+/// is not moved back to the stale position. Only another player's living
+/// ship fires it, so a weapon from before a death is not fired by a dead
+/// ship. (One from the old ship that arrives after a ship change would be
+/// fired by the new one: rare, and not guarded.)
+fn fire_late(
+    world: &mut World,
+    me: u16,
+    pid: i16,
+    pos: &oss_session::RemotePosition,
+    events: &mut Vec<Event>,
+) {
+    let Some(i) = world
+        .ship_index(pid as u16)
+        .filter(|&i| pid as u16 != me && world.ships[i].is_alive())
+    else {
+        return;
+    };
+    if let Some(w) = pos.weapon.and_then(remote_weapon) {
+        world.fire_remote(i, w, events);
+    }
+}
+
 /// Hands one decoded position update to the jitter buffer, as decoded: every
 /// update, not the player's newest position. Two from one player can arrive
 /// in one pump, and a weapon fired in the first is only seen if the first is
@@ -3226,6 +3254,43 @@ fn buffer_update(
 
 #[cfg(test)]
 mod tests {
+    /// A weapon in a report that came after a newer one is fired, and the
+    /// ship stays where the newer report put it; a dead ship fires nothing.
+    #[test]
+    fn a_late_weapon_is_fired_without_moving_the_ship_back() {
+        use oss_session::RemotePosition;
+        use oss_sim::{ArenaSettings, TileMap, World};
+        let (map, _) = TileMap::from_entries(std::iter::empty());
+        let mut world = World::new(map, ArenaSettings::sandbox(), 1);
+        world.add_ship(0, 0, 0);
+        let i = world.add_remote_ship(8, 0, 1);
+        let newer = RemotePosition {
+            x: 8000,
+            y: 8000,
+            server_ticks: 1_002,
+            ..Default::default()
+        };
+        world.set_remote_state(i, &super::remote_state(&newer), 0);
+        let at = (world.ships[i].pos.x, world.ships[i].pos.y);
+        let late = RemotePosition {
+            x: 7000,
+            y: 7000,
+            server_ticks: 1_000,
+            weapon: Some(oss_proto::WeaponInfo(0x0021)),
+            ..Default::default()
+        };
+        let mut events = Vec::new();
+        super::fire_late(&mut world, 0, 8, &late, &mut events);
+        assert_eq!(world.projectiles.len(), 1, "the late weapon is fired");
+        assert_eq!((world.ships[i].pos.x, world.ships[i].pos.y), at);
+
+        // not from your own ship, nor from a dead one
+        super::fire_late(&mut world, 8, 8, &late, &mut events);
+        world.ships[i].state = super::ShipState::Dead { respawn_tick: 0 };
+        super::fire_late(&mut world, 0, 8, &late, &mut events);
+        assert_eq!(world.projectiles.len(), 1);
+    }
+
     /// A report is carried forward by its age in the buffer plus the
     /// sender's relayed uplink, which the zone's stamp leaves out.
     #[test]

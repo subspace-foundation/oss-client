@@ -598,6 +598,15 @@ pub enum SessionEvent {
         pid: i16,
         pos: RemotePosition,
     },
+    /// A weapon fired in a position update that arrived after a newer one
+    /// from the same player. The update's position is stale and was not
+    /// applied (no [`SessionEvent::PlayerMoved`] for it), but the weapon was
+    /// still fired, so it is raised here, once: fire it, aged from
+    /// `pos.server_ticks`, without moving the ship back.
+    LateWeapon {
+        pid: i16,
+        pos: RemotePosition,
+    },
     ShipChanged {
         pid: i16,
         ship: u8,
@@ -809,6 +818,9 @@ pub struct Session {
     /// Every position update as it was decoded, when tracing is on
     /// ([`Session::trace_positions`]).
     position_trace: Option<Vec<TracedPosition>>,
+    /// The last few weapons raised per player, by stamp, so a duplicated
+    /// update fires its weapon at most once (see [`Session::weapon_is_new`]).
+    weapons_seen: BTreeMap<i16, VecDeque<(u32, WeaponInfo)>>,
     buf: Vec<u8>,
     /// Records the session to a replay file.
     recorder: Option<replay::Recorder>,
@@ -925,6 +937,7 @@ impl Session {
             pending_security: None,
             last_now_ms: now_ms,
             position_trace: None,
+            weapons_seen: BTreeMap::new(),
             buf: Vec::with_capacity(512),
             recorder: None,
             playback: false,
@@ -1474,6 +1487,7 @@ impl Session {
                 self.pid = Some(p.pid);
                 self.players.clear();
                 self.jitter.clear();
+                self.weapons_seen.clear();
                 self.entering_done = false;
                 self.last_position_ticks = None;
                 self.events
@@ -1508,6 +1522,7 @@ impl Session {
             S2CPacket::PlayerLeaving(p) => {
                 self.players.remove(&p.pid);
                 self.jitter.forget(p.pid);
+                self.weapons_seen.remove(&p.pid);
                 self.events.push_back(SessionEvent::PlayerLeft(p.pid));
             }
             S2CPacket::MapFilename(m) => {
@@ -2212,17 +2227,43 @@ impl Session {
                 now_ms: self.last_now_ms,
             });
         }
-        if let Some(p) = self.players.get_mut(&pid) {
-            // Drop out-of-order updates.
-            if let Some(old) = p.position
-                && (pos.server_ticks.wrapping_sub(old.server_ticks) as i32) < 0
-            {
-                return;
-            }
+        let Some(p) = self.players.get_mut(&pid) else {
+            return;
+        };
+        // An update older than the newest one has a stale position, which
+        // would move the ship back: it is not applied. A weapon in it was
+        // still fired, so that alone is passed on.
+        let stale = p
+            .position
+            .is_some_and(|old| (pos.server_ticks.wrapping_sub(old.server_ticks) as i32) < 0);
+        if !stale {
             p.position = Some(pos);
+        }
+        let new_weapon = pos
+            .weapon
+            .is_some_and(|w| self.weapon_is_new(pid, pos.server_ticks, w));
+        if !stale {
             self.events
                 .push_back(SessionEvent::PlayerMoved { pid, pos });
+        } else if new_weapon {
+            self.events.push_back(SessionEvent::LateWeapon { pid, pos });
         }
+    }
+
+    /// Whether `pid`'s weapon `w` stamped `stamp` has not been raised yet,
+    /// noting it if so. A datagram can arrive twice; the second copy, older
+    /// than what followed the first, would otherwise fire it again.
+    fn weapon_is_new(&mut self, pid: i16, stamp: u32, w: WeaponInfo) -> bool {
+        const KEEP: usize = 16;
+        let seen = self.weapons_seen.entry(pid).or_default();
+        if seen.contains(&(stamp, w)) {
+            return false;
+        }
+        if seen.len() == KEEP {
+            seen.pop_front();
+        }
+        seen.push_back((stamp, w));
+        true
     }
 
     fn maybe_playing(&mut self) {
@@ -4743,6 +4784,48 @@ mod tests {
             (104, 1_002, None)
         );
         assert_eq!(s.players[&8].position, Some(moved[1]));
+    }
+
+    /// An update that arrives after a newer one from the same player is not
+    /// applied, but a weapon fired in it is raised as a `LateWeapon`, once:
+    /// not again for a second copy, nor for a copy of a weapon update that
+    /// was already applied in order.
+    #[test]
+    fn a_weapon_in_an_out_of_order_update_is_still_raised_once() {
+        let mut s = pos_granted();
+        drained(&mut s);
+        let fired = WeaponInfo(0x0021);
+        let at = |x: i16, server_ticks: u32, weapon| RemotePosition {
+            x,
+            server_ticks,
+            weapon,
+            ..Default::default()
+        };
+        let (first, newer, late) = (
+            at(96, 998, Some(WeaponInfo(0x0041))),
+            at(104, 1_002, None),
+            at(100, 1_000, Some(fired)),
+        );
+        s.update_position(8, first);
+        s.update_position(8, newer);
+        s.update_position(8, late);
+        assert_eq!(
+            drained(&mut s),
+            [
+                SessionEvent::PlayerMoved { pid: 8, pos: first },
+                SessionEvent::PlayerMoved { pid: 8, pos: newer },
+                SessionEvent::LateWeapon { pid: 8, pos: late },
+            ]
+        );
+        assert_eq!(s.players[&8].position, Some(newer), "the ship stays put");
+
+        // a second copy of the late one, a copy of the first (applied in
+        // order), and a stale update with no weapon raise nothing
+        s.update_position(8, late);
+        s.update_position(8, first);
+        s.update_position(8, at(90, 999, None));
+        assert_eq!(drained(&mut s), []);
+        assert_eq!(s.players[&8].position, Some(newer));
     }
 
     /// Each form that relays the sender's uplink latency carries it on the
