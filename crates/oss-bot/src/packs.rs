@@ -14,6 +14,11 @@ use oss_sandbox::client::{ClientApi, ClientState, Pack as Script, UiEvent};
 use oss_sandbox::{Effect, ErrorClass, Limits, Outcome};
 use oss_session::pack::Pack;
 
+/// The `pack_idx` a pack the zone does not list sends on. A zone never
+/// grants it, so its sends go nowhere; the graphical client uses the same one
+/// for its `--pack` packs.
+pub const LOCAL_PACK_IDX: u16 = 0xFFFE;
+
 /// Something a pack did that the bot carries out or reports.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Out {
@@ -52,6 +57,11 @@ impl Default for BotPacks {
 impl BotPacks {
     fn now(&self) -> u64 {
         self.started.elapsed().as_millis() as u64
+    }
+
+    /// Whether a pack with this `pack_id` was started (running or not).
+    pub fn has(&self, pack_id: &str) -> bool {
+        self.list.iter().any(|p| p.pack_id == pack_id)
     }
 
     /// Whether any pack is running.

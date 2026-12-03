@@ -1,0 +1,496 @@
+//! `oss-pack`: make, check, zip and try out Open SubSpace client packs. See
+//! `--help`, and `docs/packs.md` for a walk through.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use oss_pack::{Problem, Script, templates};
+
+const HELP: &str = "\
+Make, check, zip and try out Open SubSpace client packs.
+
+Usage:
+  oss-pack new <template> <dir> [--id <pack_id>]
+  oss-pack validate <dir|zip>
+  oss-pack pack <dir> [-o <file.zip>]
+  oss-pack run <dir|zip> [--key <secs>:<key>]... [--ext <secs>:<hex>]... [--duration <secs>]
+  oss-pack run <dir|zip> --server <host:port> [--key <secs>:<key>]... [--duration <secs>]
+                         [--name <name>] [-- <oss-bot options>]
+  oss-pack help [<command>]
+
+Commands:
+  new        Make a new pack folder from a template
+  validate   Check a pack folder or zip exactly as the client checks it
+  pack       Fill in [files] in manifest.toml and write the pack's zip
+  run        Run the pack's script: offline, or in a bot connected to a zone
+
+Templates:
+{templates}
+
+A first pack, start to finish:
+  oss-pack new blank my-pack          make my-pack/ with manifest.toml and scripts/main.lua
+  oss-pack validate my-pack           check it (again after every edit)
+  oss-pack run my-pack --key 1:F8     try the script: press F8 one second in
+  oss-pack pack my-pack               write my-pack-0.1.0.zip, ready for a zone
+
+`oss-pack help <command>` says more about each one.";
+
+const HELP_NEW: &str = "\
+Usage: oss-pack new <template> <dir> [--id <pack_id>]
+
+Makes the folder <dir> (it must not exist yet, or be empty) and copies the
+template into it: manifest.toml, scripts/main.lua, and the template's sounds
+or images. The new pack is valid as it is; change it from there.
+
+The pack's id (pack_id in manifest.toml) is the folder's name in lower case,
+with anything other than letters, digits, '.', '_' and '-' turned into '-'.
+Give --id to choose another. Edit name, description and authors in
+manifest.toml before you share the pack.
+
+The new manifest.toml has no [files] table: a folder you are working on does
+not need one. `oss-pack pack` fills it in when it writes the zip.
+
+Templates:
+{templates}";
+
+const HELP_VALIDATE: &str = "\
+Usage: oss-pack validate <dir|zip>
+
+Checks a pack with the client's own checks: the ones a downloaded pack goes
+through, which follow the pack-format page of the extension spec and pass its
+conformance vectors. A zip is checked as a download; a folder as the client
+checks `--pack <dir>`, where [files] may be left out but must be right when
+it is there.
+
+A pack that passes is one the client loads. Otherwise it prints the first
+problem found, as one line: the file it is in, then what is wrong with it
+(naming the field, for a problem in manifest.toml), for example
+
+  my-pack/manifest.toml: version \"1.0\" is not a version like \"1.0.0\" (each part at most 65535).
+
+Exit status: 0 valid, 1 not.";
+
+const HELP_PACK: &str = "\
+Usage: oss-pack pack <dir> [-o <file.zip>]
+
+Writes the pack's zip, ready to put in a zone's packs/ folder:
+
+  1. lists every file with its SHA-256 in the [files] table of
+     <dir>/manifest.toml (and saves that manifest.toml, if it changed);
+  2. writes the zip, by default <pack_id>-<version>.zip in the current
+     folder, the name a zone's packs/ folder uses;
+  3. checks the zip exactly as the client checks a download, and writes
+     nothing if it fails.
+
+Hidden files and folders (names starting with '.', such as .DS_Store or
+.git) are left out. The same files always make the same zip, byte for byte,
+so the pack's identity (the zip's SHA-256, printed at the end) only changes
+when a file does.
+
+Options:
+  -o, --output <file.zip>   Where to write the zip
+
+Exit status: 0 written, 1 not.";
+
+const HELP_RUN: &str = "\
+Usage: oss-pack run <dir|zip> [options]
+
+Runs the pack's entry script in the client's sandbox, headless, after
+checking the pack as `validate` does. Everything the script does is printed
+as a line: what it prints, the DATA it sends the zone, the sounds it plays
+and the errors it hits. Nothing is drawn: use the client
+(oss-client --pack <dir>) to see the pack on screen.
+
+Without --server it runs offline for a few seconds. Keys are pressed at the
+times given, and --ext hands the script DATA as if the zone had sent it:
+
+  oss-pack run my-menu --key 1:F3 --key 1.5:2 --ext 2:02020700
+
+With --server it starts oss-bot, which logs in to the zone, enters an arena
+and runs the pack there; its DATA reaches the zone when the zone offers a
+pack with the same pack_id (any version), on that pack's index. A pack the
+zone does not offer still runs, but its DATA goes nowhere. The bot runs
+until --duration or Ctrl+C:
+
+  oss-pack run my-menu --server 127.0.0.1:5000 --key 3:F3 --key 3.5:2
+
+Options:
+  --key <secs>:<key>   Press a key that many seconds in, e.g. 1.5:F3 (repeatable).
+                       Digits reach every pack; other keys only a pack that
+                       bound them with oss.bind_key.
+  --ext <secs>:<hex>   Offline only: DATA from the zone at that time, in hex,
+                       e.g. 2:02020700 (repeatable)
+  --duration <secs>    How long to run (offline default: 2 seconds after the
+                       last --key or --ext, at least 3)
+  --server <host:port> Connect to this zone (a local oss-server, say) in a bot
+  --name <name>        The bot's login name (default oss-pack); it creates
+                       the name if the zone does not know it
+  -- <options>         Everything after -- goes to oss-bot as it is, e.g.
+                       -- --arena 2 --password secret
+
+oss-bot is looked for in $OSS_BOT, then beside oss-pack, then on the PATH;
+`cargo build -p oss-bot` puts it beside oss-pack.
+
+Exit status: 0 the script ran without errors, 1 it did not, or the pack is
+not valid.";
+
+fn template_list() -> String {
+    templates::TEMPLATES
+        .iter()
+        .map(|t| format!("  {:<12}{}", t.name, t.about))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn help(text: &str) -> String {
+    text.replace("{templates}", &template_list())
+}
+
+/// A command-line mistake: the message and the help to show with it.
+struct Usage(String, &'static str);
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match dispatch(&args) {
+        Ok(code) => code,
+        Err(Usage(msg, text)) => {
+            eprintln!("error: {msg}\n\n{}", help(text));
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn dispatch(args: &[String]) -> Result<ExitCode, Usage> {
+    let Some((cmd, rest)) = args.split_first() else {
+        println!("oss-pack {}\n{}", env!("CARGO_PKG_VERSION"), help(HELP));
+        return Ok(ExitCode::SUCCESS);
+    };
+    let text = match cmd.as_str() {
+        "new" => HELP_NEW,
+        "validate" => HELP_VALIDATE,
+        "pack" => HELP_PACK,
+        "run" => HELP_RUN,
+        "-h" | "--help" | "help" => {
+            let text = match rest.first().map(String::as_str) {
+                None => HELP,
+                Some("new") => HELP_NEW,
+                Some("validate") => HELP_VALIDATE,
+                Some("pack") => HELP_PACK,
+                Some("run") => HELP_RUN,
+                Some(other) => return Err(Usage(format!("there is no command {other}"), HELP)),
+            };
+            println!("{}", help(text));
+            return Ok(ExitCode::SUCCESS);
+        }
+        "-V" | "--version" => {
+            println!("oss-pack {}", env!("CARGO_PKG_VERSION"));
+            return Ok(ExitCode::SUCCESS);
+        }
+        other => return Err(Usage(format!("there is no command {other}"), HELP)),
+    };
+    if rest.iter().any(|a| a == "-h" || a == "--help") && !rest.iter().any(|a| a == "--") {
+        println!("{}", help(text));
+        return Ok(ExitCode::SUCCESS);
+    }
+    match cmd.as_str() {
+        "new" => new(rest),
+        "validate" => validate(rest),
+        "pack" => pack(rest),
+        _ => run(rest),
+    }
+}
+
+/// Prints `p` (and its hint) and gives the failing exit status.
+fn fail(p: &Problem) -> ExitCode {
+    eprintln!("error: {p}");
+    if let Some(h) = &p.hint {
+        eprintln!("  {h}");
+    }
+    ExitCode::FAILURE
+}
+
+/// The positional arguments, and the `--flag value` pairs.
+type Split = (Vec<String>, Vec<(String, String)>);
+
+/// Splits `args` into the positional ones and `--flag value` pairs, for the
+/// flags in `takes_value`; anything else starting with `-` is a mistake.
+fn split(args: &[String], takes_value: &[&str], text: &'static str) -> Result<Split, Usage> {
+    let mut plain = Vec::new();
+    let mut flags = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if takes_value.contains(&a.as_str()) {
+            let v = it
+                .next()
+                .ok_or_else(|| Usage(format!("{a} needs a value"), text))?;
+            flags.push((a.clone(), v.clone()));
+        } else if a.starts_with('-') && a.len() > 1 {
+            return Err(Usage(format!("unknown option {a}"), text));
+        } else {
+            plain.push(a.clone());
+        }
+    }
+    Ok((plain, flags))
+}
+
+fn new(args: &[String]) -> Result<ExitCode, Usage> {
+    let (plain, flags) = split(args, &["--id"], HELP_NEW)?;
+    let [template, dir] = plain.as_slice() else {
+        return Err(Usage("new takes a template and a folder".into(), HELP_NEW));
+    };
+    let Some(t) = templates::find(template) else {
+        return Err(Usage(format!("there is no template {template}"), HELP_NEW));
+    };
+    let dir = PathBuf::from(dir);
+    let id = match flags.last() {
+        Some((_, id)) => id.clone(),
+        None => match oss_pack::pack_id_for(&dir) {
+            Some(id) => id,
+            None => {
+                return Err(Usage(
+                    format!(
+                        "no pack id can be made from the folder name {}; give one with --id",
+                        dir.display()
+                    ),
+                    HELP_NEW,
+                ));
+            }
+        },
+    };
+    match oss_pack::new_pack(t, &dir, &id) {
+        Ok(files) => {
+            println!(
+                "Made pack {id} in {} from the {} template:",
+                dir.display(),
+                t.name
+            );
+            for f in files {
+                println!("  {}", f.display());
+            }
+            println!(
+                "Next: edit {}, then `oss-pack validate {}`.",
+                dir.join("manifest.toml").display(),
+                dir.display()
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(p) => Ok(fail(&p)),
+    }
+}
+
+fn summary(path: &Path, pack: &oss_session::pack::Pack) -> String {
+    let m = &pack.manifest;
+    let entry = pack
+        .entry
+        .as_deref()
+        .map_or("no script".to_string(), |e| format!("entry {e}"));
+    format!(
+        "{}: valid pack {} {} (\"{}\"), {} file(s), {entry}",
+        path.display(),
+        m.pack_id,
+        m.version,
+        m.name,
+        pack.files.len()
+    )
+}
+
+fn validate(args: &[String]) -> Result<ExitCode, Usage> {
+    let (plain, _) = split(args, &[], HELP_VALIDATE)?;
+    let [path] = plain.as_slice() else {
+        return Err(Usage(
+            "validate takes one pack folder or zip".into(),
+            HELP_VALIDATE,
+        ));
+    };
+    let path = PathBuf::from(path);
+    match oss_pack::validate(&path) {
+        Ok(pack) => {
+            println!("{}", summary(&path, &pack));
+            if let Some(sha) = pack.archive_sha256 {
+                println!(
+                    "  identity (the zip's SHA-256): {}",
+                    oss_session::pack::hex(&sha)
+                );
+            } else if pack.manifest.files.is_none() {
+                println!(
+                    "  [files] is not filled in yet; `oss-pack pack {}` does that when it writes the zip.",
+                    path.display()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(p) => Ok(fail(&p)),
+    }
+}
+
+fn pack(args: &[String]) -> Result<ExitCode, Usage> {
+    let (plain, flags) = split(args, &["-o", "--output"], HELP_PACK)?;
+    let [dir] = plain.as_slice() else {
+        return Err(Usage("pack takes one pack folder".into(), HELP_PACK));
+    };
+    let dir = PathBuf::from(dir);
+    let packed = match oss_pack::pack_dir(&dir) {
+        Ok(p) => p,
+        Err(p) => return Ok(fail(&p)),
+    };
+    let out = flags
+        .last()
+        .map(|(_, o)| PathBuf::from(o))
+        .unwrap_or_else(|| PathBuf::from(oss_pack::zip_name(&packed.pack)));
+    if packed.manifest_changed {
+        let manifest = dir.join("manifest.toml");
+        if let Err(e) = std::fs::write(&manifest, &packed.manifest) {
+            return Ok(fail(&Problem {
+                file: manifest.display().to_string(),
+                message: format!("Could not save [files] in it: {e}."),
+                hint: None,
+            }));
+        }
+        println!("Filled in [files] in {}.", manifest.display());
+    }
+    if let Err(e) = std::fs::write(&out, &packed.zip) {
+        return Ok(fail(&Problem {
+            file: out.display().to_string(),
+            message: format!("Could not write the zip: {e}."),
+            hint: None,
+        }));
+    }
+    for s in &packed.skipped {
+        println!("Left out hidden {s}.");
+    }
+    println!(
+        "Wrote {} ({} bytes): pack {} {}, {} file(s).",
+        out.display(),
+        packed.zip.len(),
+        packed.pack.manifest.pack_id,
+        packed.pack.manifest.version,
+        packed.pack.files.len()
+    );
+    println!(
+        "  identity (the zip's SHA-256): {}",
+        oss_session::pack::hex(&oss_session::pack::sha256(&packed.zip))
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
+fn seconds(flag: &str, v: &str) -> Result<f32, Usage> {
+    v.parse::<f32>()
+        .ok()
+        .filter(|t| t.is_finite() && *t >= 0.0)
+        .ok_or_else(|| Usage(format!("{flag} must be seconds, not {v}"), HELP_RUN))
+}
+
+/// `<secs>:<rest>`.
+fn timed<'a>(flag: &str, v: &'a str, example: &str) -> Result<(f32, &'a str), Usage> {
+    v.split_once(':')
+        .filter(|(_, r)| !r.is_empty())
+        .and_then(|(t, r)| Some((t.parse::<f32>().ok()?, r)))
+        .filter(|(t, _)| t.is_finite() && *t >= 0.0)
+        .ok_or_else(|| Usage(format!("{flag} must be <secs>:{example}"), HELP_RUN))
+}
+
+fn run(args: &[String]) -> Result<ExitCode, Usage> {
+    let (ours, passed) = match args.iter().position(|a| a == "--") {
+        Some(i) => (&args[..i], &args[i + 1..]),
+        None => (args, &[][..]),
+    };
+    let (plain, flags) = split(
+        ours,
+        &["--key", "--ext", "--duration", "--server", "--name"],
+        HELP_RUN,
+    )?;
+    let [path] = plain.as_slice() else {
+        return Err(Usage("run takes one pack folder or zip".into(), HELP_RUN));
+    };
+    let path = PathBuf::from(path);
+    let mut script = Script::default();
+    let mut server = None;
+    let mut name = "oss-pack".to_string();
+    for (flag, v) in &flags {
+        match flag.as_str() {
+            "--key" => {
+                let (t, k) = timed(flag, v, "<key>, e.g. 1.5:F3")?;
+                script.keys.push((t, k.to_string()));
+            }
+            "--ext" => {
+                let (t, h) = timed(flag, v, "<hex>, e.g. 2:02020700")?;
+                let bytes = oss_pack::parse_hex(h)
+                    .ok_or_else(|| Usage(format!("--ext: {h} is not hex bytes"), HELP_RUN))?;
+                script.ext.push((t, bytes));
+            }
+            "--duration" => script.duration = Some(seconds(flag, v)?),
+            "--server" => server = Some(v.clone()),
+            _ => name = v.clone(),
+        }
+    }
+    let pack = match oss_pack::validate(&path) {
+        Ok(p) => p,
+        Err(p) => return Ok(fail(&p)),
+    };
+    println!("{}", summary(&path, &pack));
+    let Some(server) = server else {
+        if !passed.is_empty() {
+            return Err(Usage(
+                "options after -- are for oss-bot, which runs only with --server".into(),
+                HELP_RUN,
+            ));
+        }
+        let ok = oss_pack::run_offline(&pack, &script, |t, line| println!("[{t:6.2}s] {line}"));
+        return Ok(if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        });
+    };
+    if !script.ext.is_empty() {
+        return Err(Usage(
+            "--ext is for offline runs; with --server the zone sends the DATA".into(),
+            HELP_RUN,
+        ));
+    }
+    let mut bot_args: Vec<String> = vec![
+        "--server".into(),
+        server,
+        "--name".into(),
+        name,
+        "--new-user".into(),
+        "--pack".into(),
+        path.display().to_string(),
+    ];
+    for (t, k) in &script.keys {
+        bot_args.extend(["--key".into(), format!("{t}:{k}")]);
+    }
+    if let Some(d) = script.duration {
+        bot_args.extend(["--duration".into(), d.to_string()]);
+    }
+    bot_args.extend(passed.iter().cloned());
+    let program = bot_program();
+    println!("Starting {} {}", program.display(), bot_args.join(" "));
+    match std::process::Command::new(&program)
+        .args(&bot_args)
+        .status()
+    {
+        Ok(status) if status.success() => Ok(ExitCode::SUCCESS),
+        Ok(_) => Ok(ExitCode::FAILURE),
+        Err(e) => Ok(fail(&Problem {
+            file: program.display().to_string(),
+            message: format!(
+                "Could not start oss-bot ({e}); build it with `cargo build -p oss-bot`, which puts it beside oss-pack, or set OSS_BOT to its path."
+            ),
+            hint: None,
+        })),
+    }
+}
+
+/// `$OSS_BOT`, else `oss-bot` beside this program, else `oss-bot` on the PATH.
+fn bot_program() -> PathBuf {
+    if let Some(p) = std::env::var_os("OSS_BOT") {
+        return PathBuf::from(p);
+    }
+    let name = format!("oss-bot{}", std::env::consts::EXE_SUFFIX);
+    std::env::current_exe()
+        .ok()
+        .map(|me| me.with_file_name(&name))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from(name))
+}
