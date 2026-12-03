@@ -22,6 +22,8 @@
 #   OSS_SERVER_DIR      an oss-server checkout (default ../oss-server beside
 #                       this repository), with oss-core beside it
 #   LATENCY_SECONDS     seconds per run (default 75: five cycles)
+#   LATENCY_FIRE_EVERY  ticks between each ship's shots (default 50, twice a
+#                       second; lower it for more shots in the hit model)
 #   LATENCY_PORT        the zone's port; the zone also takes the next one and
 #                       the proxies take +10 and +11 (default: a free set,
 #                       found at start, so runs side by side do not collide)
@@ -35,6 +37,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 server_src=$(cd "${OSS_SERVER_DIR:-$repo/../oss-server}" && pwd)
 work=${1:-$(mktemp -d "${TMPDIR:-/tmp}/latency-audit.XXXXXX")}
 seconds=${LATENCY_SECONDS:-75}
+fire_every=${LATENCY_FIRE_EVERY:-50}
 port=${LATENCY_PORT:-}
 encodings=${LATENCY_ENCODINGS:-classic posext rate}
 profiles=${LATENCY_PROFILES:-p0:0:0:0 p40:20:2.5:0 p100:50:10:1 p180:90:20:3}
@@ -166,7 +169,7 @@ for enc in $encodings; do
 			pport=$((port + 10)) x=$sx die=7
 			[ $side = b ] && pport=$((port + 11)) x=$((sx + 250)) die=11
 			"$bot" --server "127.0.0.1:$pport" --name "Lat-$side" --new-user --ship 1 \
-				--manoeuvre cycle --fire-every 50 --start "$x,$sy" --die-every "$die" \
+				--manoeuvre cycle --fire-every "$fire_every" --start "$x,$sy" --die-every "$die" \
 				--poll-ms 1 --duration "$seconds" --map-cache "$work/maps" \
 				--trace "$run/$side.csv" "${botflags[@]}" >"$run/bot-$side.log" 2>&1 &
 			bpids+=($!)

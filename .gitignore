@@ -10,3 +10,4 @@ CLAUDE.local.md
 !/assets/classic/**/*.bm2
 !/assets/classic/**/*.wa2
 __pycache__/
+*.pyc
