@@ -9,7 +9,8 @@
 //!
 //! It also shows your own position updates: how many a second you sent, every
 //! how many ticks, and whether that is the zone's rate or the faster one a zone
-//! grants with `position_rate`.
+//! grants with `position_rate`. When the zone granted a larger
+//! `max_datagram`, the traffic line says how large datagrams may be.
 //!
 //! The figures come from the transport's counters ([`Stats`]), the
 //! session's game-level ones ([`NetCounters`]) and the jitter buffer's
@@ -65,6 +66,8 @@ pub struct Sample {
     pub send_interval: u32,
     /// Whether the zone granted the faster `position_rate`.
     pub fast_rate: bool,
+    /// The `max_datagram` the zone granted, if it did.
+    pub max_datagram: Option<u16>,
 }
 
 /// Readings taken at one moment.
@@ -145,6 +148,7 @@ impl NetGraph {
             positions_out: rate(was.net.positions_out.packets, net.positions_out.packets),
             send_interval: net.position_interval,
             fast_rate: net.position_rate,
+            max_datagram: net.max_datagram,
         };
         if self.history.len() == HISTORY {
             self.history.pop_front();
@@ -200,11 +204,13 @@ impl NetGraph {
                 s.jitter_ms
             ),
             format!(
-                "in {:.0} pkt/s {:.1} kB/s  out {:.0} pkt/s {:.1} kB/s",
+                "in {:.0} pkt/s {:.1} kB/s  out {:.0} pkt/s {:.1} kB/s{}",
                 s.datagrams_in,
                 kb(s.bytes_in),
                 s.datagrams_out,
-                kb(s.bytes_out)
+                kb(s.bytes_out),
+                s.max_datagram
+                    .map_or_else(String::new, |n| format!("  up to {n} B")),
             ),
             enc,
             format!(
@@ -339,6 +345,21 @@ mod tests {
             "position pkts/s  original 100 (2.1 kB/s)  batched 20 (0.6 kB/s)  POS_EXT 10 (2.9 kB/s)"
         );
         assert_eq!(lines[3], "sent positions 0/s  every 0 ticks (zone rate)");
+    }
+
+    /// A granted `max_datagram` shows on the traffic line.
+    #[test]
+    fn shows_a_granted_max_datagram() {
+        let mut g = NetGraph::default();
+        let net = |n| NetCounters {
+            max_datagram: n,
+            ..NetCounters::default()
+        };
+        g.sample(0, None, net(None), stats(0, 0, 0));
+        g.sample(1_000, None, net(None), stats(0, 0, 0));
+        assert!(!g.lines()[1].contains("up to"));
+        g.sample(2_000, None, net(Some(1200)), stats(0, 0, 0));
+        assert!(g.lines()[1].ends_with("  up to 1200 B"), "{}", g.lines()[1]);
     }
 
     /// Your own updates: their rate, their interval, and whether the zone
