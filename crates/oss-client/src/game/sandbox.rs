@@ -927,6 +927,15 @@ impl Sandbox {
                 ship.turrets = riders.min(u8::MAX as usize) as u8;
             }
             let events = self.world.step(&inputs);
+            // A change of thrust or turn goes out in this frame's position
+            // packet rather than at the next send interval. Not while dead:
+            // keys pressed then steer nothing, so they hurry no packet.
+            let alive = self.world.ships.get(me).is_some_and(|s| s.is_alive());
+            if let Some(net) = self.net.as_mut()
+                && alive
+            {
+                net.session.set_steering(&ship_input);
+            }
             self.turret_and_crown();
             self.step_balls();
             self.handle_events(&events);
