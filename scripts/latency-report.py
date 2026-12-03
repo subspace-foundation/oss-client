@@ -23,7 +23,11 @@ from collections import defaultdict
 RADIUS = 14.0  # px
 BULLET = 2.0  # px per tick
 ALIVE = 550  # ticks
-LERP_TICKS = 20
+# oss-sim remote.rs: the ticks since the previous report, within 6..=20
+# (oss-core#38); a fixed 20 before oss-core#36. A pair is (shortest, longest).
+LERP_TICKS = (6, 20)
+GLIDES = [0, 2, 4, 6, 10, 20, (6, 20)]  # the glide-length table (ticks)
+FRAME = 100 / 60  # ticks per 60 Hz frame
 SNAP = 64.0
 MAX_EXTRAPOLATION = 100
 PHASES = ["stationary", "straight", "turning", "thrusting", "weave"]
@@ -158,7 +162,7 @@ class Proxy:
 class Display:
     """Where a viewer draws another ship over time: each released report is
     carried forward by its age along its velocity, and a correction under 64
-    pixels glides in over 20 ticks (oss-sim `set_remote_state`); walls are
+    pixels glides in over LERP_TICKS (oss-sim `set_remote_state`); walls are
     ignored. Sampled every tick from the first release."""
 
     def __init__(self, viewer, pid, lerp_ticks=LERP_TICKS, true_age=None):
@@ -189,6 +193,7 @@ class Display:
         lerp = 0
         j = 0
         started = False
+        last = None  # tick of the previous report applied
         t = self.t0
         while t <= end:
             while j < len(rel) and rel[j][0] <= t:
@@ -200,11 +205,18 @@ class Display:
                     j += 1
                     continue
                 dx, dy = tx - x, ty - y
-                if not started or abs(dx) >= SNAP or abs(dy) >= SNAP or not lerp_ticks:
+                tick = (t - self.t0) // 10_000
+                if isinstance(lerp_ticks, tuple):
+                    lo, hi = lerp_ticks
+                    g = hi if last is None else max(lo, min(hi, tick - last))
+                else:
+                    g = lerp_ticks
+                last = tick
+                if not started or abs(dx) >= SNAP or abs(dy) >= SNAP or not g:
                     x, y, lerp = tx, ty, 0
                     started = True
                 else:
-                    lx, ly, lerp = dx / lerp_ticks, dy / lerp_ticks, lerp_ticks
+                    lx, ly, lerp = dx / g, dy / g, g
                 vx, vy = rvx, rvy
                 j += 1
             self.pos.append((x, y, vx, vy))
@@ -308,6 +320,22 @@ def analyse_run(run):
             "no glide": Display(s, r.me, lerp_ticks=0),
             "true age, no glide": Display(s, r.me, lerp_ticks=0, true_age=real),
         }
+        # glide length, with the true age: aim error at a moving target at
+        # each shot, and per 60 Hz frame the drawn movement that is not the
+        # ship's own velocity (a visible step; snaps of 64 px or more are
+        # left out, as every length snaps them)
+        glides = {g: Display(s, r.me, lerp_ticks=g, true_age=real) for g in GLIDES}
+        for g, view in glides.items():
+            f = 0.0
+            while f + FRAME < len(view.pos) - 1:
+                k0, k1 = int(f), int(f + FRAME)
+                x0, y0, vx, vy = view.pos[k0]
+                x1, y1, _, _ = view.pos[k1]
+                step = math.hypot(x1 - x0 - vx * (k1 - k0), y1 - y0 - vy * (k1 - k0))
+                if step < SNAP:
+                    counts[f"glide {g}: frames"] += 1
+                    counts[f"glide {g}: steps"] += step >= 2
+                f += FRAME
         for t, i, rx in match_rx(s, r):
             if r.near_warp(rx[0]) or s.near_warp(t[0]):
                 continue
@@ -370,6 +398,12 @@ def analyse_run(run):
             st["shot: error, all"].append(err)
             if phase != "stationary":
                 st["moving: error, now"].append(err)
+                for g, view in glides.items():
+                    v = view.at(tf)
+                    if v:
+                        st[f"glide {g}: error"].append(
+                            math.hypot(v[0] - truth[0], v[1] - truth[1])
+                        )
                 for name, view in whatif.items():
                     v = view.at(tf)
                     if v:
@@ -497,6 +531,23 @@ def main():
     for (enc, prof), (st, _, _) in results.items():
         cells = [fmt3(st[f"moving: error, {c}"]) for c in wcols]
         print(f"| {PROFILE_NAMES[prof]} | {ENC_NAMES[enc]} | " + " | ".join(cells) + " |")
+    print()
+    print("### Glide length: aim error at a moving target vs visible steps (true age)\n")
+    print(
+        "Error in pixels, p50/p95/p99, at the shooter's shots; steps: share of "
+        "60 Hz frames where the drawn ship moves 2 px or more beyond its own "
+        "velocity (thrust changes count too, so it never reaches 0).\n"
+    )
+    print("| profile | encoding | glide (ticks; 6–20 follows the report interval) | aim error | frames with a step ≥ 2 px |")
+    print("|---|---|---|---|---|")
+    for (enc, prof), (st, c, _) in results.items():
+        for g in GLIDES:
+            n = c.get(f"glide {g}: frames", 0)
+            share = f"{100 * c.get(f'glide {g}: steps', 0) / n:.2f}%" if n else "–"
+            print(
+                f"| {PROFILE_NAMES[prof]} | {ENC_NAMES[enc]} | {'–'.join(map(str, g)) if isinstance(g, tuple) else g} | "
+                f"{fmt3(st[f'glide {g}: error'])} | {share} |"
+            )
     print()
     print("### Shots: who calls the hit (percent of shots, 95% interval)\n")
     cols = [
