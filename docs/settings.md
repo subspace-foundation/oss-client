@@ -27,8 +27,8 @@ picked section's settings on the right.
 
 | Section | Holds |
 |---|---|
-| Video | Pixel scale (or "from display"), fullscreen, vsync |
-| Audio | Mute, volume, and a level for each kind of sound: weapons, interface, voice, engine |
+| Video | Pixel scale (or "from display"), fullscreen, vsync, bomb trails, radar view box |
+| Audio | Mute, volume, a level for each kind of sound (weapons, interface, voice, engine), engine pitch |
 | Accessibility | Colour palette, interface size |
 | Keys | The keys for every action: Change, Add or Clear each one, or restore Continuum's defaults |
 | Gamepad | The button for every action: Change or Clear each one, or restore the default layout |
@@ -57,6 +57,20 @@ and interface size. Vsync switches the surface's present mode between two frames
 effect at the next start after a start with mute set (no sound device is opened then). The window shows the palette you are picking as you
 pick it, so you see it before you save it. It does not have a player name: that is set on
 the start-up screen.
+
+### Effects only you see
+
+Three settings change how the game looks and sounds to you and nothing else. They are off by
+default, apply when saved, and are kept in the file's `[effects]` section.
+- None of them sends anything to the zone, so players in the same arena, on any client, see
+  and hear exactly what they did before.
+- None of them changes how much of the map is shown, so the zone's view cap still holds.
+
+| Setting | File key | What it does |
+|---|---|---|
+| Bomb trails | `trails` | Bombs, mines in flight and thors leave a short fading trail, drawn from `trail.bm2` (a row of frames per weapon level). A zone's LVZ or a pack can replace `trail.bm2` like any other graphic |
+| Radar view box | `radar_view` | The radar outlines the part of the map on screen. It outlines only what is already on screen, after the view cap |
+| Engine pitch | `engine_pitch` | The engine sound rises with your speed, up to 1.3 times its recorded pitch at your ship's top speed |
 
 ## Sound levels
 

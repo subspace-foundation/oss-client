@@ -161,7 +161,8 @@ struct Lane<T> {
 
 impl<T> Lane<T> {
     fn floor(&self, now: u32) -> u32 {
-        self.floor + now.wrapping_sub(self.floor_at) / FLOOR_CREEP
+        // A clock that stepped back (a resync) counts as no time passed.
+        self.floor + diff(now, self.floor_at).max(0) as u32 / FLOOR_CREEP
     }
 }
 
@@ -257,14 +258,16 @@ impl<T> Playout<T> {
             lane.floor_at = now;
         }
         let lateness = age - age.min(lane.floor(now));
+        if lateness > self.margin {
+            // later than the buffer allowed for when it came, so shown at
+            // once, even if it now raises the margin for those after it
+            self.stats.late += 1;
+        }
         if let Mode::Auto { .. } = self.mode
             && lateness >= self.margin
         {
             self.margin = lateness.min(max_margin);
             self.margin_at = now;
-        }
-        if lateness > self.margin {
-            self.stats.late += 1;
         }
         // keep the queue in server-time order
         let at = lane
@@ -283,7 +286,7 @@ impl<T> Playout<T> {
     /// frame, after pushing what arrived.
     pub fn release(&mut self, now: u32) -> Vec<Due<T>> {
         if let Mode::Auto { .. } = self.mode {
-            let since = now.wrapping_sub(self.margin_at);
+            let since = diff(now, self.margin_at).max(0) as u32;
             if self.margin > self.min_margin() && since >= MARGIN_DECAY {
                 let steps = since / MARGIN_DECAY;
                 self.margin = self.margin.saturating_sub(steps).max(self.min_margin());
@@ -523,6 +526,22 @@ mod tests {
         assert!(p.release(200).is_empty());
         p.push(2, 150, 155, 150);
         assert_eq!(p.release(300).len(), 1);
+    }
+
+    /// A clock that steps back (a resync) does not make the floor or the
+    /// margin jump.
+    #[test]
+    fn a_clock_stepping_back_changes_nothing() {
+        let mut p = Playout::new(Mode::default());
+        p.push(1, 1000, 1005, ());
+        p.push(1, 1010, 1021, ()); // 6 ticks late: margin 60 ms
+        p.release(1021);
+        assert_eq!(p.stats().margin_ms, 60);
+        p.release(990); // the clock went back 31 ticks
+        assert_eq!(p.stats().margin_ms, 60);
+        p.push(1, 1020, 1025, ());
+        assert!(p.release(1025).is_empty(), "the floor did not jump");
+        assert_eq!(p.release(1031).len(), 1);
     }
 
     #[test]

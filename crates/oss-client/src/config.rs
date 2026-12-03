@@ -63,6 +63,20 @@ pub const DEFAULT_DIRECTORIES: [&str; 4] = [
     "subspace.gamespec.org:4990",
 ];
 
+/// Looks and sounds that only this client sees or hears. None of them changes
+/// what is sent to the zone or what anyone else sees, so a player in the same
+/// arena on any other client is unaffected, and none of them changes how much
+/// of the map is shown (the zone's view cap still holds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Cosmetics {
+    /// Bombs, mines and thors in flight leave a fading trail (`trail.bm2`).
+    pub trails: bool,
+    /// The engine sound rises in pitch with the ship's speed.
+    pub engine_pitch: bool,
+    /// The radar outlines the part of the map on screen.
+    pub radar_view: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// Integer pixel scale; `None` picks one from the display.
@@ -104,6 +118,8 @@ pub struct Config {
     /// Its least and most delay, in milliseconds, when it is automatic.
     pub jitter_buffer_min: u32,
     pub jitter_buffer_max: u32,
+    /// Client-only effects, all off by default.
+    pub cosmetics: Cosmetics,
 }
 
 impl Default for Config {
@@ -128,6 +144,7 @@ impl Default for Config {
             jitter_buffer: crate::game::playout::Buffer::Auto,
             jitter_buffer_min: 0,
             jitter_buffer_max: 150,
+            cosmetics: Cosmetics::default(),
         }
     }
 }
@@ -225,6 +242,9 @@ impl Config {
                 ("video", "max_view_height") => {
                     number(value, 0, u16::MAX.into()).map(|n| c.view_cap.1 = n as u16)
                 }
+                ("effects", "trails") => flag(value).map(|b| c.cosmetics.trails = b),
+                ("effects", "engine_pitch") => flag(value).map(|b| c.cosmetics.engine_pitch = b),
+                ("effects", "radar_view") => flag(value).map(|b| c.cosmetics.radar_view = b),
                 ("audio", "mute") => flag(value).map(|b| c.mute = b),
                 ("audio", "volume") => number(value, 0, 100).map(|n| c.volume = n),
                 ("audio", k) if Category::from_key(k).is_some() => {
@@ -359,6 +379,14 @@ impl Config {
             s += &format!("{} = {}\n", cat.key(), self.mix.get(cat));
         }
         s += "\n";
+        s += &format!(
+            "[effects]\n\
+             ; Seen and heard by you only: nothing is sent to the zone.\n\
+             trails = {}        ; bombs, mines and thors leave a trail\n\
+             engine_pitch = {}  ; the engine sound rises with speed\n\
+             radar_view = {}    ; outline the part of the map on screen on the radar\n\n",
+            self.cosmetics.trails, self.cosmetics.engine_pitch, self.cosmetics.radar_view
+        );
         s += &format!(
             "[accessibility]\n\
              palette = {}  ; standard, deuteranopia, protanopia, tritanopia, high_contrast\n\
@@ -681,6 +709,11 @@ mod tests {
             jitter_buffer: crate::game::playout::Buffer::Fixed(40),
             jitter_buffer_min: 10,
             jitter_buffer_max: 90,
+            cosmetics: Cosmetics {
+                trails: true,
+                engine_pitch: false,
+                radar_view: true,
+            },
             ..Config::default()
         };
         assert_eq!(
