@@ -21,6 +21,7 @@ use std::collections::VecDeque;
 use oss_net::Stats;
 use oss_session::netstats::{Encoding, NetCounters};
 
+use super::palette::GraphColors;
 use super::playout::PlayoutStats;
 
 /// How often a reading becomes a sample.
@@ -233,7 +234,11 @@ impl NetGraph {
 /// top strip is ping, with jitter stacked on it in a second colour; the bottom
 /// strip is packets carrying positions per second, stacked by encoding. Each strip is
 /// scaled to its own largest value over the minute.
-pub fn bars(graph: &NetGraph, height: f32) -> Vec<(f32, f32, f32, f32, [f32; 4])> {
+pub fn bars(
+    graph: &NetGraph,
+    height: f32,
+    colors: &GraphColors,
+) -> Vec<(f32, f32, f32, f32, [f32; 4])> {
     let mut out = Vec::new();
     let n = graph.history.len();
     let max_ping = graph
@@ -250,7 +255,10 @@ pub fn bars(graph: &NetGraph, height: f32) -> Vec<(f32, f32, f32, f32, [f32; 4])
         let x = x0 + i as f32;
         // ping, then jitter on top of it
         let mut y = height;
-        for (v, color) in [(s.ping_ms.unwrap_or(0) as f32, PING), (s.jitter_ms, JITTER)] {
+        for (v, color) in [
+            (s.ping_ms.unwrap_or(0) as f32, colors.ping),
+            (s.jitter_ms, colors.jitter),
+        ] {
             let h = (v / max_ping * height).round();
             if h > 0.0 {
                 y -= h;
@@ -262,22 +270,12 @@ pub fn bars(graph: &NetGraph, height: f32) -> Vec<(f32, f32, f32, f32, [f32; 4])
             let h = (s.positions[e.index()] / max_pos * height).round();
             if h > 0.0 {
                 y -= h;
-                out.push((x, y, 1.0, h, ENCODING[e.index()]));
+                out.push((x, y, 1.0, h, colors.encoding[e.index()]));
             }
         }
     }
     out
 }
-
-/// Bar colours.
-pub const PING: [f32; 4] = [0.35, 0.6, 1.0, 1.0];
-pub const JITTER: [f32; 4] = [1.0, 0.35, 0.35, 1.0];
-/// By [`Encoding::index`]: original grey, batched yellow, `POS_EXT` green.
-pub const ENCODING: [[f32; 4]; 3] = [
-    [0.7, 0.7, 0.7, 1.0],
-    [1.0, 0.85, 0.2, 1.0],
-    [0.3, 0.9, 0.4, 1.0],
-];
 
 #[cfg(test)]
 mod tests {
@@ -428,17 +426,18 @@ mod tests {
             counters(100, 0, 100, 0, 50.0),
             stats(0, 0, 0),
         );
-        let b = bars(&g, 20.0);
+        let k = crate::game::palette::PaletteKind::Deuteranopia.graph();
+        let b = bars(&g, 20.0, &k);
         let at = |x: f32| b.iter().filter(|r| r.0 == x).collect::<Vec<_>>();
         let first = at(HISTORY as f32 - 2.0);
         let second = at(HISTORY as f32 - 1.0);
-        assert!(first.iter().all(|r| r.4 != JITTER));
-        assert!(second.iter().any(|r| r.4 == JITTER));
+        assert!(first.iter().all(|r| r.4 != k.jitter));
+        assert!(second.iter().any(|r| r.4 == k.jitter));
         // the 50 ms ping is half of the 100 ms scale floor in the first column
-        assert!(first.iter().any(|r| r.4 == PING && r.3 == 10.0));
+        assert!(first.iter().any(|r| r.4 == k.ping && r.3 == 10.0));
         // positions: all original first, all POS_EXT next, both full height
-        assert!(first.iter().any(|r| r.4 == ENCODING[0] && r.3 == 20.0));
-        assert!(second.iter().any(|r| r.4 == ENCODING[2] && r.3 == 20.0));
+        assert!(first.iter().any(|r| r.4 == k.encoding[0] && r.3 == 20.0));
+        assert!(second.iter().any(|r| r.4 == k.encoding[2] && r.3 == 20.0));
     }
 
     /// The jitter buffer shows on the first line: how long it holds positions

@@ -2792,9 +2792,9 @@ impl Sandbox {
         );
         view::draw_world(self, &c, &ui, r, alpha);
         c.draw_bars(r, &world);
-        self.draw_packs(oss_sandbox::Layer::World, &ui, r);
+        self.draw_packs(oss_sandbox::Layer::World, &c, &ui, r);
         hud::draw(self, &ui, r);
-        self.draw_packs(oss_sandbox::Layer::Hud, &ui, r);
+        self.draw_packs(oss_sandbox::Layer::Hud, &c, &ui, r);
         let (clock, refs) = (self.clock, self.screen_refs);
         self.lvz.draw(layer::AFTER_GAUGES, &c, &ui, r, clock, &refs);
         self.draw_statbox(&ui, r);

@@ -757,7 +757,7 @@ fn draw_net_graph(c: &Canvas, r: &mut Renderer, s: &Sandbox, top: f32) {
         STRIP * 2.0 + 2.0,
         [0.0, 0.0, 0.0, 0.6],
     );
-    for (x, y, w, h, color) in super::netgraph::bars(graph, STRIP) {
+    for (x, y, w, h, color) in super::netgraph::bars(graph, STRIP, &s.palette.graph()) {
         c.rect(r, 4.0 + x, y0 + y, w, h, color);
     }
 }
