@@ -62,7 +62,8 @@ impl Category {
     }
 
     /// The category of a sound played by name: a stock sound, or a pack's sound
-    /// under its cache key `pack:<pack id>:<path>` (see `game::packs::sound_key`).
+    /// under its cache key `pack:<pack id>:<generation>:<path>` (see
+    /// `game::packs::sound_key`).
     pub fn of_sound(name: &str) -> Category {
         if let Some(rest) = name.strip_prefix("pack:") {
             let pack = rest.split(':').next().unwrap_or("");

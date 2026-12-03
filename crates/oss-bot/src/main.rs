@@ -5,6 +5,11 @@
 //! an arena, takes the settings and map (cached), answers security checks, and
 //! either sits in spectator mode or flies a simulated ship around, sending
 //! positions (and optionally firing). Many bots can run in one process.
+//!
+//! A bot that asks for extensions also takes the zone's packs and runs their
+//! scripts headless (see [`packs`]); `--key` presses keys for them.
+
+mod packs;
 
 use oss_session::security::{
     Identities, MechanismRegistry, SecurityMode, client_handshake, context, fingerprint,
@@ -13,6 +18,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use oss_session::map::{MapCache, default_cache_dir};
+use oss_session::pack::PackCache;
 use oss_session::sim::{arena_world, own_position, weapon_for};
 use oss_session::udp::UdpDriver;
 use oss_session::{
@@ -20,6 +26,7 @@ use oss_session::{
 };
 use oss_sim::fixed::Rng;
 use oss_sim::{ShipInput, World};
+use packs::{BotPacks, Out};
 
 /// The `--help` text for the mechanisms in `mechanisms`: the words `--security`
 /// accepts, and the order `auto` tries, are read from them.
@@ -60,6 +67,13 @@ Options:
                          client, for a zone that objects to the unknown packet
   --duration <secs>      Disconnect after this long (default: run until Ctrl+C)
   --map-cache <dir>      Where downloaded maps are kept
+  --pack-cache <dir>     Where downloaded packs are kept; a pack found there
+                         is not downloaded again (default: none, download
+                         every time)
+  --key <secs>:<key>     Press a key for the zone's pack scripts that many
+                         seconds after entering the arena, e.g. --key 1:F3
+                         --key 1.5:2 opens the Voice Menu and asks for clip 2
+                         (repeatable). A bot binds no keys of its own
   --security <mode>      {security}
   --identity <file>      Offer an OpenSec identity key, one per bot number and
                          zone, kept in <file> (made if missing); a renamed bot
@@ -95,6 +109,8 @@ struct Options {
     chat: Option<String>,
     duration: Option<Duration>,
     map_cache: Option<PathBuf>,
+    pack_cache: Option<PathBuf>,
+    keys: Vec<(f32, String)>,
     verbose: bool,
     security: SecurityMode,
     identity: Option<PathBuf>,
@@ -118,6 +134,8 @@ fn parse_args(
         chat: None,
         duration: None,
         map_cache: None,
+        pack_cache: None,
+        keys: Vec::new(),
         verbose: false,
         security: SecurityMode::Auto,
         identity: None,
@@ -175,6 +193,16 @@ fn parse_args(
                 o.duration = Some(Duration::from_secs_f64(s.max(0.0)));
             }
             "--map-cache" => o.map_cache = Some(PathBuf::from(value("--map-cache")?)),
+            "--pack-cache" => o.pack_cache = Some(PathBuf::from(value("--pack-cache")?)),
+            "--key" => {
+                let v = value("--key")?;
+                let (at, key) = v
+                    .split_once(':')
+                    .and_then(|(t, k)| Some((t.parse::<f32>().ok()?, k)))
+                    .filter(|(t, k)| t.is_finite() && *t >= 0.0 && !k.is_empty())
+                    .ok_or("--key must be <secs>:<key>, e.g. 1.5:F3")?;
+                o.keys.push((at, key.to_string()));
+            }
             "-v" | "--verbose" => o.verbose = true,
             other => return Err(format!("unknown argument {other}")),
         }
@@ -213,6 +241,13 @@ struct Bot {
     rng: Rng,
     chatted: bool,
     last_step_ms: u64,
+    /// The zone's packs, running headless.
+    packs: BotPacks,
+    /// When the bot reached the arena, for `--key`.
+    playing_since: Option<Instant>,
+    /// How many `--key` presses are done.
+    keys_done: usize,
+    last_pack_tick: Instant,
 }
 
 impl Bot {
@@ -285,7 +320,38 @@ impl Bot {
                     log::error!("[{}] {reason}; left the zone", self.label)
                 }
                 SessionEvent::Seeds { green_seed, .. } => self.green_seed = green_seed,
+                SessionEvent::PackReady {
+                    listing,
+                    pack,
+                    cached,
+                } => {
+                    let from = if cached {
+                        "from the cache"
+                    } else {
+                        "downloaded"
+                    };
+                    log::info!(
+                        "[{}] pack {} {} ready ({from})",
+                        self.label,
+                        pack.manifest.pack_id,
+                        pack.manifest.version
+                    );
+                    let out = self.packs.start(&pack, listing.pack_idx);
+                    self.carry(out);
+                }
+                SessionEvent::PackFailed { listing, reason } => {
+                    log::warn!(
+                        "[{}] pack {} inactive: {reason}",
+                        self.label,
+                        listing.pack.id
+                    )
+                }
+                SessionEvent::ExtData { pack_idx, payload } => {
+                    let out = self.packs.ext(pack_idx, &payload);
+                    self.carry(out);
+                }
                 SessionEvent::Playing => {
+                    self.playing_since.get_or_insert_with(Instant::now);
                     let n = self.session.players().count();
                     self.log(format_args!("in the arena with {n} player(s)"));
                     // Servers start you as a spectator; ask for the ship.
@@ -343,6 +409,52 @@ impl Bot {
                 ),
                 _ => {}
             }
+        }
+    }
+
+    /// Carries out what the packs did: sends go to the zone, the rest is
+    /// logged (always, whatever `--verbose` says: a test reads these lines).
+    fn carry(&mut self, out: Vec<Out>) {
+        for o in out {
+            match o {
+                Out::Send { pack_idx, payload } => {
+                    if !self.session.send_ext_data(pack_idx, &payload) {
+                        log::warn!(
+                            "[{}] pack DATA on {pack_idx}: the zone did not grant it",
+                            self.label
+                        );
+                    }
+                }
+                Out::Played { pack, asset } => {
+                    log::info!("[{}] pack {pack} plays {asset}", self.label)
+                }
+                Out::Print { pack, line } => log::info!("[{}] [{pack}] {line}", self.label),
+                Out::Error { pack, message } => {
+                    log::warn!("[{}] pack {pack}: {message}", self.label)
+                }
+            }
+        }
+    }
+
+    /// Presses the `--key` keys that are due and runs the packs' ticks.
+    fn run_packs(&mut self, keys: &[(f32, String)]) {
+        if let Some(since) = self.playing_since {
+            let t = since.elapsed().as_secs_f32();
+            while let Some((at, key)) = keys.get(self.keys_done) {
+                if *at > t {
+                    break;
+                }
+                self.keys_done += 1;
+                self.log(format_args!("key {key}"));
+                let out = self.packs.key(key);
+                self.carry(out);
+            }
+        }
+        let dt = self.last_pack_tick.elapsed().as_secs_f64();
+        self.last_pack_tick = Instant::now();
+        if self.packs.any() {
+            let out = self.packs.tick(dt);
+            self.carry(out);
         }
     }
 
@@ -479,7 +591,8 @@ fn main() {
                     std::process::exit(2);
                 }
             };
-        let session = Session::with_negotiation(cfg, driver.now_ms(), negotiation);
+        let mut session = Session::with_negotiation(cfg, driver.now_ms(), negotiation);
+        session.set_pack_cache(opts.pack_cache.clone().map(PackCache::new));
         bots.push(Bot {
             label: name,
             session,
@@ -491,6 +604,10 @@ fn main() {
             rng: Rng::new(seed | 1),
             chatted: false,
             last_step_ms: 0,
+            packs: BotPacks::default(),
+            playing_since: None,
+            keys_done: 0,
+            last_pack_tick: Instant::now(),
         });
     }
     log::info!("{} bot(s) connecting to {}", bots.len(), opts.server);
@@ -533,6 +650,7 @@ fn main() {
                         }
                     }
                 }
+                bot.run_packs(&opts.keys);
                 if bot.world.is_some() {
                     bot.fly(now);
                 } else if bot.session.position_due(now) {
@@ -574,6 +692,19 @@ fn private_chat(text: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `--key` takes `<secs>:<key>` and repeats; `--pack-cache` a directory.
+    #[test]
+    fn pack_keys_and_cache_are_taken_from_the_command_line() {
+        let o = parse("--server x:1 --pack-cache packs --key 1:F3 --key 1.5:2")
+            .unwrap()
+            .unwrap();
+        assert_eq!(o.pack_cache, Some(PathBuf::from("packs")));
+        assert_eq!(o.keys, [(1.0, "F3".to_string()), (1.5, "2".to_string())]);
+        for bad in ["--key F3", "--key x:F3", "--key 1:", "--key -1:F3"] {
+            assert!(parse(&format!("--server x:1 {bad}")).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn each_bot_keeps_its_own_machine_id() {
