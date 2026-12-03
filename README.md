@@ -45,6 +45,8 @@ cargo run --release
 oss-core's `main` usually works. CI builds against the oss-core commit named in
 [`oss-core.rev`](oss-core.rev), so if `main` does not build here, check out that commit
 in `../oss-core` (`git -C ../oss-core checkout $(head -n 1 oss-core.rev)`).
+The play test (`scripts/playtest.sh`) builds oss-server too; CI builds the oss-server commit
+in [`oss-server.rev`](oss-server.rev), which is bumped together with `oss-core.rev`.
 
 That opens the login screen: zone, name, password, arena, ship. **The first time, just
 press Enter**: with no name typed, a new install flies you straight into the offline
