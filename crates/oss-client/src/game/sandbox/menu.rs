@@ -122,6 +122,7 @@ impl Sandbox {
             MenuChoice::Ship(kind) => self.request_ship(kind),
             MenuChoice::FrameRate => self.fps_view = self.fps_view.next(),
             MenuChoice::Arenas => self.ask_for_arenas(),
+            MenuChoice::Packs => self.open_packs(),
         }
         true
     }
@@ -176,6 +177,7 @@ impl Sandbox {
             keys.push((" N = Zone news", Stroke::press(KeyCode::KeyN).typing('n')));
         }
         keys.push((" O = Options", Stroke::press(KeyCode::KeyO).typing('o')));
+        keys.push((" P = Packs", Stroke::press(KeyCode::KeyP).typing('p')));
         keys.push(("F12= Frame rate", Stroke::press(KeyCode::F12)));
         self.menu_spots.clear();
         // Spectator is a row under the eight ships, and it is there whether or
@@ -268,6 +270,8 @@ enum MenuChoice {
     FrameRate,
     /// Esc then A: the zone's arena list.
     Arenas,
+    /// Esc then P: the Packs menu.
+    Packs,
 }
 
 /// What a character typed on the menu does, or `None` for "any other key to
@@ -286,6 +290,7 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
         'n' if has_news => Some(MenuChoice::News),
         'f' => Some(MenuChoice::FrameRate),
         'a' if online => Some(MenuChoice::Arenas),
+        'p' => Some(MenuChoice::Packs),
         d @ '1'..='8' => Some(MenuChoice::Ship(d as u8 - b'1')),
         _ => None,
     }
@@ -359,6 +364,9 @@ mod tests {
         assert_eq!(menu_choice('1', false, false), Some(MenuChoice::Ship(0)));
         assert_eq!(menu_choice('8', false, false), Some(MenuChoice::Ship(7)));
         assert_eq!(menu_choice('f', false, false), Some(MenuChoice::FrameRate));
+        // The Packs menu is there offline too: `--pack` packs and the cache.
+        assert_eq!(menu_choice('p', false, false), Some(MenuChoice::Packs));
+        assert_eq!(menu_choice('P', true, true), Some(MenuChoice::Packs));
         assert_eq!(
             menu_choice('9', false, false),
             None,
