@@ -58,9 +58,9 @@ pub struct Art {
     pub rocket: Region,
     /// Powerball: normal, phased and trail frames, a third each.
     pub powerb: Region,
-    /// Per-ship replacement sheets from LVZ files (`ship1`..`ship8`): region and
-    /// frame side (40 square frames).
-    pub ship_sheets: [Option<(Region, u32)>; 8],
+    /// Per-ship replacement sheets (`ship1`..`ship8` from LVZ files): region,
+    /// and the width and height of its 40 frames, which need not be square.
+    pub ship_sheets: [Option<(Region, u32, u32)>; 8],
 }
 
 /// Sheets an LVZ file can replace, by file name without extension (lowercase),
@@ -89,12 +89,22 @@ impl Art {
 
     /// Ship sprite for ship type `kind` (0..8) facing `direction` (0..40).
     pub fn ship(&self, kind: u8, direction: u8) -> Region {
-        if let Some(Some((sheet, side))) = self.ship_sheets.get(kind as usize) {
-            return sheet.frame(*side, *side, direction as u32 % 40);
+        if let Some(Some((sheet, fw, fh))) = self.ship_sheets.get(kind as usize) {
+            return sheet.frame(*fw, *fh, direction as u32 % 40);
         }
         self.ships
             .frame(36, 36, kind as u32 * 40 + direction as u32 % 40)
     }
+}
+
+/// The frame size of an LVZ ship sheet (`ship1`..`ship8`): 40 square frames
+/// (10 by 4 in the stock layout), whatever the image's proportions. `None`
+/// when that gives frames under a pixel. Packs' `[[ship_sheet]]` tables give
+/// their frame size instead, and may be non-square; [`Art::ship_sheets`]
+/// holds width and height for those.
+pub fn lvz_ship_frame(width: u32, height: u32) -> Option<(u32, u32)> {
+    let side = ((f64::from(width) * f64::from(height) / 40.0).sqrt()) as u32;
+    (side > 0).then_some((side, side))
 }
 
 /// Picks the frame of a looping animation of `count` frames lasting `duration` seconds.
@@ -239,15 +249,29 @@ pub fn load_with(
     art.powerb = sheet("powerb", false)?;
     drop(sheet);
     for (k, slot) in art.ship_sheets.iter_mut().enumerate() {
-        if let Some(img) = overrides.get(&format!("ship{}", k + 1)) {
-            // 40 square frames (10 by 4 in the stock layout).
-            let side = ((img.width as f64 * img.height as f64 / 40.0).sqrt()) as u32;
-            if side > 0 {
-                *slot = Some((add(img)?, side));
-            }
+        if let Some(img) = overrides.get(&format!("ship{}", k + 1))
+            && let Some((fw, fh)) = lvz_ship_frame(img.width, img.height)
+        {
+            *slot = Some((add(img)?, fw, fh));
         }
     }
 
     let size = atlas.size();
     Ok((art, size, atlas.into_pixels()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_lvz_ship_sheet_has_forty_square_frames() {
+        // The stock 10 by 4 layout at the stock size and larger.
+        assert_eq!(lvz_ship_frame(360, 144), Some((36, 36)));
+        assert_eq!(lvz_ship_frame(960, 384), Some((96, 96)));
+        // Other proportions still give 40 frames' worth of square side.
+        assert_eq!(lvz_ship_frame(1440, 36), Some((36, 36)));
+        assert_eq!(lvz_ship_frame(4, 2), None);
+        assert_eq!(lvz_ship_frame(0, 0), None);
+    }
 }
