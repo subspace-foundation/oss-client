@@ -29,17 +29,22 @@
 //! The buffer sits after the session has decoded a report, so it treats one
 //! that came as a single position, in a batch or in a `POS_EXT` frame alike.
 //! Your own ship is never in it.
+//!
+//! The buffer keeps time in milliseconds of the server's clock, not in its
+//! 10 ms ticks: a report is released at the first frame at or after the
+//! millisecond it is due, rather than at the first frame after the next
+//! tick boundary, which held every report about half a frame longer.
 
 use std::collections::{HashMap, VecDeque};
 
-/// Ticks per second (the server's clock).
-const TICKS_PER_SEC: u32 = 100;
-/// How fast the transit floor creeps up while nothing beats it: a tick in
-/// this many.
-const FLOOR_CREEP: u32 = TICKS_PER_SEC;
-/// How fast the margin falls once reports stop arriving late: a tick in this
-/// many.
-const MARGIN_DECAY: u32 = TICKS_PER_SEC / 2;
+/// Milliseconds per tick of the server's clock.
+const MS_PER_TICK: u32 = 10;
+/// How fast the transit floor creeps up while nothing beats it: a tick
+/// (10 ms) every this many milliseconds.
+const FLOOR_CREEP: u32 = 1000;
+/// How fast the margin falls once reports stop arriving late: a tick (10 ms)
+/// every this many milliseconds.
+const MARGIN_DECAY: u32 = 500;
 /// The most reports held per player. More means the clock has gone wrong; the
 /// oldest is then applied at once.
 const MAX_QUEUED: usize = 64;
@@ -152,7 +157,8 @@ pub struct PlayoutStats {
 struct Lane<T> {
     /// Waiting reports, oldest first, by server time.
     queue: VecDeque<(u32, T)>,
-    /// The transit floor in ticks, and the server time it was set at.
+    /// The transit floor in milliseconds, and the server time (ms) it was
+    /// set at.
     floor: u32,
     floor_at: u32,
     /// The server time of the newest report applied, to drop older ones.
@@ -162,7 +168,7 @@ struct Lane<T> {
 impl<T> Lane<T> {
     fn floor(&self, now: u32) -> u32 {
         // A clock that stepped back (a resync) counts as no time passed.
-        self.floor + diff(now, self.floor_at).max(0) as u32 / FLOOR_CREEP
+        self.floor + diff(now, self.floor_at).max(0) as u32 / FLOOR_CREEP * MS_PER_TICK
     }
 }
 
@@ -172,7 +178,8 @@ impl<T> Lane<T> {
 pub struct Playout<T> {
     mode: Mode,
     lanes: HashMap<i16, Lane<T>>,
-    /// The margin in ticks, and the server time it was last raised.
+    /// The margin in milliseconds, and the server time (ms) it was last
+    /// raised.
     margin: u32,
     margin_at: u32,
     stats: PlayoutStats,
@@ -185,13 +192,16 @@ impl<T> Default for Playout<T> {
     }
 }
 
-/// `a - b` in server ticks, as a signed difference (the clock wraps).
+/// `a - b` in server ticks or milliseconds, as a signed difference (the
+/// clock wraps).
 fn diff(a: u32, b: u32) -> i32 {
     a.wrapping_sub(b) as i32
 }
 
-fn ticks(ms: u32) -> u32 {
-    ms.div_ceil(1000 / TICKS_PER_SEC)
+/// A server time in ticks, in milliseconds. It wraps with the tick clock:
+/// ten times 2^31 ticks is a whole number of 2^32 ms.
+fn ms(ticks: u32) -> u32 {
+    ticks.wrapping_mul(MS_PER_TICK)
 }
 
 impl<T> Playout<T> {
@@ -213,24 +223,24 @@ impl<T> Playout<T> {
         self.mode = mode;
         self.margin = self.margin.clamp(self.min_margin(), self.max_margin());
         if let Mode::Fixed(ms) = mode {
-            self.margin = ticks(ms);
+            self.margin = ms;
         }
-        self.stats.margin_ms = self.margin * 10;
+        self.stats.margin_ms = self.margin;
     }
 
     fn min_margin(&self) -> u32 {
         match self.mode {
             Mode::Off => 0,
-            Mode::Fixed(ms) => ticks(ms),
-            Mode::Auto { min_ms, .. } => ticks(min_ms),
+            Mode::Fixed(ms) => ms,
+            Mode::Auto { min_ms, .. } => min_ms,
         }
     }
 
     fn max_margin(&self) -> u32 {
         match self.mode {
             Mode::Off => 0,
-            Mode::Fixed(ms) => ticks(ms),
-            Mode::Auto { min_ms, max_ms } => ticks(max_ms.max(min_ms)),
+            Mode::Fixed(ms) => ms,
+            Mode::Auto { min_ms, max_ms } => max_ms.max(min_ms),
         }
     }
 
@@ -239,9 +249,16 @@ impl<T> Playout<T> {
     }
 
     /// Takes a report from `pid` stamped `stamp` (server ticks) that arrived
-    /// at `now` (server ticks, as the client reckons them).
+    /// at `now` (server ticks, as the client reckons them). See
+    /// [`push_ms`](Self::push_ms) for a clock finer than a tick.
     pub fn push(&mut self, pid: i16, stamp: u32, now: u32, item: T) {
-        let age = diff(now, stamp).max(0) as u32;
+        self.push_ms(pid, stamp, ms(now), item);
+    }
+
+    /// [`push`](Self::push) with `now` in milliseconds of the server's clock
+    /// (its ticks times ten, plus the milliseconds since the last tick).
+    pub fn push_ms(&mut self, pid: i16, stamp: u32, now: u32, item: T) {
+        let age = diff(now, ms(stamp)).max(0) as u32;
         let max_margin = self.max_margin();
         let lane = self.lanes.entry(pid).or_insert_with(|| Lane {
             queue: VecDeque::new(),
@@ -282,26 +299,38 @@ impl<T> Playout<T> {
         }
     }
 
-    /// The reports due at `now`, oldest first per player. Call it once a
-    /// frame, after pushing what arrived.
+    /// The reports due at `now` (server ticks), oldest first per player.
+    /// Call it once a frame, after pushing what arrived. See
+    /// [`release_ms`](Self::release_ms) for a clock finer than a tick.
     pub fn release(&mut self, now: u32) -> Vec<Due<T>> {
+        self.release_ms(ms(now))
+    }
+
+    /// [`release`](Self::release) with `now` in milliseconds of the server's
+    /// clock, as for [`push_ms`](Self::push_ms). A report's age is still
+    /// whole ticks (rounded down), as the simulation carries it forward.
+    pub fn release_ms(&mut self, now: u32) -> Vec<Due<T>> {
         if let Mode::Auto { .. } = self.mode {
             let since = diff(now, self.margin_at).max(0) as u32;
             if self.margin > self.min_margin() && since >= MARGIN_DECAY {
                 let steps = since / MARGIN_DECAY;
-                self.margin = self.margin.saturating_sub(steps).max(self.min_margin());
+                self.margin = self
+                    .margin
+                    .saturating_sub(steps * MS_PER_TICK)
+                    .max(self.min_margin());
                 self.margin_at = self.margin_at.wrapping_add(steps * MARGIN_DECAY);
             }
             self.margin = self.margin.max(self.min_margin());
         }
-        self.stats.margin_ms = self.margin * 10;
+        self.stats.margin_ms = self.margin;
         let off = self.mode == Mode::Off;
         let margin = self.margin;
         let mut out = Vec::new();
         for (&pid, lane) in &mut self.lanes {
             let hold = lane.floor(now) + margin;
             while let Some(&(stamp, _)) = lane.queue.front() {
-                let due = off || lane.queue.len() > MAX_QUEUED || diff(now, stamp) >= hold as i32;
+                let due =
+                    off || lane.queue.len() > MAX_QUEUED || diff(now, ms(stamp)) >= hold as i32;
                 if !due {
                     break;
                 }
@@ -311,7 +340,7 @@ impl<T> Playout<T> {
                 lane.played = Some(stamp);
                 out.push(Due {
                     pid,
-                    age: diff(now, stamp).max(0) as u32,
+                    age: diff(now, ms(stamp)).max(0) as u32 / MS_PER_TICK,
                     item,
                 });
             }
@@ -339,7 +368,7 @@ impl<T> Playout<T> {
     pub fn clear(&mut self) {
         self.lanes.clear();
         self.margin = self.min_margin();
-        self.stats.margin_ms = self.margin * 10;
+        self.stats.margin_ms = self.margin;
     }
 }
 
@@ -542,6 +571,32 @@ mod tests {
         p.push(1, 1020, 1025, ());
         assert!(p.release(1025).is_empty(), "the floor did not jump");
         assert_eq!(p.release(1031).len(), 1);
+    }
+
+    /// On a millisecond clock a report leaves at the millisecond it is due,
+    /// not at the next tick boundary; its age is still whole ticks.
+    #[test]
+    fn release_is_to_the_millisecond() {
+        let mut p = Playout::new(Mode::Fixed(25));
+        // stamped at tick 100 (1000 ms), arrived at 1043 ms: floor 43 ms
+        p.push_ms(4, 100, 1_043, 'a');
+        assert!(p.release_ms(1_067).is_empty(), "due at 1043 + 25 = 1068");
+        let due = p.release_ms(1_068);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].age, 6, "68 ms is 6 whole ticks");
+        assert_eq!(p.stats().margin_ms, 25, "not rounded up to a tick");
+    }
+
+    /// Both clocks wrap together: ten times 2^31 ticks is a whole number of
+    /// 2^32 ms, so a report stamped just before the tick clock wraps is due
+    /// just after.
+    #[test]
+    fn the_millisecond_clock_wraps_with_the_ticks() {
+        let mut p = Playout::new(Mode::Fixed(20));
+        let last = 0x7FFF_FFFFu32; // the tick clock's last value
+        p.push_ms(1, last, 0, 'a'); // 10 ms old, at the wrap: due at 20 ms
+        assert!(p.release_ms(19).is_empty());
+        assert_eq!(p.release_ms(20).len(), 1);
     }
 
     #[test]
