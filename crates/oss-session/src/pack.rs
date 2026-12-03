@@ -898,7 +898,15 @@ impl PackCache {
     /// The cached pack with this hash, checked again: its bytes must still
     /// hash to `sha256` and pass the archive checks. Anything else is a miss,
     /// and the bad file is removed so it is fetched afresh.
+    /// A hit counts as a use for [`installed`](Self::installed)'s order.
     pub fn load(&self, sha256: &[u8; 32], api: u8, ext: u8) -> Option<Pack> {
+        let pack = self.check(sha256, api, ext)?;
+        touch(&self.path(sha256));
+        Some(pack)
+    }
+
+    /// [`load`](Self::load) without marking the pack as used.
+    fn check(&self, sha256: &[u8; 32], api: u8, ext: u8) -> Option<Pack> {
         let path = self.path(sha256);
         let bytes = std::fs::read(&path).ok()?;
         let valid = (self::sha256(&bytes) == *sha256)
@@ -910,16 +918,14 @@ impl PackCache {
                 path.display()
             );
             let _ = std::fs::remove_file(&path);
-        } else {
-            touch(&path);
         }
         valid
     }
 
     /// The packs held here, most recently used first, each checked as
-    /// [`load`](Self::load) checks it: what a client lists in `CAPS`. Lazy, so
-    /// a caller that stops early (the frame is full) reads no more archives
-    /// than it lists.
+    /// [`load`](Self::load) checks it: what a client lists in `CAPS`. Listing
+    /// is not a use, so it leaves the order as it was. Lazy, so a caller that
+    /// stops early (the frame is full) reads no more archives than it lists.
     pub fn installed(&self, api: u8, ext: u8) -> impl Iterator<Item = InstalledPack> + '_ {
         let mut found: Vec<([u8; 32], std::time::SystemTime)> = std::fs::read_dir(&self.dir)
             .into_iter()
@@ -934,7 +940,7 @@ impl PackCache {
             .collect();
         found.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         found.into_iter().filter_map(move |(sha, _)| {
-            let pack = self.load(&sha, api, ext)?;
+            let pack = self.check(&sha, api, ext)?;
             let version = parse_version(&pack.manifest.version)?;
             Some(InstalledPack {
                 pack_id: pack.manifest.pack_id,
@@ -1096,6 +1102,8 @@ mod tests {
             ]
         );
         assert!(!cache.path(&[9; 32]).exists(), "the damaged one is removed");
+        // Listing is not a use: the order holds from one listing to the next.
+        assert_eq!(cache.installed(API_VERSION, 1).collect::<Vec<_>>(), listed);
         // Using the older pack moves it to the front.
         assert!(cache.load(&v, API_VERSION, 1).is_some());
         let first = cache.installed(API_VERSION, 1).next().unwrap();
