@@ -46,7 +46,9 @@ env:
   RUST_PINNED: "1.100.0"
 
 # oss-core is consumed as a sibling path dependency (../oss-core), so both repos
-# are checked out side by side.
+# are checked out side by side. It is taken from this repository's own owner, so
+# a fork tests against its own oss-core and a change spanning both repos can be
+# tested before either lands; upstream that is the same repository as before.
 jobs:
   test:
     strategy:
@@ -63,7 +65,7 @@ jobs:
           path: oss-client
       - uses: actions/checkout@v4
         with:
-          repository: osubspace/oss-core
+          repository: ${{ github.repository_owner }}/oss-core
           path: oss-core
       - name: Linux system libraries (windowing, audio, gamepad)
         if: runner.os == 'Linux'
@@ -94,7 +96,7 @@ jobs:
           path: oss-client
       - uses: actions/checkout@v4
         with:
-          repository: osubspace/oss-core
+          repository: ${{ github.repository_owner }}/oss-core
           path: oss-core
       # cargo doc runs build scripts, so this needs the same system libraries
       # the test job installs.
@@ -118,7 +120,7 @@ jobs:
           path: oss-client
       - uses: actions/checkout@v4
         with:
-          repository: osubspace/oss-core
+          repository: ${{ github.repository_owner }}/oss-core
           path: oss-core
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
