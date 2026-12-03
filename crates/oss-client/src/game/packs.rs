@@ -987,6 +987,19 @@ mod tests {
         assert!(packs.any());
     }
 
+    /// The Voice Menu's clips play in the voice category, reloaded or not;
+    /// other packs' sounds are interface sounds.
+    #[test]
+    fn voice_menu_clips_play_in_the_voice_category() {
+        use crate::audio::Category;
+        for generation in [0, 3] {
+            let key = super::sound_key("example.voice-menu", generation, "sounds/clip2.wav");
+            assert_eq!(Category::of_sound(&key), Category::Voice, "{key}");
+        }
+        let other = super::sound_key("example.lights", 0, "sounds/clip2.wav");
+        assert_eq!(Category::of_sound(&other), Category::Ui);
+    }
+
     /// The console keeps its newest lines and goes away after a while.
     #[test]
     fn the_console_keeps_its_newest_lines_for_a_while() {
