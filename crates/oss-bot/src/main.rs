@@ -269,6 +269,16 @@ impl Bot {
         }
     }
 
+    /// The transport limits the connection sends and accepts with now (see
+    /// `max_datagram` in the extension spec), for logs and end-to-end checks.
+    fn log_limits(&self) {
+        let (accept, send) = self.session.connection().limits();
+        self.log(format_args!(
+            "transport: sends datagrams up to {} B with {} reliables in flight; accepts up to {} B",
+            send.max_datagram, send.window, accept.max_datagram
+        ));
+    }
+
     fn handle_events(&mut self, opts: &Options, cache: &MapCache) {
         while let Some(ev) = self.session.poll_event() {
             match ev {
@@ -321,6 +331,7 @@ impl Bot {
                         log::warn!("[{}] couldn't cache map {name}: {e}", self.label);
                     }
                     self.log(format_args!("map {name} ready ({} bytes)", data.len()));
+                    self.log_limits();
                     self.map = Some(data);
                 }
                 SessionEvent::MapRejected { name, reason } => log::error!(
@@ -332,6 +343,13 @@ impl Bot {
                     log::error!("[{}] {reason}; left the zone", self.label)
                 }
                 SessionEvent::Seeds { green_seed, .. } => self.green_seed = green_seed,
+                SessionEvent::ExtGranted { ref grant, .. } => {
+                    match grant.caps.max_datagram {
+                        Some(n) => self.log(format_args!("max_datagram {n} granted")),
+                        None => self.log("max_datagram not granted"),
+                    }
+                    self.log_limits();
+                }
                 SessionEvent::PackReady {
                     listing,
                     pack,
