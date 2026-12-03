@@ -294,6 +294,17 @@ def analyse_run(run):
             k = bisect.bisect_left(s.tx_t, us)
             if k < len(s.tx_t):
                 st["input → packet sent"].append((s.tx_t[k] - us) / 1000)
+        # a change of the steering controls (thrust, reverse, left, right)
+        # -> the next packet. The change is stamped at its tick's start on
+        # the session's millisecond clock, up to 1 ms late against the wall
+        # clock, so a packet stamped up to 1 ms earlier can carry it.
+        prev = 0
+        for us, bits in s.ins:
+            if (bits ^ prev) & 0xF:
+                k = bisect.bisect_left(s.tx_t, us - 1000)
+                if k < len(s.tx_t):
+                    st["steering change → packet sent"].append(max(0, s.tx_t[k] - us) / 1000)
+            prev = bits
         disp = Display(r, s.me)
         view_of_shooter = disp
         shooter_view = Display(s, r.me)
@@ -440,6 +451,7 @@ def analyse_run(run):
 
 STAGES = [
     "input → packet sent",
+    "steering change → packet sent",
     "sent → zone receives",
     "zone receives → zone sends",
     "zone sends → receiver gets",
