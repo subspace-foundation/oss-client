@@ -42,7 +42,9 @@ cd oss-client
 cargo run --release
 ```
 
-That opens the login screen: zone, name, password, arena, ship. **F3** there is the zone
+That opens the login screen: zone, name, password, arena, ship. **The first time, just
+press Enter**: with no name typed, a new install flies you straight into the offline
+sandbox ([the first time](docs/playing.md#the-first-time)). **F3** there is the zone
 browser, **F5** the offline sandbox. Or name the zone on the command line. If a password is
 saved for that name and zone (tick **Remember** on the login screen once), `--server` goes
 straight in with it; with none saved, it opens the login screen filled in, for you to type

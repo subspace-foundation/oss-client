@@ -9,6 +9,22 @@ because it reads them out of the table rather than having them written down besi
 That is how Continuum's own help works, and it is why this page says "the defaults"
 rather than "the keys".
 
+## The first time
+
+**Start the client and press Enter.** On a new install the start-up screen says so at its
+foot, and Enter puts you in a ship in the offline sandbox (below): the built-in map, stock
+settings, no account and no server. Fly about, press **F1** for the keys, and **Esc** then
+**Q** brings you back to the start-up screen.
+
+To play a zone, type a name on that screen first. With a name, Enter plays the zone named
+on the form, and **F3** lists the zones online to pick from; once you pick a zone (or type
+one in), Enter asks for a name for it rather than going to the sandbox. The first zone you play is
+remembered (in `login.ini` beside the settings), and from then on the start-up screen is
+the ordinary one: Enter with no name asks for a name, and **F5** is still the sandbox.
+
+Nothing of this applies when the command line names a zone, or when the settings already
+give a name: then Enter plays as it always did.
+
 ## Flying
 
 | Key | Does |
@@ -166,7 +182,7 @@ plays — the format is described in
 
 ## The offline sandbox
 
-F5 on the login screen, or:
+F5 on the login screen, Enter there on a new install with no name typed, or:
 
 ```sh
 oss-client --sandbox
