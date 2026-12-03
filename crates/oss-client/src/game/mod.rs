@@ -10,6 +10,7 @@ pub mod hud;
 pub mod input;
 pub mod login;
 pub mod lvz;
+pub mod netgraph;
 pub mod online;
 pub mod packs;
 pub mod palette;
