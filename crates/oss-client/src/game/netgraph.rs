@@ -7,14 +7,16 @@
 //! change of encoding is visible in play. They are packets, not positions: a
 //! batched packet or a `POS_EXT` frame carries many, which is the point of it. Under the figures, the last minute as bars.
 //!
-//! The figures come from the transport's counters ([`Stats`]) and the
-//! session's game-level ones ([`NetCounters`]); this module only turns two
-//! readings of each into rates.
+//! The figures come from the transport's counters ([`Stats`]), the
+//! session's game-level ones ([`NetCounters`]) and the jitter buffer's
+//! ([`PlayoutStats`]); this module only turns two readings of each into rates.
 
 use std::collections::VecDeque;
 
 use oss_net::Stats;
 use oss_session::netstats::{Encoding, NetCounters};
+
+use super::playout::PlayoutStats;
 
 /// How often a reading becomes a sample.
 pub const SAMPLE_MS: u64 = 1_000;
@@ -29,6 +31,12 @@ pub struct Sample {
     pub ping_ms: Option<u64>,
     /// Interarrival jitter of other players' positions.
     pub jitter_ms: f32,
+    /// How long the jitter buffer holds their positions back (see
+    /// [`super::playout`]), at the end of the second.
+    pub buffer_ms: u32,
+    /// The share of their positions that came later than the buffer allowed
+    /// for, so were shown at once; `None` when none were shown.
+    pub late_pct: Option<f32>,
     /// Reliable packets sent again, as a share of the reliable packets sent:
     /// a packet or its acknowledgement was lost. `None` when none were sent.
     /// It is the only loss the client can see by itself; unreliable packets
@@ -55,6 +63,7 @@ struct Reading {
     at_ms: u64,
     net: NetCounters,
     stats: Stats,
+    playout: PlayoutStats,
 }
 
 /// Collects readings and keeps the last minute of samples.
@@ -62,9 +71,16 @@ struct Reading {
 pub struct NetGraph {
     last: Option<Reading>,
     history: VecDeque<Sample>,
+    /// The jitter buffer's counters, as last given to [`NetGraph::playout`].
+    playout: PlayoutStats,
 }
 
 impl NetGraph {
+    /// Gives the jitter buffer's counters, for the next reading.
+    pub fn playout(&mut self, stats: PlayoutStats) {
+        self.playout = stats;
+    }
+
     /// Takes a reading. Every [`SAMPLE_MS`] the change since the previous
     /// sample becomes a new one. Call it every frame while online; it does
     /// nothing in between.
@@ -73,6 +89,7 @@ impl NetGraph {
             at_ms: now_ms,
             net,
             stats,
+            playout: self.playout,
         };
         let Some(was) = self.last else {
             self.last = Some(now);
@@ -99,9 +116,13 @@ impl NetGraph {
             positions[e.index()] = rate(a.packets, b.packets);
             position_bytes[e.index()] = rate(a.bytes, b.bytes);
         }
+        let played = now.playout.played.saturating_sub(was.playout.played);
+        let late = now.playout.late.saturating_sub(was.playout.late);
         let s = Sample {
             ping_ms,
             jitter_ms: net.jitter_ms,
+            buffer_ms: now.playout.margin_ms,
+            late_pct: (played > 0).then(|| (100.0 * late as f32 / played as f32).min(100.0)),
             loss_pct: (reliable > 0).then(|| (100.0 * resent as f32 / reliable as f32).min(100.0)),
             datagrams_in: rate(was.stats.datagrams_received, stats.datagrams_received),
             bytes_in: rate(was.stats.bytes_received, stats.bytes_received),
@@ -146,6 +167,10 @@ impl NetGraph {
         let loss = s
             .loss_pct
             .map_or_else(|| "-".to_string(), |l| format!("{l:.1}%"));
+        let buffer = match s.late_pct {
+            Some(l) if l > 0.0 => format!("{} ms ({l:.0}% late)", s.buffer_ms),
+            _ => format!("{} ms", s.buffer_ms),
+        };
         let kb = |b: f32| b / 1024.0;
         let mut enc = String::from("position pkts/s");
         for e in Encoding::ALL {
@@ -157,7 +182,10 @@ impl NetGraph {
             );
         }
         vec![
-            format!("ping {ping}  jitter {:.0} ms  loss {loss}", s.jitter_ms),
+            format!(
+                "ping {ping}  jitter {:.0} ms  buffer {buffer}  loss {loss}",
+                s.jitter_ms
+            ),
             format!(
                 "in {:.0} pkt/s {:.1} kB/s  out {:.0} pkt/s {:.1} kB/s",
                 s.datagrams_in,
@@ -281,7 +309,7 @@ mod tests {
         assert_eq!((s.datagrams_out, s.bytes_out), (40.0, 1_600.0));
         assert_eq!(s.loss_pct, Some(1.5));
         let lines = g.lines();
-        assert_eq!(lines[0], "ping 50 ms  jitter 8 ms  loss 1.5%");
+        assert_eq!(lines[0], "ping 50 ms  jitter 8 ms  buffer 0 ms  loss 1.5%");
         assert_eq!(lines[1], "in 130 pkt/s 12.7 kB/s  out 40 pkt/s 1.6 kB/s");
         assert_eq!(
             lines[2],
@@ -295,7 +323,7 @@ mod tests {
         g.sample(0, None, counters(0, 0, 0, 0, 0.0), stats(0, 0, 0));
         g.sample(1_000, None, counters(0, 0, 0, 0, 0.0), stats(0, 0, 0));
         assert_eq!(g.latest().map(|s| s.loss_pct), Some(None));
-        assert_eq!(g.lines()[0], "ping -  jitter 0 ms  loss -");
+        assert_eq!(g.lines()[0], "ping -  jitter 0 ms  buffer 0 ms  loss -");
         assert_eq!(NetGraph::default().lines(), ["net: measuring..."]);
     }
 
@@ -334,5 +362,30 @@ mod tests {
         // positions: all original first, all POS_EXT next, both full height
         assert!(first.iter().any(|r| r.4 == ENCODING[0] && r.3 == 20.0));
         assert!(second.iter().any(|r| r.4 == ENCODING[2] && r.3 == 20.0));
+    }
+
+    /// The jitter buffer shows on the first line: how long it holds positions
+    /// back, and the share that came too late for it over the second.
+    #[test]
+    fn the_buffer_and_late_share_show() {
+        let mut g = NetGraph::default();
+        g.playout(PlayoutStats {
+            margin_ms: 0,
+            played: 0,
+            late: 0,
+        });
+        g.sample(0, Some(50), counters(0, 0, 0, 0, 0.0), stats(0, 0, 0));
+        g.playout(PlayoutStats {
+            margin_ms: 60,
+            played: 200,
+            late: 10,
+        });
+        g.sample(1_000, Some(50), counters(0, 0, 0, 0, 30.0), stats(0, 0, 0));
+        let s = *g.latest().expect("a sample");
+        assert_eq!((s.buffer_ms, s.late_pct), (60, Some(5.0)));
+        assert_eq!(
+            g.lines()[0],
+            "ping 50 ms  jitter 30 ms  buffer 60 ms (5% late)  loss -"
+        );
     }
 }
