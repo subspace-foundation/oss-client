@@ -228,9 +228,11 @@ pub struct SessionConfig {
     /// ([`oss_proto::ext`]), or `None` to send no `CAPS` at all and stay a
     /// classic client.
     ///
-    /// The default offers the extension protocol and `positions_ext`, the one
-    /// optional capability the session implements itself: a granted `POS_EXT`
-    /// moves players exactly as the original position packets do. For the
+    /// The default offers the extension protocol, `positions_ext` and
+    /// `position_rate`, the optional capabilities the session implements
+    /// itself: a granted `POS_EXT` moves players exactly as the original
+    /// position packets do, and a granted `position_rate` makes
+    /// [`Session::position_interval`] shorter. For the
     /// others the session only reports what a server sends
     /// ([`SessionEvent::ExtGranted`] and the events after it); a front end
     /// that draws tile layers or ship visuals offers those flags. A server
@@ -295,11 +297,18 @@ impl Default for SessionConfig {
             client_features: SUPPORTED_CLIENT_FEATURES,
             extensions: Some(ext::Capabilities {
                 positions_ext: true,
+                position_rate: Some(POSITION_RATE_OFFER),
                 ..ext::Capabilities::default()
             }),
         }
     }
 }
+
+/// The shortest gap between position packets the session offers with
+/// `position_rate`, in ticks: 50 a second. A front end sends at most one
+/// regular update per frame, and a frame at 60 Hz is about 1.7 ticks, so a
+/// shorter delay would not be kept.
+pub const POSITION_RATE_OFFER: u8 = 2;
 
 /// Where the session is in the login sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1070,6 +1079,8 @@ impl Session {
     pub fn net_counters(&self) -> netstats::NetCounters {
         netstats::NetCounters {
             jitter_ms: self.jitter.jitter_ms(),
+            position_interval: self.position_interval(),
+            position_rate: self.position_rate().is_some(),
             ..self.net
         }
     }
@@ -2794,15 +2805,28 @@ impl Session {
 
     /// Ticks between position packets for your current ship (Continuum sends every
     /// `SendPositionDelay` ticks while playing, once a second as a spectator).
+    /// When the zone granted `position_rate`, the granted delay is used while
+    /// in a ship if it is the shorter one ([`Session::position_rate`]).
     pub fn position_interval(&self) -> u32 {
         let ship = self.me().map(|p| p.ship).unwrap_or(SPECTATOR);
         if ship == SPECTATOR {
             return 100;
         }
-        self.settings
+        let zone = self
+            .settings
             .as_ref()
             .map(|s| s.send_position_delay().max(5) as u32)
-            .unwrap_or(20)
+            .unwrap_or(20);
+        self.position_rate()
+            .map_or(zone, |d| zone.min(u32::from(d)))
+    }
+
+    /// The delay between position packets the zone granted with
+    /// `position_rate`, in ticks, if it did.
+    pub fn position_rate(&self) -> Option<u8> {
+        self.ext_grant
+            .as_ref()
+            .and_then(|g| g.grant.caps.position_rate)
     }
 
     /// Whether a regular position update is due.
@@ -2848,6 +2872,7 @@ impl Session {
         };
         // Weapon packets matter more than plain movement: send those reliably.
         self.send(&packet, pos.weapon.kind() != 0);
+        self.net.positions_out.add(C2SPosition::LEN);
         self.flush(now_ms);
     }
 
@@ -3444,6 +3469,72 @@ mod tests {
         let ms = |ticks: u32| now + u64::from(ticks) * 10;
         assert!(!s.position_due(ms(interval - 1)));
         assert!(s.position_due(ms(interval + 2)));
+    }
+
+    /// A granted `position_rate` shortens the interval in a ship when it is
+    /// shorter than the arena's, never for a spectator, and every update
+    /// counts towards the net graph.
+    #[test]
+    fn a_granted_position_rate_shortens_the_interval() {
+        let me = |s: &mut Session, ship: u8| {
+            s.state = State::Playing;
+            s.players.insert(
+                7,
+                Player {
+                    pid: 7,
+                    name: "me".into(),
+                    squad: String::new(),
+                    ship,
+                    freq: 0,
+                    kill_points: 0,
+                    flag_points: 0,
+                    wins: 0,
+                    losses: 0,
+                    flags: 0,
+                    position: None,
+                },
+            );
+            s.pid = Some(7);
+        };
+        // no grant: the arena's rate (20 ticks without settings)
+        let mut classic = Session::new(SessionConfig::default(), 0, 1);
+        me(&mut classic, 0);
+        assert_eq!(classic.position_rate(), None);
+        assert_eq!(classic.position_interval(), 20);
+        assert!(!classic.net_counters().position_rate);
+
+        let mut fast = granted(ext::Capabilities {
+            position_rate: Some(5),
+            ..ext::Capabilities::default()
+        });
+        me(&mut fast, 0);
+        assert_eq!(fast.position_rate(), Some(5));
+        assert_eq!(fast.position_interval(), 5);
+        let c = fast.net_counters();
+        assert_eq!((c.position_interval, c.position_rate), (5, true));
+        fast.send_position(10_000, &OwnPosition::default());
+        fast.send_position(10_100, &OwnPosition::default());
+        assert_eq!(fast.net_counters().positions_out.packets, 2);
+        // a spectator still sends once a second
+        me(&mut fast, SPECTATOR);
+        assert_eq!(fast.position_interval(), 100);
+
+        // a grant longer than the arena's delay changes nothing
+        let mut slow = granted(ext::Capabilities {
+            position_rate: Some(50),
+            ..ext::Capabilities::default()
+        });
+        me(&mut slow, 0);
+        assert_eq!(slow.position_interval(), 20);
+    }
+
+    /// The default offer carries `position_rate` with the shortest delay the
+    /// session keeps.
+    #[test]
+    fn the_default_offer_includes_position_rate() {
+        let caps = SessionConfig::default().extensions.unwrap();
+        assert_eq!(caps.position_rate, Some(POSITION_RATE_OFFER));
+        assert!(caps.positions_ext);
     }
 
     /// A zone whose billing server is down answers every login with
@@ -4243,9 +4334,10 @@ mod tests {
             offer.caps,
             ext::Capabilities {
                 positions_ext: true,
+                position_rate: Some(POSITION_RATE_OFFER),
                 ..Default::default()
             },
-            "the default offers positions_ext, which the session implements"
+            "the default offers positions_ext and position_rate, which the session implements"
         );
         assert!(offer.packs.is_empty());
         s.offer_extensions();
