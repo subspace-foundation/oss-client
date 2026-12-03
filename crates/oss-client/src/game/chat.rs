@@ -32,6 +32,22 @@
 //! earlier (Up/Down while typing) are **ours**: Continuum's log stops at what fits
 //! on screen and it has no recall, so there is no behaviour to match. They are kept
 //! out of the way of anything Continuum binds.
+//!
+//! # Tabs and links (ours)
+//!
+//! [`Tab`]s filter the log: All (Continuum's log, and the default), Public, Team,
+//! Private and Channel. Lines from the zone and the client itself (arena
+//! messages, warnings, replies to commands) show in every tab. They are switched
+//! with `[` and `]` while the menu is open, which is also when the tab strip is
+//! drawn; a tab other than All keeps its strip on screen. Typing works the same in
+//! every tab: a line with a classic prefix goes where the prefix says, and a line
+//! with none goes where the tab says (Team adds `'`, Private `::`, Channel `;`),
+//! so a player never has to learn a second way to address anyone.
+//!
+//! `https://` addresses in the log can be clicked ([`links`]). A click never
+//! opens anything by itself: it asks first, showing the whole address, and only
+//! a Y (or Enter) opens it ([`open_link`]). Nothing else in a chat line, and no
+//! other scheme, is ever handed to the system.
 
 use oss_session::chat_type;
 
@@ -212,6 +228,208 @@ const MAX_WRAP: usize = 16;
 const FULL_LINES: usize = 64;
 /// Private senders remembered for `:` cycling (nullspace `PrivateHistory`).
 const PRIVATE_HISTORY: usize = 5;
+/// Longest address [`open_link`] will open.
+pub const MAX_LINK: usize = 2048;
+
+/// A filter on the chat log (ours). [`Tab::All`] is Continuum's log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    All,
+    Public,
+    Team,
+    Private,
+    Channel,
+}
+
+impl Tab {
+    /// In the order the strip shows them.
+    pub const ALL: [Tab; 5] = [Tab::All, Tab::Public, Tab::Team, Tab::Private, Tab::Channel];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::All => "All",
+            Tab::Public => "Public",
+            Tab::Team => "Team",
+            Tab::Private => "Private",
+            Tab::Channel => "Channel",
+        }
+    }
+
+    fn index(self) -> usize {
+        Tab::ALL.iter().position(|&t| t == self).unwrap_or(0)
+    }
+
+    /// The next tab to the right (`step` 1) or left (`step` -1), wrapping.
+    pub fn step(self, step: isize) -> Tab {
+        let n = Tab::ALL.len() as isize;
+        Tab::ALL[(self.index() as isize + step).rem_euclid(n) as usize]
+    }
+
+    /// The tab a line of chat type `kind` belongs to; `None` for lines that show
+    /// in every tab (the zone's own messages, warnings, and the client's lines).
+    pub fn of(kind: Option<u8>) -> Option<Tab> {
+        match kind? {
+            chat_type::PUBLIC | chat_type::PUBLIC_MACRO => Some(Tab::Public),
+            chat_type::FREQ | chat_type::ENEMY_FREQ => Some(Tab::Team),
+            chat_type::PRIVATE | chat_type::REMOTE_PRIVATE => Some(Tab::Private),
+            chat_type::CHANNEL => Some(Tab::Channel),
+            _ => None,
+        }
+    }
+
+    /// The prefix a line with none of its own is sent with in this tab.
+    fn prefix(self) -> &'static str {
+        match self {
+            Tab::All | Tab::Public => "",
+            Tab::Team => "'",
+            Tab::Private => "::",
+            Tab::Channel => ";",
+        }
+    }
+}
+
+/// Whether a typed line starts with one of Continuum's prefixes (or is a
+/// command), and so is sent as typed in every tab.
+fn has_prefix(line: &str) -> bool {
+    matches!(
+        line.chars().next(),
+        Some('\'' | '"' | '/' | ':' | ';' | '#' | '=' | '?' | '*')
+    )
+}
+
+/// The `https://` addresses in `text`, as character ranges `start..end`. An
+/// address runs to the next space, less any closing punctuation it ends with
+/// (`.`, `,`, `)` and the like), and needs something after `https://`. Only
+/// `https` is a link: nothing else is ever offered for opening.
+pub fn links(text: &str) -> Vec<(usize, usize)> {
+    let chars: Vec<char> = text.chars().collect();
+    let scheme: Vec<char> = "https://".chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + scheme.len() <= chars.len() {
+        let at_start = chars[i..i + scheme.len()]
+            .iter()
+            .zip(&scheme)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b));
+        let word_start = i == 0 || !chars[i - 1].is_alphanumeric();
+        if !(at_start && word_start) {
+            i += 1;
+            continue;
+        }
+        let mut end = i + scheme.len();
+        while end < chars.len() && !chars[end].is_whitespace() && !chars[end].is_control() {
+            end += 1;
+        }
+        while end > i + scheme.len()
+            && matches!(
+                chars[end - 1],
+                '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '>' | '\'' | '"'
+            )
+        {
+            end -= 1;
+        }
+        if end > i + scheme.len() {
+            out.push((i, end));
+        }
+        i = end.max(i + 1);
+    }
+    out
+}
+
+/// Where each of `rows` (the result of [`wrap`] on `text`) starts in `text`, in
+/// characters. Wrapping only ever drops spaces, so each row is found by skipping
+/// spaces from where the previous one ended.
+fn row_starts(text: &[char], rows: &[String]) -> Vec<usize> {
+    let mut at = 0;
+    rows.iter()
+        .map(|row| {
+            let row: Vec<char> = row.chars().collect();
+            while at < text.len()
+                && text[at] == ' '
+                && text.get(at..at + row.len()) != Some(&row[..])
+            {
+                at += 1;
+            }
+            let start = at;
+            at += row.len();
+            start
+        })
+        .collect()
+}
+
+/// Whether `url` may be handed to the system: an `https://` address with
+/// something after the scheme, no spaces or control characters, and at most
+/// [`MAX_LINK`] bytes.
+pub fn safe_link(url: &str) -> bool {
+    url.len() <= MAX_LINK
+        && url.len() > "https://".len()
+        && url
+            .get(..8)
+            .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// What a key does to the question a clicked link asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkAnswer {
+    /// Y or Enter: open it.
+    Open,
+    /// N or Esc: put the question away.
+    Cancel,
+    /// Anything else: keep asking.
+    Wait,
+}
+
+/// The answer a key gives: `ch` is the character it types, if any, `enter` and
+/// `escape` say whether it is one of those keys, and `repeat` that the OS sent
+/// it because a key is being held. Only a deliberate Y or Enter opens a link: a
+/// held key answers nothing, so a `y` held down from before the question came up
+/// cannot open it.
+pub fn link_answer(ch: Option<char>, enter: bool, escape: bool, repeat: bool) -> LinkAnswer {
+    if repeat {
+        return LinkAnswer::Wait;
+    }
+    match ch {
+        Some('y' | 'Y') => LinkAnswer::Open,
+        Some('n' | 'N') => LinkAnswer::Cancel,
+        _ if enter => LinkAnswer::Open,
+        _ if escape => LinkAnswer::Cancel,
+        _ => LinkAnswer::Wait,
+    }
+}
+
+/// Opens `url` in the system's browser, after the player has said yes. Refuses
+/// anything [`safe_link`] refuses. The address goes to the opener as one argument,
+/// never through a shell.
+pub fn open_link(url: &str) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    if !safe_link(url) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not an https:// address",
+        ));
+    }
+    let mut cmd = if cfg!(target_os = "macos") {
+        let mut c = Command::new("open");
+        c.arg(url);
+        c
+    } else if cfg!(windows) {
+        // Not `cmd /c start`, which reads `&` and `^` in the address as its own.
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler").arg(url);
+        c
+    } else {
+        let mut c = Command::new("xdg-open");
+        c.arg(url);
+        c
+    };
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+}
 
 /// Chat colours by message type, as `(sender column, text)`; the font's colour rows
 /// are the same eight in the same order as nullspace's `TextColor`, so these are
@@ -251,6 +469,8 @@ fn has_sender(kind: u8) -> bool {
 pub struct Message {
     /// Who sent it, drawn in the sender column; `None` runs the full width.
     pub sender: Option<String>,
+    /// The chat type it arrived as; `None` for the client's own lines.
+    pub kind: Option<u8>,
     pub text: String,
     pub color: u32,
     pub sender_color: u32,
@@ -261,6 +481,7 @@ impl Message {
     pub fn local(text: impl Into<String>, color: u32) -> Self {
         Self {
             sender: None,
+            kind: None,
             text: text.into(),
             color,
             sender_color: color,
@@ -272,6 +493,7 @@ impl Message {
         let (sender_color, color) = colors(kind);
         Self {
             sender: sender.filter(|_| has_sender(kind)),
+            kind: Some(kind),
             text: text.into(),
             color,
             sender_color,
@@ -287,6 +509,10 @@ pub struct LogLine {
     pub prefix_color: u32,
     pub text: String,
     pub color: u32,
+    /// The links in `text`, as character columns `start..end` and the whole
+    /// address each belongs to (a wrapped address is the same one on every row
+    /// it covers).
+    pub links: Vec<(usize, usize, String)>,
 }
 
 /// Wraps `text` to `width` characters the way Continuum does (nullspace
@@ -398,6 +624,10 @@ pub struct ChatLog {
     lines: Option<usize>,
     /// Tab completion in progress: the line as typed and how many Tabs so far.
     completing: Option<(String, usize)>,
+    /// The tab shown (ours).
+    tab: Tab,
+    /// Tabs with lines the player has not had on screen, by [`Tab::ALL`] index.
+    unread: [bool; 5],
 }
 
 impl Default for ChatLog {
@@ -410,20 +640,68 @@ impl Default for ChatLog {
             namelen: DEFAULT_NAMELEN,
             lines: None,
             completing: None,
+            tab: Tab::All,
+            unread: [false; 5],
         }
     }
 }
 
 impl ChatLog {
     pub fn push(&mut self, m: Message) {
+        let shown = self.shows(&m);
+        if let Some(t) = Tab::of(m.kind) {
+            for tab in [t, Tab::All] {
+                if tab != self.tab {
+                    self.unread[tab.index()] = true;
+                }
+            }
+        }
         self.entries.push(m);
         if self.entries.len() > MAX_MESSAGES {
             self.entries.remove(0);
         }
         // Keep the view where the reader put it while older lines age out.
-        if self.scroll > 0 {
+        if self.scroll > 0 && shown {
             self.scroll += 1;
         }
+    }
+
+    /// Whether the current tab shows `m`.
+    fn shows(&self, m: &Message) -> bool {
+        self.tab == Tab::All || Tab::of(m.kind).is_none_or(|t| t == self.tab)
+    }
+
+    /// The tab shown.
+    pub fn tab(&self) -> Tab {
+        self.tab
+    }
+
+    /// Shows `tab`, at its newest line.
+    pub fn set_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.scroll = 0;
+        self.unread[tab.index()] = false;
+    }
+
+    /// Whether `tab` has lines that came in while another tab was shown.
+    pub fn unread(&self, tab: Tab) -> bool {
+        self.unread[tab.index()]
+    }
+
+    /// The line that `line`, typed in the current tab, is sent as: as typed when
+    /// it has a classic prefix (or is a command), else with the tab's prefix in
+    /// front. The All and Public tabs send it as typed.
+    pub fn outgoing(&self, line: &str) -> String {
+        if line.is_empty() || has_prefix(line) {
+            line.to_string()
+        } else {
+            format!("{}{line}", self.tab.prefix())
+        }
+    }
+
+    /// The colour the line being typed is drawn in, for where it will go.
+    pub fn input_color(&self) -> u32 {
+        input_color(&self.outgoing(&self.input))
     }
 
     /// Remembers a private sender for `::` and for `:` cycling.
@@ -482,7 +760,7 @@ impl ChatLog {
         let name_col = self.namelen + 2;
         let mut out: Vec<LogLine> = Vec::new();
         let wanted = rows + self.scroll;
-        for m in self.entries.iter().rev() {
+        for m in self.entries.iter().rev().filter(|m| self.shows(m)) {
             if out.len() >= wanted {
                 break;
             }
@@ -496,12 +774,30 @@ impl ChatLog {
                 }
                 None => (String::new(), width.max(1)),
             };
-            for text in wrap(&m.text, text_width, true).into_iter().rev() {
+            let chars: Vec<char> = m.text.chars().collect();
+            let found = links(&m.text);
+            let rows = wrap(&m.text, text_width, true);
+            let starts = row_starts(&chars, &rows);
+            for (text, start) in rows.into_iter().zip(starts).rev() {
+                let end = start + text.chars().count();
+                // Each address that overlaps this row, in the row's own columns.
+                let links = found
+                    .iter()
+                    .filter(|&&(a, b)| a < end && b > start)
+                    .map(|&(a, b)| {
+                        (
+                            a.max(start) - start,
+                            b.min(end) - start,
+                            chars[a..b].iter().collect(),
+                        )
+                    })
+                    .collect();
                 out.push(LogLine {
                     prefix: prefix.clone(),
                     prefix_color: m.sender_color,
                     text,
                     color: m.color,
+                    links,
                 });
             }
         }
@@ -515,7 +811,8 @@ impl ChatLog {
 
     /// Page Up/Down with the menu open (ours, not Continuum's).
     pub fn scroll_by(&mut self, rows: isize) {
-        let max = self.entries.len().saturating_sub(1);
+        let shown = self.entries.iter().filter(|m| self.shows(m)).count();
+        let max = shown.saturating_sub(1);
         self.scroll = (self.scroll as isize + rows).clamp(0, max as isize) as usize;
     }
 
@@ -552,11 +849,12 @@ impl ChatLog {
         self.completing = None;
     }
 
-    /// Enter: takes the line and leaves the chat line empty again.
+    /// Enter: takes the line, as the current tab sends it ([`ChatLog::outgoing`]),
+    /// and leaves the chat line empty again.
     pub fn submit(&mut self) -> String {
         self.completing = None;
         let line = std::mem::take(&mut self.input);
-        line.trim().to_string()
+        self.outgoing(line.trim())
     }
 
     /// Tab: completes `:partial` to a player name, cycling on repeats.
@@ -850,5 +1148,298 @@ mod tests {
         assert_eq!(input_kind(";5;hi"), chat_type::CHANNEL);
         assert_eq!(input_kind("\"hi"), chat_type::ENEMY_FREQ);
         assert_eq!(input_kind("?help"), chat_type::PUBLIC);
+    }
+
+    fn texts(log: &ChatLog) -> Vec<String> {
+        log.lines(60, 20).into_iter().map(|l| l.text).collect()
+    }
+
+    /// Each tab shows its own kind of line, plus the lines that belong to no
+    /// tab (the zone's and the client's own), which show everywhere. All is
+    /// the whole log, as Continuum's is.
+    #[test]
+    fn tabs_filter_the_log() {
+        let mut log = ChatLog::default();
+        log.push(Message::received(
+            chat_type::PUBLIC,
+            Some("A".into()),
+            "pub",
+        ));
+        log.push(Message::received(chat_type::FREQ, Some("B".into()), "team"));
+        log.push(Message::received(
+            chat_type::ENEMY_FREQ,
+            Some("C".into()),
+            "theirs",
+        ));
+        log.push(Message::received(
+            chat_type::PRIVATE,
+            Some("D".into()),
+            "priv",
+        ));
+        log.push(Message::received(
+            chat_type::REMOTE_PRIVATE,
+            None,
+            "(E)> remote",
+        ));
+        log.push(Message::received(chat_type::CHANNEL, None, "1:chan"));
+        log.push(Message::received(chat_type::ARENA, None, "arena"));
+        log.push(Message::local("mine", 0));
+        assert_eq!(log.tab(), Tab::All, "All is the default");
+        assert_eq!(texts(&log).len(), 8);
+        let shown = |log: &mut ChatLog, tab| {
+            log.set_tab(tab);
+            texts(log)
+        };
+        assert_eq!(shown(&mut log, Tab::Public), ["pub", "arena", "mine"]);
+        assert_eq!(
+            shown(&mut log, Tab::Team),
+            ["team", "theirs", "arena", "mine"]
+        );
+        assert_eq!(
+            shown(&mut log, Tab::Private),
+            ["priv", "(E)> remote", "arena", "mine"]
+        );
+        assert_eq!(shown(&mut log, Tab::Channel), ["1:chan", "arena", "mine"]);
+        assert_eq!(shown(&mut log, Tab::All).len(), 8);
+    }
+
+    /// Lines for a tab that isn't shown mark it (and All) unread; showing a tab
+    /// clears its mark. Lines that show everywhere mark nothing.
+    #[test]
+    fn unread_tabs_are_marked() {
+        let mut log = ChatLog::default();
+        log.set_tab(Tab::Team);
+        log.push(Message::received(
+            chat_type::PRIVATE,
+            Some("D".into()),
+            "hi",
+        ));
+        log.push(Message::received(chat_type::ARENA, None, "arena"));
+        assert!(log.unread(Tab::Private));
+        assert!(log.unread(Tab::All));
+        assert!(!log.unread(Tab::Team) && !log.unread(Tab::Public));
+        log.set_tab(Tab::Private);
+        assert!(!log.unread(Tab::Private));
+        assert!(log.unread(Tab::All));
+        log.set_tab(Tab::All);
+        assert!(!log.unread(Tab::All));
+        log.push(Message::received(chat_type::PUBLIC, Some("A".into()), "x"));
+        assert!(log.unread(Tab::Public) && !log.unread(Tab::All));
+        assert_eq!(Tab::All.step(-1), Tab::Channel);
+        assert_eq!(Tab::Channel.step(1), Tab::All);
+        assert_eq!(Tab::All.step(1), Tab::Public);
+    }
+
+    /// Every classic prefix works in every tab, and means what it always
+    /// means; a line without one goes where the tab says. In All (and Public)
+    /// nothing is added, so the all-tab is Continuum.
+    #[test]
+    fn prefixes_work_in_every_tab() {
+        let players = players();
+        let ctx = ChatContext {
+            players: &players,
+            selected: Some(2),
+            last_private: Some("Bravo"),
+            squad: "sq",
+        };
+        let prefixed = [
+            "'team",
+            "//team",
+            "\"enemy",
+            "/sel",
+            ":Alpha:hi",
+            "::reply",
+            "#squad",
+            ";chan",
+            ";2;chan",
+            "=1",
+            "?help",
+            "*arena",
+        ];
+        let mut log = ChatLog::default();
+        for tab in Tab::ALL {
+            log.set_tab(tab);
+            for line in prefixed {
+                assert_eq!(
+                    parse(&log.outgoing(line), &ctx),
+                    parse(line, &ctx),
+                    "{line} in {tab:?}"
+                );
+            }
+        }
+        let plain = |log: &mut ChatLog, tab| {
+            log.set_tab(tab);
+            log.input = "  hello  ".into();
+            let sent = log.submit();
+            assert!(log.input.is_empty());
+            match parse(&sent, &ctx) {
+                Line::Chat { kind, target, .. } => (sent, kind, target),
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            plain(&mut log, Tab::All),
+            ("hello".into(), chat_type::PUBLIC, 0)
+        );
+        assert_eq!(
+            plain(&mut log, Tab::Public),
+            ("hello".into(), chat_type::PUBLIC, 0)
+        );
+        assert_eq!(
+            plain(&mut log, Tab::Team),
+            ("'hello".into(), chat_type::FREQ, 0)
+        );
+        // Bravo is pid 3, in the arena: a private reply.
+        assert_eq!(
+            plain(&mut log, Tab::Private),
+            ("::hello".into(), chat_type::PRIVATE, 3)
+        );
+        assert_eq!(
+            plain(&mut log, Tab::Channel),
+            (";hello".into(), chat_type::CHANNEL, 0)
+        );
+        // The line being typed is coloured for where it will go.
+        log.set_tab(Tab::Team);
+        log.input = "hello".into();
+        assert_eq!(log.input_color(), input_color("'hello"));
+        log.input.clear();
+        assert_eq!(log.submit(), "", "an empty line stays empty");
+    }
+
+    /// Scrollback counts the shown tab's lines, and lines for other tabs
+    /// don't move a window the reader scrolled back.
+    #[test]
+    fn scrollback_in_a_tab() {
+        let mut log = ChatLog::default();
+        for i in 0..10 {
+            log.push(Message::received(
+                chat_type::FREQ,
+                Some("B".into()),
+                format!("t{i}"),
+            ));
+            log.push(Message::received(
+                chat_type::PUBLIC,
+                Some("A".into()),
+                format!("p{i}"),
+            ));
+        }
+        log.set_tab(Tab::Team);
+        assert_eq!(log.lines(40, 2)[1].text, "t9");
+        log.scroll_by(3);
+        assert_eq!(log.lines(40, 2)[1].text, "t6");
+        log.push(Message::received(
+            chat_type::PUBLIC,
+            Some("A".into()),
+            "p10",
+        ));
+        assert_eq!(log.lines(40, 2)[1].text, "t6", "another tab's line");
+        log.push(Message::received(chat_type::FREQ, Some("B".into()), "t10"));
+        assert_eq!(log.lines(40, 2)[1].text, "t6", "this tab's line");
+        log.scroll_by(100);
+        assert_eq!(log.lines(40, 2)[0].text, "t0", "stops at this tab's oldest");
+        log.set_tab(Tab::All);
+        assert_eq!(
+            log.lines(40, 1)[0].text,
+            "t10",
+            "a new tab starts at the newest"
+        );
+    }
+
+    #[test]
+    fn links_are_https_addresses() {
+        let spans = |t: &str| -> Vec<String> {
+            links(t)
+                .into_iter()
+                .map(|(a, b)| t.chars().skip(a).take(b - a).collect())
+                .collect()
+        };
+        assert_eq!(
+            spans("see https://example.org/a?b=1&c=2. and (https://example.net/x)"),
+            ["https://example.org/a?b=1&c=2", "https://example.net/x"]
+        );
+        assert_eq!(spans("HTTPS://Example.ORG/"), ["HTTPS://Example.ORG/"]);
+        assert!(spans("http://example.org plain").is_empty(), "not https");
+        assert!(spans("javascript:alert(1) file:///etc").is_empty());
+        assert!(
+            spans("https:// alone").is_empty(),
+            "nothing after the scheme"
+        );
+        assert!(spans("xhttps://example.org").is_empty(), "not mid-word");
+        assert_eq!(
+            spans("é https://ex.org/ü"),
+            ["https://ex.org/ü"],
+            "counts characters"
+        );
+    }
+
+    /// A link is found on every row it is wrapped across, each time as the
+    /// whole address, at the right columns, beside a sender column too.
+    #[test]
+    fn wrapped_links_keep_their_address() {
+        let url = "https://example.org/a-rather-long-path/that/wraps";
+        let mut log = ChatLog::default();
+        log.push(Message::received(
+            chat_type::PUBLIC,
+            Some("A".into()),
+            format!("look   {url} ok"),
+        ));
+        // 10-wide names + "> " leaves 20 columns.
+        let rows = log.lines(32, 10);
+        let with: Vec<_> = rows.iter().filter(|r| !r.links.is_empty()).collect();
+        assert!(with.len() >= 3, "{rows:?}");
+        let mut rebuilt = String::new();
+        for r in &with {
+            assert_eq!(r.links.len(), 1);
+            let (a, b, ref u) = r.links[0];
+            assert_eq!(u, url);
+            rebuilt.extend(r.text.chars().skip(a).take(b - a));
+        }
+        assert_eq!(rebuilt, url, "the pieces make up the address");
+        assert!(
+            rows.iter()
+                .any(|r| r.text.trim_end() == "look" && r.links.is_empty())
+        );
+    }
+
+    /// Only Y or Enter opens; N or Esc cancels; every other key keeps asking.
+    /// And only a safe https address is ever handed to the system.
+    #[test]
+    fn links_never_open_silently() {
+        assert_eq!(
+            link_answer(Some('y'), false, false, false),
+            LinkAnswer::Open
+        );
+        assert_eq!(
+            link_answer(Some('Y'), false, false, false),
+            LinkAnswer::Open
+        );
+        assert_eq!(link_answer(None, true, false, false), LinkAnswer::Open);
+        assert_eq!(
+            link_answer(Some('n'), false, false, false),
+            LinkAnswer::Cancel
+        );
+        assert_eq!(link_answer(None, false, true, false), LinkAnswer::Cancel);
+        for ch in ['a', ' ', '1', 'h', '\'', ':'] {
+            assert_eq!(
+                link_answer(Some(ch), false, false, false),
+                LinkAnswer::Wait,
+                "{ch:?}"
+            );
+        }
+        assert_eq!(link_answer(None, false, false, false), LinkAnswer::Wait);
+        // A held key answers nothing, Y and Enter included.
+        assert_eq!(link_answer(Some('y'), false, false, true), LinkAnswer::Wait);
+        assert_eq!(link_answer(Some('\r'), true, false, true), LinkAnswer::Wait);
+
+        assert!(safe_link("https://example.org/x?y=1&z=2"));
+        assert!(!safe_link("http://example.org"));
+        assert!(!safe_link("https://"));
+        assert!(!safe_link("https://example.org/a b"));
+        assert!(!safe_link("https://example.org/\u{7}"));
+        assert!(!safe_link("file:///etc/passwd"));
+        assert!(!safe_link(&format!("https://{}", "a".repeat(MAX_LINK))));
+        // Refused before anything is started.
+        assert!(open_link("javascript:alert(1)").is_err());
+        assert!(open_link("https://example.org/a b").is_err());
     }
 }

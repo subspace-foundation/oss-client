@@ -40,6 +40,7 @@ give a name: then Enter plays as it always did.
 | F1 | Help pages (F1 or Page Down turns the page, Page Up goes back, Esc closes). A zone that sends its own help pages, as some do inside their LVZ files, has them shown first, and this client's own page follows |
 | F2 | Cycle the stat box views |
 | Page Up / Page Down | Select a player in the stat box (and scroll the chat log while the menu is open) |
+| [ / ] | With the menu open: change the chat tab, leaving the menu up (see [Tabs and links](#tabs-and-links)) |
 | F3 | Zone browser (on the login screen) |
 | F5 | Offline sandbox (on the login screen) |
 | F11 | Spectator mode on and off, as in Continuum (off goes back to the ship you last flew) |
@@ -88,6 +89,24 @@ The prefixes are Continuum's:
 
 Remote players and `:#squad:name` go through the biller. Typing `::` on an empty line fills
 in the last person who messaged you, and `::` again walks back through the five before them.
+
+### Tabs and links
+
+These are ours; Continuum has neither.
+
+With the menu open, `[` and `]` change the chat tab (the menu stays up; the arrows still fly): **All** (the whole log, as
+Continuum shows it, and the default), **Public**, **Team**, **Private** and **Channel**. The
+tab strip sits above the log while the menu is open, and stays there while any tab other
+than All is chosen; a `*` marks a tab with lines you have not seen. The zone's own messages
+and the client's replies show in every tab.
+
+Every prefix above works in every tab and means the same thing. A line typed with no prefix
+goes where the tab says: Team sends it as `'text`, Private as `::text` (a reply to the last
+private message), Channel as `;text`. In All and Public it goes out public, as always.
+
+`https://` addresses in the chat log are underlined and can be clicked. A click never opens
+anything by itself: it asks first, with the whole address on screen, and only Y (or Enter)
+opens it in your browser. N or Esc cancels. No other kind of address is ever opened.
 
 ### Commands the client answers itself
 
