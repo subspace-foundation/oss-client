@@ -183,6 +183,9 @@ pub struct Playout<T> {
     margin: u32,
     margin_at: u32,
     stats: PlayoutStats,
+    /// The clock at the last [`release_ms`](Self::release_ms): the previous
+    /// frame, after which anything pushed now arrived.
+    last_release: Option<u32>,
 }
 
 impl<T> Default for Playout<T> {
@@ -212,6 +215,7 @@ impl<T> Playout<T> {
             margin: 0,
             margin_at: 0,
             stats: PlayoutStats::default(),
+            last_release: None,
         };
         p.set_mode(mode);
         p
@@ -252,13 +256,35 @@ impl<T> Playout<T> {
     /// at `now` (server ticks, as the client reckons them). See
     /// [`push_ms`](Self::push_ms) for a clock finer than a tick.
     pub fn push(&mut self, pid: i16, stamp: u32, now: u32, item: T) {
-        self.push_ms(pid, stamp, ms(now), item);
+        let now = ms(now);
+        self.push_at(pid, stamp, now, now, 0, item);
     }
 
     /// [`push`](Self::push) with `now` in milliseconds of the server's clock
     /// (its ticks times ten, plus the milliseconds since the last tick).
+    ///
+    /// The client reads the network once a frame, so a report pushed now
+    /// arrived some time since the last [`release_ms`](Self::release_ms),
+    /// and its stamp is a whole tick, so the zone had it up to a tick after
+    /// it says. Neither is jitter: how late a report is, which sets the
+    /// margin, is taken from the earliest it could have arrived and the
+    /// latest its stamp can mean. Otherwise the margin would rise to a frame
+    /// and a tick on a path with no jitter at all, and hold every report a
+    /// frame.
     pub fn push_ms(&mut self, pid: i16, stamp: u32, now: u32, item: T) {
+        let since = self
+            .last_release
+            .filter(|&l| diff(now, l) >= 0)
+            .unwrap_or(now);
+        self.push_at(pid, stamp, now, since, MS_PER_TICK - 1, item);
+    }
+
+    /// Takes a report that was read at `now` and arrived at `since` or
+    /// later, stamped `stamp` (a tick that may stand for up to `slack` ms
+    /// later).
+    fn push_at(&mut self, pid: i16, stamp: u32, now: u32, since: u32, slack: u32, item: T) {
         let age = diff(now, ms(stamp)).max(0) as u32;
+        let least_age = diff(since, ms(stamp).wrapping_add(slack)).max(0) as u32;
         let max_margin = self.max_margin();
         let lane = self.lanes.entry(pid).or_insert_with(|| Lane {
             queue: VecDeque::new(),
@@ -274,7 +300,7 @@ impl<T> Playout<T> {
             lane.floor = age;
             lane.floor_at = now;
         }
-        let lateness = age - age.min(lane.floor(now));
+        let lateness = least_age - least_age.min(lane.floor(now));
         if lateness > self.margin {
             // later than the buffer allowed for when it came, so shown at
             // once, even if it now raises the margin for those after it
@@ -310,6 +336,7 @@ impl<T> Playout<T> {
     /// clock, as for [`push_ms`](Self::push_ms). A report's age is still
     /// whole ticks (rounded down), as the simulation carries it forward.
     pub fn release_ms(&mut self, now: u32) -> Vec<Due<T>> {
+        self.last_release = Some(now);
         if let Mode::Auto { .. } = self.mode {
             let since = diff(now, self.margin_at).max(0) as u32;
             if self.margin > self.min_margin() && since >= MARGIN_DECAY {
@@ -369,6 +396,7 @@ impl<T> Playout<T> {
         self.lanes.clear();
         self.margin = self.min_margin();
         self.stats.margin_ms = self.margin;
+        self.last_release = None;
     }
 }
 
@@ -585,6 +613,39 @@ mod tests {
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].age, 6, "68 ms is 6 whole ticks");
         assert_eq!(p.stats().margin_ms, 25, "not rounded up to a tick");
+    }
+
+    /// A steady path seen a frame at a time: reports sent every 10 ticks
+    /// take 43 ms, but the client reads them only at its 60 Hz frames, so
+    /// each is seen 0-16 ms after it came. That spread, and the tick a stamp
+    /// may stand for, is not jitter: the margin stays at nothing and every
+    /// report is released at the frame that reads it. Jitter beyond a frame
+    /// still raises the margin.
+    #[test]
+    fn reading_once_a_frame_is_not_jitter() {
+        let frames = |late: &dyn Fn(u32) -> u32| {
+            let mut p = Playout::new(Mode::default());
+            let mut held = 0;
+            let mut next = 0u32;
+            let mut frame = 0u32;
+            let mut margin = 0;
+            while next < 60 {
+                let now = frame * 50 / 3; // 60 Hz in ms
+                let mut pushed = 0;
+                while next < 60 && next * 100 + 43 + late(next) <= now {
+                    p.push_ms(9, next * 10, now, next);
+                    next += 1;
+                    pushed += 1;
+                }
+                held += pushed - p.release_ms(now).len().min(pushed);
+                margin = margin.max(p.stats().margin_ms);
+                frame += 1;
+            }
+            (held, margin)
+        };
+        assert_eq!(frames(&|_| 0), (0, 0), "steady: none held, no margin");
+        let (_, margin) = frames(&|n| if n % 2 == 1 { 60 } else { 0 });
+        assert!(margin >= 30, "60 ms of jitter still counts: {margin}");
     }
 
     /// Both clocks wrap together: ten times 2^31 ticks is a whole number of
