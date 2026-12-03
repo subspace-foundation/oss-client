@@ -42,7 +42,13 @@ This makes the folder `my-pack` with everything a valid pack needs. The template
   one of three clips to the arena, and the zone's answer plays it. It needs a zone that
   runs the `voice` module, as the zone in `oss-server` does.
 
-`oss-pack help new` always has the current list.
+- `arena-clock`: the example Arena Clock, a small HUD panel. Start here for something
+  on screen.
+- `chimes`: the example Chimes, short tones on game events, with the generated sounds.
+  Start here for a pack that plays sounds.
+
+[examples/README.md](../examples/README.md) describes the example packs, with the
+SHA-256 of each zip. `oss-pack help new` always has the current list.
 
 The pack's id (`pack_id`) is taken from the folder's name: `my-pack` here. Ids are lower
 case letters, digits, `.`, `_` and `-`. Give `--id` to choose another one, such as

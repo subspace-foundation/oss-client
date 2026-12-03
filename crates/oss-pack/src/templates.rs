@@ -53,6 +53,43 @@ pub const TEMPLATES: &[Template] = &[
             ),
         ],
     },
+    Template {
+        name: "arena-clock",
+        about: "the example Arena Clock: a HUD panel with time in the arena and players in view",
+        files: &[
+            file!(
+                "manifest.toml",
+                "../../../examples/arena-clock/manifest.toml"
+            ),
+            file!(
+                "scripts/main.lua",
+                "../../../examples/arena-clock/scripts/main.lua"
+            ),
+        ],
+    },
+    Template {
+        name: "chimes",
+        about: "the example Chimes: tones on entering an arena, a ship change, a player in view",
+        files: &[
+            file!("manifest.toml", "../../../examples/chimes/manifest.toml"),
+            file!(
+                "scripts/main.lua",
+                "../../../examples/chimes/scripts/main.lua"
+            ),
+            file!(
+                "sounds/arena.wav",
+                "../../../examples/chimes/sounds/arena.wav"
+            ),
+            file!(
+                "sounds/ship.wav",
+                "../../../examples/chimes/sounds/ship.wav"
+            ),
+            file!(
+                "sounds/contact.wav",
+                "../../../examples/chimes/sounds/contact.wav"
+            ),
+        ],
+    },
 ];
 
 /// The template called `name`.

@@ -31,16 +31,25 @@ pub enum Category {
     /// bounces and warps.
     Weapons,
     /// Interface sounds: toggles (X-radar, stealth, cloak, antiwarp, multifire),
-    /// prizes, flags and goals, and packs' own sounds unless they are voice.
+    /// prizes, flags and goals.
     Ui,
     /// Voice: the Voice Menu pack's clips.
     Voice,
     /// The engine: thrust and reverse thrust (the looping channels).
     Engine,
+    /// Packs' own sounds, other than the Voice Menu's clips: a zone's packs
+    /// get a slider of their own, apart from the game's interface sounds.
+    Packs,
 }
 
 impl Category {
-    pub const ALL: [Category; 4] = [Self::Weapons, Self::Ui, Self::Voice, Self::Engine];
+    pub const ALL: [Category; 5] = [
+        Self::Weapons,
+        Self::Ui,
+        Self::Voice,
+        Self::Engine,
+        Self::Packs,
+    ];
 
     /// The `[audio]` key of this category's volume.
     pub fn key(self) -> &'static str {
@@ -49,6 +58,7 @@ impl Category {
             Self::Ui => "ui",
             Self::Voice => "voice",
             Self::Engine => "engine",
+            Self::Packs => "packs",
         }
     }
 
@@ -78,12 +88,12 @@ impl Category {
     }
 
     /// The category of a pack's sounds: the Voice Menu's clips are voice; other
-    /// packs' sounds are interface sounds.
+    /// packs' sounds are pack sounds.
     pub fn of_pack(pack_id: &str) -> Category {
         if pack_id == VOICE_MENU_PACK {
             Self::Voice
         } else {
-            Self::Ui
+            Self::Packs
         }
     }
 }
@@ -91,14 +101,15 @@ impl Category {
 /// The Voice Menu pack (spec page `voice-menu`).
 pub const VOICE_MENU_PACK: &str = "example.voice-menu";
 
-/// Volume per category, each 0-100 (the `[audio]` keys `weapons`, `ui`, `voice`
-/// and `engine`).
+/// Volume per category, each 0-100 (the `[audio]` keys `weapons`, `ui`, `voice`,
+/// `engine` and `packs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mix {
     pub weapons: u32,
     pub ui: u32,
     pub voice: u32,
     pub engine: u32,
+    pub packs: u32,
 }
 
 impl Default for Mix {
@@ -108,6 +119,7 @@ impl Default for Mix {
             ui: 100,
             voice: 100,
             engine: 100,
+            packs: 100,
         }
     }
 }
@@ -119,6 +131,7 @@ impl Mix {
             Category::Ui => self.ui,
             Category::Voice => self.voice,
             Category::Engine => self.engine,
+            Category::Packs => self.packs,
         }
     }
 
@@ -128,6 +141,7 @@ impl Mix {
             Category::Ui => &mut self.ui,
             Category::Voice => &mut self.voice,
             Category::Engine => &mut self.engine,
+            Category::Packs => &mut self.packs,
         }
     }
 }
@@ -137,7 +151,7 @@ impl Mix {
 pub struct Levels {
     master: AtomicU32,
     muted: AtomicBool,
-    category: [AtomicU32; 4],
+    category: [AtomicU32; Category::ALL.len()],
 }
 
 impl Levels {
@@ -168,7 +182,7 @@ impl Levels {
     }
 
     /// Master gain (0 when muted) and the gain of each category.
-    fn snapshot(&self) -> (f32, [f32; 4]) {
+    fn snapshot(&self) -> (f32, [f32; Category::ALL.len()]) {
         let master = if self.muted.load(Ordering::Relaxed) {
             0.0
         } else {
@@ -585,7 +599,7 @@ mod tests {
         );
         assert_eq!(
             Category::of_sound("pack:example.other:sounds/gun1"),
-            Category::Ui
+            Category::Packs
         );
     }
 

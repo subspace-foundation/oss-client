@@ -748,6 +748,7 @@ impl SettingsUi {
                 Category::Ui => "Interface",
                 Category::Voice => "Voice",
                 Category::Engine => "Engine",
+                Category::Packs => "Pack sounds",
             }
             .into(),
             Row::Palette => "Colour palette".into(),
@@ -845,11 +846,12 @@ impl SettingsUi {
                 Category::Weapons => {
                     "Guns, bombs, mines, explosions and items. Applies when saved."
                 }
-                Category::Ui => {
-                    "Prizes, flags, goals, switches and pack sounds. Applies when saved."
-                }
+                Category::Ui => "Prizes, flags, goals and switches. Applies when saved.",
                 Category::Voice => "Voice clips from packs. Applies when saved.",
                 Category::Engine => "Thrust. Applies when saved.",
+                Category::Packs => {
+                    "Sounds from the zone's packs, other than voice clips. Applies when saved."
+                }
             }
             .into(),
             Row::Palette => match self.cfg.palette {
@@ -1302,6 +1304,10 @@ mod tests {
         assert_eq!(ui.value(Row::Mix(Category::Weapons)), "90");
         press(&mut ui, &[KeyCode::ArrowDown, KeyCode::ArrowDown]);
         assert_eq!(ui.current(), Some(Row::Mix(Category::Engine)));
+        press(&mut ui, &[KeyCode::ArrowDown, KeyCode::ArrowLeft]);
+        assert_eq!(ui.current(), Some(Row::Mix(Category::Packs)));
+        assert_eq!(ui.cfg.mix.packs, 95);
+        assert_eq!(ui.label(Row::Mix(Category::Packs)), "Pack sounds");
     }
 
     /// The volume moves in fives and lands on them, whatever the old slider left.
