@@ -376,10 +376,20 @@ pub struct RemotePosition {
     pub bounty: u16,
     /// Energy, when the server sends it.
     pub energy: Option<u16>,
-    /// Server time of the update (low 16 bits for small packets, extended).
+    /// Server time of the update (low 16 bits for small packets, extended):
+    /// when the zone received it.
     pub server_ticks: u32,
     /// A weapon fired with this update.
     pub weapon: Option<WeaponInfo>,
+    /// How long the update took from the sender to the zone (ticks), as the
+    /// zone relays it (`c2s_latency` in S2C `0x28`/`0x05`, the latency in a
+    /// POS_EXT record), at most [`MAX_UPLINK_TICKS`]; 0 where none is sent.
+    /// The update is that much older than [`RemotePosition::server_ticks`]
+    /// says, so a ship is carried forward by its age plus this. The stamp
+    /// itself stays the zone's, which is
+    /// what orders a player's updates and paces the jitter buffer: the
+    /// sender's uplink swinging is not this client's path jittering.
+    pub uplink: u8,
 }
 
 /// One position update as the session decoded it ([`Session::trace_positions`]).
@@ -590,6 +600,15 @@ pub enum SessionEvent {
     /// updates from one player arrive in one pump, so an earlier one (and a
     /// weapon fired in it) would never be seen.
     PlayerMoved {
+        pid: i16,
+        pos: RemotePosition,
+    },
+    /// A weapon fired in a position update that arrived after a newer one
+    /// from the same player. The update's position is stale and was not
+    /// applied (no [`SessionEvent::PlayerMoved`] for it), but the weapon was
+    /// still fired, so it is raised here, once: fire it, aged from
+    /// `pos.server_ticks`, without moving the ship back.
+    LateWeapon {
         pid: i16,
         pos: RemotePosition,
     },
@@ -808,6 +827,9 @@ pub struct Session {
     /// Every position update as it was decoded, when tracing is on
     /// ([`Session::trace_positions`]).
     position_trace: Option<Vec<TracedPosition>>,
+    /// The last few weapons raised per player, by stamp, so a duplicated
+    /// update fires its weapon at most once (see [`Session::weapon_is_new`]).
+    weapons_seen: BTreeMap<i16, VecDeque<(u32, WeaponInfo)>>,
     buf: Vec<u8>,
     /// Records the session to a replay file.
     recorder: Option<replay::Recorder>,
@@ -926,6 +948,7 @@ impl Session {
             pending_security: None,
             last_now_ms: now_ms,
             position_trace: None,
+            weapons_seen: BTreeMap::new(),
             buf: Vec::with_capacity(512),
             recorder: None,
             playback: false,
@@ -1016,6 +1039,7 @@ impl Session {
                             energy: Some(p.energy.max(0) as u16),
                             server_ticks: p.time,
                             weapon: (p.weapon.kind() != 0).then_some(p.weapon),
+                            uplink: 0,
                         },
                     );
                 }
@@ -1474,6 +1498,7 @@ impl Session {
                 self.pid = Some(p.pid);
                 self.players.clear();
                 self.jitter.clear();
+                self.weapons_seen.clear();
                 self.entering_done = false;
                 self.last_position_ticks = None;
                 self.events
@@ -1508,6 +1533,7 @@ impl Session {
             S2CPacket::PlayerLeaving(p) => {
                 self.players.remove(&p.pid);
                 self.jitter.forget(p.pid);
+                self.weapons_seen.remove(&p.pid);
                 self.events.push_back(SessionEvent::PlayerLeft(p.pid));
             }
             S2CPacket::MapFilename(m) => {
@@ -1684,6 +1710,7 @@ impl Session {
                         energy,
                         server_ticks: extend_ticks(now_ticks, p.time),
                         weapon: None,
+                        uplink: uplink_ticks(p.c2s_latency),
                     },
                 );
             }
@@ -1717,6 +1744,7 @@ impl Session {
                         energy: None,
                         server_ticks: extend_ticks(now_ticks, w.time),
                         weapon: (w.weapon.kind() != 0).then_some(w.weapon),
+                        uplink: uplink_ticks(w.c2s_latency),
                     },
                 );
             }
@@ -1997,6 +2025,7 @@ impl Session {
                     energy,
                     server_ticks: r.time(p.base_time),
                     weapon: weapon.filter(|w| w.kind() != 0),
+                    uplink: r.latency.map_or(0, uplink_ticks),
                 },
             );
         }
@@ -2194,6 +2223,8 @@ impl Session {
                 energy: None,
                 server_ticks: extend_ticks_bits(now_ticks, m.time, 10),
                 weapon: None,
+                // batched entries carry no latency
+                uplink: 0,
             },
         );
     }
@@ -2207,17 +2238,43 @@ impl Session {
                 now_ms: self.last_now_ms,
             });
         }
-        if let Some(p) = self.players.get_mut(&pid) {
-            // Drop out-of-order updates.
-            if let Some(old) = p.position
-                && (pos.server_ticks.wrapping_sub(old.server_ticks) as i32) < 0
-            {
-                return;
-            }
+        let Some(p) = self.players.get_mut(&pid) else {
+            return;
+        };
+        // An update older than the newest one has a stale position, which
+        // would move the ship back: it is not applied. A weapon in it was
+        // still fired, so that alone is passed on.
+        let stale = p
+            .position
+            .is_some_and(|old| (pos.server_ticks.wrapping_sub(old.server_ticks) as i32) < 0);
+        if !stale {
             p.position = Some(pos);
+        }
+        let new_weapon = pos
+            .weapon
+            .is_some_and(|w| self.weapon_is_new(pid, pos.server_ticks, w));
+        if !stale {
             self.events
                 .push_back(SessionEvent::PlayerMoved { pid, pos });
+        } else if new_weapon {
+            self.events.push_back(SessionEvent::LateWeapon { pid, pos });
         }
+    }
+
+    /// Whether `pid`'s weapon `w` stamped `stamp` has not been raised yet,
+    /// noting it if so. A datagram can arrive twice; the second copy, older
+    /// than what followed the first, would otherwise fire it again.
+    fn weapon_is_new(&mut self, pid: i16, stamp: u32, w: WeaponInfo) -> bool {
+        const KEEP: usize = 16;
+        let seen = self.weapons_seen.entry(pid).or_default();
+        if seen.contains(&(stamp, w)) {
+            return false;
+        }
+        if seen.len() == KEEP {
+            seen.pop_front();
+        }
+        seen.push_back((stamp, w));
+        true
     }
 
     fn maybe_playing(&mut self) {
@@ -3110,6 +3167,17 @@ impl Session {
     pub fn set_freq(&mut self, freq: i16) {
         self.send(&SetFreq { freq }, true);
     }
+}
+
+/// The most a remote update's relayed uplink latency counts for (ticks): half
+/// a second one way. The figure is the zone's receive time less the sender's
+/// own stamp, so a sender whose clock is badly out would otherwise have its
+/// ship thrown far ahead.
+pub const MAX_UPLINK_TICKS: u8 = 50;
+
+/// A relayed uplink latency (ticks), capped at [`MAX_UPLINK_TICKS`].
+fn uplink_ticks(latency: u8) -> u8 {
+    latency.min(MAX_UPLINK_TICKS)
 }
 
 /// Extends a 16-bit server timestamp to the full tick count nearest `now`.
@@ -4495,6 +4563,7 @@ mod tests {
             energy: None,
             server_ticks: expected_ticks,
             weapon: None,
+            uplink: 0,
         };
         assert_eq!(s.players[&5].position, Some(moved(0)));
         assert_eq!(s.players[&300].position, Some(moved(5)));
@@ -4855,6 +4924,7 @@ mod tests {
                 energy: Some(1200),
                 server_ticks: 99_997,
                 weapon: None,
+                uplink: 0,
             })
         );
         assert_eq!(
@@ -4976,6 +5046,106 @@ mod tests {
             (104, 1_002, None)
         );
         assert_eq!(s.players[&8].position, Some(moved[1]));
+    }
+
+    /// An update that arrives after a newer one from the same player is not
+    /// applied, but a weapon fired in it is raised as a `LateWeapon`, once:
+    /// not again for a second copy, nor for a copy of a weapon update that
+    /// was already applied in order.
+    #[test]
+    fn a_weapon_in_an_out_of_order_update_is_still_raised_once() {
+        let mut s = pos_granted();
+        drained(&mut s);
+        let fired = WeaponInfo(0x0021);
+        let at = |x: i16, server_ticks: u32, weapon| RemotePosition {
+            x,
+            server_ticks,
+            weapon,
+            ..Default::default()
+        };
+        let (first, newer, late) = (
+            at(96, 998, Some(WeaponInfo(0x0041))),
+            at(104, 1_002, None),
+            at(100, 1_000, Some(fired)),
+        );
+        s.update_position(8, first);
+        s.update_position(8, newer);
+        s.update_position(8, late);
+        assert_eq!(
+            drained(&mut s),
+            [
+                SessionEvent::PlayerMoved { pid: 8, pos: first },
+                SessionEvent::PlayerMoved { pid: 8, pos: newer },
+                SessionEvent::LateWeapon { pid: 8, pos: late },
+            ]
+        );
+        assert_eq!(s.players[&8].position, Some(newer), "the ship stays put");
+
+        // a second copy of the late one, a copy of the first (applied in
+        // order), and a stale update with no weapon raise nothing
+        s.update_position(8, late);
+        s.update_position(8, first);
+        s.update_position(8, at(90, 999, None));
+        assert_eq!(drained(&mut s), []);
+        assert_eq!(s.players[&8].position, Some(newer));
+    }
+
+    /// Each form that relays the sender's uplink latency carries it on the
+    /// update, capped at [`MAX_UPLINK_TICKS`]; the stamp stays the zone's, so
+    /// ordering and the jitter figure are unchanged.
+    #[test]
+    fn remote_updates_carry_the_relayed_uplink() {
+        use ext::pos::PosRecord;
+        let mut s = pos_granted();
+        let now = 50_000u64;
+        s.last_now_ms = now;
+        let zone = s.server_ticks(now).wrapping_sub(3);
+        let mut buf = Vec::new();
+        oss_proto::position::S2CPosition {
+            time: zone as u16,
+            c2s_latency: 7,
+            player_id: 7,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        s.handle_packet(now, &buf);
+        let p7 = s.players[&7].position.unwrap();
+        assert_eq!((p7.server_ticks, p7.uplink), (zone, 7), "0x28");
+
+        buf.clear();
+        oss_proto::position::S2CWeapon {
+            time: zone as u16,
+            c2s_latency: 12,
+            player_id: 8,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        s.handle_packet(now, &buf);
+        let p8 = s.players[&8].position.unwrap();
+        assert_eq!((p8.server_ticks, p8.uplink), (zone, 12), "0x05");
+
+        s.handle_packet(
+            now,
+            &pos_ext_frame(
+                zone,
+                vec![PosRecord {
+                    latency: Some(200),
+                    ..PosRecord::new(9, 0, 0, 0)
+                }],
+            ),
+        );
+        let p9 = s.players[&9].position.unwrap();
+        assert_eq!(
+            (p9.server_ticks, p9.uplink),
+            (zone, MAX_UPLINK_TICKS),
+            "POS_EXT, capped"
+        );
+        // A record without a latency has none.
+        s.handle_packet(
+            now,
+            &pos_ext_frame(zone.wrapping_add(1), vec![PosRecord::new(9, 0, 0, 0)]),
+        );
+        assert_eq!(s.players[&9].position.unwrap().uplink, 0);
     }
 
     /// A frame with a bad record is dropped whole: the good record before it

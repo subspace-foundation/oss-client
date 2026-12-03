@@ -13,7 +13,7 @@
 //! warp,<us>                        the ship was put back at its start
 //! tx,<us>,<x>,<y>,<xs>,<ys>,<rot>,<time>,<weapon>
 //!                                  a position packet sent
-//! rx,<us>,<pid>,<x>,<y>,<xs>,<ys>,<rot>,<stamp>,<weapon>,<now>
+//! rx,<us>,<pid>,<x>,<y>,<xs>,<ys>,<rot>,<stamp>,<weapon>,<now>,<uplink>
 //!                                  a position update decoded (every one,
 //!                                  see `Session::trace_positions`)
 //! death,<us>,<killer>              this bot reported its own death
