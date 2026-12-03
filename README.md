@@ -42,6 +42,10 @@ cd oss-client
 cargo run --release
 ```
 
+oss-core's `main` usually works. CI builds against the oss-core commit named in
+[`oss-core.rev`](oss-core.rev), so if `main` does not build here, check out that commit
+in `../oss-core` (`git -C ../oss-core checkout $(head -n 1 oss-core.rev)`).
+
 That opens the login screen: zone, name, password, arena, ship. **The first time, just
 press Enter**: with no name typed, a new install flies you straight into the offline
 sandbox ([the first time](docs/playing.md#the-first-time)). **F3** there is the zone
