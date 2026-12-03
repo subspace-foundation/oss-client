@@ -1,7 +1,10 @@
 name: CI
 on:
   push:
-    branches: [main]
+    # "t/**" (task branches) is here because GitHub does not deliver
+    # pull_request events for this fork's PRs, so a push run is what reports
+    # the checks on a PR's head commit. Remove it once PR events arrive.
+    branches: [main, "t/**"]
   pull_request:
 
 env:
