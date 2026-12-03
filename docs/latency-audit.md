@@ -16,7 +16,7 @@ said otherwise (p50/p95):
 | 1 | Positions are sent only every send interval. With the default zone's `SendPositionDelay` (20 ticks) a control change waits for the next packet. | input → packet sent 88/189 ms (classic), 24/45 ms with `position_rate` | send at once when the steering controls change (oss-client#78) | about 15–20 ms p50 with `position_rate`, 70+ ms against classic zones |
 | 2 | The client ages a report from the server's receive stamp and ignores the uplink latency the server relays, so a moving ship is extrapolated short by the sender's one-way delay. **Fixed since, by oss-client#90** (age short 5/21 ms and target error p95 14 px at 100 ms; −3/17 ms and 16 px at 180 ms). | age short by 45/53 ms (19 ms at 40 ms, 78 ms at 180 ms); target error at firing 7/17 px (`position_rate`) | use the relayed latency (oss-client#79) | target error p95 17 → 9 px (100 ms), 27 → 15 px (180 ms) |
 | 3 | Reliable weapon packets and kill messages wait at least 250 ms before a resend. | weapon fired → drawn p99 467 ms vs 255 ms for positions (3% loss); kill seen p95 368 ms vs 112 ms median (1% loss) | resend sooner (oss-core#32) | about 150–200 ms off the lossy-path tail |
-| 4 | Remote ship corrections glide in over 200 ms, so a ship is drawn partly where it was. | with the right age, removing the glide takes target error p95 9 → 5 px (100 ms) and 15 → 8 px (180 ms) | shorter glide (oss-client#80) | up to half the remaining error at firing |
+| 4 | Remote ship corrections glide in over 200 ms, so a ship is drawn partly where it was. | with the right age, removing the glide takes target error p95 9 → 5 px (100 ms) and 15 → 8 px (180 ms) | shorter glide (oss-client#80) | up to half the remaining error at firing. **Fixed since: the glide follows the report interval, 60–200 ms (oss-core#36, #38),** p95 10 → 6 px (100 ms), 18 → 13 px (180 ms) with `position_rate`, from the glide-length table of a later 150 s run |
 | 5 | Two updates from one player in one frame: only the newer is drawn, so a weapon in the older one never appears. **Fixed since, by oss-client#84.** | 1.5% of weapons lost (100 ms), 5.8% (180 ms), with `position_rate` | push every update (oss-client#81) | no shots lost this way |
 | 6 | Remote shots start at the shooter's drawn position with no age, so they are late on the victim's screen by the whole path. | shooter-hit / victim-miss in 8–11% of shots at 180 ms | advance by age (oss-core#33) | 11 → 6% with POS_EXT at 180 ms; elsewhere within the noise |
 | 7 | POS_EXT records wait for the zone's 10 ms tick; 0x28 goes out at once. | zone residence 6/14 ms vs 0/1 ms | flush per inbound batch (oss-server#48) | about 5 ms p50, 10 ms p95 |
@@ -83,7 +83,12 @@ OSS_SERVER_DIR=../oss-server scripts/latency-audit.sh /tmp/latency-work
 - **Shots.** For each shot, the shooter's view of the target is rebuilt from
   the shooter's released reports the way oss-sim draws a remote ship (each
   report carried forward by its age, corrections under 64 px glided in over
-  200 ms; walls ignored) and compared with where the target really was.
+  the ticks since the previous report, 60–200 ms, since oss-core#38; 200 ms
+  before; walls ignored) and compared with where
+  the target really was. The glide-length table replays the same reports,
+  at the true age, with other glide lengths: the aim error at a moving
+  target, and how often the drawn ship steps 2 px or more in one 60 Hz
+  frame beyond its own velocity.
   For who-calls-the-hit, the shooter aims at its view of the target with
   lead, plus a random sideways offset of up to three ship radii, and a
   warbird bullet (2 px a tick plus the ship's velocity, radius 14 px) is
@@ -118,7 +123,8 @@ OSS_SERVER_DIR=../oss-server scripts/latency-audit.sh /tmp/latency-work
 - **Jitter buffer** (`game::playout`): margin follows the jitter, whole
   ticks (finding 8); typically one or two frames (17–33 ms).
 - **Extrapolation and glide** (oss-sim `set_remote_state`): carried forward
-  by age, corrections glide over 200 ms (finding 4).
+  by age, corrections glide over 200 ms (finding 4; since oss-core#38, over
+  the report interval within 60–200 ms).
 - **Coalescing** in the client's event handling (finding 5; fixed since by oss-client#84).
 - **Remote shots** not advanced by age (finding 6; fixed since by
   oss-core#33 and oss-client#92).
@@ -221,6 +227,8 @@ same player in one frame, so never drawn.
 | 180 ms ±40, 3% loss | POS_EXT + position_rate | 0/16/43 | 11/19/30 | 11/15/16 | 9/16/18 | 20/32/35 | 11/26/33 |
 
 #### What if: where the shooter saw a moving target (pixels, p50/p95/p99)
+
+Measured with the glide of the time, a fixed 200 ms ("no glide" is 0). Since oss-core#38 the glide follows the report interval; a fresh run's glide-length table shows that and other lengths.
 
 | profile | encoding | now | true age | no glide | true age, no glide |
 |---|---|---|---|---|---|
