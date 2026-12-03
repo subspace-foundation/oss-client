@@ -31,9 +31,7 @@ use std::time::{Duration, Instant};
 
 use oss_session::replay::{Player as ReplayPlayer, Recorder};
 use oss_session::udp::UdpDriver;
-use oss_session::{
-    OwnPosition, SPECTATOR, Session, SessionConfig, SessionEvent, State, chat_type,
-};
+use oss_session::{OwnPosition, SPECTATOR, Session, SessionConfig, SessionEvent, State, chat_type};
 
 /// Where the cases live, relative to this crate.
 const CASES: &str = "tests/replays";
@@ -242,10 +240,8 @@ const LOGIN_PASSWORD: &str = "replay-case-only";
 fn record_case() {
     let server_bin = PathBuf::from(std::env::var_os("OSS_SERVER_BIN").expect("OSS_SERVER_BIN"));
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let bot_bin = std::env::var_os("OSS_BOT_BIN").map_or_else(
-        || root.join("target/debug/oss-bot"),
-        PathBuf::from,
-    );
+    let bot_bin = std::env::var_os("OSS_BOT_BIN")
+        .map_or_else(|| root.join("target/debug/oss-bot"), PathBuf::from);
     let secs: u64 = std::env::var("OSS_REPLAY_SECS")
         .ok()
         .and_then(|s| s.parse().ok())

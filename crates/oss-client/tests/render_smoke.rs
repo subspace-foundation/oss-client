@@ -125,8 +125,10 @@ fn decode(path: &Path) -> (u32, u32, Vec<u8>) {
     let rgba = match info.color_type {
         png::ColorType::Rgba => buf,
         png::ColorType::Rgb => buf
-            .chunks_exact(3)
-            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[r, g, b]| [r, g, b, 255])
             .collect(),
         other => panic!("the frame is {other:?}, not RGB or RGBA"),
     };
@@ -142,8 +144,10 @@ fn assert_drawn(name: &str, (width, height, rgba): (u32, u32, Vec<u8>)) {
     );
     assert_eq!(rgba.len(), width as usize * height as usize * 4);
     let colours: std::collections::HashSet<[u8; 3]> = rgba
-        .chunks_exact(4)
-        .map(|p| [p[0], p[1], p[2]])
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[r, g, b, _]| [r, g, b])
         .collect();
     eprintln!("{name}: {width}x{height}, {} colours", colours.len());
     assert!(
@@ -163,8 +167,8 @@ fn the_sandbox_draws_a_frame() {
 #[test]
 #[ignore = "needs a display and a GPU or software driver; CI runs it under xvfb"]
 fn a_replay_plays_and_draws_a_frame() {
-    let case = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../oss-session/tests/replays/two-bots.ossr");
+    let case =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../oss-session/tests/replays/two-bots.ossr");
     assert!(case.exists(), "the regression case {case:?} is missing");
     let case = case.to_str().expect("a UTF-8 path");
     let frame = screenshot("replay", &["--replay", case]);
