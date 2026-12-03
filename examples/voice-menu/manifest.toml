@@ -1,0 +1,7 @@
+pack_id = "example.voice-menu"
+version = "1.0.0"
+api_version = 1
+name = "Voice Menu"
+description = "Open a menu, pick a clip, ask the zone to play it for the arena."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"

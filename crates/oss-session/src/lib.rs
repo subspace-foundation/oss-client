@@ -2209,6 +2209,30 @@ impl Session {
         self.request_news();
     }
 
+    /// Sends a pack's `DATA` payload on `pack_idx`, reliably. Nothing is sent,
+    /// and `false` is returned, unless the zone granted extensions on this
+    /// connection and listed a pack on that `pack_idx`, and the frame fits in
+    /// one datagram.
+    pub fn send_ext_data(&mut self, pack_idx: u16, payload: &[u8]) -> bool {
+        let listed = self
+            .ext_grant
+            .as_ref()
+            .is_some_and(|g| g.packs.iter().any(|p| p.pack_idx == pack_idx));
+        if !listed || self.playback {
+            return false;
+        }
+        match ext::Frame::data(pack_idx, payload.to_vec()).encode(ext::Via::DATAGRAM) {
+            Ok(bytes) => {
+                self.send_bytes(&bytes, true);
+                true
+            }
+            Err(e) => {
+                log::debug!("pack DATA on {pack_idx} not sent: {e}");
+                false
+            }
+        }
+    }
+
     /// Changes arena, as Continuum's `?go` does: no argument (or an empty one) for
     /// any public arena, a number for that public arena, any other text for a named
     /// arena. nullspace `ChatController::HandleInputCommands`.

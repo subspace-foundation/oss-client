@@ -6,6 +6,7 @@
 //! simulated here and reported to the server; other ships follow their position
 //! packets and their weapons are recreated locally.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use oss_assets::AssetDirs;
@@ -26,16 +27,19 @@ use super::hud::{self, RadarCache};
 use super::input::{Action, InputState, Stroke};
 use super::lvz::{Lvz, ScreenRefs};
 use super::online::Online;
+use super::packs::{self, Packs};
 use super::start_spots::Rect;
 use super::statbox::{self, StatBox};
 use super::view::{self, Canvas, color};
 use crate::audio::Audio;
 use crate::gfx::{Renderer, StarParams, TextureId};
+use scripts::LOCAL_PACK_IDX;
 
 mod arenas;
 mod commands;
 mod help;
 mod menu;
+mod scripts;
 
 const TICK: Duration = Duration::from_millis(10);
 /// Most sim ticks run per frame before we give up catching up (e.g. after a stall).
@@ -104,6 +108,12 @@ pub struct Sandbox {
     /// Packs ready to use: downloaded from the zone or loaded with `--pack`.
     /// Nothing runs their scripts yet.
     pub(super) packs: Vec<oss_session::pack::Pack>,
+    /// The packs' scripts, running in the sandbox.
+    pack_host: Packs,
+    /// Keys packs may not bind: the game's own, and every key that types.
+    pack_reserved: BTreeSet<String>,
+    /// `--pack` packs waiting for the first frame, which knows the key table.
+    pack_pending: Vec<oss_session::pack::Pack>,
     pub(super) flags: Flags,
     pub(super) balls: Balls,
     /// The chat box, its log and its history.
@@ -402,6 +412,9 @@ impl Sandbox {
             statbox_corner: (0.0, 0.0),
             lvz: Lvz::default(),
             packs: Vec::new(),
+            pack_host: Packs::default(),
+            pack_reserved: packs::always_reserved(),
+            pack_pending: Vec::new(),
             flags: Flags::new(flag_tiles),
             flag_deadline: None,
             dropped_for_silence: false,
@@ -721,6 +734,14 @@ impl Sandbox {
                 s
             })
             .collect();
+        self.update_pack_reserved(input);
+        for pack in std::mem::take(&mut self.pack_pending) {
+            let started = self
+                .pack_host
+                .start(&pack, LOCAL_PACK_IDX, self.pack_reserved.clone());
+            self.pack_requests(started);
+        }
+        let strokes = self.route_pack_keys(strokes);
         self.ui_input(&mut edges, &strokes, mods);
         // While the menu is up the keys that type are the menu's, so they must
         // not fly the ship -- but the ones that type nothing still do: the
@@ -808,6 +829,7 @@ impl Sandbox {
         }
 
         self.pump_network();
+        self.tick_packs(dt.as_secs_f32());
 
         if self.leaving && self.can_leave() {
             self.leave = true;
@@ -1723,7 +1745,11 @@ impl Sandbox {
                     grant.ext_protocol,
                     packs.len()
                 ),
-                SessionEvent::PackReady { pack, cached, .. } => {
+                SessionEvent::PackReady {
+                    pack,
+                    cached,
+                    listing,
+                } => {
                     let from = if cached {
                         "from the cache"
                     } else {
@@ -1736,16 +1762,20 @@ impl Sandbox {
                         ),
                         color::GREEN,
                     );
+                    let started =
+                        self.pack_host
+                            .start(&pack, listing.pack_idx, self.pack_reserved.clone());
+                    self.pack_requests(started);
                     self.packs.push(*pack);
                 }
                 SessionEvent::PackFailed { listing, reason } => self.message(
                     format!("Pack {} is off: {reason}", listing.pack.id),
                     color::RED,
                 ),
-                SessionEvent::ExtData { pack_idx, payload } => log::trace!(
-                    "{} byte(s) for pack {pack_idx}: no pack loaded",
-                    payload.len()
-                ),
+                SessionEvent::ExtData { pack_idx, payload } => {
+                    let out = self.pack_host.ext(pack_idx, &payload);
+                    self.pack_requests(out);
+                }
                 SessionEvent::TileLayer(bytes) => {
                     log::debug!("tile layer ({} bytes) not drawn", bytes.len())
                 }
@@ -2087,6 +2117,8 @@ impl Sandbox {
             self.attachments.len(),
         );
         self.arena_change = true;
+        let out = self.pack_host.arena(None);
+        self.pack_requests(out);
         let new_id = if self.is_replay() {
             self.me_id
         } else {
@@ -2209,11 +2241,17 @@ impl Sandbox {
             self.map_revision,
         );
         self.message(format!("Entered arena {arena}."), color::GREEN);
+        let out = self
+            .pack_host
+            .arena(Some(&self.pack_arena_name().unwrap_or_default()));
+        self.pack_requests(out);
     }
 
     /// Adds an LVZ file's objects (logged and skipped if it doesn't parse).
     /// Leaves the zone, when this game is an online one.
     pub fn disconnect(&mut self) {
+        let out = self.pack_host.unload_all();
+        self.pack_requests(out);
         if let Some(net) = self.net.as_mut() {
             net.disconnect();
         }
@@ -2234,6 +2272,7 @@ impl Sandbox {
                     ),
                     color::GREEN,
                 );
+                self.pack_pending.push(pack.clone());
                 self.packs.push(pack);
             }
             Err(e) => self.message(format!("{}: {e}", path.display()), color::RED),
@@ -2577,7 +2616,9 @@ impl Sandbox {
         );
         view::draw_world(self, &c, &ui, r, alpha);
         c.draw_bars(r, &world);
+        self.draw_packs(oss_sandbox::Layer::World, &ui, r);
         hud::draw(self, &ui, r);
+        self.draw_packs(oss_sandbox::Layer::Hud, &ui, r);
         let (clock, refs) = (self.clock, self.screen_refs);
         self.lvz.draw(layer::AFTER_GAUGES, &c, &ui, r, clock, &refs);
         self.draw_statbox(&ui, r);

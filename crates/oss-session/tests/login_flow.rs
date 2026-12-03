@@ -1593,3 +1593,54 @@ fn a_bad_or_missing_pack_is_inactive_and_the_player_flies_on() {
     }
     let _ = std::fs::remove_dir_all(&cache);
 }
+
+/// A pack's `DATA` goes out on its own granted `pack_idx`; an index the zone
+/// did not list sends nothing.
+#[test]
+fn pack_data_goes_out_only_on_a_granted_pack_idx() {
+    use oss_proto::ext::Message;
+    let mut zone = Zone {
+        caps_ack: Some(ack_listing([0x11; 32])),
+        ..Default::default()
+    };
+    let mut now = 1_000u64;
+    let mut server = vie_server();
+    let cfg = SessionConfig {
+        name: "sender".into(),
+        want_lvz: true,
+        ..Default::default()
+    };
+    let mut client = Session::new(cfg, now, 0x5E4D);
+    assert!(!client.send_ext_data(0, &[1]), "nothing before the grant");
+    let mut granted = false;
+    for _ in 0..600 {
+        for ev in step(&mut client, &mut server, &mut zone, &mut now) {
+            match ev {
+                SessionEvent::MapNeeded { .. } => client.download_map(),
+                SessionEvent::ExtGranted { .. } => granted = true,
+                _ => {}
+            }
+        }
+        if granted {
+            break;
+        }
+    }
+    assert!(granted);
+    assert!(client.send_ext_data(0, &[0x01, 0x02]));
+    assert!(
+        !client.send_ext_data(7, &[0x03]),
+        "pack_idx 7 was not listed"
+    );
+    for _ in 0..20 {
+        step(&mut client, &mut server, &mut zone, &mut now);
+    }
+    let data: Vec<_> = zone
+        .ext
+        .iter()
+        .filter_map(|f| match &f.message {
+            Message::Data(p) => Some((f.pack_idx, p.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(data, [(0, vec![0x01, 0x02])]);
+}

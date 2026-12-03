@@ -1,0 +1,706 @@
+//! Client packs' scripts in the game.
+//!
+//! Each pack with an entry script runs in its own [`oss_sandbox`] script with
+//! the client profile. The game feeds it what it may see (its own ship, the
+//! ships the game would draw anyway, the arena), calls its hooks, draws what it
+//! drew, and carries out its sends and sounds. A pack never touches the ship:
+//! the keys it can bind are the ones the game does not use, and when a script
+//! overruns its budget three times it is disabled and the player flies on.
+
+use std::collections::{BTreeSet, HashMap};
+use std::time::Instant;
+
+use oss_sandbox::client::{ClientApi, ClientState, Pack as Script, Player, Screen, UiEvent};
+use oss_sandbox::{DrawOp, Effect, ErrorClass, Layer, Limits, Outcome};
+use oss_session::pack::Pack;
+
+use super::start_spots::Rect;
+use super::view::{Canvas, color};
+use crate::gfx::{Region, Renderer, TextureId};
+
+/// Script log lines shown in chat per pack per second; the rest go to the log
+/// only.
+const PRINTS_PER_SECOND: u32 = 5;
+
+/// Something the game does for a pack.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Request {
+    /// A `DATA` payload, already stamped with the pack's own index.
+    Send { pack_idx: u16, payload: Vec<u8> },
+    /// One of the pack's sounds: the audio cache key, the volume and an
+    /// optional world position.
+    Sound {
+        key: String,
+        data: Vec<u8>,
+        volume: f32,
+        at: Option<(f32, f32)>,
+    },
+    /// A line for the chat log.
+    Message { text: String, color: u32 },
+}
+
+/// The audio cache key a pack's sound plays under.
+pub(super) fn sound_key(pack_id: &str, path: &str) -> String {
+    format!("pack:{pack_id}:{path}")
+}
+
+fn is_sound(path: &str) -> bool {
+    let p = path.to_ascii_lowercase();
+    p.ends_with(".wav") || p.ends_with(".wa2")
+}
+
+/// Keys a pack may never bind besides the game's own bindings: every key that
+/// types a character, and the keys the chat line and menus use.
+pub(super) fn always_reserved() -> BTreeSet<String> {
+    let mut keys: BTreeSet<String> = [
+        "Enter",
+        "Numpad Enter",
+        "Esc",
+        "Backspace",
+        "Tab",
+        "Space",
+        "F1",
+        "Shift",
+        "Ctrl",
+        "Alt",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for c in 'A'..='Z' {
+        keys.insert(c.to_string());
+    }
+    for d in 0..=9 {
+        keys.insert(d.to_string());
+        keys.insert(format!("Numpad {d}"));
+    }
+    for p in [
+        "`",
+        "-",
+        "=",
+        "[",
+        "]",
+        "\\",
+        ";",
+        "'",
+        ",",
+        ".",
+        "/",
+        "Numpad +",
+        "Numpad -",
+        "Numpad *",
+        "Numpad /",
+        "NumpadDecimal",
+    ] {
+        keys.insert(p.to_string());
+    }
+    keys
+}
+
+struct Running {
+    name: String,
+    pack_id: String,
+    api: ClientApi,
+    script: Script,
+    files: std::collections::BTreeMap<String, Vec<u8>>,
+    hud: Vec<DrawOp>,
+    world: Vec<DrawOp>,
+    buttons: Vec<(Rect, String)>,
+    told_disabled: bool,
+    prints: (u64, u32),
+}
+
+/// A pack image uploaded to the GPU, with its width and height.
+type Image = (TextureId, u32, u32);
+
+/// The running packs.
+pub(super) struct Packs {
+    started: Instant,
+    list: Vec<Running>,
+    images: HashMap<(String, String), Option<Image>>,
+}
+
+impl Default for Packs {
+    fn default() -> Self {
+        Self {
+            started: Instant::now(),
+            list: Vec::new(),
+            images: HashMap::new(),
+        }
+    }
+}
+
+impl Packs {
+    /// Host time in milliseconds since the packs started.
+    fn now(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    /// Whether any pack is running.
+    pub fn any(&self) -> bool {
+        self.list.iter().any(|p| p.script.is_running())
+    }
+
+    /// Starts a pack's script, if it has one. A pack whose script fails to
+    /// load is reported and stays off; the game goes on.
+    pub fn start(
+        &mut self,
+        pack: &Pack,
+        pack_idx: u16,
+        reserved_keys: BTreeSet<String>,
+    ) -> Vec<Request> {
+        let name = pack.manifest.name.clone();
+        let Some(entry) = &pack.entry else {
+            return Vec::new();
+        };
+        let Some(source) = pack.files.get(entry) else {
+            return vec![Request::Message {
+                text: format!("Pack {name}: its script {entry} is missing."),
+                color: color::RED,
+            }];
+        };
+        // A pack started again (reconnect, or the same one twice) replaces the old.
+        self.list.retain(|p| p.pack_id != pack.manifest.pack_id);
+        let api = ClientApi::new(ClientState {
+            pack_idx,
+            sounds: pack.files.keys().filter(|p| is_sound(p)).cloned().collect(),
+            reserved_keys,
+            ..Default::default()
+        });
+        let now = self.now();
+        let (script, outcome) = Script::load(
+            api.clone(),
+            source,
+            pack.files.clone(),
+            Limits::default(),
+            now,
+        );
+        let mut running = Running {
+            name: name.clone(),
+            pack_id: pack.manifest.pack_id.clone(),
+            api,
+            script,
+            files: pack.files.clone(),
+            hud: Vec::new(),
+            world: Vec::new(),
+            buttons: Vec::new(),
+            told_disabled: false,
+            prints: (0, 0),
+        };
+        let mut out = Vec::new();
+        if running.script.is_running() {
+            out.push(Request::Message {
+                text: format!("Pack {name}: script running."),
+                color: color::GREEN,
+            });
+        }
+        running.take(&outcome, now, &mut out);
+        self.list.push(running);
+        out
+    }
+
+    /// Updates what the packs see, calls `on_tick` and fires due timers.
+    pub fn tick(
+        &mut self,
+        dt: f64,
+        me: Option<Player>,
+        visible: &[Player],
+        arena: Option<&str>,
+        reserved: &BTreeSet<String>,
+    ) -> Vec<Request> {
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            if !p.script.is_running() {
+                continue;
+            }
+            p.api.update(|s| {
+                s.me.clone_from(&me);
+                s.visible_players = visible.to_vec();
+                s.arena_name = arena.map(String::from);
+                s.reserved_keys.clone_from(reserved);
+            });
+            let o = p.script.tick(dt, now);
+            p.take(&o, now, &mut out);
+            let o = p.script.advance_to(now);
+            p.take(&o, now, &mut out);
+        }
+        out
+    }
+
+    /// A key went down or up. Delivered to every pack that bound it; returns
+    /// whether any did.
+    pub fn key(&mut self, name: &str, down: bool) -> (bool, Vec<Request>) {
+        let now = self.now();
+        let mut out = Vec::new();
+        let mut taken = false;
+        for p in &mut self.list {
+            if p.script.is_running() && p.api.is_bound(name) {
+                taken = true;
+                let o = p.script.ui_event(
+                    &UiEvent::Key {
+                        key: name.to_string(),
+                        down,
+                    },
+                    now,
+                );
+                p.take(&o, now, &mut out);
+            }
+        }
+        (taken, out)
+    }
+
+    /// A digit typed while a pack's panel is on screen goes to that pack (the
+    /// last one to draw a panel). Returns whether one took it.
+    pub fn digit(&mut self, digit: char) -> (bool, Vec<Request>) {
+        let now = self.now();
+        let mut out = Vec::new();
+        let Some(p) = self.list.iter_mut().rev().find(|p| {
+            p.script.is_running() && p.hud.iter().any(|op| matches!(op, DrawOp::Panel { .. }))
+        }) else {
+            return (false, out);
+        };
+        let o = p.script.ui_event(
+            &UiEvent::Key {
+                key: digit.to_string(),
+                down: true,
+            },
+            now,
+        );
+        p.take(&o, now, &mut out);
+        (true, out)
+    }
+
+    /// A click at a UI position: a pack button there gets a click event.
+    pub fn click(&mut self, x: f32, y: f32) -> (bool, Vec<Request>) {
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in self.list.iter_mut().rev() {
+            if !p.script.is_running() {
+                continue;
+            }
+            if let Some(id) = p
+                .buttons
+                .iter()
+                .rev()
+                .find(|(r, _)| r.holds(x, y))
+                .map(|(_, id)| id.clone())
+            {
+                let o = p.script.ui_event(&UiEvent::Click { id }, now);
+                p.take(&o, now, &mut out);
+                return (true, out);
+            }
+        }
+        (false, out)
+    }
+
+    /// `DATA` for `pack_idx` arrived from the zone.
+    pub fn ext(&mut self, pack_idx: u16, payload: &[u8]) -> Vec<Request> {
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            if p.script.is_running() && p.api.pack_idx() == pack_idx {
+                let o = p.script.ext(payload, now);
+                p.take(&o, now, &mut out);
+            }
+        }
+        out
+    }
+
+    /// The player entered (`Some(name)`) or left (`None`) an arena.
+    pub fn arena(&mut self, entered: Option<&str>) -> Vec<Request> {
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            let o = match entered {
+                Some(name) => {
+                    p.script
+                        .call("on_arena_enter", &[oss_sandbox::Value::str(name)], now)
+                }
+                None => p.script.call("on_arena_leave", &[], now),
+            };
+            p.take(&o, now, &mut out);
+        }
+        out
+    }
+
+    /// Stops every pack (leaving the zone).
+    pub fn unload_all(&mut self) -> Vec<Request> {
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            let o = p.script.unload(now);
+            p.take(&o, now, &mut out);
+            p.told_disabled = true;
+        }
+        self.list.clear();
+        out
+    }
+
+    /// Calls each pack's draw hook for `layer` and keeps what it drew.
+    pub fn draw_hooks(&mut self, layer: Layer, screen: Screen) -> Vec<Request> {
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            if !p.script.is_running() {
+                p.hud.clear();
+                p.world.clear();
+                continue;
+            }
+            let o = p.script.draw(layer, screen, now);
+            let ops: Vec<DrawOp> = if o.result.is_ok() {
+                o.effects
+                    .iter()
+                    .filter_map(|e| {
+                        if let Effect::Draw { op, .. } = e {
+                            Some(op.clone())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            match layer {
+                Layer::Hud => p.hud = ops,
+                Layer::World => p.world = ops,
+            }
+            p.take(&o, now, &mut out);
+        }
+        out
+    }
+
+    /// Draws what the packs drew: the world layer through `world` (world
+    /// pixels), the HUD layer in `ui` pixels.
+    pub fn render(&mut self, layer: Layer, ui: &Canvas, r: &mut Renderer) {
+        let images = &mut self.images;
+        for p in &mut self.list {
+            let ops = match layer {
+                Layer::Hud => {
+                    p.buttons.clear();
+                    &p.hud
+                }
+                Layer::World => &p.world,
+            };
+            for op in ops {
+                let at = |x: f64, y: f64| match layer {
+                    Layer::Hud => (x as f32, y as f32),
+                    Layer::World => ui.world_to_ui(x as f32, y as f32),
+                };
+                match op {
+                    DrawOp::Panel { x, y, w, h, title } => {
+                        let (x, y) = at(*x, *y);
+                        ui.panel(r, x, y, *w as f32, *h as f32);
+                        if let Some(t) = title {
+                            ui.text(r, x + 4.0, y + 2.0, color::WHITE, t);
+                        }
+                    }
+                    DrawOp::Text { x, y, text } => {
+                        let (x, y) = at(*x, *y);
+                        ui.text(r, x, y, color::WHITE, text);
+                    }
+                    DrawOp::Button {
+                        x,
+                        y,
+                        w,
+                        h,
+                        label,
+                        id,
+                    } => {
+                        let (x, y) = at(*x, *y);
+                        let (w, h) = (*w as f32, *h as f32);
+                        ui.panel(r, x, y, w, h);
+                        ui.text(
+                            r,
+                            x + 4.0,
+                            y + ((h - 12.0) / 2.0).max(0.0),
+                            color::YELLOW,
+                            label,
+                        );
+                        if layer == Layer::Hud
+                            && let Some(id) = id
+                        {
+                            p.buttons.push((Rect::new(x, y, w, h), id.clone()));
+                        }
+                    }
+                    DrawOp::Image { asset, x, y, w, h } => {
+                        let (x, y) = at(*x, *y);
+                        let key = (p.pack_id.clone(), asset.clone());
+                        let tex = *images.entry(key).or_insert_with(|| {
+                            let data = p.files.get(asset)?;
+                            let img = oss_assets::decode_image(data).ok()?;
+                            Some((
+                                r.create_texture(img.width, img.height, &img.rgba),
+                                img.width,
+                                img.height,
+                            ))
+                        });
+                        if let Some((tex, iw, ih)) = tex {
+                            let size = Some((
+                                w.map_or(iw as f32, |w| w as f32),
+                                h.map_or(ih as f32, |h| h as f32),
+                            ));
+                            ui.ui_tex(
+                                r,
+                                tex,
+                                Region {
+                                    x: 0,
+                                    y: 0,
+                                    w: iw,
+                                    h: ih,
+                                },
+                                x,
+                                y,
+                                size,
+                                [1.0; 4],
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Running {
+    /// Turns a call's outcome into requests: sends, sounds, script log lines,
+    /// errors and, once, why the pack stopped.
+    fn take(&mut self, o: &Outcome, now: u64, out: &mut Vec<Request>) {
+        let failed_hard = matches!(o.error(), Some(ErrorClass::Budget | ErrorClass::Memory));
+        for e in &o.effects {
+            match e {
+                Effect::Print(line) => {
+                    log::info!("[{}] {line}", self.pack_id);
+                    let second = now / 1000;
+                    if self.prints.0 != second {
+                        self.prints = (second, 0);
+                    }
+                    if self.prints.1 < PRINTS_PER_SECOND {
+                        self.prints.1 += 1;
+                        out.push(Request::Message {
+                            text: format!("[{}] {line}", self.name),
+                            color: color::BLUE,
+                        });
+                    }
+                }
+                // What a call asked for before it ran out of budget or memory
+                // is dropped: a runaway call does nothing.
+                Effect::Send { pack_idx, payload } if !failed_hard => out.push(Request::Send {
+                    pack_idx: *pack_idx,
+                    payload: payload.clone(),
+                }),
+                Effect::Sound { asset, volume, pos } if !failed_hard => out.push(Request::Sound {
+                    key: sound_key(&self.pack_id, asset),
+                    data: self.files.get(asset).cloned().unwrap_or_default(),
+                    volume: *volume as f32,
+                    at: pos.map(|(x, y)| (x as f32, y as f32)),
+                }),
+                _ => {}
+            }
+        }
+        if let Err(f) = &o.result
+            && f.class != ErrorClass::Disabled
+        {
+            log::warn!("pack {}: {}: {}", self.pack_id, f.class, f.message);
+        }
+        if !self.script.is_running() && !self.told_disabled {
+            self.told_disabled = true;
+            let why = match self.script.disabled() {
+                Some(f) if f.class == ErrorClass::Budget => "it used too much time".to_string(),
+                Some(f) if f.class == ErrorClass::Memory => "it used too much memory".to_string(),
+                Some(f) => format!("its script failed ({}: {})", f.class, f.message),
+                None => "it stopped".to_string(),
+            };
+            out.push(Request::Message {
+                text: format!("Pack {} stopped: {why}. You fly on without it.", self.name),
+                color: color::RED,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use oss_sandbox::client::Screen;
+    use oss_sandbox::{DrawOp, Layer};
+    use oss_session::pack::{Manifest, Pack};
+    use oss_sim::{ArenaSettings, ShipInput, TileMap, World};
+
+    use super::{Packs, Request, always_reserved};
+
+    const SCREEN: Screen = Screen {
+        width: 640.0,
+        height: 480.0,
+        scale: 1.0,
+    };
+
+    /// The key table's default bindings that matter here: F3 fires rockets.
+    fn reserved() -> BTreeSet<String> {
+        let mut keys = always_reserved();
+        for k in [
+            "F2", "F3", "F4", "F5", "F6", "F7", "F11", "F12", "Up", "Down", "Left", "Right",
+            "Insert", "Delete", "Home", "End", "PgUp", "PgDn",
+        ] {
+            keys.insert(k.to_string());
+        }
+        keys
+    }
+
+    fn example() -> Pack {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/voice-menu");
+        oss_session::pack::load_local(&dir).expect("the example pack loads")
+    }
+
+    fn script_pack(source: &str) -> Pack {
+        let mut pack = example();
+        pack.manifest = Manifest {
+            pack_id: "test.script".into(),
+            name: "Test".into(),
+            ..pack.manifest
+        };
+        pack.files = BTreeMap::from([("scripts/main.lua".to_string(), source.as_bytes().to_vec())]);
+        pack.entry = Some("scripts/main.lua".into());
+        pack
+    }
+
+    fn messages(out: &[Request]) -> Vec<String> {
+        out.iter()
+            .filter_map(|r| {
+                if let Request::Message { text, .. } = r {
+                    Some(text.clone())
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// `--sandbox --pack examples/voice-menu`: the script binds a free key
+    /// (F3 is the game's), and that key opens the Voice menu it draws.
+    #[test]
+    fn the_example_pack_opens_the_voice_menu_from_lua() {
+        let mut packs = Packs::default();
+        let out = packs.start(&example(), 9, reserved());
+        let said = messages(&out);
+        assert!(
+            said.iter().any(|m| m.contains("script running")),
+            "{said:?}"
+        );
+        assert!(said.iter().any(|m| m.contains("press F8")), "{said:?}");
+        assert!(!packs.key("F3", true).0, "F3 stays the game's");
+
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert!(packs.list[0].hud.is_empty(), "closed until the key");
+        assert!(packs.key("F8", true).0);
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        let hud = &packs.list[0].hud;
+        assert!(matches!(&hud[0], DrawOp::Panel { title: Some(t), .. } if t == "Voice"));
+        assert_eq!(
+            hud.iter()
+                .filter(|op| matches!(op, DrawOp::Button { .. }))
+                .count(),
+            3
+        );
+
+        // A digit while the panel is up asks for that clip on the pack's index.
+        let (taken, out) = packs.digit('2');
+        assert!(taken);
+        assert_eq!(
+            out,
+            [Request::Send {
+                pack_idx: 9,
+                payload: vec![0x01, 0x02]
+            }]
+        );
+        // The zone's PLAY plays the pack's own sound.
+        let out = packs.ext(9, &[0x02, 0x03]);
+        assert!(
+            matches!(&out[..], [Request::Sound { key, data, .. }] if key == "pack:example.voice-menu:sounds/clip3.wav" && !data.is_empty())
+        );
+        // DATA for another index is not this pack's.
+        assert!(packs.ext(8, &[0x02, 0x01]).is_empty());
+    }
+
+    /// A script that loops forever is stopped after three overruns and says
+    /// so; the ship flies the whole time.
+    #[test]
+    fn a_runaway_script_is_stopped_while_the_ship_flies() {
+        let (map, _) = TileMap::from_entries(std::iter::empty());
+        let mut world = World::new(map, ArenaSettings::sandbox(), 1);
+        world.add_ship(0, 0, 0);
+        let start = world.ships[0].pos;
+        let thrust = [ShipInput {
+            forward: true,
+            ..Default::default()
+        }];
+
+        let mut packs = Packs::default();
+        packs.start(
+            &script_pack("function on_tick() oss.send('x') while true do end end"),
+            2,
+            reserved(),
+        );
+        let mut said = Vec::new();
+        let mut sends = 0;
+        for _ in 0..10 {
+            let out = packs.tick(0.01, None, &[], None, &reserved());
+            sends += out
+                .iter()
+                .filter(|r| matches!(r, Request::Send { .. }))
+                .count();
+            said.extend(messages(&out));
+            for _ in 0..4 {
+                world.step(&thrust);
+            }
+        }
+        assert!(!packs.any(), "the pack is disabled");
+        assert_eq!(sends, 0, "a call that overran sends nothing");
+        assert!(
+            said.iter()
+                .any(|m| m.contains("Pack Test stopped") && m.contains("too much time")),
+            "{said:?}"
+        );
+        assert_ne!(world.ships[0].pos, start, "the ship kept flying");
+        assert!(world.ships[0].is_alive());
+    }
+
+    /// Every send carries the index the host gave the pack, whatever the
+    /// script passes.
+    #[test]
+    fn a_pack_cannot_send_as_another_pack() {
+        let mut packs = Packs::default();
+        let out = packs.start(
+            &script_pack("function on_load() oss.send('a', 1) oss.send('b', { pack_idx = 2 }) end"),
+            4,
+            reserved(),
+        );
+        let sends: Vec<u16> = out
+            .iter()
+            .filter_map(|r| {
+                if let Request::Send { pack_idx, .. } = r {
+                    Some(*pack_idx)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(sends, [4, 4]);
+    }
+
+    /// Keys the game uses or that type are refused; a free one binds.
+    #[test]
+    fn packs_cannot_take_flying_firing_or_chat_keys() {
+        let mut packs = Packs::default();
+        let src = "function on_load() local t = {} for _, k in ipairs({'Up', 'Ctrl', 'F3', 'Enter', 'A', '1', 'F9'}) do t[#t + 1] = tostring(oss.bind_key(k)) end print(table.concat(t, ',')) end";
+        let said = messages(&packs.start(&script_pack(src), 1, reserved()));
+        assert!(
+            said.iter()
+                .any(|m| m.ends_with("false,false,false,false,false,false,true")),
+            "{said:?}"
+        );
+    }
+}
