@@ -3,10 +3,15 @@
 //! Sounds are decoded once, mixed down to mono and resampled to the device rate at
 //! load time. The audio callback owns all voices and receives commands over a channel,
 //! so it never blocks on the game thread.
+//!
+//! Every sound plays in a [`Category`] with its own volume ([`Mix`], the `[audio]`
+//! settings), on top of the master volume. The levels live in shared atomics that the
+//! audio callback reads once per buffer, so a change applies at once, without a restart.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, LazyLock};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
@@ -19,9 +24,180 @@ pub const LOOP_CHANNELS: usize = 2;
 
 type Samples = Arc<[f32]>;
 
+/// What a sound is, for its volume slider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Category {
+    /// Weapons and the game's other effects: guns, bombs, mines, explosions, items,
+    /// bounces and warps.
+    Weapons,
+    /// Interface sounds: toggles (X-radar, stealth, cloak, antiwarp, multifire),
+    /// prizes, flags and goals, and packs' own sounds unless they are voice.
+    Ui,
+    /// Voice: the Voice Menu pack's clips.
+    Voice,
+    /// The engine: thrust and reverse thrust (the looping channels).
+    Engine,
+}
+
+impl Category {
+    pub const ALL: [Category; 4] = [Self::Weapons, Self::Ui, Self::Voice, Self::Engine];
+
+    /// The `[audio]` key of this category's volume.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Weapons => "weapons",
+            Self::Ui => "ui",
+            Self::Voice => "voice",
+            Self::Engine => "engine",
+        }
+    }
+
+    /// The category whose `[audio]` key is `key`.
+    pub fn from_key(key: &str) -> Option<Category> {
+        Self::ALL.into_iter().find(|c| c.key() == key)
+    }
+
+    fn index(self) -> usize {
+        self as usize
+    }
+
+    /// The category of a sound played by name: a stock sound, or a pack's sound
+    /// under its cache key `pack:<pack id>:<path>` (see `game::packs::sound_key`).
+    pub fn of_sound(name: &str) -> Category {
+        if let Some(rest) = name.strip_prefix("pack:") {
+            let pack = rest.split(':').next().unwrap_or("");
+            return Self::of_pack(pack);
+        }
+        match name {
+            "thrust" | "rev" => Self::Engine,
+            "xradar" | "off" | "stealth" | "cloak" | "antiwarp" | "multion" | "multioff"
+            | "prize" | "flag" | "goal" => Self::Ui,
+            _ => Self::Weapons,
+        }
+    }
+
+    /// The category of a pack's sounds: the Voice Menu's clips are voice; other
+    /// packs' sounds are interface sounds.
+    pub fn of_pack(pack_id: &str) -> Category {
+        if pack_id == VOICE_MENU_PACK {
+            Self::Voice
+        } else {
+            Self::Ui
+        }
+    }
+}
+
+/// The Voice Menu pack (spec page `voice-menu`).
+pub const VOICE_MENU_PACK: &str = "example.voice-menu";
+
+/// Volume per category, each 0-100 (the `[audio]` keys `weapons`, `ui`, `voice`
+/// and `engine`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mix {
+    pub weapons: u32,
+    pub ui: u32,
+    pub voice: u32,
+    pub engine: u32,
+}
+
+impl Default for Mix {
+    fn default() -> Self {
+        Self {
+            weapons: 100,
+            ui: 100,
+            voice: 100,
+            engine: 100,
+        }
+    }
+}
+
+impl Mix {
+    pub fn get(&self, c: Category) -> u32 {
+        match c {
+            Category::Weapons => self.weapons,
+            Category::Ui => self.ui,
+            Category::Voice => self.voice,
+            Category::Engine => self.engine,
+        }
+    }
+
+    pub fn get_mut(&mut self, c: Category) -> &mut u32 {
+        match c {
+            Category::Weapons => &mut self.weapons,
+            Category::Ui => &mut self.ui,
+            Category::Voice => &mut self.voice,
+            Category::Engine => &mut self.engine,
+        }
+    }
+}
+
+/// The levels the mixer reads: master volume, mute and one level per category,
+/// each a 0-1 gain stored as `f32` bits.
+pub struct Levels {
+    master: AtomicU32,
+    muted: AtomicBool,
+    category: [AtomicU32; 4],
+}
+
+impl Levels {
+    fn new(master: u32, mix: Mix) -> Self {
+        let l = Self {
+            master: AtomicU32::new(0),
+            muted: AtomicBool::new(false),
+            category: Default::default(),
+        };
+        l.set_master(master);
+        l.set_mix(mix);
+        l
+    }
+
+    pub fn set_master(&self, volume: u32) {
+        self.master
+            .store(percent(volume).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        self.muted.store(muted, Ordering::Relaxed);
+    }
+
+    pub fn set_mix(&self, mix: Mix) {
+        for c in Category::ALL {
+            self.category[c.index()].store(percent(mix.get(c)).to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Master gain (0 when muted) and the gain of each category.
+    fn snapshot(&self) -> (f32, [f32; 4]) {
+        let master = if self.muted.load(Ordering::Relaxed) {
+            0.0
+        } else {
+            f32::from_bits(self.master.load(Ordering::Relaxed))
+        };
+        let cat = std::array::from_fn(|i| f32::from_bits(self.category[i].load(Ordering::Relaxed)));
+        (master, cat)
+    }
+}
+
+fn percent(v: u32) -> f32 {
+    v.min(100) as f32 / 100.0
+}
+
+/// The levels every [`Audio`] plays at. Settings change them with [`apply_settings`]
+/// whether or not a game (and its `Audio`) is running.
+static LEVELS: LazyLock<Arc<Levels>> = LazyLock::new(|| Arc::new(Levels::new(60, Mix::default())));
+
+/// Applies the `[audio]` settings to every sound, now and later: master volume, mute
+/// and the category volumes.
+pub fn apply_settings(volume: u32, mute: bool, mix: Mix) {
+    LEVELS.set_master(volume);
+    LEVELS.set_muted(mute);
+    LEVELS.set_mix(mix);
+}
+
 enum Command {
     Play {
         samples: Samples,
+        category: Category,
         gain: f32,
         pan: f32,
     },
@@ -30,12 +206,12 @@ enum Command {
         samples: Option<Samples>,
         gain: f32,
     },
-    Volume(f32),
 }
 
 struct Voice {
     samples: Samples,
     pos: usize,
+    category: Category,
     gain: f32,
     pan: f32,
 }
@@ -51,25 +227,30 @@ struct Mixer {
     rx: Receiver<Command>,
     voices: Vec<Voice>,
     loops: [LoopVoice; LOOP_CHANNELS],
-    volume: f32,
+    levels: Arc<Levels>,
 }
 
 impl Mixer {
     fn drain(&mut self) {
         while let Ok(cmd) = self.rx.try_recv() {
             match cmd {
-                Command::Play { samples, gain, pan } => {
+                Command::Play {
+                    samples,
+                    category,
+                    gain,
+                    pan,
+                } => {
                     if self.voices.len() >= MAX_VOICES {
                         self.voices.remove(0);
                     }
                     self.voices.push(Voice {
                         samples,
                         pos: 0,
+                        category,
                         gain,
                         pan,
                     });
                 }
-                Command::Volume(v) => self.volume = v,
                 Command::Loop {
                     channel,
                     samples,
@@ -93,12 +274,14 @@ impl Mixer {
 
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], channels: usize) {
         self.drain();
+        let (master, cat) = self.levels.snapshot();
+        let engine = cat[Category::Engine.index()];
         let channels = channels.max(1);
         for frame in out.chunks_mut(channels) {
             let (mut l, mut r) = (0.0f32, 0.0f32);
             for v in &mut self.voices {
                 if let Some(&s) = v.samples.get(v.pos) {
-                    let s = s * v.gain;
+                    let s = s * v.gain * cat[v.category.index()];
                     l += s * (1.0 - v.pan.max(0.0));
                     r += s * (1.0 + v.pan.min(0.0));
                     v.pos += 1;
@@ -108,14 +291,14 @@ impl Mixer {
                 if let Some(samples) = &lp.samples
                     && !samples.is_empty()
                 {
-                    let s = samples[lp.pos % samples.len()] * lp.gain;
+                    let s = samples[lp.pos % samples.len()] * lp.gain * engine;
                     l += s;
                     r += s;
                     lp.pos = (lp.pos + 1) % samples.len();
                 }
             }
             // Soft clip so many overlapping sounds don't wrap or crackle.
-            let (l, r) = ((l * self.volume).tanh(), (r * self.volume).tanh());
+            let (l, r) = ((l * master).tanh(), (r * master).tanh());
             if channels == 1 {
                 frame[0] = T::from_sample((l + r) * 0.5);
             } else {
@@ -140,7 +323,8 @@ pub struct Audio {
 
 impl Audio {
     /// Opens the default output device. Returns `None` (with a log line) when there is
-    /// no usable audio device, so the game runs silently.
+    /// no usable audio device, so the game runs silently. `volume` is the master
+    /// volume; the category volumes are the ones last given to [`apply_settings`].
     pub fn new(dir: &AssetDirs, volume: u32) -> Option<Self> {
         let host = cpal::default_host();
         let device = host.default_output_device().or_else(|| {
@@ -160,8 +344,9 @@ impl Audio {
             rx,
             voices: Vec::new(),
             loops: Default::default(),
-            volume: volume.min(100) as f32 / 100.0,
+            levels: LEVELS.clone(),
         };
+        LEVELS.set_master(volume);
         let stream = match format {
             cpal::SampleFormat::F32 => build::<f32>(&device, config, mixer, channels),
             cpal::SampleFormat::I16 => build::<i16>(&device, config, mixer, channels),
@@ -208,14 +393,20 @@ impl Audio {
         }
     }
 
-    /// Plays a sound once. `pan` is -1 (left) to 1 (right).
+    /// Plays a sound once, in its [`Category::of_sound`]. `pan` is -1 (left) to 1 (right).
     pub fn play(&mut self, name: &str, gain: f32, pan: f32) {
+        self.play_in(Category::of_sound(name), name, gain, pan);
+    }
+
+    /// Plays a sound once in `category`.
+    pub fn play_in(&mut self, category: Category, name: &str, gain: f32, pan: f32) {
         if gain <= 0.01 {
             return;
         }
         if let Some(samples) = self.samples(name) {
             let _ = self.tx.send(Command::Play {
                 samples,
+                category,
                 gain,
                 pan: pan.clamp(-1.0, 1.0),
             });
@@ -240,12 +431,10 @@ impl Audio {
 
     /// Master volume, 0-100.
     pub fn set_volume(&mut self, volume: u32) {
-        let _ = self
-            .tx
-            .send(Command::Volume(volume.min(100) as f32 / 100.0));
+        LEVELS.set_master(volume);
     }
 
-    /// Sets (or clears, with `None`) a looping channel.
+    /// Sets (or clears, with `None`) a looping channel. Loops play in [`Category::Engine`].
     pub fn set_loop(&mut self, channel: usize, name: Option<&str>, gain: f32) {
         let samples = name.and_then(|n| self.samples(n));
         let _ = self.tx.send(Command::Loop {
@@ -322,17 +511,43 @@ mod tests {
         assert!(out[0].abs() < 1e-3 && (out[1] - 0.5).abs() < 1e-3);
     }
 
-    #[test]
-    fn mixer_plays_and_finishes() {
+    fn mixer(master: u32, mix: Mix) -> (Sender<Command>, Mixer, Arc<Levels>) {
         let (tx, rx) = channel();
-        let mut m = Mixer {
+        let levels = Arc::new(Levels::new(master, mix));
+        let m = Mixer {
             rx,
             voices: Vec::new(),
             loops: Default::default(),
-            volume: 1.0,
+            levels: levels.clone(),
         };
+        (tx, m, levels)
+    }
+
+    fn play(tx: &Sender<Command>, name: &str) {
+        tx.send(Command::Play {
+            samples: vec![0.25; 4].into(),
+            category: Category::of_sound(name),
+            gain: 1.0,
+            pan: 0.0,
+        })
+        .unwrap();
+    }
+
+    /// Left channel of the first frame after playing `name` once.
+    fn level(m: &mut Mixer, tx: &Sender<Command>, name: &str) -> f32 {
+        play(tx, name);
+        let mut out = [0.0f32; 8];
+        m.fill(&mut out, 2);
+        m.voices.clear();
+        out[0]
+    }
+
+    #[test]
+    fn mixer_plays_and_finishes() {
+        let (tx, mut m, _) = mixer(100, Mix::default());
         tx.send(Command::Play {
             samples: vec![0.5; 4].into(),
+            category: Category::Weapons,
             gain: 1.0,
             pan: 0.0,
         })
@@ -342,5 +557,86 @@ mod tests {
         assert!(out[0] > 0.4 && out[1] > 0.4);
         assert_eq!(out[8], 0.0);
         assert!(m.voices.is_empty());
+    }
+
+    #[test]
+    fn sounds_fall_in_their_categories() {
+        assert_eq!(Category::of_sound("gun1"), Category::Weapons);
+        assert_eq!(Category::of_sound("explode1"), Category::Weapons);
+        assert_eq!(Category::of_sound("thrust"), Category::Engine);
+        assert_eq!(Category::of_sound("xradar"), Category::Ui);
+        assert_eq!(Category::of_sound("prize"), Category::Ui);
+        assert_eq!(
+            Category::of_sound("pack:example.voice-menu:sounds/clip1.wav"),
+            Category::Voice
+        );
+        assert_eq!(
+            Category::of_sound("pack:example.other:sounds/gun1"),
+            Category::Ui
+        );
+    }
+
+    /// The acceptance check: the weapons slider does not change UI beeps.
+    #[test]
+    fn the_weapons_slider_leaves_ui_sounds_alone() {
+        let (tx, mut m, levels) = mixer(100, Mix::default());
+        let ui_before = level(&mut m, &tx, "xradar");
+        let gun_before = level(&mut m, &tx, "gun1");
+        assert!(ui_before > 0.2 && gun_before > 0.2);
+
+        levels.set_mix(Mix {
+            weapons: 0,
+            ..Mix::default()
+        });
+        assert_eq!(level(&mut m, &tx, "xradar"), ui_before);
+        assert_eq!(level(&mut m, &tx, "gun1"), 0.0);
+
+        levels.set_mix(Mix {
+            weapons: 50,
+            ..Mix::default()
+        });
+        assert_eq!(level(&mut m, &tx, "xradar"), ui_before);
+        let half = level(&mut m, &tx, "gun1");
+        assert!(half > 0.0 && half < gun_before, "{half} vs {gun_before}");
+    }
+
+    #[test]
+    fn engine_loops_follow_the_engine_slider_and_mute_silences_all() {
+        let (tx, mut m, levels) = mixer(100, Mix::default());
+        tx.send(Command::Loop {
+            channel: 0,
+            samples: Some(vec![0.25; 4].into()),
+            gain: 1.0,
+        })
+        .unwrap();
+        let mut out = [0.0f32; 4];
+        m.fill(&mut out, 2);
+        assert!(out[0] > 0.2);
+
+        levels.set_mix(Mix {
+            engine: 0,
+            ..Mix::default()
+        });
+        m.fill(&mut out, 2);
+        assert_eq!(out[0], 0.0);
+        assert!(
+            level(&mut m, &tx, "prize") > 0.2,
+            "other categories still play"
+        );
+
+        levels.set_mix(Mix::default());
+        levels.set_muted(true);
+        assert_eq!(level(&mut m, &tx, "prize"), 0.0);
+        m.fill(&mut out, 2);
+        assert_eq!(out[0], 0.0);
+    }
+
+    #[test]
+    fn master_volume_scales_every_category() {
+        let (tx, mut m, levels) = mixer(100, Mix::default());
+        let full = level(&mut m, &tx, "voice");
+        levels.set_master(50);
+        let half = level(&mut m, &tx, "voice");
+        assert!(half > 0.0 && half < full);
     }
 }
