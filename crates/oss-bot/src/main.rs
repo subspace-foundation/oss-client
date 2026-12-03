@@ -56,6 +56,8 @@ Options:
   --no-client-features   Send the plain 444 in the login, advertising no client
                          features (batched positions), as the original client
                          does: for a zone that objects to them
+  --no-extensions        Send no extension CAPS after login: stay a classic
+                         client, for a zone that objects to the unknown packet
   --duration <secs>      Disconnect after this long (default: run until Ctrl+C)
   --map-cache <dir>      Where downloaded maps are kept
   --security <mode>      {security}
@@ -98,6 +100,7 @@ struct Options {
     identity: Option<PathBuf>,
     new_user: bool,
     no_client_features: bool,
+    no_extensions: bool,
 }
 
 fn parse_args(
@@ -120,6 +123,7 @@ fn parse_args(
         identity: None,
         new_user: false,
         no_client_features: false,
+        no_extensions: false,
     };
     while let Some(a) = args.next() {
         let mut value = |n: &str| args.next().ok_or_else(|| format!("{n} needs a value"));
@@ -132,6 +136,7 @@ fn parse_args(
             "--arena" => o.arena = Some(value("--arena")?),
             "--new-user" => o.new_user = true,
             "--no-client-features" => o.no_client_features = true,
+            "--no-extensions" => o.no_extensions = true,
             "--ship" => {
                 let v = value("--ship")?;
                 o.ship = if v.eq_ignore_ascii_case("spec") {
@@ -440,6 +445,11 @@ fn main() {
             } else {
                 oss_session::SUPPORTED_CLIENT_FEATURES
             },
+            extensions: if opts.no_extensions {
+                None
+            } else {
+                SessionConfig::default().extensions
+            },
             ..Default::default()
         };
         let seed = std::time::SystemTime::now()
@@ -620,6 +630,19 @@ mod tests {
                 .no_client_features
         );
         assert!(usage(&MechanismRegistry::builtin()).contains("\n  --no-client-features "));
+    }
+
+    /// `--no-extensions` keeps a bot classic: no `CAPS` after login.
+    #[test]
+    fn extensions_can_be_switched_off() {
+        assert!(!parse("--server x:1").unwrap().unwrap().no_extensions);
+        assert!(
+            parse("--server x:1 --no-extensions")
+                .unwrap()
+                .unwrap()
+                .no_extensions
+        );
+        assert!(usage(&MechanismRegistry::builtin()).contains("\n  --no-extensions "));
     }
 
     /// `--version` is the version, wherever it comes on the line, as `--help`

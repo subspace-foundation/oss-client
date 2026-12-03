@@ -1705,6 +1705,31 @@ impl Sandbox {
                         .unwrap_or_default();
                     self.message(format!("{msg}. Press Esc, then Q to go back."), color::RED);
                 }
+                // The extension protocol. Nothing here uses packs, tile layers or
+                // ship visuals yet (the pack cache comes next), so they are logged
+                // rather than dropped unseen; the default offer grants neither of
+                // the last two.
+                SessionEvent::ExtGranted { grant, packs } => log::info!(
+                    "zone extensions: protocol {}, {} pack(s) listed",
+                    grant.ext_protocol,
+                    packs.len()
+                ),
+                SessionEvent::PackBlob { sha256, zip } => log::debug!(
+                    "pack archive {} ({} bytes): no pack cache yet",
+                    hex8(&sha256),
+                    zip.len()
+                ),
+                SessionEvent::PackUnavailable { sha256, reason } => {
+                    log::debug!("pack {} unavailable (reason {reason})", hex8(&sha256))
+                }
+                SessionEvent::ExtData { pack_idx, payload } => log::trace!(
+                    "{} byte(s) for pack {pack_idx}: no pack loaded",
+                    payload.len()
+                ),
+                SessionEvent::TileLayer(bytes) => {
+                    log::debug!("tile layer ({} bytes) not drawn", bytes.len())
+                }
+                SessionEvent::ShipVisual(v) => log::debug!("ship visual for {} not drawn", v.pid),
                 _ => {}
             }
         }
@@ -2790,6 +2815,11 @@ impl FpsCounter {
             self.window_start = Some(now);
         }
     }
+}
+
+/// The first eight bytes of a hash, in hex, for a log line.
+fn hex8(sha256: &[u8; 32]) -> String {
+    sha256[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]
