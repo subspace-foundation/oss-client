@@ -147,6 +147,41 @@ Continuum's `%` substitutions work in anything you send: `%selfname`, `%tickname
 Ctrl+F1 = 'help at base
 ```
 
+## Packs
+
+A zone can offer packs: sounds, graphics and small scripts that add to the game, such as the
+Voice Menu. The client fetches them when you connect, checks them, and keeps them in a
+cache, so a pack is downloaded once and not again on the next visit or from another zone
+that serves the same one.
+
+Esc, then P, opens the **Packs** menu. It lists every pack the zone offers, and any
+`--pack` you loaded, each with its name, version, authors, size and where it came from
+(the cache, a download this time, or a local folder), and what it is doing:
+
+| State | Meaning |
+|---|---|
+| fetching | Asked for; the zone has not sent it yet |
+| on | Loaded, and its script running |
+| off | You turned it off |
+| stopped | Its script stopped by itself, with why (it used too much time or memory, or failed) |
+| failed | It never loaded, with why: the zone could not send it, or it failed a check |
+
+| Key | Does |
+|---|---|
+| Up / Down | Picks a pack |
+| Enter or Space | Turns an optional pack off, or back on |
+| M | Mutes the pack's sounds, or plays them again |
+| C, then C again | Empties the pack cache |
+| Esc | Closes the menu |
+
+A **required** pack cannot be turned off: the zone keeps players without it out of the
+arenas that need it. Muting is yours for any pack. Both choices are kept by pack id in
+`packs.txt` beside the settings file, so a pack you turned off stays off on the next
+connection, and on another zone, until you turn it back on.
+
+Emptying the cache removes the downloaded packs from disk. Packs in use keep running; the
+next connection downloads what its zone offers again.
+
 ## The zone browser
 
 F3 on the login screen lists zones from the directory servers, with population and ping, and

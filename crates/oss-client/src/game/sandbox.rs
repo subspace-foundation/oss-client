@@ -27,6 +27,7 @@ use super::hud::{self, RadarCache};
 use super::input::{Action, InputState, Stroke};
 use super::lvz::{Lvz, ScreenRefs};
 use super::online::Online;
+use super::pack_list::PackList;
 use super::packs::{self, Packs};
 use super::start_spots::Rect;
 use super::statbox::{self, StatBox};
@@ -39,6 +40,7 @@ mod arenas;
 mod commands;
 mod help;
 mod menu;
+mod packs_panel;
 mod scripts;
 
 const TICK: Duration = Duration::from_millis(10);
@@ -119,6 +121,8 @@ pub struct Sandbox {
     pack_pending: Vec<oss_session::pack::Pack>,
     /// `--pack-watch`: the `--pack` paths to reload when their files change.
     pack_watch: Option<scripts::PackWatch>,
+    /// The Packs menu: every pack, its state, and the player's choices.
+    pack_list: PackList,
     pub(super) flags: Flags,
     pub(super) balls: Balls,
     /// The chat box, its log and its history.
@@ -441,6 +445,7 @@ impl Sandbox {
             packs: Vec::new(),
             pack_host: Packs::default(),
             pack_reserved: packs::always_reserved(),
+            pack_list: PackList::default(),
             pack_pending: Vec::new(),
             pack_watch: None,
             flags: Flags::new(flag_tiles),
@@ -773,10 +778,7 @@ impl Sandbox {
             .collect();
         self.update_pack_reserved(input);
         for pack in std::mem::take(&mut self.pack_pending) {
-            let started = self
-                .pack_host
-                .start(&pack, LOCAL_PACK_IDX, self.pack_reserved.clone());
-            self.pack_requests(started);
+            self.start_pack(&pack, LOCAL_PACK_IDX);
         }
         self.poll_pack_watch();
         let strokes = self.route_pack_keys(strokes);
@@ -1076,6 +1078,11 @@ impl Sandbox {
                 }
             }
             self.news_scroll = self.news_scroll.min(self.news.len().saturating_sub(1));
+            edges.clear();
+            return;
+        }
+        if self.pack_list.open {
+            self.packs_panel_input(strokes);
             edges.clear();
             return;
         }
@@ -1831,11 +1838,14 @@ impl Sandbox {
                 // reported and kept, and a failed one is reported and the player
                 // flies on. Tile layers and ship visuals are not drawn yet (the
                 // default offer grants neither).
-                SessionEvent::ExtGranted { grant, packs } => log::info!(
-                    "zone extensions: protocol {}, {} pack(s) listed",
-                    grant.ext_protocol,
-                    packs.len()
-                ),
+                SessionEvent::ExtGranted { grant, packs } => {
+                    log::info!(
+                        "zone extensions: protocol {}, {} pack(s) listed",
+                        grant.ext_protocol,
+                        packs.len()
+                    );
+                    self.pack_list.listed(&packs);
+                }
                 SessionEvent::PackReady {
                     pack,
                     cached,
@@ -1853,16 +1863,26 @@ impl Sandbox {
                         ),
                         color::GREEN,
                     );
-                    let started =
-                        self.pack_host
-                            .start(&pack, listing.pack_idx, self.pack_reserved.clone());
-                    self.pack_requests(started);
+                    if self.pack_list.ready(&listing, &pack, cached) {
+                        self.start_pack(&pack, listing.pack_idx);
+                    } else {
+                        self.message(
+                            format!(
+                                "Pack {} is off, as you left it (Esc, then P, turns it on).",
+                                pack.manifest.name
+                            ),
+                            color::YELLOW,
+                        );
+                    }
                     self.packs.push(*pack);
                 }
-                SessionEvent::PackFailed { listing, reason } => self.message(
-                    format!("Pack {} is off: {reason}", listing.pack.id),
-                    color::RED,
-                ),
+                SessionEvent::PackFailed { listing, reason } => {
+                    self.message(
+                        format!("Pack {} is off: {reason}", listing.pack.id),
+                        color::RED,
+                    );
+                    self.pack_list.failed(&listing, &reason);
+                }
                 SessionEvent::ExtData { pack_idx, payload } => {
                     let out = self.pack_host.ext(pack_idx, &payload);
                     self.pack_requests(out);
@@ -2397,7 +2417,9 @@ impl Sandbox {
                     ),
                     color::GREEN,
                 );
-                self.pack_pending.push(pack.clone());
+                if self.pack_list.local(&pack, LOCAL_PACK_IDX) {
+                    self.pack_pending.push(pack.clone());
+                }
                 self.packs.push(pack);
             }
             Err(e) => self.message(format!("{}: {e}", path.display()), color::RED),
@@ -2783,6 +2805,9 @@ impl Sandbox {
         }
         if self.news_open {
             self.draw_news(&ui, r);
+        }
+        if self.pack_list.open {
+            self.draw_packs_panel(&ui, r);
         }
         if self.help_open {
             self.draw_help(&ui, r);

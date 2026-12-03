@@ -950,6 +950,46 @@ impl PackCache {
         })
     }
 
+    /// How many archives the cache holds and their bytes on disk, without
+    /// reading them. Only files named as the cache names them count.
+    pub fn usage(&self) -> (usize, u64) {
+        self.archives()
+            .filter_map(|p| std::fs::metadata(p).ok())
+            .fold((0, 0), |(n, bytes), m| (n + 1, bytes + m.len()))
+    }
+
+    /// Empties the cache: every archive it named is removed, and nothing
+    /// else in the directory is touched. Packs already loaded keep running;
+    /// the next connection downloads what its zone lists. Returns how many
+    /// archives were removed.
+    pub fn clear(&self) -> usize {
+        self.archives()
+            .filter(|p| match std::fs::remove_file(p) {
+                Ok(()) => true,
+                Err(e) => {
+                    log::warn!("couldn't remove {}: {e}", p.display());
+                    false
+                }
+            })
+            .count()
+    }
+
+    /// The cache's archive files: `<64 hex digits>.zip`.
+    fn archives(&self) -> impl Iterator<Item = PathBuf> {
+        std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_str()
+                    .and_then(|n| n.strip_suffix(".zip"))
+                    .and_then(parse_hex32)
+                    .is_some()
+            })
+            .map(|e| e.path())
+    }
+
     /// Stores an archive that has already passed its checks. Written to a
     /// temporary name and renamed, so a reader never sees half a file.
     pub fn store(&self, sha256: &[u8; 32], bytes: &[u8]) -> std::io::Result<()> {
@@ -1047,6 +1087,28 @@ mod tests {
         let k = sha256(&junk);
         cache.store(&k, &junk).unwrap();
         assert_eq!(cache.load(&k, 1, 1), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Clearing takes every archive and leaves everything else in the
+    /// directory alone; `usage` counts what clearing would take.
+    #[test]
+    fn clearing_the_cache_removes_only_its_archives() {
+        let dir = std::env::temp_dir().join(format!("oss-pack-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cache = PackCache::new(&dir);
+        assert_eq!(cache.usage(), (0, 0), "no directory");
+        assert_eq!(cache.clear(), 0);
+        cache.store(&[1; 32], b"first").unwrap();
+        cache.store(&[2; 32], b"second!").unwrap();
+        std::fs::write(dir.join("notes.zip"), b"mine").unwrap();
+        std::fs::write(dir.join("readme.txt"), b"mine").unwrap();
+        assert_eq!(cache.usage(), (2, 12));
+        assert_eq!(cache.clear(), 2);
+        assert_eq!(cache.usage(), (0, 0));
+        assert!(!cache.path(&[1; 32]).exists());
+        assert!(dir.join("notes.zip").exists());
+        assert!(dir.join("readme.txt").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
