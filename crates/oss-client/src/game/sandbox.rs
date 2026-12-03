@@ -175,6 +175,8 @@ pub struct Sandbox {
     pub(super) effects: Vec<Effect>,
     pub(super) menu: bool,
     pub(super) fps_view: hud::FpsView,
+    /// The net graph's readings, taken while online (see [`super::netgraph`]).
+    net_graph: super::netgraph::NetGraph,
     /// The zone's arena list, while it is on screen (Esc then A, or `?arena`).
     arena_list: Option<arenas::ArenaList>,
     /// The ship F11 goes back to after spectating.
@@ -456,6 +458,7 @@ impl Sandbox {
             effects: Vec::new(),
             menu: false,
             fps_view: Default::default(),
+            net_graph: Default::default(),
             arena_list: None,
             last_ship: 0,
             big_radar: false,
@@ -516,6 +519,12 @@ impl Sandbox {
     /// Not from the connection's smoothed estimate, which starts at an assumed
     /// 200 ms and moves an eighth of the way per acknowledged reliable packet,
     /// so a few seconds in it read 279 ms against a zone on the same machine.
+    /// The net graph, online and not in a replay.
+    pub(super) fn net_graph(&self) -> Option<&super::netgraph::NetGraph> {
+        self.net.as_ref().filter(|n| !n.is_replay())?;
+        Some(&self.net_graph)
+    }
+
     pub(super) fn ping_ms(&self) -> Option<u64> {
         let net = self.net.as_ref().filter(|n| !n.is_replay())?;
         let ticks = net.session.connection().sync_rtt_ticks()?;
@@ -1383,8 +1392,24 @@ impl Sandbox {
     // --- Network -------------------------------------------------------------------------
 
     fn pump_network(&mut self) {
-        let Some(net) = self.net.as_mut() else { return };
+        let Some(net) = self.net.as_mut() else {
+            self.net_graph.reset();
+            return;
+        };
         let events = net.pump();
+        if !net.is_replay() {
+            let ping = net
+                .session
+                .connection()
+                .sync_rtt_ticks()
+                .map(|t| u64::from(t) * 10);
+            self.net_graph.sample(
+                net.now_ms(),
+                ping,
+                net.session.net_counters(),
+                net.session.connection().stats(),
+            );
+        }
         let now_ticks = net.session.server_ticks(net.now_ms());
         let mut sim_events = Vec::new();
         for ev in events {
@@ -2789,7 +2814,8 @@ impl Sandbox {
         let hint_y = if self.fps_view == hud::FpsView::Off {
             40.0
         } else {
-            (hud::fps_line_y(self.statbox_corner.1) + 14.0).max(40.0)
+            (hud::fps_line_y(self.statbox_corner.1) + hud::fps_block_height(self.fps_view) + 2.0)
+                .max(40.0)
         };
         if self.spectating
             && let Some(ship) = self.followed()

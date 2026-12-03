@@ -13,6 +13,7 @@ pub mod client;
 pub mod directory;
 pub mod machine;
 pub mod map;
+pub mod netstats;
 pub mod pack;
 pub mod replay;
 pub mod security;
@@ -707,6 +708,9 @@ const MAX_BAD_FILE_DOWNLOADS: u8 = 2;
 
 pub struct Session {
     conn: Connection,
+    /// Game-level traffic and position jitter for the net graph.
+    net: netstats::NetCounters,
+    jitter: netstats::JitterMeter,
     cfg: SessionConfig,
     /// The zone's address and our own bound port, for the login's tail.
     /// `(0, 0)` until a driver supplies them; see
@@ -836,6 +840,8 @@ impl Session {
     pub fn with_handshake(cfg: SessionConfig, now_ms: u64, handshake: Box<dyn Handshake>) -> Self {
         Self {
             conn: Connection::client(Config::client(), handshake, now_ms),
+            net: netstats::NetCounters::default(),
+            jitter: netstats::JitterMeter::default(),
             cfg,
             endpoint: (0, 0),
             state: State::Connecting,
@@ -1054,6 +1060,16 @@ impl Session {
         &self.conn
     }
 
+    /// Game-level counters for the net graph: packets in by position encoding,
+    /// packets out, and the jitter of remote positions. The transport's own
+    /// counters are [`Connection::stats`].
+    pub fn net_counters(&self) -> netstats::NetCounters {
+        netstats::NetCounters {
+            jitter_ms: self.jitter.jitter_ms(),
+            ..self.net
+        }
+    }
+
     /// Feeds one received datagram.
     pub fn handle_datagram(&mut self, now_ms: u64, data: &[u8]) {
         self.last_now_ms = now_ms;
@@ -1183,6 +1199,7 @@ impl Session {
         if let Some(r) = self.recorder.as_mut() {
             r.client_packet(self.last_now_ms, &data);
         }
+        self.net.packet_out(data.len(), reliable);
         self.conn.send(&data, reliable);
         self.buf = data;
     }
@@ -1195,6 +1212,7 @@ impl Session {
         if let Some(r) = self.recorder.as_mut() {
             r.client_packet(self.last_now_ms, data);
         }
+        self.net.packet_out(data.len(), reliable);
         self.conn.send(data, reliable);
     }
 
@@ -1300,6 +1318,7 @@ impl Session {
         if let Some(r) = self.recorder.as_mut() {
             r.server_packet(now_ms, data);
         }
+        self.net.packet_in(data);
         if data.first() == Some(&ext::TYPE) {
             self.on_ext(data);
             return;
@@ -1390,6 +1409,7 @@ impl Session {
                 // A new arena: forget the old one.
                 self.pid = Some(p.pid);
                 self.players.clear();
+                self.jitter.clear();
                 self.entering_done = false;
                 self.last_position_ticks = None;
                 self.events
@@ -2060,6 +2080,7 @@ impl Session {
     }
 
     fn update_position(&mut self, pid: i16, pos: RemotePosition) {
+        self.jitter.arrival(pid, self.last_now_ms, pos.server_ticks);
         if let Some(p) = self.players.get_mut(&pid) {
             // Drop out-of-order updates.
             if let Some(old) = p.position
@@ -3800,6 +3821,74 @@ mod tests {
             flags: 0,
             position: None,
         }
+    }
+
+    /// The net graph's harness: positions from one player, sent every 100 ms
+    /// but delivered alternately on time and 60 ms late, show as about 60 ms of
+    /// jitter, and each is counted under its encoding.
+    #[test]
+    fn induced_jitter_reaches_the_net_counters() {
+        use oss_proto::Packet;
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        s.state = State::Playing;
+        s.players.insert(5, arena_player(5));
+        let start = 50_000u64;
+        let base = s.server_ticks(start);
+        let mut buf = Vec::new();
+        for i in 0..200u32 {
+            let late = if i % 2 == 1 { 60 } else { 0 };
+            let now = start + u64::from(i) * 100 + late;
+            buf.clear();
+            oss_proto::position::S2CPosition {
+                rotation: 0,
+                time: base.wrapping_add(i * 10) as u16,
+                x: 100,
+                c2s_latency: 0,
+                bounty: 0,
+                player_id: 5,
+                status: 0,
+                y_speed: 0,
+                y: 100,
+                x_speed: 0,
+                tail: oss_proto::PositionTail::None,
+            }
+            .encode(&mut buf);
+            s.last_now_ms = now;
+            s.handle_packet(now, &buf);
+        }
+        let c = s.net_counters();
+        assert!((c.jitter_ms - 60.0).abs() < 1.0, "jitter {}", c.jitter_ms);
+        assert_eq!(
+            c.positions_in[netstats::Encoding::Original.index()].packets,
+            200
+        );
+        assert_eq!(
+            c.positions_in[netstats::Encoding::Batched.index()].packets,
+            0
+        );
+
+        // the same player, delivered steadily: the estimate decays towards 0
+        for i in 200..400u32 {
+            let now = start + u64::from(i) * 100;
+            buf.clear();
+            oss_proto::position::S2CPosition {
+                rotation: 0,
+                time: base.wrapping_add(i * 10) as u16,
+                x: 100,
+                c2s_latency: 0,
+                bounty: 0,
+                player_id: 5,
+                status: 0,
+                y_speed: 0,
+                y: 100,
+                x_speed: 0,
+                tail: oss_proto::PositionTail::None,
+            }
+            .encode(&mut buf);
+            s.last_now_ms = now;
+            s.handle_packet(now, &buf);
+        }
+        assert!(s.net_counters().jitter_ms < 1.0);
     }
 
     /// One batched motion, written out by hand from the layout rather than by
