@@ -566,6 +566,7 @@ impl ApplicationHandler for App {
                                 Err(e) => log::warn!("{e}"),
                             }
                         }
+                        s.set_pack_prefs(pack_prefs_path(&self.options));
                         if self.options.pack_watch {
                             s.watch_packs();
                         }
@@ -1251,6 +1252,7 @@ impl App {
                             Err(e) => log::warn!("{e}"),
                         }
                     }
+                    s.set_pack_prefs(pack_prefs_path(&self.options));
                     if self.options.pack_watch {
                         s.watch_packs();
                     }
@@ -1969,6 +1971,14 @@ fn apply_settings(o: &Options, opts: &mut ServerOptions) {
 fn identities_path(o: &Options) -> Option<PathBuf> {
     let dir = o.settings_path.as_deref()?.parent()?;
     o.identity.then(|| dir.join("identities.txt"))
+}
+
+/// `packs.txt` beside the settings file, for the Packs menu's choices.
+fn pack_prefs_path(o: &Options) -> Option<PathBuf> {
+    o.settings_path
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(|d| d.join("packs.txt"))
 }
 
 /// `known_servers.txt` beside the settings file, for OpenSec keys.

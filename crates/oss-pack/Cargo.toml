@@ -1,0 +1,22 @@
+[package]
+name = "oss-pack"
+description = "Make, check, zip and try out Open SubSpace client packs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-2.0-or-later"
+repository.workspace = true
+
+[dependencies]
+oss-session.workspace = true
+oss-proto.workspace = true
+oss-bot = { path = "../oss-bot" }
+flate2 = "1"
+crc32fast = "1"
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

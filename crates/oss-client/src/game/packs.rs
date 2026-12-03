@@ -180,6 +180,8 @@ struct Running {
     world: Vec<DrawOp>,
     buttons: Vec<(Rect, String)>,
     told_disabled: bool,
+    /// The player muted it in the Packs menu: its sounds are not played.
+    muted: bool,
 }
 
 /// A pack image uploaded to the GPU, with its width and height.
@@ -193,6 +195,9 @@ pub(super) struct Packs {
     /// Textures of a reloaded pack's old images, freed at the next render.
     stale: Vec<TextureId>,
     console: Console,
+    /// Pack ids the player muted, so a pack started later is muted from its
+    /// first call (`on_load` included).
+    muted: BTreeSet<String>,
 }
 
 impl Default for Packs {
@@ -203,6 +208,7 @@ impl Default for Packs {
             images: HashMap::new(),
             stale: Vec::new(),
             console: Console::default(),
+            muted: BTreeSet::new(),
         }
     }
 }
@@ -263,6 +269,7 @@ impl Packs {
             world: Vec::new(),
             buttons: Vec::new(),
             told_disabled: false,
+            muted: self.muted.contains(&pack.manifest.pack_id),
         };
         let mut out = Vec::new();
         if running.script.is_running() {
@@ -279,6 +286,48 @@ impl Packs {
     /// Whether a pack with this id was started (running or not).
     pub fn has(&self, pack_id: &str) -> bool {
         self.list.iter().any(|p| p.pack_id == pack_id)
+    }
+
+    /// Whether this pack's script is running.
+    pub fn any_running(&self, pack_id: &str) -> bool {
+        self.list
+            .iter()
+            .any(|p| p.pack_id == pack_id && p.script.is_running())
+    }
+
+    /// Stops one pack (the player turned it off in the Packs menu). Its
+    /// `on_unload` runs; what it sends then still goes out.
+    pub fn stop(&mut self, pack_id: &str) -> Vec<Request> {
+        let now = self.now();
+        let mut out = Vec::new();
+        if let Some(i) = self.list.iter().position(|p| p.pack_id == pack_id) {
+            let mut p = self.list.remove(i);
+            // Said by the menu instead: this stop is the player's.
+            p.told_disabled = true;
+            let o = p.script.unload(now);
+            p.take(&o, now, &mut out, &mut self.console);
+        }
+        out
+    }
+
+    /// Plays or silences one pack's sounds, now and after it is started again.
+    pub fn set_muted(&mut self, pack_id: &str, muted: bool) {
+        if muted {
+            self.muted.insert(pack_id.to_string());
+        } else {
+            self.muted.remove(pack_id);
+        }
+        for p in self.list.iter_mut().filter(|p| p.pack_id == pack_id) {
+            p.muted = muted;
+        }
+    }
+
+    /// Started packs whose scripts have stopped by themselves, with why.
+    pub fn stopped(&self) -> impl Iterator<Item = (&str, String)> {
+        self.list
+            .iter()
+            .filter(|p| !p.script.is_running() && p.told_disabled)
+            .map(|p| (p.pack_id.as_str(), p.why_stopped()))
     }
 
     /// Reloads a started pack with a new version of its files, without
@@ -651,6 +700,16 @@ impl Packs {
 }
 
 impl Running {
+    /// Why the script is not running, in the words the player is told.
+    fn why_stopped(&self) -> String {
+        match self.script.disabled() {
+            Some(f) if f.class == ErrorClass::Budget => "it used too much time".to_string(),
+            Some(f) if f.class == ErrorClass::Memory => "it used too much memory".to_string(),
+            Some(f) => format!("its script failed ({}: {})", f.class, f.message),
+            None => "it stopped".to_string(),
+        }
+    }
+
     /// Turns a call's outcome into requests: sends, sounds, script log lines,
     /// errors and, once, why the pack stopped.
     fn take(&mut self, o: &Outcome, now: u64, out: &mut Vec<Request>, console: &mut Console) {
@@ -667,12 +726,14 @@ impl Running {
                     pack_idx: *pack_idx,
                     payload: payload.clone(),
                 }),
-                Effect::Sound { asset, volume, pos } if !failed_hard => out.push(Request::Sound {
-                    key: sound_key(&self.pack_id, self.generation, asset),
-                    data: self.files.get(asset).cloned().unwrap_or_default(),
-                    volume: *volume as f32,
-                    at: pos.map(|(x, y)| (x as f32, y as f32)),
-                }),
+                Effect::Sound { asset, volume, pos } if !failed_hard && !self.muted => {
+                    out.push(Request::Sound {
+                        key: sound_key(&self.pack_id, self.generation, asset),
+                        data: self.files.get(asset).cloned().unwrap_or_default(),
+                        volume: *volume as f32,
+                        at: pos.map(|(x, y)| (x as f32, y as f32)),
+                    })
+                }
                 _ => {}
             }
         }
@@ -689,12 +750,7 @@ impl Running {
         }
         if !self.script.is_running() && !self.told_disabled {
             self.told_disabled = true;
-            let why = match self.script.disabled() {
-                Some(f) if f.class == ErrorClass::Budget => "it used too much time".to_string(),
-                Some(f) if f.class == ErrorClass::Memory => "it used too much memory".to_string(),
-                Some(f) => format!("its script failed ({}: {})", f.class, f.message),
-                None => "it stopped".to_string(),
-            };
+            let why = self.why_stopped();
             out.push(Request::Message {
                 text: format!("Pack {} stopped: {why}. You fly on without it.", self.name),
                 color: color::RED,
@@ -812,6 +868,43 @@ mod tests {
         assert!(packs.ext(8, &[0x02, 0x01]).is_empty());
     }
 
+    /// The Packs menu's switches: a muted pack plays nothing until unmuted,
+    /// and a pack turned off is gone, without the "stopped" message that a
+    /// script stopping by itself gets.
+    #[test]
+    fn a_pack_can_be_muted_and_turned_off() {
+        let mut packs = Packs::default();
+        packs.start(&example(), 9, reserved());
+        packs.set_muted("example.voice-menu", true);
+        assert!(packs.ext(9, &[0x02, 0x03]).is_empty(), "muted");
+        packs.set_muted("example.voice-menu", false);
+        assert!(matches!(
+            &packs.ext(9, &[0x02, 0x03])[..],
+            [Request::Sound { .. }]
+        ));
+        assert_eq!(packs.stopped().count(), 0);
+
+        let out = packs.stop("example.voice-menu");
+        assert!(
+            !messages(&out).iter().any(|m| m.contains("stopped")),
+            "{out:?}"
+        );
+        assert!(!packs.has("example.voice-menu"));
+        assert!(packs.ext(9, &[0x02, 0x03]).is_empty(), "off");
+        assert!(packs.stop("example.voice-menu").is_empty(), "already off");
+
+        // Muted before it starts: silent from its first call. Unmuted, the
+        // same pack plays on load, so the silence is the mute's.
+        let mut noisy = script_pack("oss.sound('sounds/x.wav')");
+        noisy.files.insert("sounds/x.wav".into(), vec![0; 64]);
+        let plays = |out: &[Request]| out.iter().any(|r| matches!(r, Request::Sound { .. }));
+        assert!(plays(&packs.start(&noisy, 2, reserved())));
+        packs.set_muted("test.script", true);
+        let out = packs.start(&noisy, 2, reserved());
+        assert!(!plays(&out), "{out:?}");
+        assert!(packs.any_running("test.script"));
+    }
+
     /// A script that loops forever is stopped after three overruns and says
     /// so; the ship flies the whole time.
     #[test]
@@ -853,6 +946,12 @@ mod tests {
         );
         assert_ne!(world.ships[0].pos, start, "the ship kept flying");
         assert!(world.ships[0].is_alive());
+        // The Packs menu reads why.
+        let stopped: Vec<_> = packs.stopped().collect();
+        assert_eq!(
+            stopped,
+            [("test.script", "it used too much time".to_string())]
+        );
     }
 
     /// Every send carries the index the host gave the pack, whatever the

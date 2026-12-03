@@ -1,0 +1,263 @@
+//! The Packs menu (Esc, then P): the zone's packs and `--pack` packs, what
+//! each is doing and why, and the player's switches -- an optional pack on
+//! or off, a pack's sounds muted, the pack cache cleared. The list and its
+//! rules are [`crate::game::pack_list`]; this is the screen and the keys.
+
+use std::path::PathBuf;
+
+use oss_session::pack::{Pack, PackCache, default_pack_dir};
+use winit::keyboard::KeyCode;
+
+use super::Sandbox;
+use crate::game::chat;
+use crate::game::input::Stroke;
+use crate::game::pack_list::{Choice, Row, State, size_text};
+use crate::game::view::{Canvas, color};
+use crate::gfx::Renderer;
+
+impl Sandbox {
+    /// Where the Packs menu keeps the player's choices (`packs.txt` beside
+    /// the settings file), read now. `None` keeps them for this run only.
+    pub fn set_pack_prefs(&mut self, path: Option<PathBuf>) {
+        self.pack_list.use_prefs(path);
+    }
+
+    /// Starts a pack's script, muted from its first call if the player
+    /// muted it.
+    pub(super) fn start_pack(&mut self, pack: &Pack, pack_idx: u16) {
+        let id = &pack.manifest.pack_id;
+        self.pack_host
+            .set_muted(id, self.pack_list.prefs.muted.contains(id));
+        let started = self
+            .pack_host
+            .start(pack, pack_idx, self.pack_reserved.clone());
+        self.pack_requests(started);
+    }
+
+    /// The menu's P: puts the list up, with the cache counted afresh.
+    pub(super) fn open_packs(&mut self) {
+        self.pack_list.open = true;
+        self.pack_list.clear_armed = false;
+        self.pack_list.cache = PackCache::new(default_pack_dir()).usage();
+    }
+
+    /// Keys while the list is up. Up and Down pick a pack, Enter or Space
+    /// turns an optional one on or off, M mutes it, C (twice) clears the
+    /// cache, and Esc puts the list away.
+    pub(super) fn packs_panel_input(&mut self, strokes: &[Stroke]) {
+        for stroke in strokes {
+            let choice = match stroke.key {
+                Some(KeyCode::ArrowUp) => {
+                    self.pack_list.select(-1);
+                    None
+                }
+                Some(KeyCode::ArrowDown) => {
+                    self.pack_list.select(1);
+                    None
+                }
+                _ => match stroke.first_press() {
+                    Some(KeyCode::Escape) => {
+                        self.pack_list.open = false;
+                        None
+                    }
+                    Some(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space) => {
+                        self.pack_list.toggle_selected()
+                    }
+                    Some(KeyCode::KeyM) => self.pack_list.mute_selected(),
+                    Some(KeyCode::KeyC) => self.pack_list.clear_cache(),
+                    _ => None,
+                },
+            };
+            if let Some(choice) = choice {
+                self.pack_choice(choice);
+            }
+        }
+    }
+
+    /// Carries out a choice made in the list.
+    fn pack_choice(&mut self, choice: Choice) {
+        match choice {
+            Choice::TurnOff { pack_id } => {
+                let out = self.pack_host.stop(&pack_id);
+                self.pack_requests(out);
+                self.message(
+                    format!("Pack {pack_id} is off, and stays off until you turn it back on."),
+                    color::YELLOW,
+                );
+            }
+            Choice::TurnOn { pack_id, pack_idx } => {
+                let pack = self
+                    .packs
+                    .iter()
+                    .find(|p| p.manifest.pack_id == pack_id)
+                    .cloned();
+                if let Some(pack) = pack {
+                    self.start_pack(&pack, pack_idx);
+                }
+                self.message(format!("Pack {pack_id} is on."), color::GREEN);
+            }
+            Choice::Mute { pack_id, muted } => self.pack_host.set_muted(&pack_id, muted),
+            Choice::ClearCache => {
+                let cache = PackCache::new(default_pack_dir());
+                let removed = cache.clear();
+                self.pack_list.cache = cache.usage();
+                self.message(
+                    format!(
+                        "Removed {removed} pack(s) from the cache. Packs in use keep running; \
+                         a zone's packs are downloaded again when you next connect."
+                    ),
+                    color::YELLOW,
+                );
+            }
+        }
+    }
+
+    /// The list, over the game as the zone news is.
+    pub(super) fn draw_packs_panel(&mut self, c: &Canvas, r: &mut Renderer) {
+        let stopped: Vec<(String, String)> = self
+            .pack_host
+            .stopped()
+            .map(|(id, why)| (id.to_string(), why))
+            .collect();
+        for (id, why) in stopped {
+            self.pack_list.stopped(&id, why);
+        }
+
+        let width = ((c.view_w - 32.0) / 8.0).max(16.0) as usize;
+        c.rect(
+            r,
+            8.0,
+            8.0,
+            c.view_w - 16.0,
+            c.view_h - 16.0,
+            [0.0, 0.0, 0.0, 0.9],
+        );
+        c.text(r, 16.0, 16.0, color::YELLOW, "Packs (Esc closes)");
+        let mut y = 36.0;
+        let line = |r: &mut Renderer, y: &mut f32, colour: u32, text: &str| {
+            for part in chat::wrap(text, width, true) {
+                c.text(r, 16.0, *y, colour, &part);
+                *y += 12.0;
+            }
+        };
+        if self.pack_list.rows.is_empty() {
+            line(r, &mut y, color::WHITE, "This zone offers no packs.");
+        }
+        let bottom = c.view_h - 16.0 - 4.0 * 12.0;
+        for (i, row) in self.pack_list.rows.iter().enumerate() {
+            if y > bottom {
+                break;
+            }
+            let chosen = i == self.pack_list.selected;
+            let (head, detail) = row_lines(row, chosen);
+            line(
+                r,
+                &mut y,
+                if chosen { color::YELLOW } else { color::WHITE },
+                &head,
+            );
+            line(r, &mut y, state_colour(&row.state), &detail);
+            y += 4.0;
+        }
+
+        let (n, bytes) = self.pack_list.cache;
+        let cache = if self.pack_list.clear_armed {
+            format!(
+                "Press C again to remove {n} cached pack(s) ({}). Packs in use keep running.",
+                size_text(bytes)
+            )
+        } else {
+            format!("Cache: {n} pack(s), {}.", size_text(bytes))
+        };
+        let mut y = c.view_h - 16.0 - 2.0 * 12.0;
+        c.text(r, 16.0, y, color::YELLOW, &truncate(&cache, width));
+        y += 12.0;
+        c.text(
+            r,
+            16.0,
+            y,
+            color::WHITE,
+            &truncate(
+                "Up/Down = pick  Enter = on/off  M = mute  C = clear cache",
+                width,
+            ),
+        );
+    }
+}
+
+/// A row's two lines: name, version, required or optional, size and where it
+/// came from; then its id, authors, mute and state.
+fn row_lines(row: &Row, chosen: bool) -> (String, String) {
+    let mark = if chosen { '>' } else { ' ' };
+    let kind = if row.required { "required" } else { "optional" };
+    let size = if row.size > 0 {
+        format!(", {}", size_text(row.size))
+    } else {
+        String::new()
+    };
+    let head = format!(
+        "{mark} {} {} ({kind}, {}{size})",
+        row.name,
+        row.version,
+        row.source_text()
+    );
+    let by = if row.authors.is_empty() {
+        String::new()
+    } else {
+        format!(" by {}", row.authors)
+    };
+    let muted = if row.muted { ", muted" } else { "" };
+    let detail = format!("    {}{by}: {}{muted}", row.pack_id, row.state_text());
+    (head, detail)
+}
+
+fn state_colour(state: &State) -> u32 {
+    match state {
+        State::On => color::GREEN,
+        State::Fetching | State::Off => color::WHITE,
+        State::Stopped(_) | State::Failed(_) => color::RED,
+    }
+}
+
+fn truncate(s: &str, width: usize) -> String {
+    s.chars().take(width).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_lines;
+    use crate::game::pack_list::{Row, Source, State};
+
+    #[test]
+    fn a_row_says_what_the_pack_is_and_what_it_is_doing() {
+        let row = Row {
+            pack_id: "example.lights".into(),
+            version: "0.2.1".into(),
+            name: "Lights".into(),
+            authors: "A. Author".into(),
+            size: 40 * 1024,
+            required: false,
+            pack_idx: 2,
+            source: Source::Downloaded,
+            state: State::Off,
+            muted: true,
+        };
+        let (head, detail) = row_lines(&row, true);
+        assert_eq!(head, "> Lights 0.2.1 (optional, downloaded, 40 KB)");
+        assert_eq!(detail, "    example.lights by A. Author: off, muted");
+
+        let fetching = Row {
+            name: "example.voice".into(),
+            authors: String::new(),
+            size: 0,
+            required: true,
+            source: Source::Zone,
+            state: State::Fetching,
+            muted: false,
+            ..row
+        };
+        let (head, detail) = row_lines(&fetching, false);
+        assert_eq!(head, "  example.voice 0.2.1 (required, zone)");
+        assert_eq!(detail, "    example.lights: fetching");
+    }
+}
