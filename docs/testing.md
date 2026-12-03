@@ -74,6 +74,29 @@ offers `examples/voice-menu.zip` in its catalog, and checks that:
 It stops at the first failed check, naming the log to read; the zone's and every bot's logs stay
 in the work directory. `VOICE_E2E_PORT` picks the zone's port (default 5350).
 
+### Larger datagrams (`max_datagram`) end to end
+
+`scripts/max-datagram-e2e.sh` checks the negotiated `max_datagram` (spec page
+`extension-packet`, "Core transport with `max_datagram`") between bots and a local oss-server,
+through `scripts/lossy-udp-proxy.py`, a UDP proxy that drops 2% of datagrams each way and records
+the largest it saw. It needs an oss-server checkout, as above, and `python3`:
+
+```sh
+OSS_SERVER_DIR=../oss-server scripts/max-datagram-e2e.sh /tmp/max-datagram-e2e
+```
+
+It checks that:
+
+1. ten clients offering `max_datagram` (the default) are granted 1200 bytes and switch to the
+   larger limits; the zone's datagrams to them exceed 512 bytes and never 1200; and each
+   downloads the `scf` arena's 145 KB map through the proxy, intact, with at least one large
+   datagram lost and resent on the way;
+2. three `--no-extensions` clients are granted nothing, keep the 512-byte limits, and get the
+   same map, with no datagram from the zone over 512 bytes.
+
+`MAXDG_E2E_PORT` picks the zone's port (default 5360; the proxy listens 10 above it) and
+`MAXDG_E2E_LOSS` the loss (default 2%).
+
 `examples/voice-menu.zip` is the `examples/voice-menu` directory zipped, and a test checks they
 hold the same files. After changing a file there, put its new SHA-256 in the manifest's
 `[files]` table and zip the directory again from inside it:
