@@ -212,6 +212,148 @@ fn a_replay_plays_and_draws_a_frame() {
     assert_drawn("replay", frame);
 }
 
+/// A ship whose frames are larger than the stock 36 by 36 is drawn centred on
+/// the ship (#17): an LVZ replaces ship 1 with a 96 by 96 sheet of one colour,
+/// and that colour's patch on the screen is centred where the camera is, on
+/// the player's own ship. Drawn from a 36 by 36 frame's corner, as before, it
+/// sat 30 game pixels down and to the right.
+#[test]
+#[ignore = "needs a display and a GPU or software driver; CI runs it under xvfb"]
+fn a_large_ship_is_centred_on_the_screen() {
+    let scratch = Scratch::new("large-ship-lvz");
+    let lvz = scratch.0.join("large-ship.lvz");
+    let bytes = oss_formats::Lvz {
+        sections: vec![oss_formats::Section::new(
+            b"ship1.bmp",
+            0,
+            &one_colour_bmp(960, 384, SHIP_COLOUR),
+        )],
+    }
+    .to_bytes();
+    std::fs::write(&lvz, bytes).expect("write the LVZ");
+    let lvz = lvz.to_str().expect("a UTF-8 path");
+    let ((width, height, rgba), log) = screenshot_with(
+        "large-ship",
+        &["--sandbox", "--ship", "1", "--lvz", lvz],
+        &[],
+    );
+    assert!(
+        log.contains("replaces the standard ship1"),
+        "the LVZ's ship1 was not taken\n{log}"
+    );
+    let centre = (width / 2, height / 2);
+    let [x0, y0, x1, y1] = patch_near(width, height, &rgba, centre)
+        .unwrap_or_else(|| panic!("no ship of the LVZ's colour on the screen\n{log}"));
+    let (w, h) = (x1 - x0 + 1, y1 - y0 + 1);
+    eprintln!("large-ship: {width}x{height}, ship at {x0},{y0} {w}x{h}");
+    // The sheet's frames are square; one game pixel is `scale` screen pixels.
+    assert!(w == h && w % 96 == 0, "drawn {w}x{h}, not a 96x96 frame");
+    let scale = w / 96;
+    let (cx, cy) = ((x0 + x1).div_ceil(2), (y0 + y1).div_ceil(2));
+    let off = (cx.abs_diff(centre.0), cy.abs_diff(centre.1));
+    assert!(
+        off.0 <= 2 * scale && off.1 <= 2 * scale,
+        "the ship's centre ({cx}, {cy}) is {off:?} from the screen's ({}, {})",
+        centre.0,
+        centre.1
+    );
+}
+
+/// The ship colour of [`a_large_ship_is_centred_on_the_screen`]: one nothing
+/// in the built-in arena uses.
+const SHIP_COLOUR: [u8; 3] = [255, 0, 255];
+
+/// A 24-bit BMP of `width` by `height` pixels of one colour.
+fn one_colour_bmp(width: u32, height: u32, [r, g, b]: [u8; 3]) -> Vec<u8> {
+    let row = (width * 3).div_ceil(4) * 4;
+    let mut v = Vec::new();
+    v.extend_from_slice(b"BM");
+    v.extend_from_slice(&(54 + row * height).to_le_bytes());
+    v.extend_from_slice(&[0; 4]);
+    v.extend_from_slice(&54u32.to_le_bytes());
+    v.extend_from_slice(&40u32.to_le_bytes());
+    v.extend_from_slice(&(width as i32).to_le_bytes());
+    v.extend_from_slice(&(height as i32).to_le_bytes());
+    v.extend_from_slice(&1u16.to_le_bytes());
+    v.extend_from_slice(&24u16.to_le_bytes());
+    v.extend_from_slice(&[0; 24]);
+    for _ in 0..height {
+        for _ in 0..width {
+            v.extend_from_slice(&[b, g, r]);
+        }
+        v.resize(v.len() + (row - width * 3) as usize, 0);
+    }
+    v
+}
+
+/// The bounding box (x0, y0, x1, y1, inclusive) of the patch of
+/// [`SHIP_COLOUR`] nearest `centre`: the pixels of that colour joined to the
+/// nearest one. Other ships of the same kind elsewhere on the screen are left
+/// out.
+fn patch_near(width: u32, height: u32, rgba: &[u8], centre: (u32, u32)) -> Option<[u32; 4]> {
+    let is_ship = |x: u32, y: u32| {
+        let i = (y as usize * width as usize + x as usize) * 4;
+        let [r, g, b] = SHIP_COLOUR;
+        rgba[i].abs_diff(r) < 24 && rgba[i + 1].abs_diff(g) < 24 && rgba[i + 2].abs_diff(b) < 24
+    };
+    let start = (0..height)
+        .flat_map(|y| (0..width).map(move |x| (x, y)))
+        .filter(|&(x, y)| is_ship(x, y))
+        .min_by_key(|&(x, y)| {
+            let (dx, dy) = (x.abs_diff(centre.0) as u64, y.abs_diff(centre.1) as u64);
+            dx * dx + dy * dy
+        })?;
+    let mut seen = vec![false; width as usize * height as usize];
+    let mut todo = vec![start];
+    let mut bbox = [start.0, start.1, start.0, start.1];
+    seen[(start.1 * width + start.0) as usize] = true;
+    while let Some((x, y)) = todo.pop() {
+        bbox = [
+            bbox[0].min(x),
+            bbox[1].min(y),
+            bbox[2].max(x),
+            bbox[3].max(y),
+        ];
+        let near = [
+            (x.wrapping_sub(1), y),
+            (x + 1, y),
+            (x, y.wrapping_sub(1)),
+            (x, y + 1),
+        ];
+        for (nx, ny) in near {
+            if nx < width && ny < height {
+                let k = (ny * width + nx) as usize;
+                if !seen[k] && is_ship(nx, ny) {
+                    seen[k] = true;
+                    todo.push((nx, ny));
+                }
+            }
+        }
+    }
+    Some(bbox)
+}
+
+#[test]
+fn a_patch_is_found_by_colour_nearest_the_centre() {
+    let (w, h) = (40u32, 20u32);
+    let mut rgba = [0u8, 0, 0, 255].repeat((w * h) as usize);
+    let mut paint = |x0: u32, y0: u32, x1: u32, y1: u32| {
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let i = ((y * w + x) * 4) as usize;
+                rgba[i..i + 3].copy_from_slice(&SHIP_COLOUR);
+            }
+        }
+    };
+    paint(1, 1, 3, 3);
+    paint(15, 6, 24, 13);
+    assert_eq!(patch_near(w, h, &rgba, (20, 10)), Some([15, 6, 24, 13]));
+    assert_eq!(
+        patch_near(w, h, &[0, 0, 0, 255].repeat(800), (20, 10)),
+        None
+    );
+}
+
 #[test]
 fn a_one_colour_frame_is_refused() {
     let blank = (640, 480, [0u8, 0, 0, 255].repeat(640 * 480));
