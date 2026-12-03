@@ -353,6 +353,8 @@ impl Sandbox {
         // Anything the zone said while the connecting screen was up, which had
         // nowhere to show it.
         let early_chat = net.take_early_chat();
+        // The zone's packs, granted during login, start on the first pump.
+        net.game_started();
         let mut s = Self::build(
             renderer,
             dir,
