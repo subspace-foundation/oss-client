@@ -1564,7 +1564,14 @@ impl Sandbox {
                     buffer_update(&mut self.playout, self.me_id, pid, pos, now_ticks);
                 }
                 SessionEvent::LateWeapon { pid, pos } => {
-                    fire_late(&mut self.world, self.me_id, pid, &pos, &mut sim_events);
+                    fire_late(
+                        &mut self.world,
+                        self.me_id,
+                        pid,
+                        &pos,
+                        now_ticks,
+                        &mut sim_events,
+                    );
                 }
                 SessionEvent::Kill {
                     killer,
@@ -1929,10 +1936,12 @@ impl Sandbox {
                 }
                 continue;
             }
-            self.world
-                .set_remote_state(i, &remote_state(&pos), full_age(due.age, &pos));
+            let st = remote_state(&pos);
+            let age = full_age(due.age, &pos);
+            self.world.set_remote_state(i, &st, age);
             if let Some(w) = pos.weapon.and_then(remote_weapon) {
-                self.world.fire_remote(i, w, sim_events);
+                // From where it was fired, flown on by the same age as the ship.
+                self.world.fire_remote(i, &st, w, age, sim_events);
             }
         }
     }
@@ -3217,12 +3226,15 @@ fn full_age(age: u32, pos: &oss_session::RemotePosition) -> u32 {
 /// is not moved back to the stale position. Only another player's living
 /// ship fires it, so a weapon from before a death is not fired by a dead
 /// ship. (One from the old ship that arrives after a ship change would be
-/// fired by the new one: rare, and not guarded.)
+/// fired by the new one: rare, and not guarded.) The shot starts from the
+/// late report and is flown on by its full age on arrival: the zone ticks
+/// since its stamp plus the sender's uplink.
 fn fire_late(
     world: &mut World,
     me: u16,
     pid: i16,
     pos: &oss_session::RemotePosition,
+    now_ticks: u32,
     events: &mut Vec<Event>,
 ) {
     let Some(i) = world
@@ -3232,7 +3244,8 @@ fn fire_late(
         return;
     };
     if let Some(w) = pos.weapon.and_then(remote_weapon) {
-        world.fire_remote(i, w, events);
+        let age = (now_ticks.wrapping_sub(pos.server_ticks) as i32).max(0) as u32;
+        world.fire_remote(i, &remote_state(pos), w, full_age(age, pos), events);
     }
 }
 
@@ -3276,18 +3289,45 @@ mod tests {
             x: 7000,
             y: 7000,
             server_ticks: 1_000,
+            uplink: 5,
             weapon: Some(oss_proto::WeaponInfo(0x0021)),
             ..Default::default()
         };
         let mut events = Vec::new();
-        super::fire_late(&mut world, 0, 8, &late, &mut events);
+        super::fire_late(&mut world, 0, 8, &late, 1_010, &mut events);
         assert_eq!(world.projectiles.len(), 1, "the late weapon is fired");
         assert_eq!((world.ships[i].pos.x, world.ships[i].pos.y), at);
 
+        // from the late report, flown on by 10 ticks since its stamp plus
+        // the 5-tick uplink
+        let mut expect = World::new(
+            TileMap::from_entries(std::iter::empty()).0,
+            ArenaSettings::sandbox(),
+            1,
+        );
+        expect.add_ship(0, 0, 0);
+        let j = expect.add_remote_ship(8, 0, 1);
+        let w = late.weapon.and_then(super::remote_weapon).unwrap();
+        let st = super::remote_state(&late);
+        expect.fire_remote(j, &st, w, 15, &mut Vec::new());
+        assert_eq!(world.projectiles[0].pos, expect.projectiles[0].pos);
+        let mut fresh = World::new(
+            TileMap::from_entries(std::iter::empty()).0,
+            ArenaSettings::sandbox(),
+            1,
+        );
+        fresh.add_ship(0, 0, 0);
+        let k = fresh.add_remote_ship(8, 0, 1);
+        fresh.fire_remote(k, &st, w, 0, &mut Vec::new());
+        assert_ne!(
+            world.projectiles[0].pos, fresh.projectiles[0].pos,
+            "advanced, not fired at age 0"
+        );
+
         // not from your own ship, nor from a dead one
-        super::fire_late(&mut world, 8, 8, &late, &mut events);
+        super::fire_late(&mut world, 8, 8, &late, 1_010, &mut events);
         world.ships[i].state = super::ShipState::Dead { respawn_tick: 0 };
-        super::fire_late(&mut world, 0, 8, &late, &mut events);
+        super::fire_late(&mut world, 0, 8, &late, 1_010, &mut events);
         assert_eq!(world.projectiles.len(), 1);
     }
 

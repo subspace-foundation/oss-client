@@ -49,6 +49,29 @@ def pct(xs, p):
     return s[k]
 
 
+def wilson(k, n, z=1.96):
+    """95% interval for a proportion k/n, in percent."""
+    if n == 0:
+        return (0.0, 0.0)
+    p = k / n
+    d = 1 + z * z / n
+    c = p + z * z / (2 * n)
+    r = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n))
+    return (max(0.0, 100 * (c - r) / d), min(100.0, 100 * (c + r) / d))
+
+
+def paired(a, b, z=1.96):
+    """Mean of b - a over paired 0/1 outcomes, with a 95% interval, in percent."""
+    n = len(a)
+    if n < 2:
+        return (0.0, 0.0, 0.0)
+    d = [y - x for x, y in zip(a, b)]
+    m = sum(d) / n
+    sd = math.sqrt(sum((v - m) ** 2 for v in d) / (n - 1))
+    h = z * sd / math.sqrt(n)
+    return (100 * m, 100 * (m - h), 100 * (m + h))
+
+
 def fmt3(xs):
     if not xs:
         return "–"
@@ -409,6 +432,9 @@ def analyse_run(run):
                 h["shooter miss, victim hit"] += victim_hit and not shooter_hit
                 h["fix: shooter hit, victim miss"] += shooter_hit and not victim_fix
                 h["fix: shooter miss, victim hit"] += victim_fix and not shooter_hit
+                h.setdefault("pairs", []).append(
+                    (shooter_hit != victim_hit, shooter_hit != victim_fix)
+                )
     return st, counts, hits
 
 
@@ -472,7 +498,7 @@ def main():
         cells = [fmt3(st[f"moving: error, {c}"]) for c in wcols]
         print(f"| {PROFILE_NAMES[prof]} | {ENC_NAMES[enc]} | " + " | ".join(cells) + " |")
     print()
-    print("### Shots: who calls the hit (percent of shots)\n")
+    print("### Shots: who calls the hit (percent of shots, 95% interval)\n")
     cols = [
         "shooter hit",
         "victim hit",
@@ -490,12 +516,38 @@ def main():
             if not h or not h["shots"]:
                 continue
             n = h["shots"]
-            cells = [f"{100 * h[c] / n:.0f}" for c in cols]
+            cells = []
+            for c in cols:
+                lo, hi = wilson(h[c], n)
+                cells.append(f"{100 * h[c] / n:.1f} ({lo:.1f}–{hi:.1f})")
             print(
                 f"| {PROFILE_NAMES[prof]} | {ENC_NAMES[enc]} | {tag} | {n} | "
                 + " | ".join(cells)
                 + " |"
             )
+    print()
+    print("### Shots: shooter and victim disagree, now and with the fix (paired)\n")
+    print(
+        "Each shot is scored both ways, so the change is a paired difference "
+        "(percentage points, 95% interval).\n"
+    )
+    print("| profile | encoding | shots | disagree now | disagree with fix | change |")
+    print("|---|---|---|---|---|---|")
+    for (enc, prof), (_, _, hits) in results.items():
+        h = hits.get("all")
+        if not h or not h["shots"]:
+            continue
+        pairs = h["pairs"]
+        n = len(pairs)
+        now = [int(a) for a, _ in pairs]
+        fix = [int(b) for _, b in pairs]
+        cells = []
+        for xs in (now, fix):
+            lo, hi = wilson(sum(xs), n)
+            cells.append(f"{100 * sum(xs) / n:.1f} ({lo:.1f}–{hi:.1f})")
+        m, lo, hi = paired(now, fix)
+        cells.append(f"{m:+.1f} ({lo:+.1f} to {hi:+.1f})")
+        print(f"| {PROFILE_NAMES[prof]} | {ENC_NAMES[enc]} | {n} | " + " | ".join(cells) + " |")
     print()
 
 
