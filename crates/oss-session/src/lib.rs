@@ -570,7 +570,15 @@ pub enum SessionEvent {
     Playing,
     PlayerEntered(i16),
     PlayerLeft(i16),
-    PlayerMoved(i16),
+    /// A position update for a player, as decoded: one event per update, in
+    /// the order they arrived. Read the position from here rather than from
+    /// [`Player::position`], which is already the newest one when two
+    /// updates from one player arrive in one pump, so an earlier one (and a
+    /// weapon fired in it) would never be seen.
+    PlayerMoved {
+        pid: i16,
+        pos: RemotePosition,
+    },
     ShipChanged {
         pid: i16,
         ship: u8,
@@ -2176,7 +2184,8 @@ impl Session {
                 return;
             }
             p.position = Some(pos);
-            self.events.push_back(SessionEvent::PlayerMoved(pid));
+            self.events
+                .push_back(SessionEvent::PlayerMoved { pid, pos });
         }
     }
 
@@ -4189,8 +4198,14 @@ mod tests {
         assert_eq!(s.players[&5].position, Some(moved(0)));
         assert_eq!(s.players[&300].position, Some(moved(5)));
         let events: Vec<_> = s.events.drain(..).collect();
-        assert!(events.contains(&SessionEvent::PlayerMoved(5)));
-        assert!(events.contains(&SessionEvent::PlayerMoved(300)));
+        assert!(events.contains(&SessionEvent::PlayerMoved {
+            pid: 5,
+            pos: moved(0)
+        }));
+        assert!(events.contains(&SessionEvent::PlayerMoved {
+            pid: 300,
+            pos: moved(5)
+        }));
     }
 
     /// Several entries in one packet each land, and one whose length is not a
@@ -4512,7 +4527,13 @@ mod tests {
                 weapon: None,
             })
         );
-        assert_eq!(drained(&mut s), [SessionEvent::PlayerMoved(7)]);
+        assert_eq!(
+            drained(&mut s),
+            [SessionEvent::PlayerMoved {
+                pid: 7,
+                pos: s.players[&7].position.unwrap()
+            }]
+        );
     }
 
     /// The tail: energy comes from the extra data when that is sent instead,
@@ -4584,6 +4605,47 @@ mod tests {
             &pos_ext_frame(10, vec![PosRecord::new(7, 0, 400 << 8, 0)]),
         );
         assert_eq!(s.players[&7].position.unwrap().x, 400);
+    }
+
+    /// Two updates from one player in one pump each raise their own event
+    /// with their own position, oldest first, so the earlier one's weapon is
+    /// not lost behind the later one (which is what the player's position
+    /// already holds by the time the events are read).
+    #[test]
+    fn every_update_in_a_pump_is_its_own_event() {
+        use ext::pos::PosRecord;
+        let mut s = pos_granted();
+        let fired = WeaponInfo(0x0021);
+        s.handle_packet(
+            0,
+            &pos_ext_frame(
+                1_000,
+                vec![
+                    PosRecord {
+                        weapon: Some(fired.0),
+                        ..PosRecord::new(8, 0, 100 << 8, 0)
+                    },
+                    PosRecord::new(8, 2, 104 << 8, 0),
+                ],
+            ),
+        );
+        let moved: Vec<RemotePosition> = drained(&mut s)
+            .into_iter()
+            .filter_map(|e| match e {
+                SessionEvent::PlayerMoved { pid: 8, pos } => Some(pos),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(moved.len(), 2);
+        assert_eq!(
+            (moved[0].x, moved[0].server_ticks, moved[0].weapon),
+            (100, 1_000, Some(fired))
+        );
+        assert_eq!(
+            (moved[1].x, moved[1].server_ticks, moved[1].weapon),
+            (104, 1_002, None)
+        );
+        assert_eq!(s.players[&8].position, Some(moved[1]));
     }
 
     /// A frame with a bad record is dropped whole: the good record before it
