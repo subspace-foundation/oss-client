@@ -26,6 +26,8 @@
 //! newer one from the same frame; -1 if the session dropped it as older than
 //! one it had), and
 //! `release_us` / `age` (ticks) say when the pushed position left the buffer
+//! and how far the client carries it forward (its age by the zone's stamp
+//! plus the sender's relayed uplink, as the client does since oss-client#79)
 //! (-1 if never, or not by that line's own push).
 
 use std::collections::HashMap;
@@ -38,6 +40,9 @@ struct Rx {
     pid: i16,
     stamp: u32,
     now: u32,
+    /// The sender's relayed uplink (ticks), which the client adds to the age
+    /// it carries a report forward by (oss-client#79); 0 in an older trace.
+    uplink: u32,
 }
 
 fn main() {
@@ -72,6 +77,7 @@ fn main() {
             pid: f[2].parse().expect("rx pid"),
             stamp: f[8].parse().expect("rx stamp"),
             now: f[10].parse().expect("rx now"),
+            uplink: f.get(11).map_or(0, |u| u.parse().expect("rx uplink")),
         });
     }
     let mut out = std::io::BufWriter::new(std::io::stdout().lock());
@@ -123,7 +129,7 @@ fn main() {
         for due in buffer.release(now) {
             for &i in pushed_by.get(&due.item).into_iter().flatten() {
                 rows[i].2 = frame;
-                rows[i].3 = i64::from(due.age);
+                rows[i].3 = i64::from(due.age + rx[due.item].uplink);
             }
         }
         frame += frame_us;

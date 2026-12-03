@@ -754,8 +754,8 @@ impl Bot {
             let p = t.pos;
             let w = p.weapon.map_or(0, |w| w.kind());
             self.probe.line(format_args!(
-                "rx,{at},{},{},{},{},{},{},{},{w},{ticks}",
-                t.pid, p.x, p.y, p.x_speed, p.y_speed, p.rotation, p.server_ticks
+                "rx,{at},{},{},{},{},{},{},{},{w},{ticks},{}",
+                t.pid, p.x, p.y, p.x_speed, p.y_speed, p.rotation, p.server_ticks, p.uplink
             ));
         }
     }
