@@ -1,0 +1,1128 @@
+//! The Lua sandbox client packs and server modules run in.
+//!
+//! This implements the `lua-sandbox` page of the Open SubSpace extension specs:
+//! the language subset, the globals a script gets, the instruction budget,
+//! memory cap and string and pattern guards that stop a runaway or hostile
+//! script, timers, `require` inside the pack's `scripts/`, and what happens when
+//! a limit is hit. [`client`] adds the client pack API on top.
+//!
+//! The engine is Luau, through mlua. Each [`Script`] has its own Lua state, so
+//! its globals, its copies of the libraries and its memory are its own.
+//!
+//! ```
+//! use oss_sandbox::{Common, Limits, Script, Value};
+//!
+//! let (mut script, load) = Script::load(Common, b"function add(a, b) return a + b end", Default::default(), Limits::default(), 0);
+//! assert!(load.result.is_ok());
+//! let out = script.call("add", &[Value::Number(2.0), Value::Number(3.0)], 0);
+//! assert_eq!(out.result.unwrap(), vec![Value::Number(5.0)]);
+//! ```
+
+pub mod client;
+mod guards;
+mod value;
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use mlua::chunk::ChunkMode;
+use mlua::{Function, Lua, MultiValue, Table, VmState};
+
+pub use value::Value;
+
+/// The largest chunk (main script or module), in bytes.
+pub const MAX_SOURCE: usize = 262_144;
+/// The largest string the guarded functions build, in bytes.
+pub const MAX_STRING: usize = 1_048_576;
+/// The longest pattern, in bytes.
+pub const MAX_PATTERN: usize = 32;
+/// The longest subject a pattern may run on, in bytes.
+pub const MAX_SUBJECT: usize = 2048;
+/// The highest pattern cost allowed.
+pub const MAX_PATTERN_COST: f64 = 10_000_000.0;
+/// The most timers a script may have active at once.
+pub const MAX_TIMERS: usize = 8;
+/// The shortest timer interval, in milliseconds.
+pub const MIN_TIMER_MS: f64 = 10.0;
+/// The window overruns are counted in, in milliseconds of host time.
+pub const OVERRUN_WINDOW_MS: u64 = 60_000;
+/// How many overruns within the window disable a script.
+pub const OVERRUNS_TO_DISABLE: usize = 3;
+
+/// The approximate limits. The spec's margins: a call must be able to run
+/// 5 000 loop iterations and must stop before 10 000 000; a script must be
+/// able to hold 1 MiB and must stop before 16 MiB.
+#[derive(Clone, Debug)]
+pub struct Limits {
+    /// Instruction budget per call, in Luau interrupts (one per loop
+    /// iteration and function call).
+    pub instructions: u64,
+    /// Memory cap for the whole script state, in bytes.
+    pub memory: usize,
+    /// CPU time per script per second of host time; more is an overrun.
+    /// `None` turns the check off (the conformance vectors run on host time
+    /// only, so they leave it off).
+    pub cpu_per_second: Option<Duration>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            instructions: 100_000,
+            memory: 8 << 20,
+            cpu_per_second: Some(Duration::from_millis(20)),
+        }
+    }
+}
+
+/// How a call failed, as the spec names the outcomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ErrorClass {
+    /// The source did not compile.
+    Syntax,
+    /// The main chunk is over [`MAX_SOURCE`].
+    SourceTooLarge,
+    /// An error the script raised or caused and did not catch.
+    Runtime,
+    /// A string, pattern, timer or API limit was hit and not caught.
+    Limit,
+    /// The instruction budget ran out (or the CPU time, when measured).
+    Budget,
+    /// The memory cap was hit.
+    Memory,
+    /// The script is not running, so nothing was called.
+    Disabled,
+}
+
+impl ErrorClass {
+    /// The spec's name for the outcome.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Syntax => "syntax",
+            Self::SourceTooLarge => "source_too_large",
+            Self::Runtime => "runtime",
+            Self::Limit => "limit",
+            Self::Budget => "budget",
+            Self::Memory => "memory",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    /// Whether this outcome counts towards disabling the script.
+    pub fn is_overrun(self) -> bool {
+        matches!(self, Self::Budget | Self::Memory)
+    }
+}
+
+impl fmt::Display for ErrorClass {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// A failed call: its class and a message for the script log.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Failure {
+    /// The outcome.
+    pub class: ErrorClass,
+    /// What went wrong, for the author.
+    pub message: String,
+}
+
+/// Which drawing context a draw came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    /// `on_draw_hud`, in screen pixels.
+    Hud,
+    /// `on_draw_world`, in world pixels.
+    World,
+}
+
+/// One drawing call.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DrawOp {
+    /// `ui.panel`.
+    Panel {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        title: Option<String>,
+    },
+    /// `ui.text`.
+    Text { x: f64, y: f64, text: String },
+    /// `ui.button`.
+    Button {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        label: String,
+        id: Option<String>,
+    },
+    /// `ui.image`.
+    Image {
+        asset: String,
+        x: f64,
+        y: f64,
+        w: Option<f64>,
+        h: Option<f64>,
+    },
+}
+
+/// Something a call asked the host to do, in order.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Effect {
+    /// `print`: a line for the script log.
+    Print(String),
+    /// `oss.send`: a `DATA` payload, stamped with the pack's own index.
+    Send { pack_idx: u16, payload: Vec<u8> },
+    /// `oss.sound`: play one of the pack's sounds.
+    Sound {
+        asset: String,
+        volume: f64,
+        pos: Option<(f64, f64)>,
+    },
+    /// A drawing call.
+    Draw { layer: Layer, op: DrawOp },
+}
+
+/// What one step did.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outcome {
+    /// The call's return values, or how it failed.
+    pub result: Result<Vec<Value>, Failure>,
+    /// What the code asked the host to do, in order. Kept even when the call
+    /// failed, for the script log; a host decides what to act on.
+    pub effects: Vec<Effect>,
+}
+
+impl Outcome {
+    fn values(values: Vec<Value>) -> Self {
+        Self {
+            result: Ok(values),
+            effects: Vec::new(),
+        }
+    }
+
+    fn failed(class: ErrorClass, message: impl Into<String>) -> Self {
+        Self {
+            result: Err(Failure {
+                class,
+                message: message.into(),
+            }),
+            effects: Vec::new(),
+        }
+    }
+
+    /// The failure's class, if the call failed.
+    pub fn error(&self) -> Option<ErrorClass> {
+        self.result.as_ref().err().map(|f| f.class)
+    }
+}
+
+/// A limit error: an ordinary, catchable Lua error with the `limit` outcome.
+#[derive(Debug)]
+pub struct LimitError(pub String);
+
+impl fmt::Display for LimitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "limit: {}", self.0)
+    }
+}
+
+impl std::error::Error for LimitError {}
+
+/// A `limit` error to return from an API function.
+pub fn limit(message: impl Into<String>) -> mlua::Error {
+    mlua::Error::external(LimitError(message.into()))
+}
+
+/// The two uncatchable outcomes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Abort {
+    Budget,
+    Memory,
+}
+
+impl fmt::Display for Abort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Budget => f.write_str("instruction budget exceeded"),
+            Self::Memory => f.write_str("memory cap exceeded"),
+        }
+    }
+}
+
+impl std::error::Error for Abort {}
+
+impl Abort {
+    fn error(self) -> mlua::Error {
+        mlua::Error::external(self)
+    }
+
+    fn class(self) -> ErrorClass {
+        match self {
+            Self::Budget => ErrorClass::Budget,
+            Self::Memory => ErrorClass::Memory,
+        }
+    }
+}
+
+fn classify(e: &mlua::Error) -> ErrorClass {
+    match e {
+        mlua::Error::SyntaxError { .. } => ErrorClass::Syntax,
+        mlua::Error::MemoryError(_) => ErrorClass::Memory,
+        mlua::Error::CallbackError { cause, .. } => classify(cause),
+        mlua::Error::WithContext { cause, .. } => classify(cause),
+        mlua::Error::ExternalError(x) => {
+            if x.downcast_ref::<LimitError>().is_some() {
+                ErrorClass::Limit
+            } else if let Some(a) = x.downcast_ref::<Abort>() {
+                a.class()
+            } else {
+                ErrorClass::Runtime
+            }
+        }
+        _ => ErrorClass::Runtime,
+    }
+}
+
+/// Counts a call's instructions and remembers an uncatchable outcome until the
+/// call ends.
+struct Meter {
+    used: Cell<u64>,
+    limit: u64,
+    abort: Cell<Option<Abort>>,
+}
+
+impl Meter {
+    fn start(&self) {
+        self.used.set(0);
+        self.abort.set(None);
+    }
+
+    fn mark(&self, a: Abort) -> mlua::Error {
+        if self.abort.get().is_none() {
+            self.abort.set(Some(a));
+        }
+        a.error()
+    }
+}
+
+struct Timer {
+    id: u64,
+    due: u64,
+    interval: Option<u64>,
+    seq: u64,
+}
+
+#[derive(Default)]
+struct Timers {
+    list: Vec<Timer>,
+    next_id: u64,
+    next_seq: u64,
+}
+
+/// State a script's state shares with the functions it calls back into.
+struct Shared {
+    now: Cell<u64>,
+    effects: RefCell<Vec<Effect>>,
+    meter: Meter,
+    timers: RefCell<Timers>,
+    loading: RefCell<Vec<String>>,
+    files: Rc<BTreeMap<String, Vec<u8>>>,
+}
+
+/// What an API function may use of its host: the time and the effect list.
+#[derive(Clone)]
+pub struct Host(Rc<Shared>);
+
+impl Host {
+    /// Host time, in milliseconds.
+    pub fn now_ms(&self) -> u64 {
+        self.0.now.get()
+    }
+
+    /// Records an effect of the current call.
+    pub fn effect(&self, e: Effect) {
+        self.0.effects.borrow_mut().push(e);
+    }
+
+    /// Whether the pack has a file at `path`.
+    pub fn has_file(&self, path: &str) -> bool {
+        self.0.files.contains_key(path)
+    }
+}
+
+/// The functions a kind of script gets on top of the sandbox: a profile.
+pub trait Api: 'static {
+    /// Adds the API's globals to a fresh script's environment.
+    fn install(&self, lua: &Lua, env: &Table, host: &Host) -> mlua::Result<()>;
+
+    /// The hook called after the main chunk, if any.
+    fn load_hook(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The hook called before the script stops or is replaced, if any.
+    fn unload_hook(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// Called when a reload has replaced the running version.
+    fn reloaded(&self) {}
+}
+
+/// The `common` profile: the sandbox and nothing else.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Common;
+
+impl Api for Common {
+    fn install(&self, _: &Lua, _: &Table, _: &Host) -> mlua::Result<()> {
+        Ok(())
+    }
+}
+
+/// One Lua state: a version of a script.
+struct State {
+    lua: Lua,
+    shared: Rc<Shared>,
+    timer_fns: Table,
+}
+
+impl State {
+    fn new(
+        api: &dyn Api,
+        files: Rc<BTreeMap<String, Vec<u8>>>,
+        limits: &Limits,
+        now: u64,
+    ) -> mlua::Result<Self> {
+        let lua = Lua::new();
+        let shared = Rc::new(Shared {
+            now: Cell::new(now),
+            effects: RefCell::new(Vec::new()),
+            meter: Meter {
+                used: Cell::new(0),
+                limit: limits.instructions,
+                abort: Cell::new(None),
+            },
+            timers: RefCell::new(Timers {
+                next_id: 1,
+                ..Default::default()
+            }),
+            loading: RefCell::new(Vec::new()),
+            files,
+        });
+        let s = shared.clone();
+        lua.set_interrupt(move |_| {
+            let m = &s.meter;
+            if let Some(a) = m.abort.get() {
+                return Err(a.error());
+            }
+            let used = m.used.get() + 1;
+            m.used.set(used);
+            if used > m.limit {
+                return Err(m.mark(Abort::Budget));
+            }
+            Ok(VmState::Continue)
+        });
+        let env = lua.create_table()?;
+        let timer_fns = lua.create_table()?;
+        build_env(&lua, &env, &shared, &timer_fns)?;
+        api.install(&lua, &env, &Host(shared.clone()))?;
+        lua.set_globals(env)?;
+        lua.gc_collect()?;
+        lua.set_memory_limit(limits.memory)?;
+        Ok(Self {
+            lua,
+            shared,
+            timer_fns,
+        })
+    }
+
+    fn compile(&self, source: &[u8], name: &str) -> mlua::Result<Function> {
+        if source.first() == Some(&0x1B) {
+            return Err(mlua::Error::SyntaxError {
+                message: format!("{name}: precompiled chunks are not accepted"),
+                incomplete_input: false,
+            });
+        }
+        self.lua
+            .load(source)
+            .set_name(format!("={name}"))
+            .set_mode(ChunkMode::Text)
+            .into_function()
+    }
+
+    fn function(&self, name: &str) -> Option<Function> {
+        self.lua.globals().raw_get::<Function>(name).ok()
+    }
+
+    /// Runs one call: resets the meter, runs `f`, and classifies the result.
+    fn run(&self, f: impl FnOnce(&Lua) -> mlua::Result<MultiValue>) -> (Outcome, Duration) {
+        self.shared.meter.start();
+        self.shared.effects.borrow_mut().clear();
+        let started = Instant::now();
+        let res = f(&self.lua);
+        let elapsed = started.elapsed();
+        let abort = self.shared.meter.abort.get();
+        self.shared.meter.abort.set(None);
+        let result = match (res, abort) {
+            (_, Some(a)) => Err(Failure {
+                class: a.class(),
+                message: a.to_string(),
+            }),
+            (Ok(v), None) => Ok(Value::from_multi(&v)),
+            (Err(e), None) => Err(Failure {
+                class: classify(&e),
+                message: e.to_string(),
+            }),
+        };
+        if matches!(&result, Err(f) if f.class == ErrorClass::Memory) {
+            let _ = self.lua.gc_collect();
+        }
+        let effects = std::mem::take(&mut *self.shared.effects.borrow_mut());
+        (Outcome { result, effects }, elapsed)
+    }
+}
+
+/// Fills a script's environment with the sandbox globals.
+fn build_env(lua: &Lua, env: &Table, shared: &Rc<Shared>, timer_fns: &Table) -> mlua::Result<()> {
+    let g = lua.globals();
+    for name in [
+        "assert", "error", "ipairs", "next", "pairs", "select", "tonumber", "tostring", "type",
+    ] {
+        env.raw_set(name, g.raw_get::<mlua::Value>(name)?)?;
+    }
+
+    // pcall, xpcall and setmetatable are wrapped in Lua, so error values pass
+    // through unchanged; `check` re-raises an uncatchable outcome.
+    let s = shared.clone();
+    let check = lua.create_function(move |_, e: mlua::Value| {
+        let m = &s.meter;
+        if let Some(a) = m.abort.get() {
+            return Err(a.error());
+        }
+        let class = match &e {
+            mlua::Value::String(s) if s.as_bytes() == b"not enough memory" => Some(Abort::Memory),
+            mlua::Value::Error(err) => match classify(err) {
+                ErrorClass::Memory => Some(Abort::Memory),
+                ErrorClass::Budget => Some(Abort::Budget),
+                _ => None,
+            },
+            _ => None,
+        };
+        match class {
+            Some(a) => Err(m.mark(a)),
+            None => Ok(()),
+        }
+    })?;
+    let wrappers: (Function, Function, Function) = lua
+        .load(
+            r#"
+local rpcall, rxpcall, rsetmetatable, rawget, rtype, rerror, check = ...
+local function pass(ok, ...)
+  if not ok then check((...)) end
+  return ok, ...
+end
+local function pcall_(f, ...)
+  return pass(rpcall(f, ...))
+end
+local function xpcall_(f, h, ...)
+  if rtype(h) ~= 'function' then rerror("bad argument #2 to 'xpcall' (function expected)", 2) end
+  return pass(rxpcall(f, function(e) check(e) return h(e) end, ...))
+end
+local function setmetatable_(t, mt)
+  if rtype(mt) == 'table' and (rawget(mt, '__gc') ~= nil or rawget(mt, '__mode') ~= nil) then
+    rerror('setmetatable: __gc and __mode are not allowed', 2)
+  end
+  return rsetmetatable(t, mt)
+end
+return pcall_, xpcall_, setmetatable_
+"#,
+        )
+        .set_name("=sandbox")
+        .call((
+            g.raw_get::<Function>("pcall")?,
+            g.raw_get::<Function>("xpcall")?,
+            g.raw_get::<Function>("setmetatable")?,
+            g.raw_get::<Function>("rawget")?,
+            g.raw_get::<Function>("type")?,
+            g.raw_get::<Function>("error")?,
+            check,
+        ))?;
+    env.raw_set("pcall", wrappers.0)?;
+    env.raw_set("xpcall", wrappers.1)?;
+    env.raw_set("setmetatable", wrappers.2)?;
+
+    // print records a line instead of writing anywhere.
+    let s = shared.clone();
+    let tostring: Function = g.raw_get("tostring")?;
+    env.raw_set(
+        "print",
+        lua.create_function(move |_, args: MultiValue| {
+            let mut parts = Vec::with_capacity(args.len());
+            for a in args {
+                let s: mlua::LuaString = tostring.call(a)?;
+                parts.push(s.to_string_lossy());
+            }
+            s.effects.borrow_mut().push(Effect::Print(parts.join("\t")));
+            Ok(())
+        })?,
+    )?;
+
+    // string: the script's own copy of the guarded functions, and a second
+    // copy behind the string metatable that only the host holds.
+    let orig_string: Table = g.raw_get("string")?;
+    let functions = guards::string_functions(lua, &orig_string)?;
+    let string = lua.create_table()?;
+    let methods = lua.create_table()?;
+    for (name, f) in &functions {
+        string.raw_set(*name, f.clone())?;
+        methods.raw_set(*name, f.clone())?;
+    }
+    env.raw_set("string", string)?;
+    let getmetatable: Function = g.raw_get("getmetatable")?;
+    let string_mt: Table = getmetatable.call("")?;
+    string_mt.raw_set("__index", methods)?;
+
+    let orig_table: Table = g.raw_get("table")?;
+    let table = lua.create_table()?;
+    for name in ["insert", "remove", "sort", "unpack"] {
+        table.raw_set(name, orig_table.raw_get::<Function>(name)?)?;
+    }
+    table.raw_set(
+        "concat",
+        guards::concat(lua, orig_table.raw_get("concat")?)?,
+    )?;
+    env.raw_set("table", table)?;
+
+    let orig_math: Table = g.raw_get("math")?;
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() ^ d.as_secs() as u32)
+        .unwrap_or(0);
+    orig_math
+        .raw_get::<Function>("randomseed")?
+        .call::<()>(seed)?;
+    let math = lua.create_table()?;
+    for name in [
+        "abs", "acos", "asin", "atan", "ceil", "cos", "exp", "floor", "fmod", "huge", "log", "max",
+        "min", "pi", "random", "sin", "sqrt", "tan",
+    ] {
+        math.raw_set(name, orig_math.raw_get::<mlua::Value>(name)?)?;
+    }
+    env.raw_set("math", math)?;
+
+    env.raw_set("timer", timer_table(lua, shared, timer_fns)?)?;
+    env.raw_set("require", require_fn(lua, shared)?)?;
+    env.raw_set("_G", env.clone())?;
+    Ok(())
+}
+
+fn timer_table(lua: &Lua, shared: &Rc<Shared>, timer_fns: &Table) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    let schedule = |repeat: bool| {
+        let s = shared.clone();
+        let fns = timer_fns.clone();
+        lua.create_function(move |_, (ms, f): (mlua::Value, mlua::Value)| {
+            let ms = match ms {
+                mlua::Value::Integer(i) => i as f64,
+                mlua::Value::Number(n) => n,
+                _ => return Err(mlua::Error::runtime("timer: ms must be a number")),
+            };
+            let mlua::Value::Function(f) = f else {
+                return Err(mlua::Error::runtime("timer: a function is needed"));
+            };
+            if ms.is_nan() || ms < MIN_TIMER_MS {
+                return Err(limit(format!("timer: interval under {MIN_TIMER_MS} ms")));
+            }
+            let mut timers = s.timers.borrow_mut();
+            if timers.list.len() >= MAX_TIMERS {
+                return Err(limit(format!("timer: more than {MAX_TIMERS} active")));
+            }
+            let ms = ms.min(u32::MAX as f64) as u64;
+            let id = timers.next_id;
+            timers.next_id += 1;
+            let seq = timers.next_seq;
+            timers.next_seq += 1;
+            timers.list.push(Timer {
+                id,
+                due: s.now.get() + ms,
+                interval: repeat.then_some(ms),
+                seq,
+            });
+            drop(timers);
+            fns.raw_set(id, f)?;
+            Ok(id)
+        })
+    };
+    t.raw_set("after", schedule(false)?)?;
+    t.raw_set("every", schedule(true)?)?;
+    let s = shared.clone();
+    let fns = timer_fns.clone();
+    t.raw_set(
+        "cancel",
+        lua.create_function(move |_, id: mlua::Value| {
+            let id = match id {
+                mlua::Value::Integer(i) => i as f64,
+                mlua::Value::Number(n) => n,
+                _ => return Ok(false),
+            };
+            let mut timers = s.timers.borrow_mut();
+            let Some(pos) = timers.list.iter().position(|t| t.id as f64 == id) else {
+                return Ok(false);
+            };
+            let t = timers.list.remove(pos);
+            drop(timers);
+            fns.raw_set(t.id, mlua::Value::Nil)?;
+            Ok(true)
+        })?,
+    )?;
+    Ok(t)
+}
+
+/// Whether `name` is a module name: lower-case letters, digits and `_`,
+/// separated by single dots.
+fn module_name_ok(name: &[u8]) -> bool {
+    !name.is_empty()
+        && name.split(|&c| c == b'.').all(|part| {
+            !part.is_empty()
+                && part
+                    .iter()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+        })
+}
+
+fn require_fn(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
+    let loaded = lua.create_table()?;
+    let s = shared.clone();
+    lua.create_function(move |lua, name: mlua::Value| {
+        let mlua::Value::String(name) = name else {
+            return Err(mlua::Error::runtime("require: the name must be a string"));
+        };
+        let name = name.as_bytes().to_vec();
+        if !module_name_ok(&name) {
+            return Err(mlua::Error::runtime(format!(
+                "require: bad module name '{}'",
+                String::from_utf8_lossy(&name)
+            )));
+        }
+        let name = String::from_utf8(name)
+            .map_err(|_| mlua::Error::runtime("require: bad module name"))?;
+        let cached: mlua::Value = loaded.raw_get(name.as_str())?;
+        if !cached.is_nil() {
+            return Ok(cached);
+        }
+        if s.loading.borrow().contains(&name) {
+            return Err(mlua::Error::runtime(format!(
+                "require: '{name}' requires itself while loading"
+            )));
+        }
+        let path = format!("scripts/{}.lua", name.replace('.', "/"));
+        let Some(source) = s.files.get(&path) else {
+            return Err(mlua::Error::runtime(format!("require: no module '{name}'")));
+        };
+        if source.len() > MAX_SOURCE {
+            return Err(limit(format!(
+                "require: '{name}' is over {MAX_SOURCE} bytes"
+            )));
+        }
+        if source.first() == Some(&0x1B) {
+            return Err(mlua::Error::runtime(format!(
+                "require: '{name}' is precompiled"
+            )));
+        }
+        let f = match lua
+            .load(source.as_slice())
+            .set_name(format!("={path}"))
+            .set_mode(ChunkMode::Text)
+            .into_function()
+        {
+            Ok(f) => f,
+            Err(mlua::Error::SyntaxError { message, .. }) => {
+                return Err(mlua::Error::runtime(format!("require: {message}")));
+            }
+            Err(e) => return Err(e),
+        };
+        s.loading.borrow_mut().push(name.clone());
+        let result = f.call::<MultiValue>(());
+        s.loading.borrow_mut().retain(|n| *n != name);
+        let value = result?.into_iter().next().unwrap_or(mlua::Value::Nil);
+        let value = if value.is_nil() {
+            mlua::Value::Boolean(true)
+        } else {
+            value
+        };
+        loaded.raw_set(name.as_str(), value.clone())?;
+        Ok(value)
+    })
+}
+
+/// A script: its running version, its overrun record, and whether it is
+/// disabled.
+pub struct Script<A: Api> {
+    api: A,
+    limits: Limits,
+    files: Rc<BTreeMap<String, Vec<u8>>>,
+    state: Option<State>,
+    disabled: Option<Failure>,
+    overruns: VecDeque<u64>,
+    cpu: (u64, Duration, bool),
+}
+
+impl<A: Api> Script<A> {
+    /// Loads a script: compiles and runs its main chunk, then the profile's
+    /// load hook. `files` are the other files of the pack (path → bytes), for
+    /// `require`. A script whose main chunk fails never runs: every later call
+    /// is `disabled` until a successful [`reload`](Self::reload).
+    pub fn load(
+        api: A,
+        source: &[u8],
+        files: BTreeMap<String, Vec<u8>>,
+        limits: Limits,
+        now_ms: u64,
+    ) -> (Self, Outcome) {
+        let mut script = Self {
+            api,
+            limits,
+            files: Rc::new(files),
+            state: None,
+            disabled: None,
+            overruns: VecDeque::new(),
+            cpu: (0, Duration::ZERO, false),
+        };
+        let outcome = match script.start(source, now_ms) {
+            Ok((state, outcome)) => {
+                script.state = Some(state);
+                let load = script.run_hook(script.api.load_hook(), now_ms);
+                merge(outcome, load)
+            }
+            Err(outcome) => {
+                script.disabled = outcome.result.clone().err();
+                outcome
+            }
+        };
+        (script, outcome)
+    }
+
+    /// Builds a new state and runs a main chunk in it.
+    fn start(&mut self, source: &[u8], now: u64) -> Result<(State, Outcome), Outcome> {
+        if source.len() > MAX_SOURCE {
+            return Err(Outcome::failed(
+                ErrorClass::SourceTooLarge,
+                format!("the script is over {MAX_SOURCE} bytes"),
+            ));
+        }
+        let state = State::new(&self.api, self.files.clone(), &self.limits, now)
+            .map_err(|e| Outcome::failed(classify(&e), e.to_string()))?;
+        let main = state
+            .compile(source, "main")
+            .map_err(|e| Outcome::failed(classify(&e), e.to_string()))?;
+        let (outcome, _) = state.run(|_| main.call::<MultiValue>(()));
+        match outcome.result {
+            Ok(_) => Ok((state, outcome)),
+            Err(_) => Err(outcome),
+        }
+    }
+
+    /// The profile.
+    pub fn api(&self) -> &A {
+        &self.api
+    }
+
+    /// Whether the script is running (loaded and not disabled).
+    pub fn is_running(&self) -> bool {
+        self.state.is_some() && self.disabled.is_none()
+    }
+
+    /// Why the script is not running, if it is not.
+    pub fn disabled(&self) -> Option<&Failure> {
+        self.disabled.as_ref()
+    }
+
+    /// Whether the running script defines a global function `name`.
+    pub fn has_function(&self, name: &str) -> bool {
+        self.is_running()
+            && self
+                .state
+                .as_ref()
+                .is_some_and(|s| s.function(name).is_some())
+    }
+
+    /// Calls the global function `name` with plain arguments. A missing
+    /// function whose name starts with `on_` is skipped (empty values).
+    pub fn call(&mut self, name: &str, args: &[Value], now_ms: u64) -> Outcome {
+        self.call_with(name, now_ms, |lua| {
+            args.iter()
+                .map(|a| a.to_lua(lua))
+                .collect::<mlua::Result<Vec<_>>>()
+                .map(MultiValue::from_vec)
+        })
+    }
+
+    /// Calls the global function `name` with arguments built in the script's
+    /// state (for API values such as a drawing context).
+    pub fn call_with(
+        &mut self,
+        name: &str,
+        now_ms: u64,
+        args: impl FnOnce(&Lua) -> mlua::Result<MultiValue>,
+    ) -> Outcome {
+        let Some(state) = self.running() else {
+            return self.not_running();
+        };
+        state.shared.now.set(now_ms);
+        let Some(f) = state.function(name) else {
+            if name.starts_with("on_") {
+                return Outcome::values(Vec::new());
+            }
+            return Outcome::failed(ErrorClass::Runtime, format!("no function '{name}'"));
+        };
+        let (outcome, elapsed) = state.run(|lua| f.call::<MultiValue>(args(lua)?));
+        self.account(&outcome, elapsed, now_ms);
+        outcome
+    }
+
+    fn running(&self) -> Option<&State> {
+        if self.disabled.is_some() {
+            None
+        } else {
+            self.state.as_ref()
+        }
+    }
+
+    fn not_running(&self) -> Outcome {
+        let why = self
+            .disabled
+            .as_ref()
+            .map(|f| format!("disabled after {}: {}", f.class, f.message))
+            .unwrap_or_else(|| "not loaded".into());
+        Outcome::failed(ErrorClass::Disabled, why)
+    }
+
+    fn run_hook(&mut self, hook: Option<&'static str>, now: u64) -> Outcome {
+        match hook {
+            Some(name) => self.call(name, &[], now),
+            None => Outcome::values(Vec::new()),
+        }
+    }
+
+    /// Records an overrun or CPU time, and disables the script on the third
+    /// overrun in the window.
+    fn account(&mut self, outcome: &Outcome, elapsed: Duration, now: u64) {
+        if let Some(class) = outcome.error()
+            && class.is_overrun()
+        {
+            self.overrun(
+                now,
+                Failure {
+                    class,
+                    message: outcome
+                        .result
+                        .clone()
+                        .err()
+                        .map(|f| f.message)
+                        .unwrap_or_default(),
+                },
+            );
+        }
+        if let Some(cap) = self.limits.cpu_per_second {
+            let second = now / 1000;
+            if self.cpu.0 != second {
+                self.cpu = (second, Duration::ZERO, false);
+            }
+            self.cpu.1 += elapsed;
+            if self.cpu.1 > cap && !self.cpu.2 {
+                self.cpu.2 = true;
+                self.overrun(
+                    now,
+                    Failure {
+                        class: ErrorClass::Budget,
+                        message: format!("over {} ms of CPU in one second", cap.as_millis()),
+                    },
+                );
+            }
+        }
+    }
+
+    fn overrun(&mut self, now: u64, why: Failure) {
+        while self
+            .overruns
+            .front()
+            .is_some_and(|&t| now.saturating_sub(t) >= OVERRUN_WINDOW_MS)
+        {
+            self.overruns.pop_front();
+        }
+        self.overruns.push_back(now);
+        if self.overruns.len() >= OVERRUNS_TO_DISABLE && self.disabled.is_none() {
+            self.disabled = Some(why);
+            if let Some(state) = &self.state {
+                state.shared.timers.borrow_mut().list.clear();
+                let _ = state.timer_fns.clear();
+            }
+        }
+    }
+
+    /// Moves host time to `now_ms`, firing due timers in order of due time,
+    /// then of scheduling. Each firing is its own call; the outcome is the
+    /// first error among them, or empty values.
+    pub fn advance_to(&mut self, now_ms: u64) -> Outcome {
+        let mut effects = Vec::new();
+        let mut first_error = None;
+        while let Some(state) = self.running() {
+            let next = {
+                let mut timers = state.shared.timers.borrow_mut();
+                let pick = timers
+                    .list
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, t)| t.due <= now_ms)
+                    .min_by_key(|(_, t)| (t.due, t.seq))
+                    .map(|(i, _)| i);
+                pick.map(|i| {
+                    let (id, due, interval) = (
+                        timers.list[i].id,
+                        timers.list[i].due,
+                        timers.list[i].interval,
+                    );
+                    match interval {
+                        Some(every) => {
+                            let seq = timers.next_seq;
+                            timers.next_seq += 1;
+                            timers.list[i].due = due + every;
+                            timers.list[i].seq = seq;
+                        }
+                        None => {
+                            timers.list.remove(i);
+                        }
+                    }
+                    (id, due, interval.is_none())
+                })
+            };
+            let Some((id, due, once)) = next else { break };
+            let f: Option<Function> = state.timer_fns.raw_get(id).ok();
+            if once {
+                let _ = state.timer_fns.raw_set(id, mlua::Value::Nil);
+            }
+            let Some(f) = f else { continue };
+            state.shared.now.set(due);
+            let (outcome, elapsed) = state.run(|_| f.call::<MultiValue>(()));
+            self.account(&outcome, elapsed, due);
+            effects.extend(outcome.effects);
+            if first_error.is_none()
+                && let Err(e) = outcome.result
+            {
+                first_error = Some(e);
+            }
+        }
+        if let Some(state) = &self.state {
+            state.shared.now.set(now_ms);
+        }
+        Outcome {
+            result: first_error.map_or(Ok(Vec::new()), Err),
+            effects,
+        }
+    }
+
+    /// Reloads the script with new source. If the new main chunk fails, the
+    /// old version keeps running. Otherwise the old version's unload hook
+    /// runs, its timers go, the new version takes over with a clean overrun
+    /// count, and its load hook runs. A reload of a disabled script starts it
+    /// again.
+    pub fn reload(&mut self, source: &[u8], now_ms: u64) -> Outcome {
+        let (state, outcome) = match self.start(source, now_ms) {
+            Ok(started) => started,
+            Err(outcome) => return outcome,
+        };
+        let unload = if self.is_running() {
+            self.run_hook(self.api.unload_hook(), now_ms)
+        } else {
+            Outcome::values(Vec::new())
+        };
+        self.state = Some(state);
+        self.disabled = None;
+        self.overruns.clear();
+        self.cpu = (0, Duration::ZERO, false);
+        self.api.reloaded();
+        let load = self.run_hook(self.api.load_hook(), now_ms);
+        merge(merge(outcome, unload), load)
+    }
+
+    /// Stops the script: runs its unload hook and disables it.
+    pub fn unload(&mut self, now_ms: u64) -> Outcome {
+        let out = if self.is_running() {
+            self.run_hook(self.api.unload_hook(), now_ms)
+        } else {
+            Outcome::values(Vec::new())
+        };
+        if self.disabled.is_none() {
+            self.disabled = Some(Failure {
+                class: ErrorClass::Disabled,
+                message: "unloaded".into(),
+            });
+        }
+        out
+    }
+}
+
+/// Joins two outcomes: the first one's values, the first error, all effects.
+fn merge(a: Outcome, b: Outcome) -> Outcome {
+    let mut effects = a.effects;
+    effects.extend(b.effects);
+    let result = match (a.result, b.result) {
+        (Err(e), _) => Err(e),
+        (Ok(_), Err(e)) => Err(e),
+        (Ok(v), Ok(_)) => Ok(v),
+    };
+    Outcome { result, effects }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn module_names() {
+        assert!(module_name_ok(b"util"));
+        assert!(module_name_ok(b"ui.menu_2"));
+        for bad in [
+            &b""[..],
+            b"..util",
+            b"ui/menu",
+            b"Util",
+            b"a..b",
+            b"a.",
+            b"a-b",
+        ] {
+            assert!(!module_name_ok(bad), "{}", String::from_utf8_lossy(bad));
+        }
+    }
+
+    #[test]
+    fn cpu_overruns_disable_a_script() {
+        let limits = Limits {
+            cpu_per_second: Some(Duration::ZERO),
+            ..Limits::default()
+        };
+        let (mut s, load) = Script::load(
+            Common,
+            b"function f() local s = 0 for i = 1, 1000 do s = s + i end return s end",
+            BTreeMap::new(),
+            limits,
+            0,
+        );
+        assert!(load.result.is_ok());
+        // Each call is in a new second, and each second's CPU is over a zero cap.
+        for t in [1000, 2000, 3000] {
+            assert!(s.call("f", &[], t).result.is_ok());
+        }
+        assert_eq!(s.call("f", &[], 4000).error(), Some(ErrorClass::Disabled));
+        assert_eq!(s.disabled().map(|f| f.class), Some(ErrorClass::Budget));
+    }
+}
