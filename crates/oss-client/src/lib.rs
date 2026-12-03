@@ -79,5 +79,9 @@ pub use cli::{asks_for_version, init_logging, options, options_with, usage, vers
 pub use game::input::{Binding, Bindings, PadBindings};
 pub use game::online::{ServerOptions, Supplied};
 pub use game::palette::PaletteKind;
+/// The jitter buffer for other players' positions, for measuring tools
+/// (`examples/playout_replay.rs`); not a stable interface.
+#[doc(hidden)]
+pub use game::playout;
 pub use oss_session::security::{Mechanism, MechanismRegistry, SecurityMode};
 pub use oss_session::{ClientProfile, Profile};

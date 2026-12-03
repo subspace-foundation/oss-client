@@ -105,6 +105,14 @@ hold the same files. After changing a file there, put its new SHA-256 in the man
 cd examples/voice-menu && zip -X -D -r ../voice-menu.zip manifest.toml scripts sounds
 ```
 
+### Movement and combat latency
+
+`scripts/latency-audit.sh` measures how late two bots see each other's positions, shots and
+kills, stage by stage, through `scripts/latency-proxy.py` (delay, jitter and loss each way) at
+four network profiles and three position encodings. Bots take `--manoeuvre`, `--fire-every`,
+`--start`, `--die-every`, `--poll-ms` and `--trace` for it. Method, results and the fixes they
+led to are in `docs/latency-audit.md`.
+
 ## A play test by hand
 
 `scripts/playtest.sh` starts a zone of your own and joins the graphical client to it, with two
