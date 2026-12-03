@@ -41,6 +41,17 @@ impl Sandbox {
                 self.help_page = 0;
                 self.menu = false;
             }
+            // `[` and `]` change the chat tab and leave the menu up (ours, as the
+            // tabs are). Not the arrows: the flying keys stay live in the menu,
+            // and those turn the ship.
+            if let Some(step) = match stroke.text {
+                Some('[') => Some(-1),
+                Some(']') => Some(1),
+                _ => None,
+            } {
+                self.chat.set_tab(self.chat.tab().step(step));
+                continue;
+            }
             // The menu answers to typed characters, and whichever one comes is
             // the last: "Any other key to resume game", which then types as
             // usual.
@@ -94,6 +105,9 @@ impl Sandbox {
     /// unclickable at the edges.
     pub fn click(&mut self, x: f32, y: f32) -> Option<Stroke> {
         if self.click_arena_list(x, y) {
+            return None;
+        }
+        if self.click_link(x, y) {
             return None;
         }
         if !self.menu {

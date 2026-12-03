@@ -217,6 +217,14 @@ pub struct Sandbox {
     /// one answers to. Filled as the menu is drawn, so a row can never be
     /// somewhere other than where it is shown.
     menu_spots: Vec<(Rect, Stroke)>,
+    /// Where the links in the chat log were drawn last frame, and the address
+    /// each one is. Filled as the log is drawn, like `menu_spots`.
+    link_spots: Vec<(Rect, String)>,
+    /// A link the player clicked, waiting for Y or N. Nothing opens without it.
+    pub(super) link_prompt: Option<String>,
+    /// The question went up this frame: keys already on their way, typed
+    /// before the player could read it, do not answer it.
+    link_prompt_fresh: bool,
     /// Watching instead of flying (online spectator mode).
     pub(super) spectating: bool,
     spec_cam: (f32, f32),
@@ -418,6 +426,9 @@ impl Sandbox {
             .collect();
         let mut s = Self {
             menu_spots: Vec::new(),
+            link_spots: Vec::new(),
+            link_prompt: None,
+            link_prompt_fresh: false,
             world,
             me_id,
             objects,
@@ -1042,6 +1053,13 @@ impl Sandbox {
             edges.clear();
             return;
         }
+        if self.link_prompt.is_some() {
+            if !std::mem::take(&mut self.link_prompt_fresh) {
+                self.link_prompt_input(strokes);
+            }
+            edges.clear();
+            return;
+        }
         if self.news_open {
             for stroke in strokes {
                 // Scrolling takes the repeats, so the news can be held through;
@@ -1147,6 +1165,54 @@ impl Sandbox {
                 _ => {}
             }
         }
+    }
+
+    /// The question a clicked link asks: Y or Enter opens it, N or Esc puts it
+    /// away, and every other key does nothing, so a line being typed when the
+    /// question came up cannot answer it by accident.
+    fn link_prompt_input(&mut self, strokes: &[Stroke]) {
+        for stroke in strokes {
+            let key = stroke.first_press();
+            let answer = chat::link_answer(
+                stroke.text,
+                matches!(key, Some(KeyCode::Enter | KeyCode::NumpadEnter)),
+                key == Some(KeyCode::Escape),
+                stroke.repeat,
+            );
+            match answer {
+                chat::LinkAnswer::Open => {
+                    if let Some(url) = self.link_prompt.take() {
+                        match chat::open_link(&url) {
+                            Ok(()) => self.message(format!("Opening {url}"), color::GREEN),
+                            Err(e) => {
+                                self.message(format!("Could not open the link: {e}"), color::RED)
+                            }
+                        }
+                    }
+                    return;
+                }
+                chat::LinkAnswer::Cancel => {
+                    self.link_prompt = None;
+                    return;
+                }
+                chat::LinkAnswer::Wait => {}
+            }
+        }
+    }
+
+    /// A click on a link in the chat log asks before opening it; `true` when the
+    /// click was on one.
+    pub(super) fn click_link(&mut self, x: f32, y: f32) -> bool {
+        // The help and the news cover the log; a click there is on them.
+        if self.help_open || self.news_open {
+            return false;
+        }
+        let Some((_, url)) = self.link_spots.iter().find(|(rect, _)| rect.holds(x, y)) else {
+            return false;
+        };
+        self.link_prompt = Some(url.clone());
+        self.link_prompt_fresh = true;
+        true
     }
 
     /// Sends (or, offline, handles) a typed chat line; see [`chat`] for the prefixes.
@@ -2746,6 +2812,9 @@ impl Sandbox {
         if self.help_open {
             self.draw_help(&ui, r);
         }
+        if let Some(url) = self.link_prompt.clone() {
+            draw_link_prompt(&ui, r, &url);
+        }
         StarParams {
             camera: [cam.0, cam.1],
             scale: c.scale,
@@ -2845,7 +2914,8 @@ impl Sandbox {
         }
     }
 
-    fn draw_log(&self, c: &Canvas, r: &mut Renderer) {
+    fn draw_log(&mut self, c: &Canvas, r: &mut Renderer) {
+        self.link_spots.clear();
         let mut y = c.view_h - 16.0;
         // The log stops short of the radar, as in Continuum, and wraps there.
         let width = chat_width(c);
@@ -2854,7 +2924,7 @@ impl Sandbox {
             let line = &self.chat.input;
             // The line being typed wraps too, but cuts at the edge instead of at a
             // space so the cursor stays with the characters (nullspace).
-            let colour = chat::input_color(line);
+            let colour = self.chat.input_color();
             let wrapped = chat::wrap(line, width, false);
             rows = rows.saturating_sub(wrapped.len());
             y -= 12.0 * (wrapped.len() - 1) as f32;
@@ -2874,13 +2944,53 @@ impl Sandbox {
             }
             y -= 14.0;
         }
+        // The tab strip takes the top row while it shows: with the menu up, and
+        // whenever a tab other than All is chosen, so the default log is
+        // Continuum's to the pixel.
+        let strip = self.menu || self.chat.tab() != chat::Tab::All;
+        if strip {
+            rows = rows.saturating_sub(1);
+        }
         for line in self.chat.lines(width, rows).iter().rev() {
             if !line.prefix.is_empty() {
                 c.text(r, 4.0, y, line.prefix_color, &line.prefix);
             }
             let x = 4.0 + line.prefix.chars().count() as f32 * 8.0;
             c.text(r, x, y, line.color, &line.text);
+            for (a, b, url) in &line.links {
+                let (lx, lw) = (x + *a as f32 * 8.0, (*b - *a) as f32 * 8.0);
+                c.rect(r, lx, y + 10.0, lw, 1.0, LINK_UNDERLINE);
+                self.link_spots
+                    .push((Rect::new(lx, y - 1.0, lw, 12.0), url.clone()));
+            }
             y -= 12.0;
+        }
+        if strip {
+            let mut x = 4.0;
+            for tab in chat::Tab::ALL {
+                let label = if self.chat.unread(tab) {
+                    format!("{}*", tab.label())
+                } else {
+                    tab.label().to_string()
+                };
+                let shown = tab == self.chat.tab();
+                let text = if shown {
+                    format!("[{label}]")
+                } else {
+                    format!(" {label} ")
+                };
+                c.text(
+                    r,
+                    x,
+                    y,
+                    if shown { color::YELLOW } else { color::WHITE },
+                    &text,
+                );
+                x += text.chars().count() as f32 * 8.0 + 8.0;
+            }
+            if self.menu {
+                c.text(r, x, y, color::WHITE, "([ and ])");
+            }
         }
         // The spectator line sits where the arena list's box does; the list is
         // what the player has just asked for, so it has the place to itself.
@@ -2961,6 +3071,46 @@ impl Sandbox {
             None => {}
         }
     }
+}
+
+/// The line under a link in the chat log.
+const LINK_UNDERLINE: [f32; 4] = [0.55, 0.75, 1.0, 0.9];
+
+/// The question a clicked link asks, with the whole address on it so the
+/// player sees exactly where it goes, however the line around it was worded.
+fn draw_link_prompt(c: &Canvas, r: &mut Renderer, url: &str) {
+    let cols = ((c.view_w - 24.0) / 8.0).max(20.0) as usize;
+    let mut rows = chat::wrap(url, cols.min(60), false);
+    rows.truncate(8);
+    let widest = rows
+        .iter()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(34);
+    let w = (widest as f32 + 2.0) * 8.0;
+    let h = 20.0 + (rows.len() as f32 + 2.0) * 12.0;
+    let x = ((c.view_w - w) / 2.0).floor();
+    let y = ((c.view_h - h) / 2.0).floor();
+    c.panel(r, x, y, w, h);
+    c.text_center(
+        r,
+        x + w / 2.0,
+        y + 1.0,
+        color::YELLOW,
+        "Open this link in your browser?",
+    );
+    c.separator(r, x, y + 13.0, w);
+    for (i, line) in rows.iter().enumerate() {
+        c.text(r, x + 8.0, y + 18.0 + i as f32 * 12.0, color::WHITE, line);
+    }
+    c.text_center(
+        r,
+        x + w / 2.0,
+        y + 18.0 + (rows.len() as f32 + 0.5) * 12.0,
+        color::GREEN,
+        "Y = Open    N = Cancel",
+    );
 }
 
 /// How many characters wide the chat area is: the view minus the radar beside it,
