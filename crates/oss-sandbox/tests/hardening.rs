@@ -227,3 +227,38 @@ fn raising_the_memory_message_is_an_ordinary_error() {
         vec![Value::Bool(false), Value::str("not enough memory")]
     );
 }
+
+#[test]
+fn a_reload_with_files_swaps_them_only_when_it_takes_over() {
+    let files = |v: &str| {
+        BTreeMap::from([(
+            "scripts/lib.lua".to_string(),
+            format!("return '{v}'").into_bytes(),
+        )])
+    };
+    let main = b"local lib = require('lib')\nfunction which() return lib end";
+    let (mut s, l) = Script::load(Common, main, files("one"), limits(), 0);
+    assert!(l.result.is_ok());
+    assert_eq!(
+        s.call("which", &[], 0).result.unwrap(),
+        vec![Value::str("one")]
+    );
+
+    // A failed main chunk keeps the old version and its old files.
+    let failed = s.try_reload(b"function (", Some(files("two")), 1);
+    assert_eq!(
+        failed.err().and_then(|o| o.error()),
+        Some(ErrorClass::Syntax)
+    );
+    assert_eq!(
+        s.call("which", &[], 1).result.unwrap(),
+        vec![Value::str("one")]
+    );
+
+    // A good one takes over with the new files.
+    assert!(s.try_reload(main, Some(files("two")), 2).is_ok());
+    assert_eq!(
+        s.call("which", &[], 2).result.unwrap(),
+        vec![Value::str("two")]
+    );
+}
