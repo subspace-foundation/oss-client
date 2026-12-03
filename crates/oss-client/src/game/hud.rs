@@ -594,6 +594,18 @@ fn draw_radar(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
         c.text_right(r, x0 + dim, y0 - 16.0, color::WHITE, &s.radar_line);
     }
 
+    if s.cosmetics.radar_view
+        && let Some((bx, by, bw, bh)) =
+            radar_view_box(c.cam, s.world_view, full, (min_x, min_y), k, dim)
+    {
+        let col = [1.0, 1.0, 1.0, 0.45];
+        let (x, y) = (x0 + bx, y0 + by);
+        c.rect(r, x, y, bw, 1.0, col);
+        c.rect(r, x, y + bh - 1.0, bw, 1.0, col);
+        c.rect(r, x, y, 1.0, bh, col);
+        c.rect(r, x + bw - 1.0, y, 1.0, bh, col);
+    }
+
     let mut dot = |px: f32, py: f32, size: f32, rgba: [f32; 4]| {
         let (rx, ry) = ((to_radar(px) - min_x) / k, (to_radar(py) - min_y) / k);
         if rx >= 0.0 && ry >= 0.0 && rx < dim - 1.0 && ry < dim - 1.0 {
@@ -825,6 +837,35 @@ fn fps_line(
             "{line}  scale {scale}x  present {present}  tick {tick}"
         )),
     }
+}
+
+/// The radar view box: the part of the map on screen, as `(x, y, w, h)` in
+/// screen pixels from the radar's top-left corner, clipped to the radar.
+///
+/// `cam` is the camera centre and `view` the world view in game pixels, after
+/// the zone's view cap; `full` the radar image's size for the whole 16384-pixel
+/// map; `min` the radar texel at the radar's corner; `k` radar texels per
+/// screen pixel; `dim` the radar's side. It outlines only what is already on
+/// screen, so it shows nothing the cap hides. `None` when nothing of it is on
+/// the radar or the view is unknown.
+pub(super) fn radar_view_box(
+    cam: (f32, f32),
+    view: (f32, f32),
+    full: f32,
+    min: (f32, f32),
+    k: f32,
+    dim: f32,
+) -> Option<(f32, f32, f32, f32)> {
+    if view.0 <= 0.0 || view.1 <= 0.0 || k <= 0.0 {
+        return None;
+    }
+    let to = |px: f32, m: f32| ((px * full / 16384.0 - m) / k).round();
+    let x0 = to(cam.0 - view.0 / 2.0, min.0).max(0.0);
+    let y0 = to(cam.1 - view.1 / 2.0, min.1).max(0.0);
+    let x1 = to(cam.0 + view.0 / 2.0, min.0).min(dim);
+    let y1 = to(cam.1 + view.1 / 2.0, min.1).min(dim);
+    // at least 2 pixels each way, so the outline is a box and not a dot
+    (x1 - x0 >= 2.0 && y1 - y0 >= 2.0).then_some((x0, y0, x1 - x0, y1 - y0))
 }
 
 /// Where the F12 frame-rate line is drawn, given the bottom edge of the player
@@ -1170,6 +1211,51 @@ mod tests {
         // Four presses go round to off, through the net graph.
         assert_eq!(FpsView::Off.next().next().next(), FpsView::Net);
         assert_eq!(FpsView::Off.next().next().next().next(), FpsView::Off);
+    }
+
+    /// The radar view box is the world view scaled onto the radar, centred on
+    /// the camera, and clipped at the radar's edge. A view capped by the zone
+    /// gives a box no bigger than the cap.
+    #[test]
+    fn the_radar_view_box_outlines_the_screen() {
+        use super::radar_view_box;
+        // a 1024-pixel radar for the map: 16 game pixels to a radar pixel
+        let full = 1024.0;
+        // camera at 4096,4096 (radar 256,256), radar corner at 200,200
+        let b = radar_view_box(
+            (4096.0, 4096.0),
+            (640.0, 480.0),
+            full,
+            (200.0, 200.0),
+            1.0,
+            120.0,
+        );
+        assert_eq!(b, Some((36.0, 41.0, 40.0, 30.0)));
+        // the same screen under a 320x240 cap: half the box
+        let capped = radar_view_box(
+            (4096.0, 4096.0),
+            (320.0, 240.0),
+            full,
+            (200.0, 200.0),
+            1.0,
+            120.0,
+        );
+        assert_eq!(capped, Some((46.0, 49.0, 20.0, 15.0)));
+        // near the radar's corner it is clipped, not drawn outside
+        let edge = radar_view_box(
+            (3300.0, 3300.0),
+            (640.0, 480.0),
+            full,
+            (200.0, 200.0),
+            1.0,
+            120.0,
+        );
+        let (x, y, _, _) = edge.expect("partly on the radar");
+        assert_eq!((x, y), (0.0, 0.0));
+        assert_eq!(
+            radar_view_box((0.0, 0.0), (0.0, 0.0), full, (0.0, 0.0), 1.0, 120.0),
+            None
+        );
     }
 
     /// F12 was reported twice as doing nothing. It worked; the line was drawn at
