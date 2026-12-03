@@ -89,6 +89,9 @@ pub struct NetCounters {
     pub position_interval: u32,
     /// Whether the zone granted `position_rate`, at the time of reading.
     pub position_rate: bool,
+    /// The `max_datagram` the zone granted, at the time of reading
+    /// ([`crate::Session::max_datagram`]).
+    pub max_datagram: Option<u16>,
 }
 
 impl NetCounters {
