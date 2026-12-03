@@ -60,6 +60,15 @@ env:
 # spanning both repositories lands in oss-core first, then the bump here carries
 # the matching change. oss-core-drift.yml tries oss-core main on a schedule and
 # opens an issue when this repository no longer builds or passes against it.
+#
+# The playtest-smoke job also builds oss-server beside them, at the commit named
+# in oss-server.rev, not at its main: oss-server's main moves to newer oss-core
+# commits on its own schedule, and built against the oss-core pinned here it
+# can stop compiling for reasons no pull request here caused. oss-server.rev
+# must name an oss-server commit that builds against oss-core.rev, so the two
+# are bumped together, in one pull request: when oss-core.rev moves, move
+# oss-server.rev to an oss-server commit that pins the same oss-core (or a
+# compatible one).
 jobs:
   test:
     strategy:
@@ -182,9 +191,21 @@ jobs:
           repository: ${{ github.repository_owner }}/oss-core
           ref: ${{ steps.core.outputs.rev }}
           path: oss-core
+      - name: oss-server pin
+        id: server
+        working-directory: .
+        shell: bash
+        run: |
+          rev="$(grep -v '^#' oss-client/oss-server.rev | head -n 1 | tr -d '[:space:]')"
+          if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::oss-server.rev must hold one full commit hash, got '${rev}'"
+            exit 1
+          fi
+          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/oss-server
+          ref: ${{ steps.server.outputs.rev }}
           path: oss-server
       - name: Linux system libraries (windowing, audio, gamepad)
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev

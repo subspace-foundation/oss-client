@@ -116,6 +116,10 @@ bots flying there, so the new pieces can be tried by hand. It needs an
 OSS_SERVER_DIR=../oss-server scripts/playtest.sh
 ```
 
+If oss-server's `main` does not build against the oss-core in use, check out the commit in
+[`oss-server.rev`](../oss-server.rev): it is the one CI's `playtest-smoke` job builds, and it is
+bumped together with `oss-core.rev`.
+
 It builds oss-server, oss-bot and the client (release), copies the server's sample zone into a
 work directory (default `$TMPDIR/oss-playtest`, kept between runs), offers
 `examples/voice-menu.zip` in its catalog and turns on extended positions (`PositionsExt`).
