@@ -766,7 +766,7 @@ fn draw_net_graph(c: &Canvas, r: &mut Renderer, s: &Sandbox, top: f32) {
 /// drawn under it: one line, or the net graph's figures and bars as well.
 pub(super) fn fps_block_height(view: FpsView) -> f32 {
     match view {
-        FpsView::Net => LINE * 4.0 + 2.0 + STRIP * 2.0 + 2.0,
+        FpsView::Net => LINE * 5.0 + 2.0 + STRIP * 2.0 + 2.0,
         _ => LINE,
     }
 }
@@ -792,8 +792,9 @@ pub enum FpsView {
     /// the game's tick count.
     Detail,
     /// The plain line, and under it the net graph: ping, jitter, loss, traffic
-    /// in and out, and the packets carrying positions split by encoding, with the last
-    /// minute as bars (see [`super::netgraph`]).
+    /// in and out, the packets carrying positions split by encoding, and your own
+    /// position updates and their rate, with the last minute as bars (see
+    /// [`super::netgraph`]).
     Net,
 }
 

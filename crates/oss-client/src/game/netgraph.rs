@@ -7,6 +7,10 @@
 //! change of encoding is visible in play. They are packets, not positions: a
 //! batched packet or a `POS_EXT` frame carries many, which is the point of it. Under the figures, the last minute as bars.
 //!
+//! It also shows your own position updates: how many a second you sent, every
+//! how many ticks, and whether that is the zone's rate or the faster one a zone
+//! grants with `position_rate`.
+//!
 //! The figures come from the transport's counters ([`Stats`]), the
 //! session's game-level ones ([`NetCounters`]) and the jitter buffer's
 //! ([`PlayoutStats`]); this module only turns two readings of each into rates.
@@ -55,6 +59,12 @@ pub struct Sample {
     pub other_in: f32,
     /// Game packets sent, per second.
     pub game_out: f32,
+    /// Your own position packets sent, per second.
+    pub positions_out: f32,
+    /// Ticks between your regular position updates, at the end of the second.
+    pub send_interval: u32,
+    /// Whether the zone granted the faster `position_rate`.
+    pub fast_rate: bool,
 }
 
 /// Readings taken at one moment.
@@ -132,6 +142,9 @@ impl NetGraph {
             position_bytes,
             other_in: rate(was.net.other_in.packets, net.other_in.packets),
             game_out: rate(was.net.game_out.packets, net.game_out.packets),
+            positions_out: rate(was.net.positions_out.packets, net.positions_out.packets),
+            send_interval: net.position_interval,
+            fast_rate: net.position_rate,
         };
         if self.history.len() == HISTORY {
             self.history.pop_front();
@@ -194,6 +207,16 @@ impl NetGraph {
                 kb(s.bytes_out)
             ),
             enc,
+            format!(
+                "sent positions {:.0}/s  every {} ticks ({})",
+                s.positions_out,
+                s.send_interval,
+                if s.fast_rate {
+                    "fast rate"
+                } else {
+                    "zone rate"
+                }
+            ),
         ]
     }
 }
@@ -314,6 +337,39 @@ mod tests {
         assert_eq!(
             lines[2],
             "position pkts/s  original 100 (2.1 kB/s)  batched 20 (0.6 kB/s)  POS_EXT 10 (2.9 kB/s)"
+        );
+        assert_eq!(lines[3], "sent positions 0/s  every 0 ticks (zone rate)");
+    }
+
+    /// Your own updates: their rate, their interval, and whether the zone
+    /// granted the faster `position_rate`.
+    #[test]
+    fn shows_your_send_rate_and_whether_it_is_the_fast_one() {
+        let mut g = NetGraph::default();
+        let mine = |sent: u64, interval: u32, fast: bool| NetCounters {
+            positions_out: Traffic {
+                packets: sent,
+                bytes: sent * 22,
+            },
+            position_interval: interval,
+            position_rate: fast,
+            ..NetCounters::default()
+        };
+        g.sample(0, None, mine(0, 10, false), stats(0, 0, 0));
+        g.sample(1_000, None, mine(10, 10, false), stats(0, 0, 0));
+        assert_eq!(
+            g.lines()[3],
+            "sent positions 10/s  every 10 ticks (zone rate)"
+        );
+        g.sample(2_000, None, mine(30, 5, true), stats(0, 0, 0));
+        let s = *g.latest().unwrap();
+        assert_eq!(
+            (s.positions_out, s.send_interval, s.fast_rate),
+            (20.0, 5, true)
+        );
+        assert_eq!(
+            g.lines()[3],
+            "sent positions 20/s  every 5 ticks (fast rate)"
         );
     }
 
