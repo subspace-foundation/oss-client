@@ -269,6 +269,16 @@ impl Bot {
         }
     }
 
+    /// What `COMPRESSED` (the `compress` extension) carried so far, for logs
+    /// and end-to-end checks.
+    fn log_compression(&self) {
+        let c = self.session.compress_stats();
+        self.log(format_args!(
+            "compressed: {} frames in, {} B on the wire for {} B; {} frames out, {} B for {} B",
+            c.frames_in, c.wire_in, c.raw_in, c.frames_out, c.wire_out, c.raw_out
+        ));
+    }
+
     fn handle_events(&mut self, opts: &Options, cache: &MapCache) {
         while let Some(ev) = self.session.poll_event() {
             match ev {
@@ -332,6 +342,9 @@ impl Bot {
                     log::error!("[{}] {reason}; left the zone", self.label)
                 }
                 SessionEvent::Seeds { green_seed, .. } => self.green_seed = green_seed,
+                SessionEvent::ExtGranted { .. } if self.session.compress_granted() => {
+                    self.log("compress zstd granted");
+                }
                 SessionEvent::PackReady {
                     listing,
                     pack,
@@ -724,6 +737,7 @@ fn main() {
         }
         if opts.duration.is_some_and(|d| start.elapsed() >= d) {
             for bot in &mut bots {
+                bot.log_compression();
                 bot.session.disconnect();
                 let _ = bot.driver.send_pending(&mut bot.session);
             }

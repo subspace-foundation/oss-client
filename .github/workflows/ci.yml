@@ -202,6 +202,14 @@ jobs:
       - name: Logs
         if: always()
         run: tail -n 40 "$RUNNER_TEMP"/playtest/*.log || true
+      # scripts/compress-e2e.sh against the same oss-server: a bot granted
+      # zstd gets the zone's large reliables compressed and smaller, and
+      # classic bots and a zone with it off get nothing compressed.
+      - name: Compression end to end
+        run: oss-client/scripts/compress-e2e.sh "$RUNNER_TEMP/compress"
+      - name: Compression logs
+        if: failure()
+        run: tail -n 40 "$RUNNER_TEMP"/compress/*.log || true
 
   docs:
     runs-on: ubuntu-latest

@@ -82,6 +82,27 @@ hold the same files. After changing a file there, put its new SHA-256 in the man
 cd examples/voice-menu && zip -X -D -r ../voice-menu.zip manifest.toml scripts sounds
 ```
 
+### Compression end to end
+
+`scripts/compress-e2e.sh` checks zstd compression (the `compress` extension) against a local
+oss-server, with the same needs as the Voice Menu script:
+
+```sh
+OSS_SERVER_DIR=../oss-server scripts/compress-e2e.sh /tmp/compress-e2e
+```
+
+It runs one bot at a time in the server's sample zone and checks that:
+
+1. a bot that offers `compress` (every bot does unless `--no-extensions`) is granted it, receives
+   the zone's large reliable packets (at least the arena settings) as `COMPRESSED` frames
+   smaller than half their packets, and still gets the arena's map whole: maps keep their zlib;
+2. a `--no-extensions` bot is sent nothing compressed;
+3. with `Extensions:Compress = 0` in the zone, nothing is granted or compressed.
+
+Bots log the grant (`compress zstd granted`) and, when they leave, what was compressed each way
+(`compressed: N frames in, W B on the wire for R B; ...`). `COMPRESS_E2E_PORT` picks the zone's
+port (default 5380).
+
 ## A play test by hand
 
 `scripts/playtest.sh` starts a zone of your own and joins the graphical client to it, with two

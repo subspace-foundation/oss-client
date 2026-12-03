@@ -301,6 +301,7 @@ impl Default for SessionConfig {
                 positions_ext: true,
                 position_rate: Some(POSITION_RATE_OFFER),
                 max_datagram: Some(MAX_DATAGRAM_OFFER),
+                compress: vec![ext::compression::ZSTD],
                 ..ext::Capabilities::default()
             }),
         }
@@ -809,6 +810,27 @@ pub struct Session {
     packs_wanted: std::collections::BTreeSet<[u8; 32]>,
     /// Hashes that failed on this connection: not asked for again.
     packs_failed: std::collections::BTreeSet<[u8; 32]>,
+    /// `COMPRESSED` frames received and sent ([`Session::compress_stats`]).
+    compress_stats: CompressStats,
+}
+
+/// `COMPRESSED` frames (spec page `compression`) a session received and sent
+/// since it connected: how many, their size on the wire (frame header
+/// included), and the size of the packets inside.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompressStats {
+    /// Frames received and decoded.
+    pub frames_in: u64,
+    /// Their bytes as received.
+    pub wire_in: u64,
+    /// The bytes of the packets inside them.
+    pub raw_in: u64,
+    /// Frames sent.
+    pub frames_out: u64,
+    /// Their bytes as sent.
+    pub wire_out: u64,
+    /// The bytes of the packets inside them.
+    pub raw_out: u64,
 }
 
 /// A valid handshake: the terms and the packs the server listed.
@@ -908,6 +930,7 @@ impl Session {
             pack_cache: None,
             packs_wanted: Default::default(),
             packs_failed: Default::default(),
+            compress_stats: CompressStats::default(),
         }
     }
 
@@ -1231,9 +1254,35 @@ impl Session {
         if let Some(r) = self.recorder.as_mut() {
             r.client_packet(self.last_now_ms, &data);
         }
-        self.net.packet_out(data.len(), reliable);
-        self.conn.send(&data, reliable);
+        self.transmit(&data, reliable);
         self.buf = data;
+    }
+
+    /// Hands a packet to the connection: as a `COMPRESSED` frame when the zone
+    /// granted `compress`, the packet is reliable and at least
+    /// [`ext::compress::MIN_LEN`] bytes, the rules allow it, and the frame is
+    /// shorter and fits one datagram frame; as it is otherwise.
+    fn transmit(&mut self, data: &[u8], reliable: bool) {
+        if reliable
+            && data.len() >= ext::compress::MIN_LEN
+            && let Some(g) = self.ext_grant.as_ref()
+            && !g.grant.caps.compress.is_empty()
+        {
+            let max_frame = g.grant.max_frame;
+            let frame = ext::compress::compress(ext::compress::Dir::C2S, data)
+                .and_then(|f| f.encode(ext::Via::Datagram { max_frame }).ok());
+            if let Some(frame) = frame {
+                let st = &mut self.compress_stats;
+                st.frames_out += 1;
+                st.wire_out += frame.len() as u64;
+                st.raw_out += data.len() as u64;
+                self.net.packet_out(frame.len(), reliable);
+                self.conn.send(&frame, reliable);
+                return;
+            }
+        }
+        self.net.packet_out(data.len(), reliable);
+        self.conn.send(data, reliable);
     }
 
     /// [`Session::send`] for bytes already encoded.
@@ -1244,8 +1293,7 @@ impl Session {
         if let Some(r) = self.recorder.as_mut() {
             r.client_packet(self.last_now_ms, data);
         }
-        self.net.packet_out(data.len(), reliable);
-        self.conn.send(data, reliable);
+        self.transmit(data, reliable);
     }
 
     fn drain_net(&mut self, now_ms: u64) {
@@ -1351,8 +1399,14 @@ impl Session {
             r.server_packet(now_ms, data);
         }
         self.net.packet_in(data);
+        self.dispatch_packet(now_ms, data);
+    }
+
+    /// Handles one game packet from the zone: one that arrived, or one that
+    /// arrived inside a `COMPRESSED` frame.
+    fn dispatch_packet(&mut self, now_ms: u64, data: &[u8]) {
         if data.first() == Some(&ext::TYPE) {
-            self.on_ext(data);
+            self.on_ext(now_ms, data, None);
             return;
         }
         let packet = match S2CPacket::decode(data) {
@@ -1854,7 +1908,10 @@ impl Session {
     /// An extension frame (type [`ext::TYPE`]). Nothing here disconnects: a
     /// frame that does not decode, or that the handshake did not allow, is
     /// dropped, and an unknown `proto` or `msg` is ignored without complaint.
-    fn on_ext(&mut self, data: &[u8]) {
+    ///
+    /// `via` is `Some` for a frame that came inside a `COMPRESSED` one, which
+    /// is decoded as if it arrived in a sized transfer.
+    fn on_ext(&mut self, now_ms: u64, data: &[u8], via: Option<ext::Via>) {
         let max_frame = self
             .ext_grant
             .as_ref()
@@ -1863,11 +1920,11 @@ impl Session {
         // nothing to tell them from datagrams. A frame with the long flag, or one
         // larger than any datagram may be, can only have come as a sized transfer.
         let long = data.get(3).is_some_and(|f| f & 0x01 != 0);
-        let via = if long || data.len() > max_frame {
+        let via = via.unwrap_or(if long || data.len() > max_frame {
             ext::Via::Sized
         } else {
             ext::Via::Datagram { max_frame }
-        };
+        });
         let frame = match ext::Frame::decode(data, via) {
             Ok(f) => f,
             Err(e) if e.is_ignorable() => {
@@ -1891,7 +1948,12 @@ impl Session {
             return;
         };
         let positions_ext = granted.grant.caps.positions_ext;
+        let compress = !granted.grant.caps.compress.is_empty();
         let event = match frame.message {
+            ext::Message::Compressed(body) if compress => {
+                self.on_compressed(now_ms, &body, data.len());
+                return;
+            }
             ext::Message::PosExt(p) if positions_ext => {
                 self.on_pos_ext(&p);
                 return;
@@ -1928,6 +1990,29 @@ impl Session {
             }
         };
         self.events.push_back(event);
+    }
+
+    /// `COMPRESSED`, after a grant of `compress`: the packet inside is handled
+    /// as if it had arrived reliably by itself. A frame that does not decode
+    /// (a bomb, a cut, a wrong length, a packet that is never compressed) is
+    /// dropped whole, and nothing in it is handled. `wire` is the frame's size.
+    fn on_compressed(&mut self, now_ms: u64, body: &[u8], wire: usize) {
+        let dir = ext::compress::Dir::S2C;
+        match ext::compress::decompress(dir, Some(ext::compression::ZSTD), body) {
+            Ok(Some(inner)) => {
+                let st = &mut self.compress_stats;
+                st.frames_in += 1;
+                st.wire_in += wire as u64;
+                st.raw_in += inner.len() as u64;
+                if inner.first() == Some(&ext::TYPE) {
+                    self.on_ext(now_ms, &inner, Some(ext::Via::Sized));
+                } else {
+                    self.dispatch_packet(now_ms, &inner);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => log::debug!("dropped COMPRESSED: {e}"),
+        }
     }
 
     /// `POS_EXT`, after a grant of `positions_ext`: each record moves its
@@ -2854,6 +2939,19 @@ impl Session {
         self.ext_grant
             .as_ref()
             .and_then(|g| g.grant.caps.max_datagram)
+    }
+
+    /// Whether the zone granted `compress` (zstd): large reliable packets may
+    /// then travel as `COMPRESSED` frames, both ways.
+    pub fn compress_granted(&self) -> bool {
+        self.ext_grant
+            .as_ref()
+            .is_some_and(|g| !g.grant.caps.compress.is_empty())
+    }
+
+    /// `COMPRESSED` frames received and sent so far.
+    pub fn compress_stats(&self) -> CompressStats {
+        self.compress_stats
     }
 
     /// The delay between position packets the zone granted with
@@ -4291,6 +4389,113 @@ mod tests {
         s.events.drain(..).collect()
     }
 
+    fn zstd() -> ext::Capabilities {
+        ext::Capabilities {
+            compress: vec![ext::compression::ZSTD],
+            ..Default::default()
+        }
+    }
+
+    /// 1100 bytes of invented, repetitive text: worth compressing.
+    fn chatter() -> Vec<u8> {
+        b"Outpost relay: all quiet on deck four. "
+            .iter()
+            .copied()
+            .cycle()
+            .take(1100)
+            .collect()
+    }
+
+    /// The `COMPRESSED` frame a zone would send for `packet`, encoded.
+    fn s2c_compressed(packet: &[u8]) -> Vec<u8> {
+        ext::compress::compress(ext::compress::Dir::S2C, packet)
+            .expect("compressible")
+            .encode(ext::Via::Sized)
+            .unwrap()
+    }
+
+    #[test]
+    fn compressed_frames_are_handled_once_compress_is_granted() {
+        let mut s = granted(zstd());
+        assert!(s.compress_granted());
+        let inner = ext::Frame::data(0, chatter())
+            .encode(ext::Via::Sized)
+            .unwrap();
+        let frame = s2c_compressed(&inner);
+        s.handle_packet(0, &frame);
+        assert!(
+            matches!(&drained(&mut s)[..], [SessionEvent::ExtData { pack_idx: 0, payload }] if *payload == chatter())
+        );
+        let st = s.compress_stats();
+        assert_eq!((st.frames_in, st.raw_in), (1, inner.len() as u64));
+        assert_eq!(st.wire_in, frame.len() as u64);
+        assert!(st.wire_in * 4 < st.raw_in, "{st:?}");
+    }
+
+    #[test]
+    fn compressed_frames_without_the_grant_are_ignored() {
+        let mut s = granted(ext::Capabilities::default());
+        assert!(!s.compress_granted());
+        let inner = ext::Frame::data(0, chatter())
+            .encode(ext::Via::Sized)
+            .unwrap();
+        s.handle_packet(0, &s2c_compressed(&inner));
+        assert!(drained(&mut s).is_empty());
+        assert_eq!(s.compress_stats(), CompressStats::default());
+    }
+
+    #[test]
+    fn hostile_compressed_frames_are_dropped() {
+        let mut s = granted(zstd());
+        let inner = ext::Frame::data(0, chatter())
+            .encode(ext::Via::Sized)
+            .unwrap();
+        let good = s2c_compressed(&inner);
+        // An RLE bomb: 9 blocks of 128 KiB claiming 1 MiB.
+        let mut bomb = vec![ext::compression::ZSTD];
+        bomb.extend_from_slice(&(1u32 << 20).to_le_bytes());
+        bomb.extend_from_slice(&ext::compress::ZSTD_MAGIC);
+        bomb.extend_from_slice(&[0x00, 0x38]);
+        for i in 0..9u32 {
+            let h = ((128u32 * 1024) << 3) | (1 << 1) | u32::from(i == 8);
+            bomb.extend_from_slice(&h.to_le_bytes()[..3]);
+            bomb.push(0);
+        }
+        let bomb = ext::Frame::control(ext::Message::Compressed(bomb))
+            .encode(ext::Via::DATAGRAM)
+            .unwrap();
+        for bad in [bomb, good[..good.len() - 5].to_vec()] {
+            s.handle_packet(0, &bad);
+            assert!(drained(&mut s).is_empty());
+        }
+        assert_eq!(s.compress_stats().frames_in, 0);
+        // and the session still takes a good one
+        s.handle_packet(0, &good);
+        assert_eq!(drained(&mut s).len(), 1);
+    }
+
+    #[test]
+    fn large_reliables_are_sent_compressed_only_when_allowed() {
+        let mut big_chat = vec![c2s::kind::CHAT, 2, 0, 0, 0];
+        big_chat.extend(chatter());
+        let mut big_pos = vec![c2s::kind::POSITION];
+        big_pos.extend(chatter());
+
+        let mut s = granted(zstd());
+        s.transmit(&big_chat, false); // unreliable
+        s.transmit(&big_chat[..900], true); // small
+        s.transmit(&big_pos, true); // a position
+        assert_eq!(s.compress_stats(), CompressStats::default());
+        s.transmit(&big_chat, true);
+        let st = s.compress_stats();
+        assert_eq!((st.frames_out, st.raw_out), (1, big_chat.len() as u64));
+        assert!(st.wire_out * 4 < st.raw_out, "{st:?}");
+
+        let mut classic = granted(ext::Capabilities::default());
+        classic.transmit(&big_chat, true);
+        assert_eq!(classic.compress_stats(), CompressStats::default());
+    }
+
     /// Spec vectors fed through the session after a grant of tile layers and
     /// ship visuals: each known message becomes its event.
     #[test]
@@ -4444,9 +4649,10 @@ mod tests {
                 positions_ext: true,
                 position_rate: Some(POSITION_RATE_OFFER),
                 max_datagram: Some(MAX_DATAGRAM_OFFER),
+                compress: vec![ext::compression::ZSTD],
                 ..Default::default()
             },
-            "the default offers positions_ext, position_rate and max_datagram, which the session implements"
+            "the default offers positions_ext, position_rate, max_datagram and zstd compress, which the session implements"
         );
         assert!(offer.packs.is_empty());
         s.offer_extensions();
