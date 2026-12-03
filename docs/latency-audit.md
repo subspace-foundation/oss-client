@@ -14,7 +14,7 @@ said otherwise (p50/p95):
 | # | finding | cost | fix (issue) | expected gain |
 |---|---|---|---|---|
 | 1 | Positions are sent only every send interval. With the default zone's `SendPositionDelay` (20 ticks) a control change waits for the next packet. | input → packet sent 88/189 ms (classic), 24/45 ms with `position_rate` | send at once when the steering controls change (oss-client#78) | about 15–20 ms p50 with `position_rate`, 70+ ms against classic zones |
-| 2 | The client ages a report from the server's receive stamp and ignores the uplink latency the server relays, so a moving ship is extrapolated short by the sender's one-way delay. | age short by 45/53 ms (19 ms at 40 ms, 78 ms at 180 ms); target error at firing 7/17 px (`position_rate`) | use the relayed latency (oss-client#79) | target error p95 17 → 9 px (100 ms), 27 → 15 px (180 ms) |
+| 2 | The client ages a report from the server's receive stamp and ignores the uplink latency the server relays, so a moving ship is extrapolated short by the sender's one-way delay. **Fixed since, by oss-client#90** (age short 5/21 ms and target error p95 14 px at 100 ms; −3/17 ms and 16 px at 180 ms). | age short by 45/53 ms (19 ms at 40 ms, 78 ms at 180 ms); target error at firing 7/17 px (`position_rate`) | use the relayed latency (oss-client#79) | target error p95 17 → 9 px (100 ms), 27 → 15 px (180 ms) |
 | 3 | Reliable weapon packets and kill messages wait at least 250 ms before a resend. | weapon fired → drawn p99 467 ms vs 255 ms for positions (3% loss); kill seen p95 368 ms vs 112 ms median (1% loss) | resend sooner (oss-core#32) | about 150–200 ms off the lossy-path tail |
 | 4 | Remote ship corrections glide in over 200 ms, so a ship is drawn partly where it was. | with the right age, removing the glide takes target error p95 9 → 5 px (100 ms) and 15 → 8 px (180 ms) | shorter glide (oss-client#80) | up to half the remaining error at firing |
 | 5 | Two updates from one player in one frame: only the newer is drawn, so a weapon in the older one never appears. **Fixed since, by oss-client#84.** | 1.5% of weapons lost (100 ms), 5.8% (180 ms), with `position_rate` | push every update (oss-client#81) | no shots lost this way |
@@ -71,7 +71,10 @@ OSS_SERVER_DIR=../oss-server scripts/latency-audit.sh /tmp/latency-work
   arrived since the last frame is decoded, then for each `PlayerMoved` event
   the player's current position is pushed, then due reports are released
   and drawn. (oss-client#84 has since made the client push each update
-  itself; the replay does that now, and `--coalesce` gives the old way.) The
+  itself; the replay does that now, and `--coalesce` gives the old way.
+  Since oss-client#90 the client carries a report forward by its age plus
+  the sender's relayed uplink; the trace records that uplink and the replay
+  adds it the same way, and a trace without it counts as 0.) The
   release frame is the frame that draws the report. Frames per second,
   render time and display lag are not measured.
 - **Input → packet sent.** Every simulation tick counts as a possible
@@ -106,7 +109,8 @@ OSS_SERVER_DIR=../oss-server scripts/latency-audit.sh /tmp/latency-work
   handled (0–1 ms); POS_EXT and batched 0x39/0x3A entries go on the 10 ms
   tick timer (finding 7).
 - **Stamps:** the zone stamps relayed updates with its own time and sends
-  the sender's uplink separately; the client ignores the latter (finding 2).
+  the sender's uplink separately; the client ignored the latter (finding 2;
+  fixed since by oss-client#90).
 - **Jitter buffer** (`game::playout`): margin follows the jitter, whole
   ticks (finding 8); typically one or two frames (17–33 ms).
 - **Extrapolation and glide** (oss-sim `set_remote_state`): carried forward

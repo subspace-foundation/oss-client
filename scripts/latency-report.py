@@ -62,7 +62,7 @@ class Trace:
         self.ins = []  # (us, bits)
         self.warps = []
         self.tx = []  # (us, x, y, xs, ys, rot, time, weapon)
-        self.rx = []  # (us, pid, x, y, xs, ys, rot, stamp, weapon, now)
+        self.rx = []  # (us, pid, x, y, xs, ys, rot, stamp, weapon, now[, uplink])
         self.deaths = []  # (us, killer)
         self.kills = []  # (us, killer, killed)
         for line in open(path):
