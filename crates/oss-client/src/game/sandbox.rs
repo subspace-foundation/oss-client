@@ -3215,8 +3215,9 @@ fn full_age(age: u32, pos: &oss_session::RemotePosition) -> u32 {
 /// same player ([`SessionEvent::LateWeapon`]). It is already later than
 /// anything the jitter buffer holds back for, so it is fired now; the ship
 /// is not moved back to the stale position. Only another player's living
-/// ship fires it: a weapon from before a death or a ship change is not fired
-/// by the new ship.
+/// ship fires it, so a weapon from before a death is not fired by a dead
+/// ship. (One from the old ship that arrives after a ship change would be
+/// fired by the new one: rare, and not guarded.)
 fn fire_late(
     world: &mut World,
     me: u16,
