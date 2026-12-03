@@ -320,8 +320,15 @@ impl Sandbox {
     }
 
     /// Runs the packs' draw hooks for `layer` and draws what they drew. On
-    /// the HUD layer the console overlay goes on top while it is up.
-    pub(super) fn draw_packs(&mut self, layer: Layer, ui: &Canvas, r: &mut Renderer) {
+    /// the HUD layer the console overlay goes on top while it is up. `world`
+    /// places the world layer (see [`packs::Packs::render`]).
+    pub(super) fn draw_packs(
+        &mut self,
+        layer: Layer,
+        world: &Canvas,
+        ui: &Canvas,
+        r: &mut Renderer,
+    ) {
         if self.pack_host.any() {
             let screen = Screen {
                 width: ui.view_w as f64,
@@ -330,7 +337,7 @@ impl Sandbox {
             };
             let out = self.pack_host.draw_hooks(layer, screen);
             self.pack_requests(out);
-            self.pack_host.render(layer, ui, r);
+            self.pack_host.render(layer, world, ui, r);
         }
         if layer == Layer::Hud {
             self.pack_host.render_console(ui, r);

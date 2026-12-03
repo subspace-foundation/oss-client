@@ -604,9 +604,12 @@ impl Packs {
         out
     }
 
-    /// Draws what the packs drew: the world layer through `world` (world
-    /// pixels), the HUD layer in `ui` pixels.
-    pub fn render(&mut self, layer: Layer, ui: &Canvas, r: &mut Renderer) {
+    /// Draws what the packs drew, on `ui`. HUD-layer positions are `ui` pixels;
+    /// world-layer positions are world pixels, placed where `world` draws them,
+    /// so they stay on the thing they mark when the interface is scaled up.
+    /// Sizes are `ui` pixels on both layers, so a pack's text and panels grow
+    /// with the interface scale like the rest of the HUD.
+    pub fn render(&mut self, layer: Layer, world: &Canvas, ui: &Canvas, r: &mut Renderer) {
         for t in self.stale.drain(..) {
             r.free_texture(t);
         }
@@ -622,7 +625,7 @@ impl Packs {
             for op in ops {
                 let at = |x: f64, y: f64| match layer {
                     Layer::Hud => (x as f32, y as f32),
-                    Layer::World => ui.world_to_ui(x as f32, y as f32),
+                    Layer::World => world.world_to(ui, x as f32, y as f32),
                 };
                 match op {
                     DrawOp::Panel { x, y, w, h, title } => {

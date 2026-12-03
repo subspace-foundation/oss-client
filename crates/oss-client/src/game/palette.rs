@@ -132,6 +132,47 @@ impl PaletteKind {
             },
         }
     }
+
+    /// Net graph bar colours (the F12 graph): ping and jitter share one strip,
+    /// the three position encodings the other.
+    pub fn graph(self) -> GraphColors {
+        let c = |r: u8, g: u8, b: u8| [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0];
+        match self {
+            PaletteKind::Standard => GraphColors {
+                ping: [0.35, 0.6, 1.0, 1.0],
+                jitter: [1.0, 0.35, 0.35, 1.0],
+                encoding: [
+                    [0.7, 0.7, 0.7, 1.0],
+                    [1.0, 0.85, 0.2, 1.0],
+                    [0.3, 0.9, 0.4, 1.0],
+                ],
+            },
+            // Okabe–Ito again: sky against vermillion, and grey, yellow and blue
+            // for the encodings, which the standard set's yellow and green are
+            // not for a red-green eye.
+            PaletteKind::Deuteranopia | PaletteKind::Protanopia | PaletteKind::Tritanopia => {
+                GraphColors {
+                    ping: c(86, 180, 233),
+                    jitter: c(213, 94, 0),
+                    encoding: [c(190, 190, 190), c(240, 228, 66), c(0, 114, 178)],
+                }
+            }
+            PaletteKind::HighContrast => GraphColors {
+                ping: c(0, 200, 255),
+                jitter: c(255, 40, 40),
+                encoding: [c(255, 255, 255), c(255, 255, 0), c(255, 0, 255)],
+            },
+        }
+    }
+}
+
+/// Net graph bar colours.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GraphColors {
+    pub ping: [f32; 4],
+    pub jitter: [f32; 4],
+    /// By `Encoding::index`: original, batched, `POS_EXT`.
+    pub encoding: [[f32; 4]; 3],
 }
 
 /// Radar dot colours.
@@ -298,9 +339,22 @@ mod cvd {
             (PaletteKind::Protanopia, Vision::Protanopia),
             (PaletteKind::Tritanopia, Vision::Tritanopia),
         ] {
+            let g = palette.graph();
             for (what, colors) in [
                 ("radar marks", mark_colors(palette)),
                 ("chat colours", text_colors(palette)),
+                (
+                    "net graph ping strip",
+                    vec![(g.ping, "ping"), (g.jitter, "jitter")],
+                ),
+                (
+                    "net graph position strip",
+                    vec![
+                        (g.encoding[0], "original"),
+                        (g.encoding[1], "batched"),
+                        (g.encoding[2], "POS_EXT"),
+                    ],
+                ),
             ] {
                 let (d, pair) = closest_pair(&colors, vision);
                 assert!(
