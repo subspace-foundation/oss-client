@@ -57,6 +57,8 @@ pub enum EffectKind {
     Repel,
     Exhaust,
     RocketExhaust,
+    /// A puff of a bomb's trail, by weapon level (0-3).
+    Trail(u8),
 }
 
 impl EffectKind {
@@ -71,6 +73,7 @@ impl EffectKind {
             EffectKind::Repel => (96, 96, 0.5),
             EffectKind::Exhaust => (16, 16, 0.3),
             EffectKind::RocketExhaust => (24, 24, 0.3),
+            EffectKind::Trail(_) => (16, 16, TRAIL_SECS),
         }
     }
 }
@@ -145,6 +148,12 @@ pub struct Sandbox {
     /// The player's own view cap in game pixels (0 = none), used only when the
     /// zone sets none: a way to see what a capped zone looks like.
     pub view_cap_local: (u16, u16),
+    /// Client-only effects from the settings (trails, engine pitch, the radar's
+    /// view box). They change nothing sent to the zone.
+    pub cosmetics: crate::config::Cosmetics,
+    /// The world's view in game pixels as last drawn, after the view cap: what
+    /// the radar's view box outlines.
+    pub(super) world_view: (f32, f32),
     /// The ship you're attached to as a turret.
     attached_to: Option<u16>,
     /// Every turret in the arena: rider → host.
@@ -441,6 +450,8 @@ impl Sandbox {
             palette: Default::default(),
             ui_scale_extra: 0,
             view_cap_local: (0, 0),
+            cosmetics: Default::default(),
+            world_view: (0.0, 0.0),
             crowned: Default::default(),
             crown_deadline: None,
             ball_rules: net
@@ -902,6 +913,7 @@ impl Sandbox {
             self.handle_events(&events);
             self.report(&events);
             self.spawn_exhaust();
+            self.spawn_trails();
             let bricks = self.world.bricks().count();
             if bricks != self.brick_count {
                 self.brick_count = bricks;
@@ -2421,9 +2433,14 @@ impl Sandbox {
             _ => (None, None),
         };
         let gain = if ship.afterburning { 0.55 } else { 0.4 };
+        let rate = if self.cosmetics.engine_pitch {
+            engine_rate(ship.vel.to_wire().length(), ship.stats.speed)
+        } else {
+            1.0
+        };
         if let Some(a) = self.audio.as_mut() {
-            a.set_loop(0, fwd, gain);
-            a.set_loop(1, rev, gain);
+            a.set_loop(0, fwd, gain, rate);
+            a.set_loop(1, rev, gain, rate);
         }
     }
 
@@ -2601,6 +2618,27 @@ impl Sandbox {
         }
     }
 
+    /// With the trails effect on, a puff behind every bomb, mine and thor in
+    /// flight every other tick. Only drawn here: nothing is sent.
+    fn spawn_trails(&mut self) {
+        if !self.cosmetics.trails || !self.world.tick.is_multiple_of(2) {
+            return;
+        }
+        let puffs: Vec<_> = self
+            .world
+            .projectiles
+            .iter()
+            .filter(|p| leaves_trail(p.kind, p.vel != Default::default()))
+            .map(|p| {
+                let (x, y) = p.pos.to_f32();
+                (EffectKind::Trail(p.level.min(3)), x, y)
+            })
+            .collect();
+        for (kind, x, y) in puffs {
+            self.effect(kind, x, y);
+        }
+    }
+
     // --- Drawing ----------------------------------------------------------------------------
 
     /// Queues the whole frame on the renderer and returns the starfield parameters.
@@ -2616,6 +2654,7 @@ impl Sandbox {
             self.rebuild_art(r);
         }
         let world = view::world_rect(r.size(), self.scale, self.view_cap());
+        self.world_view = world.view;
         let mut c = Canvas::new(&self.art, self.atlas, r.size(), self.scale, cam);
         c.limit_to(&world);
         c.tints = tints;
@@ -2952,9 +2991,55 @@ fn clock_sync_ping(session: &oss_session::Session) -> Option<u64> {
         .map(|t| u64::from(t) * 10)
 }
 
+/// How long a trail puff lasts, in seconds.
+const TRAIL_SECS: f32 = 0.4;
+
+/// Whether a projectile leaves a trail with the trails effect on: the heavy
+/// ones a player watches travel (bombs, mines in flight, thors), not bullets.
+fn leaves_trail(kind: oss_sim::ProjectileKind, moving: bool) -> bool {
+    use oss_sim::ProjectileKind as K;
+    matches!(kind, K::Bomb | K::Thor) || (kind == K::Mine && moving)
+}
+
+/// The engine loop's playback rate for the engine-pitch effect: as recorded
+/// at rest, rising evenly to 1.3 at the ship's top speed (both in the
+/// protocol's units), and no further past it (afterburners, a gravity well).
+fn engine_rate(speed: i64, top_speed: u32) -> f32 {
+    if top_speed == 0 {
+        return 1.0;
+    }
+    let share = (speed as f32 / top_speed as f32).clamp(0.0, 1.0);
+    1.0 + 0.3 * share
+}
+
 #[cfg(test)]
 mod tests {
     use super::spawn_area;
+
+    /// Engine pitch: as recorded at rest, 1.3 at top speed, no higher past it,
+    /// and as recorded for a ship whose top speed is unknown.
+    #[test]
+    fn engine_rate_follows_speed() {
+        use super::engine_rate;
+        assert_eq!(engine_rate(0, 3000), 1.0);
+        assert!((engine_rate(1500, 3000) - 1.15).abs() < 1e-6);
+        assert!((engine_rate(3000, 3000) - 1.3).abs() < 1e-6);
+        assert!((engine_rate(9000, 3000) - 1.3).abs() < 1e-6);
+        assert_eq!(engine_rate(500, 0), 1.0);
+    }
+
+    /// Trails follow the heavy weapons only, and a mine only while it moves.
+    #[test]
+    fn trails_follow_bombs_mines_in_flight_and_thors() {
+        use super::leaves_trail;
+        use oss_sim::ProjectileKind as K;
+        assert!(leaves_trail(K::Bomb, true));
+        assert!(leaves_trail(K::Thor, true));
+        assert!(leaves_trail(K::Mine, true));
+        assert!(!leaves_trail(K::Mine, false), "a laid mine stays put");
+        assert!(!leaves_trail(K::Bullet, true));
+        assert!(!leaves_trail(K::Shrapnel, true));
+    }
     use super::view::lerp_direction;
     use oss_proto::settings::{ClientSettings, SpawnPosition};
 
