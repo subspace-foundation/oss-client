@@ -28,7 +28,7 @@ picked section's settings on the right.
 | Section | Holds |
 |---|---|
 | Video | Pixel scale (or "from display"), fullscreen, vsync |
-| Audio | Mute, volume |
+| Audio | Mute, volume, and a level for each kind of sound: weapons, interface, voice, engine |
 | Accessibility | Colour palette, interface size |
 | Keys | The keys for every action: Change, Add or Clear each one, or restore Continuum's defaults |
 | Gamepad | The button for every action: Change or Clear each one, or restore the default layout |
@@ -50,10 +50,27 @@ cancels the wait, and so does a click. On a macro, typing goes into the line it 
 The line at the foot says what the picked line, or the one under the pointer, does.
 
 Save writes the file and applies at once everything that can change while playing: keys,
-buttons, macros, volume, pixel scale, fullscreen, palette and interface size. Vsync and
-mute take effect at the next start. The window shows the palette you are picking as you
+buttons, macros, volume, the sound levels, mute, pixel scale, fullscreen, palette and
+interface size. Vsync takes effect at the next start, and so does turning sound back on
+after a start with mute set (no sound device is opened then). The window shows the palette you are picking as you
 pick it, so you see it before you save it. It does not have a player name: that is set on
 the start-up screen.
+
+## Sound levels
+
+`[audio] volume` (0-100) scales everything. Under it, each kind of sound has its own level,
+also 0-100 and 100 by default, so turning one down leaves the others alone:
+
+| Key | Sounds |
+|---|---|
+| `weapons` | Guns, bombs, mines, explosions, repels and the other items |
+| `ui` | Prizes, flags, goals, switches such as cloak or X-radar, and pack sounds |
+| `voice` | The Voice Menu pack's clips |
+| `engine` | Thrust |
+
+A pack's sound plays in the category of its pack: the Voice Menu pack's are voice, other
+packs' are interface. Where a sound sits in the stereo field, and how it fades with
+distance, is the same at every level.
 
 ## Accessibility and scaling
 
