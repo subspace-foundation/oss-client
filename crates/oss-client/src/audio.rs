@@ -206,6 +206,8 @@ enum Command {
         channel: usize,
         samples: Option<Samples>,
         gain: f32,
+        /// Playback rate: 1.0 as recorded, higher is higher in pitch.
+        rate: f32,
     },
 }
 
@@ -220,8 +222,10 @@ struct Voice {
 #[derive(Default)]
 struct LoopVoice {
     samples: Option<Samples>,
-    pos: usize,
+    /// Position in samples; fractional, so a rate other than 1 can step it.
+    pos: f64,
     gain: f32,
+    rate: f32,
 }
 
 struct Mixer {
@@ -256,6 +260,7 @@ impl Mixer {
                     channel,
                     samples,
                     gain,
+                    rate,
                 } => {
                     if let Some(l) = self.loops.get_mut(channel) {
                         let same = match (&l.samples, &samples) {
@@ -263,10 +268,11 @@ impl Mixer {
                             _ => false,
                         };
                         if !same {
-                            l.pos = 0;
+                            l.pos = 0.0;
                         }
                         l.samples = samples;
                         l.gain = gain;
+                        l.rate = rate;
                     }
                 }
             }
@@ -292,10 +298,11 @@ impl Mixer {
                 if let Some(samples) = &lp.samples
                     && !samples.is_empty()
                 {
-                    let s = samples[lp.pos % samples.len()] * lp.gain * engine;
+                    let n = samples.len();
+                    let s = samples[lp.pos as usize % n] * lp.gain * engine;
                     l += s;
                     r += s;
-                    lp.pos = (lp.pos + 1) % samples.len();
+                    lp.pos = (lp.pos + f64::from(lp.rate.clamp(0.25, 4.0))) % n as f64;
                 }
             }
             // Soft clip so many overlapping sounds don't wrap or crackle.
@@ -436,12 +443,17 @@ impl Audio {
     }
 
     /// Sets (or clears, with `None`) a looping channel. Loops play in [`Category::Engine`].
-    pub fn set_loop(&mut self, channel: usize, name: Option<&str>, gain: f32) {
+    ///
+    /// It plays at `rate` times its recorded speed: 1 as recorded, higher is
+    /// higher in pitch (clamped to 0.25-4). The position carries on when only
+    /// the rate or gain changes, so a rising pitch does not restart the sound.
+    pub fn set_loop(&mut self, channel: usize, name: Option<&str>, gain: f32, rate: f32) {
         let samples = name.and_then(|n| self.samples(n));
         let _ = self.tx.send(Command::Loop {
             channel,
             samples,
             gain,
+            rate,
         });
     }
 }
@@ -608,6 +620,7 @@ mod tests {
             channel: 0,
             samples: Some(vec![0.25; 4].into()),
             gain: 1.0,
+            rate: 1.0,
         })
         .unwrap();
         let mut out = [0.0f32; 4];
@@ -630,6 +643,53 @@ mod tests {
         assert_eq!(level(&mut m, &tx, "prize"), 0.0);
         m.fill(&mut out, 2);
         assert_eq!(out[0], 0.0);
+    }
+
+    /// Engine pitch: a loop at rate 2 steps two samples a frame, and changing
+    /// only the rate keeps its place rather than starting the sound again.
+    #[test]
+    fn a_loop_rate_steps_faster_and_keeps_its_place() {
+        let ramp: Samples = (0..16).map(|i| i as f32 * 0.02).collect::<Vec<_>>().into();
+        let left = |m: &mut Mixer, frames: usize| {
+            let mut out = vec![0.0f32; frames * 2];
+            m.fill(&mut out, 2);
+            out.chunks(2).map(|f| f[0]).collect::<Vec<_>>()
+        };
+        let send = |tx: &Sender<Command>, rate: f32| {
+            tx.send(Command::Loop {
+                channel: 0,
+                samples: Some(ramp.clone()),
+                gain: 1.0,
+                rate,
+            })
+            .unwrap();
+        };
+        let (tx, mut m, _) = mixer(100, Mix::default());
+        send(&tx, 1.0);
+        let normal = left(&mut m, 4);
+        let (tx2, mut m2, _) = mixer(100, Mix::default());
+        send(&tx2, 2.0);
+        let fast = left(&mut m2, 4);
+        // the same first sample, then twice as far along
+        assert_eq!(fast[0], normal[0]);
+        assert!(fast[3] > normal[3]);
+        let (tx3, mut m3, _) = mixer(100, Mix::default());
+        send(&tx3, 2.0);
+        let mut want = vec![0.0f32; 2 * 2];
+        m3.fill(&mut want, 2);
+        assert_eq!(
+            fast[3],
+            left(&mut m3, 2)[1],
+            "rate 2 reaches sample 6 on frame 4"
+        );
+        // now at rate 1, mid-loop: the next frame carries on from sample 4
+        send(&tx, 1.0);
+        let next = left(&mut m, 1)[0];
+        assert!(
+            next > normal[3],
+            "kept its place: {next} after {}",
+            normal[3]
+        );
     }
 
     #[test]
