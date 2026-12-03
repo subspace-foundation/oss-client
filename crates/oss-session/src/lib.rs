@@ -206,6 +206,35 @@ pub struct SessionConfig {
     /// ordinary login, and zero in every redirect seen so far: both servers
     /// whose source we have always send it as zero.
     pub redirect_id: u32,
+    /// The feature flags the login advertises in the upper half of its
+    /// `field444` ([`oss_proto::c2s::client_features`]). A server that reads
+    /// them only sends what a client has said it understands. Defaults to
+    /// [`SUPPORTED_CLIENT_FEATURES`], the features this session actually
+    /// handles; set it to 0 to send the plain 444 the original SubSpace client
+    /// sends.
+    ///
+    /// Of the servers whose source we have, only Subspace Server .NET reads
+    /// these bits (`Core.cs` copies them into the player for a SubSpace-form
+    /// login; a Continuum-form login gets Continuum's full set whatever it
+    /// sends). ASSS's login handler does not read `field444` at all: the one
+    /// field of that tail it uses is `permission_id`. Whether every live ASSS
+    /// or subgame build ignores a non-zero upper half has not been checked
+    /// against a live zone, so this is the switch to turn it off.
+    pub client_features: u16,
+}
+
+/// The [`oss_proto::c2s::client_features`] this session handles, and so
+/// advertises by default ([`SessionConfig::client_features`]).
+///
+/// Only batched positions (S2C `0x39`/`0x3A`) so far. Each further bit is added
+/// here when the session handles the packets it turns on, never before: a
+/// server takes the bit as a promise and stops sending the older form.
+pub const SUPPORTED_CLIENT_FEATURES: u16 = oss_proto::c2s::client_features::BATCH_POSITIONS;
+
+/// The login's `field444`: the constant 444 in the lower half, which every
+/// client sends, and the feature flags in the upper half.
+pub fn field444(features: u16) -> i32 {
+    ((u32::from(features) << 16) | 444) as i32
 }
 
 /// Everything but the password, which prints as `<redacted>`.
@@ -228,6 +257,7 @@ impl fmt::Debug for SessionConfig {
             .field("new_user", &self.new_user)
             .field("client", &self.client)
             .field("redirect_id", &self.redirect_id)
+            .field("client_features", &self.client_features)
             .finish()
     }
 }
@@ -246,6 +276,7 @@ impl Default for SessionConfig {
             new_user: false,
             client: client::vie(),
             redirect_id: 0,
+            client_features: SUPPORTED_CLIENT_FEATURES,
         }
     }
 }
@@ -1120,7 +1151,7 @@ impl Session {
             timezone_bias: self.cfg.timezone_bias,
             unknown1: 0,
             client_version: form.version,
-            field444: 444,
+            field444: field444(self.cfg.client_features),
             // Zero, as a real client sends for an `INADDR_ANY` bind -- not the
             // 555 this used to carry, which is not an address.
             bound_ip: 0,
@@ -1458,6 +1489,20 @@ impl Session {
                     },
                 );
             }
+            // Batched positions, sent only to a client that advertised
+            // `BATCH_POSITIONS`. They carry no bounty, energy or weapon: the
+            // server picks this form only for an update that has none of those
+            // to report, so the bounty is the one last seen.
+            S2CPacket::BatchedSmallPositions(b) => {
+                for e in b.entries {
+                    self.update_batched_position(now_ms, i16::from(e.pid), 0, e.motion);
+                }
+            }
+            S2CPacket::BatchedLargePositions(b) => {
+                for e in b.entries {
+                    self.update_batched_position(now_ms, e.pid as i16, e.status, e.motion);
+                }
+            }
             S2CPacket::Weapon(w) => {
                 self.weapons_received = self.weapons_received.wrapping_add(1);
                 let now_ticks = self.server_ticks(now_ms);
@@ -1582,6 +1627,37 @@ impl Session {
             S2CPacket::Redirect(r) => self.on_redirect(&r),
             other => self.events.push_back(SessionEvent::Other(Box::new(other))),
         }
+    }
+
+    /// One entry of a batched position packet (S2C `0x39`/`0x3A`).
+    fn update_batched_position(
+        &mut self,
+        now_ms: u64,
+        pid: i16,
+        status: u8,
+        m: oss_proto::common::PackedMotion,
+    ) {
+        let now_ticks = self.server_ticks(now_ms);
+        let bounty = self
+            .players
+            .get(&pid)
+            .and_then(|p| p.position)
+            .map_or(0, |p| p.bounty);
+        self.update_position(
+            pid,
+            RemotePosition {
+                x: m.x as i16,
+                y: m.y as i16,
+                x_speed: m.x_speed,
+                y_speed: m.y_speed,
+                rotation: m.rotation % 40,
+                status,
+                bounty,
+                energy: None,
+                server_ticks: extend_ticks_bits(now_ticks, m.time, 10),
+                weapon: None,
+            },
+        );
     }
 
     fn update_position(&mut self, pid: i16, pos: RemotePosition) {
@@ -2401,12 +2477,20 @@ impl Session {
 
 /// Extends a 16-bit server timestamp to the full tick count nearest `now`.
 fn extend_ticks(now: u32, low: u16) -> u32 {
-    let candidate = (now & !0xFFFF) | low as u32;
+    extend_ticks_bits(now, low, 16)
+}
+
+/// [`extend_ticks`] for a timestamp that carries only its low `bits` bits, the
+/// 10 of a batched position entry being the short one.
+fn extend_ticks_bits(now: u32, low: u16, bits: u32) -> u32 {
+    let span = 1u32 << bits;
+    let half = (span / 2) as i32;
+    let candidate = (now & !(span - 1)) | (u32::from(low) & (span - 1));
     let diff = candidate.wrapping_sub(now) as i32;
-    if diff > 0x8000 {
-        candidate.wrapping_sub(0x1_0000)
-    } else if diff < -0x8000 {
-        candidate.wrapping_add(0x1_0000)
+    if diff > half {
+        candidate.wrapping_sub(span)
+    } else if diff < -half {
+        candidate.wrapping_add(span)
     } else {
         candidate
     }
@@ -3277,5 +3361,126 @@ mod tests {
         // it and silence is the only safe answer.
         assert_eq!(check(Option::None, true), Option::None);
         assert_eq!(check(Option::None, false), Option::None);
+    }
+
+    fn arena_player(pid: i16) -> Player {
+        Player {
+            pid,
+            name: format!("p{pid}"),
+            squad: String::new(),
+            ship: 0,
+            freq: 0,
+            kill_points: 0,
+            flag_points: 0,
+            wins: 0,
+            losses: 0,
+            flags: 0,
+            position: None,
+        }
+    }
+
+    /// One batched motion, written out by hand from the layout rather than by
+    /// the encoder under test: rotation 20, time 0x123, x 8000, y 9000, x speed
+    /// 300, y speed -200.
+    const MOTION: [u8; 9] = [0x23, 0x51, 0x40, 0x1F, 0xCA, 0xC8, 0x38, 0xBF, 0x04];
+
+    /// S2C `0x39` and `0x3A` move the players they name, the way a `0x28`
+    /// would, so a batching server keeps two clients in step. The short form
+    /// carries no status, the long one six bits of it; neither carries a
+    /// bounty, so the last one seen is kept.
+    #[test]
+    fn batched_positions_move_the_players_they_name() {
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        s.state = State::Playing;
+        let now = 50_000;
+        let ticks = s.server_ticks(now);
+        let expected_ticks = extend_ticks_bits(ticks, 0x123, 10);
+        for pid in [5, 300] {
+            let mut p = arena_player(pid);
+            p.position = Some(RemotePosition {
+                bounty: 7,
+                server_ticks: expected_ticks.wrapping_sub(100),
+                ..Default::default()
+            });
+            s.players.insert(pid, p);
+        }
+
+        let mut small = vec![0x39, 5];
+        small.extend_from_slice(&MOTION);
+        // pid 300 (0x12C) with status 5 in the top six bits: 0x152C.
+        let mut large = vec![0x3A, 0x2C, 0x15];
+        large.extend_from_slice(&MOTION);
+        s.handle_packet(now, &small);
+        s.handle_packet(now, &large);
+
+        let moved = |status| RemotePosition {
+            x: 8000,
+            y: 9000,
+            x_speed: 300,
+            y_speed: -200,
+            rotation: 20,
+            status,
+            bounty: 7,
+            energy: None,
+            server_ticks: expected_ticks,
+            weapon: None,
+        };
+        assert_eq!(s.players[&5].position, Some(moved(0)));
+        assert_eq!(s.players[&300].position, Some(moved(5)));
+        let events: Vec<_> = s.events.drain(..).collect();
+        assert!(events.contains(&SessionEvent::PlayerMoved(5)));
+        assert!(events.contains(&SessionEvent::PlayerMoved(300)));
+    }
+
+    /// Several entries in one packet each land, and one whose length is not a
+    /// whole number of entries is refused without moving anybody.
+    #[test]
+    fn a_batch_moves_every_entry_and_a_torn_one_moves_none() {
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        s.state = State::Playing;
+        s.players.insert(1, arena_player(1));
+        s.players.insert(2, arena_player(2));
+
+        let mut torn = vec![0x39, 1];
+        torn.extend_from_slice(&MOTION[..8]);
+        s.handle_packet(10_000, &torn);
+        assert_eq!(s.players[&1].position, None);
+
+        let mut both = vec![0x39];
+        for pid in [1, 2] {
+            both.push(pid);
+            both.extend_from_slice(&MOTION);
+        }
+        s.handle_packet(10_000, &both);
+        assert_eq!(
+            s.players[&1].position.map(|p| (p.x, p.y)),
+            Some((8000, 9000))
+        );
+        assert_eq!(
+            s.players[&2].position.map(|p| (p.x, p.y)),
+            Some((8000, 9000))
+        );
+    }
+
+    /// A 10-bit batched timestamp is placed within half its span of the clock,
+    /// on either side of a wrap.
+    #[test]
+    fn a_ten_bit_timestamp_lands_nearest_the_clock() {
+        assert_eq!(
+            extend_ticks_bits(10_000, (10_000 & 0x3FF) as u16, 10),
+            10_000
+        );
+        // 100 ticks behind, across a 1024 boundary.
+        assert_eq!(
+            extend_ticks_bits(1030, ((1030 - 100) & 0x3FF) as u16, 10),
+            930
+        );
+        // 100 ticks ahead, across a boundary.
+        assert_eq!(
+            extend_ticks_bits(1000, ((1000 + 100) & 0x3FF) as u16, 10),
+            1100
+        );
+        // The 16-bit form is unchanged.
+        assert_eq!(extend_ticks(0x1_FFF0, 0x0010), 0x2_0010);
     }
 }
