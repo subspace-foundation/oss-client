@@ -25,6 +25,10 @@ the start-up screen, or **Esc then O** in the game. The window is drawn in the g
 the sections down the left — Video, Audio, Accessibility, Keys, Gamepad, Macros — and the
 picked section's settings on the right.
 
+![The settings window at the default interface size](images/settings.png)
+
+![The same window at interface size +2, in the deuteranopia palette](images/settings-larger.png)
+
 | Section | Holds |
 |---|---|
 | Video | Pixel scale (or "from display"), fullscreen, vsync, bomb trails, radar view box |
