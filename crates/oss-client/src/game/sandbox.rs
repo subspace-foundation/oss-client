@@ -889,6 +889,16 @@ impl Sandbox {
                     // of the ship keys carry on: in SubSpace you fly while you talk.
                     (i.bomb, i.mine) = (false, false);
                 }
+                // Mouse aim presses left or right toward the pointer, unless the
+                // arena forbids it; the ship turns at its own rate either way.
+                let forbidden = self
+                    .net
+                    .as_ref()
+                    .and_then(|n| n.session.settings())
+                    .is_some_and(super::aim::forbidden);
+                if !forbidden {
+                    super::aim::steer(&mut i, input.aim_pointer(), self.me().direction());
+                }
                 i
             };
             if self.aim_bot

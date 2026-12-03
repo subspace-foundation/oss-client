@@ -773,6 +773,11 @@ pub struct InputState {
     /// it rather than to the game.
     typing: bool,
     pad: PadState,
+    /// The pointer, relative to the middle of the game view, in game pixels
+    /// with y down; `None` when it is outside the window.
+    pointer: Option<(f32, f32)>,
+    /// The player turned mouse aim on ([`crate::game::aim`]).
+    mouse_aim: bool,
 }
 
 impl Default for InputState {
@@ -798,7 +803,26 @@ impl InputState {
             strokes: Vec::new(),
             typing: false,
             pad: PadState::default(),
+            pointer: None,
+            mouse_aim: false,
         }
+    }
+
+    /// Where the pointer is, relative to the middle of the game view (game
+    /// pixels, y down), or `None` when it has left the window.
+    pub fn set_pointer(&mut self, pointer: Option<(f32, f32)>) {
+        self.pointer = pointer;
+    }
+
+    /// Turns mouse aim on or off (the player's setting).
+    pub fn set_mouse_aim(&mut self, on: bool) {
+        self.mouse_aim = on;
+    }
+
+    /// The pointer to aim at: `None` unless the player turned mouse aim on
+    /// and the pointer is in the window.
+    pub fn aim_pointer(&self) -> Option<(f32, f32)> {
+        self.pointer.filter(|_| self.mouse_aim)
     }
 
     /// A keystroke, from the window or from a scripted run.
@@ -1050,6 +1074,28 @@ impl InputState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pointer_aims_only_with_mouse_aim_on() {
+        let mut i = InputState::default();
+        i.set_pointer(Some((50.0, -20.0)));
+        assert_eq!(i.aim_pointer(), None, "off by default");
+        i.set_mouse_aim(true);
+        assert_eq!(i.aim_pointer(), Some((50.0, -20.0)));
+        i.set_pointer(None);
+        assert_eq!(i.aim_pointer(), None, "the pointer left the window");
+        i.set_pointer(Some((1.0, 1.0)));
+        i.clear();
+        assert_eq!(
+            i.aim_pointer(),
+            Some((1.0, 1.0)),
+            "keys clearing leaves the setting"
+        );
+        assert!(
+            !i.ship_input(&[]).left && !i.ship_input(&[]).right,
+            "ship_input itself never aims"
+        );
+    }
 
     #[test]
     fn a_key_is_the_chat_line_s_only_once_there_is_a_line() {

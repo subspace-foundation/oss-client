@@ -225,6 +225,8 @@ pub struct Options {
     pub view_cap: (u16, u16),
     /// Client-only effects (trails, engine pitch, radar view box).
     pub cosmetics: crate::config::Cosmetics,
+    /// The pointer turns the ship (mouse aim, `game::aim`).
+    pub mouse_aim: bool,
     /// Gamepad buttons per action.
     pub pad: crate::game::input::PadBindings,
     /// `--lvz`: LVZ files to show in the sandbox.
@@ -411,6 +413,7 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
         }
     };
     let mut input = InputState::new(options.bindings.clone());
+    input.set_mouse_aim(options.mouse_aim);
     input.set_pad_bindings(options.pad.clone());
     let mut app = App {
         options,
@@ -730,8 +733,8 @@ impl ApplicationHandler for App {
             }
             // The pointer, which the start-up screen is built around: Continuum's
             // own is a set of named hot spots, so a keyboard-only version of it
-            // is a gap rather than a shortfall. Kept to that screen for now --
-            // the game underneath has no pointer of its own yet.
+            // is a gap rather than a shortfall. In the game the pointer is only
+            // read for mouse aim, when the player turns it on.
             WindowEvent::CursorMoved { position, .. } => {
                 let Some(run) = self.running.as_mut() else {
                     return;
@@ -1311,6 +1314,13 @@ impl App {
                             self.input.release(key);
                         }
                     }
+                    // Mouse aim reads the pointer from the middle of the view,
+                    // where the ship is drawn.
+                    let (w, h) = run.renderer.size();
+                    let scale = run.scale.max(1) as f32;
+                    let middle = (w as f32 / scale / 2.0, h as f32 / scale / 2.0);
+                    self.input
+                        .set_pointer(cursor.map(|(mx, my)| (mx - middle.0, my - middle.1)));
                     game.update(&mut self.input);
                 } else {
                     // The world keeps running; your ship idles while the screen is open.
@@ -1477,6 +1487,8 @@ impl App {
         o.ui_scale = cfg.ui_scale;
         o.view_cap = cfg.view_cap;
         o.cosmetics = cfg.cosmetics;
+        o.mouse_aim = cfg.mouse_aim;
+        self.input.set_mouse_aim(cfg.mouse_aim);
         o.pad = cfg.pad.clone();
         self.input.set_bindings(cfg.bindings.clone());
         self.input.set_pad_bindings(cfg.pad.clone());

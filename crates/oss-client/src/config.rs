@@ -120,6 +120,8 @@ pub struct Config {
     pub jitter_buffer_max: u32,
     /// Client-only effects, all off by default.
     pub cosmetics: Cosmetics,
+    /// The pointer turns the ship ([`crate::game::aim`]). Off by default.
+    pub mouse_aim: bool,
 }
 
 impl Default for Config {
@@ -145,6 +147,7 @@ impl Default for Config {
             jitter_buffer_min: 0,
             jitter_buffer_max: 150,
             cosmetics: Cosmetics::default(),
+            mouse_aim: false,
         }
     }
 }
@@ -245,6 +248,7 @@ impl Config {
                 ("effects", "trails") => flag(value).map(|b| c.cosmetics.trails = b),
                 ("effects", "engine_pitch") => flag(value).map(|b| c.cosmetics.engine_pitch = b),
                 ("effects", "radar_view") => flag(value).map(|b| c.cosmetics.radar_view = b),
+                ("controls", "mouse_aim") => flag(value).map(|b| c.mouse_aim = b),
                 ("audio", "mute") => flag(value).map(|b| c.mute = b),
                 ("audio", "volume") => number(value, 0, 100).map(|n| c.volume = n),
                 ("audio", k) if Category::from_key(k).is_some() => {
@@ -439,6 +443,13 @@ impl Config {
         // (and warned about) but it is never written again, because writing a
         // key while telling the reader not to set it is the two-sources fault
         // in another coat.
+        s += &format!(
+            "[controls]\n\
+             ; The pointer turns the ship, as the turn keys do and no faster. It never\n\
+             ; fires, a held turn key wins, and a zone can turn it off in its arenas.\n\
+             mouse_aim = {}\n\n",
+            self.mouse_aim
+        );
         s += "[keys]\n\
                 ; action = key, key... Keys use their US-layout names (ArrowUp, ControlLeft,\n\
                 ; KeyA, Digit1, F3, Tab, Backquote...). Prefixes: Shift+ and Ctrl+ need that\n\
@@ -716,6 +727,7 @@ mod tests {
                 engine_pitch: false,
                 radar_view: true,
             },
+            mouse_aim: true,
             ..Config::default()
         };
         assert_eq!(

@@ -76,6 +76,7 @@ Options:
                             load leaves the previous one running
   --scale <n>               Integer pixel scale (default: from display DPI)
   --vsync                   Cap frame rate to the display refresh
+  --mouse-aim               The pointer turns the ship (as the turn keys do)
   --fullscreen              Borderless fullscreen
   --mute                    No sound
   --settings                Open the settings window at start (sandbox). It
@@ -191,6 +192,7 @@ fn parse_args(
     let mut sandbox = false;
     let mut scale = None;
     let mut vsync = false;
+    let mut mouse_aim = false;
     let mut fullscreen = false;
     let mut screenshot = None;
     let mut screenshot_at = 2.0f32;
@@ -264,6 +266,7 @@ fn parse_args(
                 )
             }
             "--vsync" => vsync = true,
+            "--mouse-aim" => mouse_aim = true,
             "--fullscreen" => fullscreen = true,
             "--screenshot" => screenshot = Some(PathBuf::from(value("--screenshot")?)),
             "--screenshot-at" => {
@@ -441,6 +444,7 @@ fn parse_args(
             continuum_dir,
             scale,
             vsync,
+            mouse_aim,
             fullscreen,
             screenshot,
             screenshot_at,
@@ -534,6 +538,7 @@ fn parse_args(
         continuum_dir,
         scale,
         vsync,
+        mouse_aim,
         fullscreen,
         screenshot,
         screenshot_at,
@@ -631,6 +636,7 @@ fn finish_options(opts: &mut app::Options, cfg: config::Config) -> Result<(), St
     opts.saved = cfg.clone();
     opts.scale = opts.scale.or(cfg.scale);
     opts.vsync |= cfg.vsync;
+    opts.mouse_aim |= cfg.mouse_aim;
     opts.fullscreen |= cfg.fullscreen;
     opts.mute |= cfg.mute;
     opts.volume = cfg.volume;
@@ -990,6 +996,23 @@ mod tests {
         assert!(parse("--hold 3:ArrowUp").is_err(), "no duration");
         assert!(parse("--hold 3:ArrowUp:0").is_err(), "a hold of nothing");
         assert!(parse("--hold 3:Nonesuch:1").is_err(), "no such key");
+    }
+
+    #[test]
+    fn mouse_aim_is_off_unless_asked_for() {
+        let mut o = parse("--sandbox").unwrap().unwrap();
+        finish_options(&mut o, config::Config::default()).unwrap();
+        assert!(!o.mouse_aim, "off by default");
+        let mut o = parse("--sandbox --mouse-aim").unwrap().unwrap();
+        finish_options(&mut o, config::Config::default()).unwrap();
+        assert!(o.mouse_aim, "the flag turns it on");
+        let mut o = parse("--sandbox").unwrap().unwrap();
+        let cfg = config::Config {
+            mouse_aim: true,
+            ..Default::default()
+        };
+        finish_options(&mut o, cfg).unwrap();
+        assert!(o.mouse_aim, "so does the settings file");
     }
 
     #[test]
