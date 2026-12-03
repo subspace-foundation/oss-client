@@ -228,12 +228,13 @@ pub struct SessionConfig {
     /// ([`oss_proto::ext`]), or `None` to send no `CAPS` at all and stay a
     /// classic client.
     ///
-    /// The default offers the extension protocol and no optional capability:
-    /// the session itself implements none of them, it only reports what a
-    /// server sends ([`SessionEvent::ExtGranted`] and the events after it). A
-    /// front end that draws tile layers or ship visuals offers those flags. A
-    /// server that never answers leaves the session classic, exactly as
-    /// before.
+    /// The default offers the extension protocol and `positions_ext`, the one
+    /// optional capability the session implements itself: a granted `POS_EXT`
+    /// moves players exactly as the original position packets do. For the
+    /// others the session only reports what a server sends
+    /// ([`SessionEvent::ExtGranted`] and the events after it); a front end
+    /// that draws tile layers or ship visuals offers those flags. A server
+    /// that never answers leaves the session classic, exactly as before.
     pub extensions: Option<ext::Capabilities>,
 }
 
@@ -292,7 +293,10 @@ impl Default for SessionConfig {
             client: client::vie(),
             redirect_id: 0,
             client_features: SUPPORTED_CLIENT_FEATURES,
-            extensions: Some(ext::Capabilities::default()),
+            extensions: Some(ext::Capabilities {
+                positions_ext: true,
+                ..ext::Capabilities::default()
+            }),
         }
     }
 }
@@ -1852,7 +1856,12 @@ impl Session {
             );
             return;
         };
+        let positions_ext = granted.grant.caps.positions_ext;
         let event = match frame.message {
+            ext::Message::PosExt(p) if positions_ext => {
+                self.on_pos_ext(&p);
+                return;
+            }
             ext::Message::PackBlob { sha256, zip } => {
                 self.on_pack_blob(sha256, &zip);
                 return;
@@ -1885,6 +1894,46 @@ impl Session {
             }
         };
         self.events.push_back(event);
+    }
+
+    /// `POS_EXT`, after a grant of `positions_ext`: each record moves its
+    /// player as an S2C `0x28` (or, with a weapon word, `0x05`) would, at the
+    /// record's full 32-bit time (`base_time + dt`). [`Session::update_position`]
+    /// keeps the newest per player, comparing modulo 2^32, so an older record,
+    /// in this frame or a later one, changes nothing. The frame decoded whole
+    /// or not at all ([`ext::pos::PosExt::decode`]), so a bad one moves nobody.
+    ///
+    /// The original position packets are still accepted, before the grant and
+    /// after it: a granting server stops sending them, and one that slips
+    /// through orders against `POS_EXT` by time like any other update.
+    ///
+    /// Positions are pixels × 256 on the wire; players are kept in whole
+    /// pixels (rounded down), as the original packets give them.
+    fn on_pos_ext(&mut self, p: &ext::pos::PosExt) {
+        for r in &p.records {
+            let energy = r
+                .energy
+                .or_else(|| r.extra.map(|x| u16::from_le_bytes([x[0], x[1]])));
+            let weapon = r.weapon.map(WeaponInfo);
+            if weapon.is_some() {
+                self.weapons_received = self.weapons_received.wrapping_add(1);
+            }
+            self.update_position(
+                r.pid as i16,
+                RemotePosition {
+                    x: (r.x >> 8) as i16,
+                    y: (r.y >> 8) as i16,
+                    x_speed: r.vx,
+                    y_speed: r.vy,
+                    rotation: r.rotation,
+                    status: r.status,
+                    bounty: r.bounty,
+                    energy,
+                    server_ticks: r.time(p.base_time),
+                    weapon: weapon.filter(|w| w.kind() != 0),
+                },
+            );
+        }
     }
 
     /// `CAPS_ACK`: checked against what was offered. One that grants more than
@@ -4190,7 +4239,14 @@ mod tests {
         s.offer_extensions();
         let offer = s.ext_offer.clone().unwrap();
         assert_eq!(offer.ext_protocol, ext::PROTO);
-        assert_eq!(offer.caps, ext::Capabilities::default());
+        assert_eq!(
+            offer.caps,
+            ext::Capabilities {
+                positions_ext: true,
+                ..Default::default()
+            },
+            "the default offers positions_ext, which the session implements"
+        );
         assert!(offer.packs.is_empty());
         s.offer_extensions();
         assert_eq!(s.ext_offer, Some(offer), "offered once");
@@ -4205,5 +4261,215 @@ mod tests {
         );
         off.offer_extensions();
         assert_eq!(off.ext_offer, None);
+    }
+
+    /// A `POS_EXT` frame around `records`, as a server sends it.
+    fn pos_ext_frame(base_time: u32, records: Vec<ext::pos::PosRecord>) -> Vec<u8> {
+        ext::pos::PosExt { base_time, records }
+            .into_frame()
+            .encode(ext::Via::DATAGRAM)
+            .unwrap()
+    }
+
+    fn pos_granted() -> Session {
+        let mut s = granted(ext::Capabilities {
+            positions_ext: true,
+            ..Default::default()
+        });
+        s.state = State::Playing;
+        for pid in [7, 8, 9] {
+            s.players.insert(pid, arena_player(pid));
+        }
+        s
+    }
+
+    /// The spec's worked example, as a whole frame written out by hand from
+    /// the layout (not by the encoder): player 7 at (512.5, 1024) pixels,
+    /// 3 ticks before base time 100000, 2000 px/10 s right, rotation 10,
+    /// bounty 300, energy 1200. It moves the player like a `0x28` would, at
+    /// the record's full 32-bit time, in whole pixels.
+    #[test]
+    fn a_granted_pos_ext_moves_the_player() {
+        let mut s = pos_granted();
+        let body = "a086010001\
+                    0700fdff800002000004d00700000a002c0101b004";
+        let mut frame = unhex("40011300ffff1a00");
+        frame.extend(unhex(body));
+        s.handle_packet(0, &frame);
+        assert_eq!(
+            s.players[&7].position,
+            Some(RemotePosition {
+                x: 512,
+                y: 1024,
+                x_speed: 2000,
+                y_speed: 0,
+                rotation: 10,
+                status: 0,
+                bounty: 300,
+                energy: Some(1200),
+                server_ticks: 99_997,
+                weapon: None,
+            })
+        );
+        assert_eq!(drained(&mut s), [SessionEvent::PlayerMoved(7)]);
+    }
+
+    /// The tail: energy comes from the extra data when that is sent instead,
+    /// a weapon word fires a weapon (and counts as a weapon received, as a
+    /// `0x05` would), and negative coordinates round down to whole pixels.
+    #[test]
+    fn pos_ext_tails_fill_energy_and_weapons() {
+        use ext::pos::PosRecord;
+        let mut s = pos_granted();
+        let before = s.weapons_received;
+        let mut extra = [0u8; 10];
+        extra[..2].copy_from_slice(&900u16.to_le_bytes());
+        let fired = WeaponInfo(0x0021); // kind 1, level 1
+        let recs = vec![
+            PosRecord {
+                extra: Some(extra),
+                weapon: Some(fired.0),
+                latency: Some(4),
+                ..PosRecord::new(8, 0, -1, 256 * 3 + 255)
+            },
+            PosRecord {
+                weapon: Some(0),
+                ext: Some(vec![1, 2, 3]),
+                ..PosRecord::new(9, 0, 0, 0)
+            },
+        ];
+        s.handle_packet(0, &pos_ext_frame(500, recs));
+        let p8 = s.players[&8].position.unwrap();
+        assert_eq!((p8.x, p8.y, p8.energy), (-1, 3, Some(900)));
+        assert_eq!(p8.weapon, Some(fired));
+        let p9 = s.players[&9].position.unwrap();
+        assert_eq!(
+            (p9.weapon, p9.energy),
+            (None, None),
+            "weapon kind 0 fires nothing"
+        );
+        assert_eq!(s.weapons_received, before.wrapping_add(2));
+    }
+
+    /// Per player the newest record wins, comparing modulo 2^32: an older
+    /// one later in the same frame, or in a later frame, changes nothing,
+    /// across the wrap of the 32-bit clock too.
+    #[test]
+    fn pos_ext_keeps_the_newest_record_per_player() {
+        use ext::pos::PosRecord;
+        let mut s = pos_granted();
+        let base = u32::MAX - 1;
+        s.handle_packet(
+            0,
+            &pos_ext_frame(
+                base,
+                vec![
+                    PosRecord::new(7, 5, 100 << 8, 0),
+                    PosRecord::new(7, -5, 200 << 8, 0),
+                ],
+            ),
+        );
+        let p = s.players[&7].position.unwrap();
+        assert_eq!((p.x, p.server_ticks), (100, 3), "base + 5 wraps to 3");
+        // An older frame: ignored.
+        s.handle_packet(
+            0,
+            &pos_ext_frame(base, vec![PosRecord::new(7, 0, 300 << 8, 0)]),
+        );
+        assert_eq!(s.players[&7].position.unwrap().x, 100);
+        // A newer one: applied.
+        s.handle_packet(
+            0,
+            &pos_ext_frame(10, vec![PosRecord::new(7, 0, 400 << 8, 0)]),
+        );
+        assert_eq!(s.players[&7].position.unwrap().x, 400);
+    }
+
+    /// A frame with a bad record is dropped whole: the good record before it
+    /// does not move its player, and nothing disconnects.
+    #[test]
+    fn a_bad_pos_ext_frame_moves_nobody() {
+        let mut s = pos_granted();
+        let mut frame = pos_ext_frame(
+            1,
+            vec![
+                ext::pos::PosRecord::new(7, 0, 1 << 8, 1 << 8),
+                ext::pos::PosRecord::new(8, 0, 2 << 8, 2 << 8),
+            ],
+        );
+        // Rotation of the second record (header 8, body header 5, record 19,
+        // rotation at 14) set to 40.
+        frame[8 + 5 + 19 + 14] = 40;
+        s.handle_packet(0, &frame);
+        // Truncated: the second record cut short.
+        let whole = pos_ext_frame(
+            1,
+            vec![
+                ext::pos::PosRecord::new(7, 0, 1 << 8, 1 << 8),
+                ext::pos::PosRecord::new(8, 0, 2 << 8, 2 << 8),
+            ],
+        );
+        let mut cut = whole[..whole.len() - 4].to_vec();
+        let len = (cut.len() - 8) as u16;
+        cut[6..8].copy_from_slice(&len.to_le_bytes());
+        s.handle_packet(0, &cut);
+        assert_eq!(s.players[&7].position, None);
+        assert_eq!(s.players[&8].position, None);
+        assert_eq!(drained(&mut s), []);
+        assert_ne!(s.state, State::Closed);
+    }
+
+    /// `POS_EXT` counts only after a grant of `positions_ext`: before any
+    /// handshake, or under a grant without it, it is dropped.
+    #[test]
+    fn pos_ext_needs_the_grant() {
+        let frame = pos_ext_frame(1, vec![ext::pos::PosRecord::new(7, 0, 1 << 8, 0)]);
+
+        let mut classic = Session::new(SessionConfig::default(), 0, 1);
+        classic.state = State::Playing;
+        classic.players.insert(7, arena_player(7));
+        classic.handle_packet(0, &frame);
+        assert_eq!(classic.players[&7].position, None, "no handshake");
+
+        let mut s = granted(ext::Capabilities::default());
+        s.state = State::Playing;
+        s.players.insert(7, arena_player(7));
+        s.handle_packet(0, &frame);
+        assert_eq!(
+            s.players[&7].position, None,
+            "granted without positions_ext"
+        );
+    }
+
+    /// The original position packets still move players after the grant,
+    /// ordered against `POS_EXT` by time.
+    #[test]
+    fn original_positions_still_count_after_the_grant() {
+        let mut s = pos_granted();
+        let now = 20_000;
+        let ticks = s.server_ticks(now);
+        s.handle_packet(
+            now,
+            &pos_ext_frame(
+                ticks.wrapping_sub(50),
+                vec![ext::pos::PosRecord::new(7, 0, 10 << 8, 0)],
+            ),
+        );
+        assert_eq!(s.players[&7].position.unwrap().x, 10);
+        // S2C 0x28 at the current time, written out from its layout:
+        // type, rotation, time, x, ping, bounty, pid, status, y speed, y, x speed.
+        let mut p = vec![0x28, 4];
+        p.extend((ticks as u16).to_le_bytes());
+        p.extend(50i16.to_le_bytes());
+        p.push(0);
+        p.push(3);
+        p.push(7);
+        p.push(0);
+        p.extend(0i16.to_le_bytes());
+        p.extend(60i16.to_le_bytes());
+        p.extend(0i16.to_le_bytes());
+        s.handle_packet(now, &p);
+        let pos = s.players[&7].position.unwrap();
+        assert_eq!((pos.x, pos.y), (50, 60));
     }
 }
