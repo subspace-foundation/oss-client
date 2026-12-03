@@ -328,7 +328,14 @@ pub(crate) fn concat(lua: &Lua, orig: Function) -> mlua::Result<Function> {
                 v => number(lua, v),
             };
             if let (Some(sep), Some(first), Some(last)) = (sep, first, last) {
-                let (first, last) = (first.floor() as i64, last.floor() as i64);
+                // Luau reads these as 32-bit ints, and an out-of-range one
+                // converts differently on each CPU; refuse it the same way on all.
+                let int = |v: f64| {
+                    (v.is_finite() && v.abs() <= i32::MAX as f64).then(|| v.floor() as i64)
+                };
+                let (Some(first), Some(last)) = (int(first), int(last)) else {
+                    return Err(mlua::Error::runtime("table.concat: index out of range"));
+                };
                 let mut total = 0f64;
                 let mut parts = 0f64;
                 let mut i = first;
