@@ -1565,18 +1565,8 @@ impl Sandbox {
                         self.place_spawn(freq as u16);
                     }
                 }
-                SessionEvent::PlayerMoved(pid) => {
-                    let Some(pos) = self
-                        .net
-                        .as_ref()
-                        .and_then(|n| n.session.player(pid))
-                        .and_then(|p| p.position)
-                    else {
-                        continue;
-                    };
-                    if pid as u16 != self.me_id {
-                        self.playout.push(pid, pos.server_ticks, now_ticks, pos);
-                    }
+                SessionEvent::PlayerMoved { pid, pos } => {
+                    buffer_update(&mut self.playout, self.me_id, pid, pos, now_ticks);
                 }
                 SessionEvent::Kill {
                     killer,
@@ -3214,8 +3204,62 @@ fn engine_rate(speed: i64, top_speed: u32) -> f32 {
     1.0 + 0.3 * share
 }
 
+/// Hands one decoded position update to the jitter buffer, as decoded: every
+/// update, not the player's newest position. Two from one player can arrive
+/// in one pump, and a weapon fired in the first is only seen if the first is
+/// pushed too. Your own ship is not drawn from the buffer.
+fn buffer_update(
+    playout: &mut super::playout::Playout<oss_session::RemotePosition>,
+    me: u16,
+    pid: i16,
+    pos: oss_session::RemotePosition,
+    now_ticks: u32,
+) {
+    if pid as u16 != me {
+        playout.push(pid, pos.server_ticks, now_ticks, pos);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// Two updates from one player handled in one frame both reach the
+    /// buffer and both come out, oldest first, so a weapon fired in the
+    /// earlier one is fired. Pushing the player's newest position for each
+    /// event, as the client used to, pushed the later report twice and the
+    /// weapon was never seen.
+    #[test]
+    fn two_updates_in_one_frame_both_play_out() {
+        use super::buffer_update;
+        use crate::game::playout::{Mode, Playout};
+        use oss_proto::WeaponInfo;
+        use oss_session::RemotePosition;
+        let mut playout = Playout::new(Mode::Off);
+        let fired = WeaponInfo(0x0021);
+        let first = RemotePosition {
+            x: 100,
+            server_ticks: 1_000,
+            weapon: Some(fired),
+            ..Default::default()
+        };
+        let second = RemotePosition {
+            x: 104,
+            server_ticks: 1_002,
+            ..Default::default()
+        };
+        for pos in [first, second] {
+            buffer_update(&mut playout, 1, 8, pos, 1_010);
+        }
+        // and your own ship never goes in
+        buffer_update(&mut playout, 1, 1, first, 1_010);
+        let out: Vec<_> = playout
+            .release(1_010)
+            .into_iter()
+            .map(|d| (d.pid, d.item))
+            .collect();
+        assert_eq!(out, [(8, first), (8, second)]);
+        assert!(super::remote_weapon(out[0].1.weapon.unwrap()).is_some());
+    }
+
     use super::spawn_area;
 
     /// Engine pitch: as recorded at rest, 1.3 at top speed, no higher past it,

@@ -95,7 +95,7 @@ fn transcript(bytes: &[u8]) -> Result<String, String> {
 /// One event, without the bulk of a file's bytes.
 fn line(session: &Session, ev: &SessionEvent) -> String {
     match ev {
-        SessionEvent::PlayerMoved(pid) => format!("moved {}", player_line(session, *pid)),
+        SessionEvent::PlayerMoved { pid, .. } => format!("moved {}", player_line(session, *pid)),
         SessionEvent::MapReady { name, data, .. } => {
             format!("MapReady {name:?} {} bytes", data.len())
         }
