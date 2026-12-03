@@ -132,12 +132,24 @@ impl JitterMeter {
                 return;
             }
             let arrived = now_ms.saturating_sub(was_ms);
+            if arrived == 0 {
+                // a second record for the player in the same delivery (one
+                // batch or frame, or a position and a weapon clustered): it
+                // says nothing about the network, and comparing it would
+                // count its send-time difference as jitter
+                return;
+            }
             if arrived <= MAX_GAP_MS {
                 let d = (arrived as f64 - f64::from(sent) * 10.0).abs();
                 self.jitter += (d - self.jitter) / 16.0;
             }
         }
         self.last.insert(pid, (now_ms, server_ticks));
+    }
+
+    /// Forgets a player who left.
+    pub fn forget(&mut self, pid: i16) {
+        self.last.remove(&pid);
     }
 
     /// Forgets every player, for a new arena.
@@ -258,6 +270,13 @@ mod tests {
         j.arrival(1, 1_000, 500);
         j.arrival(1, 9_000, 600); // 8 s later: not compared
         j.arrival(1, 9_050, 590); // older than the last: ignored
+        assert_eq!(j.jitter_ms(), 0.0);
+        // two records for the player in one delivery are not compared
+        j.arrival(1, 9_400, 640);
+        j.arrival(1, 9_400, 641);
+        assert_eq!(j.jitter_ms(), 0.0);
+        j.forget(1);
+        j.arrival(1, 9_500, 900);
         assert_eq!(j.jitter_ms(), 0.0);
         j.clear();
         j.arrival(1, 20_000, 2_000);

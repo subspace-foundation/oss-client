@@ -1443,6 +1443,7 @@ impl Session {
             }
             S2CPacket::PlayerLeaving(p) => {
                 self.players.remove(&p.pid);
+                self.jitter.forget(p.pid);
                 self.events.push_back(SessionEvent::PlayerLeft(p.pid));
             }
             S2CPacket::MapFilename(m) => {

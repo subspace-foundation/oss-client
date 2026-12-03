@@ -780,7 +780,7 @@ pub enum FpsView {
     /// the game's tick count.
     Detail,
     /// The plain line, and under it the net graph: ping, jitter, loss, traffic
-    /// in and out, and positions received split by encoding, with the last
+    /// in and out, and the packets carrying positions split by encoding, with the last
     /// minute as bars (see [`super::netgraph`]).
     Net,
 }

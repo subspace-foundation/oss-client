@@ -519,16 +519,15 @@ impl Sandbox {
     /// Not from the connection's smoothed estimate, which starts at an assumed
     /// 200 ms and moves an eighth of the way per acknowledged reliable packet,
     /// so a few seconds in it read 279 ms against a zone on the same machine.
+    pub(super) fn ping_ms(&self) -> Option<u64> {
+        let net = self.net.as_ref().filter(|n| !n.is_replay())?;
+        clock_sync_ping(&net.session)
+    }
+
     /// The net graph, online and not in a replay.
     pub(super) fn net_graph(&self) -> Option<&super::netgraph::NetGraph> {
         self.net.as_ref().filter(|n| !n.is_replay())?;
         Some(&self.net_graph)
-    }
-
-    pub(super) fn ping_ms(&self) -> Option<u64> {
-        let net = self.net.as_ref().filter(|n| !n.is_replay())?;
-        let ticks = net.session.connection().sync_rtt_ticks()?;
-        Some(u64::from(ticks) * 10)
     }
 
     /// Camera centre (game pixels) for the current frame.
@@ -1398,14 +1397,9 @@ impl Sandbox {
         };
         let events = net.pump();
         if !net.is_replay() {
-            let ping = net
-                .session
-                .connection()
-                .sync_rtt_ticks()
-                .map(|t| u64::from(t) * 10);
             self.net_graph.sample(
                 net.now_ms(),
-                ping,
+                clock_sync_ping(&net.session),
                 net.session.net_counters(),
                 net.session.connection().stats(),
             );
@@ -2947,6 +2941,15 @@ impl FpsCounter {
             self.window_start = Some(now);
         }
     }
+}
+
+/// The round trip measured by the last clock-sync exchange, in ms (see
+/// [`Sandbox::ping_ms`]).
+fn clock_sync_ping(session: &oss_session::Session) -> Option<u64> {
+    session
+        .connection()
+        .sync_rtt_ticks()
+        .map(|t| u64::from(t) * 10)
 }
 
 #[cfg(test)]

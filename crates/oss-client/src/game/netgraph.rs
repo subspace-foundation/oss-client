@@ -2,9 +2,10 @@
 //!
 //! It shows what the connection is doing, once a second: ping and the jitter
 //! of other players' positions, how many reliable packets had to be sent again,
-//! traffic in and out, and the positions received split by how the zone
-//! encoded them (one per packet, batched, or `POS_EXT`), so a change of
-//! encoding is visible in play. Under the figures, the last minute as bars.
+//! traffic in and out, and the packets carrying positions split by how the
+//! zone encoded them (one position per packet, batched, or `POS_EXT`), so a
+//! change of encoding is visible in play. They are packets, not positions: a
+//! batched packet or a `POS_EXT` frame carries many, which is the point of it. Under the figures, the last minute as bars.
 //!
 //! The figures come from the transport's counters ([`Stats`]) and the
 //! session's game-level ones ([`NetCounters`]); this module only turns two
@@ -146,7 +147,7 @@ impl NetGraph {
             .loss_pct
             .map_or_else(|| "-".to_string(), |l| format!("{l:.1}%"));
         let kb = |b: f32| b / 1024.0;
-        let mut enc = String::from("positions/s");
+        let mut enc = String::from("position pkts/s");
         for e in Encoding::ALL {
             enc += &format!(
                 "  {} {:.0} ({:.1} kB/s)",
@@ -173,7 +174,7 @@ impl NetGraph {
 /// relative to the graph's top-left corner, for a graph `HISTORY` pixels wide
 /// (one column a sample, newest on the right) and `2 * height + 2` tall. The
 /// top strip is ping, with jitter stacked on it in a second colour; the bottom
-/// strip is positions received per second, stacked by encoding. Each strip is
+/// strip is packets carrying positions per second, stacked by encoding. Each strip is
 /// scaled to its own largest value over the minute.
 pub fn bars(graph: &NetGraph, height: f32) -> Vec<(f32, f32, f32, f32, [f32; 4])> {
     let mut out = Vec::new();
@@ -284,7 +285,7 @@ mod tests {
         assert_eq!(lines[1], "in 130 pkt/s 12.7 kB/s  out 40 pkt/s 1.6 kB/s");
         assert_eq!(
             lines[2],
-            "positions/s  original 100 (2.1 kB/s)  batched 20 (0.6 kB/s)  POS_EXT 10 (2.9 kB/s)"
+            "position pkts/s  original 100 (2.1 kB/s)  batched 20 (0.6 kB/s)  POS_EXT 10 (2.9 kB/s)"
         );
     }
 
