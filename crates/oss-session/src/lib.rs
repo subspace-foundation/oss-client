@@ -313,6 +313,11 @@ impl Default for SessionConfig {
 /// shorter delay would not be kept.
 pub const POSITION_RATE_OFFER: u8 = 2;
 
+/// The shortest gap, in ticks, between position packets sent because the
+/// steering controls changed ([`Session::set_steering`]). A change waits at
+/// most this long instead of up to a whole send interval.
+pub const STEER_SEND_TICKS: u32 = 3;
+
 /// The `max_datagram` the session offers by default, in bytes: the size that
 /// avoids IP fragmentation on almost every network. A front end on a path that
 /// carries less offers less in [`SessionConfig::extensions`]; behind a
@@ -775,6 +780,10 @@ pub struct Session {
     events: VecDeque<SessionEvent>,
     weapons_received: u32,
     last_position_ticks: Option<u32>,
+    /// The steering controls of the latest tick ([`Session::set_steering`]),
+    /// and those the last position packet went out with.
+    steering: u8,
+    steering_sent: u8,
     /// A security check waiting for the map to load (its checksum is part of the
     /// answer).
     pending_security: Option<u32>,
@@ -892,6 +901,8 @@ impl Session {
             events: VecDeque::new(),
             weapons_received: 0,
             last_position_ticks: None,
+            steering: 0,
+            steering_sent: 0,
             pending_security: None,
             last_now_ms: now_ms,
             buf: Vec::with_capacity(512),
@@ -2864,12 +2875,35 @@ impl Session {
             .and_then(|g| g.grant.caps.position_rate)
     }
 
-    /// Whether a regular position update is due.
+    /// Records the steering controls of the tick just simulated: thrust
+    /// (forward, backward) and turn (left, right). Call it every tick while in a
+    /// ship. When they differ from those the last position packet went out
+    /// with, [`Session::position_due`] says so at once rather than at the next
+    /// send interval, at most one packet every [`STEER_SEND_TICKS`] ticks, so
+    /// other players see a change of course as early as the network allows.
+    pub fn set_steering(&mut self, input: &oss_sim::ShipInput) {
+        self.steering = u8::from(input.forward)
+            | u8::from(input.backward) << 1
+            | u8::from(input.left) << 2
+            | u8::from(input.right) << 3;
+    }
+
+    /// Whether a position update is due: the send interval has passed
+    /// ([`Session::position_interval`]), or the steering controls changed since
+    /// the last one ([`Session::set_steering`]) and at least
+    /// [`STEER_SEND_TICKS`] ticks have passed.
     pub fn position_due(&self, now_ms: u64) -> bool {
         if self.state != State::Playing {
             return false;
         }
         let now = self.server_ticks(now_ms);
+        let interval = if self.steering != self.steering_sent
+            && self.me().is_some_and(|p| p.ship != SPECTATOR)
+        {
+            self.position_interval().min(STEER_SEND_TICKS)
+        } else {
+            self.position_interval()
+        };
         // Signed, because the last stamp can be *ahead* of the clock: when two
         // packets fall in one tick `send_position` stamps the second one a tick
         // later, which a weapon fired just after a routine update does all the
@@ -2877,7 +2911,7 @@ impl Session {
         // thousand million, so every later call says "due" and the client sends a
         // position packet per frame for the rest of the session.
         self.last_position_ticks
-            .is_none_or(|t| (now.wrapping_sub(t) as i32) >= self.position_interval() as i32)
+            .is_none_or(|t| (now.wrapping_sub(t) as i32) >= interval as i32)
     }
 
     /// Sends your position (also used to fire weapons: set `pos.weapon`).
@@ -2890,6 +2924,7 @@ impl Session {
             time = last.wrapping_add(1);
         }
         self.last_position_ticks = Some(time);
+        self.steering_sent = self.steering;
         let (x, y) = if pos.dead { (-1, -1) } else { (pos.x, pos.y) };
         let packet = C2SPosition {
             rotation: (pos.rotation % 40) as i8,
@@ -3504,6 +3539,233 @@ mod tests {
         let ms = |ticks: u32| now + u64::from(ticks) * 10;
         assert!(!s.position_due(ms(interval - 1)));
         assert!(s.position_due(ms(interval + 2)));
+    }
+
+    /// A change of the steering controls makes a position due within
+    /// [`STEER_SEND_TICKS`] ticks of the last packet instead of a whole send
+    /// interval; anything else (fire, afterburner) or no change waits for the
+    /// interval, and a spectator's controls change nothing.
+    #[test]
+    fn a_steering_change_sends_early_but_rate_limited() {
+        use oss_sim::ShipInput;
+        let me = |s: &mut Session, ship: u8| {
+            s.state = State::Playing;
+            s.players.insert(
+                7,
+                Player {
+                    pid: 7,
+                    name: "me".into(),
+                    squad: String::new(),
+                    ship,
+                    freq: 0,
+                    kill_points: 0,
+                    flag_points: 0,
+                    wins: 0,
+                    losses: 0,
+                    flags: 0,
+                    position: None,
+                },
+            );
+            s.pid = Some(7);
+        };
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        me(&mut s, 0);
+        let interval = s.position_interval();
+        assert!(interval > STEER_SEND_TICKS + 2);
+        let t0 = 10_000;
+        let ms = |ticks: u32| t0 + u64::from(ticks) * 10;
+        let base = s.server_ticks(t0);
+        // `ticks` after the last packet's stamp
+        let after = |last: u32, ticks: u32| ms(last.wrapping_sub(base) + ticks);
+        s.send_position(t0, &OwnPosition::default());
+
+        // other controls change nothing
+        s.set_steering(&ShipInput {
+            gun: true,
+            afterburner: true,
+            ..ShipInput::default()
+        });
+        assert!(!s.position_due(ms(STEER_SEND_TICKS + 1)));
+
+        // each steering control does: due once the rate limit allows, not before
+        for input in [
+            ShipInput {
+                forward: true,
+                ..ShipInput::default()
+            },
+            ShipInput {
+                backward: true,
+                ..ShipInput::default()
+            },
+            ShipInput {
+                left: true,
+                ..ShipInput::default()
+            },
+            ShipInput {
+                right: true,
+                ..ShipInput::default()
+            },
+            ShipInput::default(),
+        ] {
+            let last = s.last_position_ticks.unwrap();
+            s.set_steering(&input);
+            assert!(
+                !s.position_due(after(last, STEER_SEND_TICKS - 1)),
+                "{input:?}: rate-limited"
+            );
+            assert!(
+                s.position_due(after(last, STEER_SEND_TICKS)),
+                "{input:?}: due"
+            );
+            s.send_position(after(last, STEER_SEND_TICKS), &OwnPosition::default());
+            // sent: the same controls wait for the interval again
+            assert!(
+                !s.position_due(after(last, STEER_SEND_TICKS * 2 + 1)),
+                "{input:?}: sent"
+            );
+        }
+
+        // a change and back before the packet: nothing to send early
+        let last = s.last_position_ticks.unwrap();
+        s.set_steering(&ShipInput {
+            left: true,
+            ..ShipInput::default()
+        });
+        s.set_steering(&ShipInput::default());
+        assert!(!s.position_due(after(last, STEER_SEND_TICKS + 1)));
+        assert!(s.position_due(after(last, interval)));
+
+        // a spectator's once a second is not hurried
+        me(&mut s, SPECTATOR);
+        let last = s.last_position_ticks.unwrap();
+        s.set_steering(&ShipInput {
+            forward: true,
+            ..ShipInput::default()
+        });
+        assert!(!s.position_due(after(last, STEER_SEND_TICKS + 1)));
+        assert!(s.position_due(after(last, 100)));
+    }
+
+    /// The anti-cheat side: ships keyed as fast as a player could, sending at
+    /// every steering change the session allows, never make a pair of
+    /// consecutive positions that oss-sim's motion check (what oss-server's
+    /// anti-cheat runs between position packets) finds implausible, and never
+    /// come near the default flood limit of 100 position packets a second.
+    #[test]
+    fn steering_sends_pass_the_motion_check() {
+        use oss_sim::{
+            ArenaSettings, Context, Limits, MotionMap, Sample, ShipInput, TileMap, Tolerance,
+            World, check_motion,
+        };
+        let strict = Tolerance {
+            percent: 0,
+            ..Tolerance::default()
+        };
+        let map = TileMap::empty();
+        let motion = MotionMap::new(&map);
+        for (kind, mean) in [(0u8, 3u32), (0, 8), (2, 3), (4, 5), (7, 3)] {
+            let settings = ArenaSettings::default();
+            let limits = Limits::new(&settings.ships[kind as usize], &settings);
+            let mut world = World::new(TileMap::empty(), settings, 1);
+            let me = world.add_ship(1, kind, 0);
+            let mut s = Session::new(SessionConfig::default(), 0, 1);
+            s.state = State::Playing;
+            s.players.insert(
+                7,
+                Player {
+                    pid: 7,
+                    name: "me".into(),
+                    squad: String::new(),
+                    ship: kind,
+                    freq: 0,
+                    kill_points: 0,
+                    flag_points: 0,
+                    wins: 0,
+                    losses: 0,
+                    flags: 0,
+                    position: None,
+                },
+            );
+            s.pid = Some(7);
+            let mut seed = 0x2545_f491u32 ^ u32::from(kind) ^ (mean << 8);
+            let mut rnd = move || {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed
+            };
+            let mut bits = 1u32;
+            let mut sent: Vec<(Sample, u32)> = vec![];
+            for t in 0..6000u32 {
+                if rnd().is_multiple_of(mean) {
+                    // any other mix of thrust, reverse and turn
+                    let mut b = bits;
+                    while b == bits {
+                        b = [0, 1, 2, 4, 8, 5, 9, 6, 10][(rnd() % 9) as usize];
+                    }
+                    bits = b;
+                }
+                let input = ShipInput {
+                    forward: bits & 1 != 0,
+                    backward: bits & 2 != 0,
+                    left: bits & 4 != 0,
+                    right: bits & 8 != 0,
+                    ..ShipInput::default()
+                };
+                world.step(&[input]);
+                s.set_steering(&input);
+                let now = 10_000 + u64::from(t) * 10;
+                // a 60 Hz frame is about 1.7 ticks
+                if (t * 3) % 5 < 3 && s.position_due(now) {
+                    s.send_position(now, &OwnPosition::default());
+                    let ship = &world.ships[me];
+                    let (p, v) = (ship.pos.pixels(), ship.vel.to_wire());
+                    let sample = Sample {
+                        time: s.last_position_ticks.unwrap(),
+                        x: p.x,
+                        y: p.y,
+                        x_speed: v.x,
+                        y_speed: v.y,
+                        rotation: ship.direction(),
+                        energy: limits.max_energy,
+                        ..Sample::default()
+                    };
+                    sent.push((sample, t));
+                }
+            }
+            // well over the 300 the 20-tick interval alone would send in 60 s
+            assert!(sent.len() > 400, "ship {kind}: only {} packets", sent.len());
+            for pair in sent.windows(2) {
+                let v = check_motion(
+                    &limits,
+                    &motion,
+                    &pair[0].0,
+                    &pair[1].0,
+                    &Context::new(u32::MAX),
+                    &strict,
+                );
+                assert_eq!(
+                    v.findings().count(),
+                    0,
+                    "ship {kind}, a change every {mean} ticks: {:?} -> {:?}: {v:?}",
+                    pair[0],
+                    pair[1]
+                );
+            }
+            let most = sent
+                .iter()
+                .map(|&(_, t)| {
+                    sent.iter()
+                        .filter(|&&(_, u)| (t..t + 100).contains(&u))
+                        .count()
+                })
+                .max()
+                .unwrap();
+            assert!(
+                most <= (100 / STEER_SEND_TICKS + 1) as usize,
+                "ship {kind}: {most} packets in a second"
+            );
+        }
     }
 
     /// A granted `position_rate` shortens the interval in a ship when it is

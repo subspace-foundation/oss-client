@@ -927,6 +927,11 @@ impl Sandbox {
                 ship.turrets = riders.min(u8::MAX as usize) as u8;
             }
             let events = self.world.step(&inputs);
+            // A change of thrust or turn goes out in this frame's position
+            // packet rather than at the next send interval.
+            if let Some(net) = self.net.as_mut() {
+                net.session.set_steering(&ship_input);
+            }
             self.turret_and_crown();
             self.step_balls();
             self.handle_events(&events);

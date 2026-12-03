@@ -557,6 +557,7 @@ impl Bot {
                 afterburner: t % 1000 < 100,
                 ..Default::default()
             };
+            self.session.set_steering(&input);
             for ev in world.step(&[input]) {
                 if fired.is_none() {
                     fired = weapon_for(&ev, &world.ships[0]);
