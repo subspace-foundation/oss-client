@@ -3226,11 +3226,8 @@ fn buffer_update(
 
 #[cfg(test)]
 mod tests {
-    /// Two updates from one player handled in one frame both reach the
-    /// buffer and both come out, oldest first, so a weapon fired in the
-    /// earlier one is fired. Pushing the player's newest position for each
-    /// event, as the client used to, pushed the later report twice and the
-    /// weapon was never seen.
+    /// A report is carried forward by its age in the buffer plus the
+    /// sender's relayed uplink, which the zone's stamp leaves out.
     #[test]
     fn a_report_is_carried_forward_by_its_uplink_too() {
         let pos = oss_session::RemotePosition {
@@ -3241,6 +3238,11 @@ mod tests {
         assert_eq!(super::full_age(4, &Default::default()), 4);
     }
 
+    /// Two updates from one player handled in one frame both reach the
+    /// buffer and both come out, oldest first, so a weapon fired in the
+    /// earlier one is fired. Pushing the player's newest position for each
+    /// event, as the client used to, pushed the later report twice and the
+    /// weapon was never seen.
     #[test]
     fn two_updates_in_one_frame_both_play_out() {
         use super::buffer_update;
