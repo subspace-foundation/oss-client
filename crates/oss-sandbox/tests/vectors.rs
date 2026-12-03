@@ -17,6 +17,7 @@ fn dir() -> PathBuf {
 fn limits() -> Limits {
     Limits {
         cpu_per_second: None,
+        call_time: None,
         ..Limits::default()
     }
 }

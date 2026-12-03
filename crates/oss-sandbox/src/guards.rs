@@ -54,10 +54,13 @@ fn str_bytes(lua: &Lua, v: Option<&LuaValue>) -> Option<Vec<u8>> {
     }
 }
 
-fn number(v: Option<&LuaValue>) -> Option<f64> {
+/// A size argument as Lua reads it: a number, or a string that converts to
+/// one (`string.rep('x', '9')` repeats nine times).
+fn number(lua: &Lua, v: Option<&LuaValue>) -> Option<f64> {
     match v? {
         LuaValue::Integer(i) => Some(*i as f64),
         LuaValue::Number(n) => Some(*n),
+        v @ LuaValue::String(_) => lua.coerce_number(v.clone()).ok().flatten(),
         _ => None,
     }
 }
@@ -81,7 +84,7 @@ fn rep(lua: &Lua, orig: Function) -> mlua::Result<Function> {
     lua.create_function(move |lua, args: MultiValue| {
         let s = args.front();
         let n = args.get(1);
-        if let (Some(len), Some(count)) = (str_len(lua, s), number(n)) {
+        if let (Some(len), Some(count)) = (str_len(lua, s), number(lua, n)) {
             if len == 0 || count < 1.0 {
                 return Ok(MultiValue::from_vec(vec![LuaValue::String(
                     lua.create_string("")?,
@@ -238,7 +241,7 @@ fn gsub(lua: &Lua, orig: Function) -> mlua::Result<Function> {
                     count_args.push(max.clone());
                 }
                 let counted = orig.call::<MultiValue>(MultiValue::from_vec(count_args))?;
-                let count = number(counted.get(1)).unwrap_or(0.0);
+                let count = number(lua, counted.get(1)).unwrap_or(0.0);
                 let bound = gsub_bound(n, count, &repl, &pattern);
                 if bound > MAX_STRING as f64 {
                     return Err(limit(format!(
@@ -318,11 +321,11 @@ pub(crate) fn concat(lua: &Lua, orig: Function) -> mlua::Result<Function> {
             };
             let first = match args.get(2) {
                 None | Some(LuaValue::Nil) => Some(1.0),
-                v => number(v),
+                v => number(lua, v),
             };
             let last = match args.get(3) {
                 None | Some(LuaValue::Nil) => Some(t.raw_len() as f64),
-                v => number(v),
+                v => number(lua, v),
             };
             if let (Some(sep), Some(first), Some(last)) = (sep, first, last) {
                 let (first, last) = (first.floor() as i64, last.floor() as i64);

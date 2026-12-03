@@ -47,6 +47,12 @@ pub const MAX_PATTERN_COST: f64 = 10_000_000.0;
 pub const MAX_TIMERS: usize = 8;
 /// The shortest timer interval, in milliseconds.
 pub const MIN_TIMER_MS: f64 = 10.0;
+/// The longest `print` line a host keeps, in bytes; longer ones are cut.
+pub const MAX_PRINT_LINE: usize = 1024;
+/// `print` lines a script may record per second of host time; more are dropped.
+pub const MAX_PRINTS_PER_SECOND: u32 = 100;
+/// Timer firings one [`Script::advance_to`] runs; the rest wait for the next.
+pub const MAX_FIRINGS_PER_ADVANCE: usize = 1000;
 /// The window overruns are counted in, in milliseconds of host time.
 pub const OVERRUN_WINDOW_MS: u64 = 60_000;
 /// How many overruns within the window disable a script.
@@ -66,6 +72,10 @@ pub struct Limits {
     /// `None` turns the check off (the conformance vectors run on host time
     /// only, so they leave it off).
     pub cpu_per_second: Option<Duration>,
+    /// Wall-clock time one call may take before it ends as `budget`, checked
+    /// inside the call. `None` turns the check off (the vectors run on host
+    /// time only).
+    pub call_time: Option<Duration>,
 }
 
 impl Default for Limits {
@@ -74,6 +84,7 @@ impl Default for Limits {
             instructions: 100_000,
             memory: 8 << 20,
             cpu_per_second: Some(Duration::from_millis(20)),
+            call_time: Some(Duration::from_millis(50)),
         }
     }
 }
@@ -298,12 +309,22 @@ struct Meter {
     used: Cell<u64>,
     limit: u64,
     abort: Cell<Option<Abort>>,
+    started: Cell<Option<Instant>>,
+    call_time: Option<Duration>,
 }
 
 impl Meter {
     fn start(&self) {
         self.used.set(0);
         self.abort.set(None);
+        self.started.set(Some(Instant::now()));
+    }
+
+    /// Whether the call has run past its wall-clock time. Checked every
+    /// 256 interrupts, so the clock is read rarely.
+    fn late(&self, used: u64) -> bool {
+        used.is_multiple_of(256)
+            && matches!((self.call_time, self.started.get()), (Some(max), Some(t)) if t.elapsed() > max)
     }
 
     fn mark(&self, a: Abort) -> mlua::Error {
@@ -336,6 +357,9 @@ struct Shared {
     timers: RefCell<Timers>,
     loading: RefCell<Vec<String>>,
     files: Rc<BTreeMap<String, Vec<u8>>>,
+    memory_limit: usize,
+    /// Host second and lines printed in it, for the print cap.
+    prints: Cell<(u64, u32)>,
 }
 
 /// What an API function may use of its host: the time and the effect list.
@@ -410,6 +434,8 @@ impl State {
                 used: Cell::new(0),
                 limit: limits.instructions,
                 abort: Cell::new(None),
+                started: Cell::new(None),
+                call_time: limits.call_time,
             },
             timers: RefCell::new(Timers {
                 next_id: 1,
@@ -417,6 +443,8 @@ impl State {
             }),
             loading: RefCell::new(Vec::new()),
             files,
+            memory_limit: limits.memory,
+            prints: Cell::new((u64::MAX, 0)),
         });
         let s = shared.clone();
         lua.set_interrupt(move |_| {
@@ -426,7 +454,7 @@ impl State {
             }
             let used = m.used.get() + 1;
             m.used.set(used);
-            if used > m.limit {
+            if used > m.limit || m.late(used) {
                 return Err(m.mark(Abort::Budget));
             }
             Ok(VmState::Continue)
@@ -503,13 +531,20 @@ fn build_env(lua: &Lua, env: &Table, shared: &Rc<Shared>, timer_fns: &Table) -> 
     // pcall, xpcall and setmetatable are wrapped in Lua, so error values pass
     // through unchanged; `check` re-raises an uncatchable outcome.
     let s = shared.clone();
-    let check = lua.create_function(move |_, e: mlua::Value| {
+    let check = lua.create_function(move |lua, e: mlua::Value| {
         let m = &s.meter;
         if let Some(a) = m.abort.get() {
             return Err(a.error());
         }
         let class = match &e {
-            mlua::Value::String(s) if s.as_bytes() == b"not enough memory" => Some(Abort::Memory),
+            // Luau's own message for a failed allocation; a script raising the
+            // same text while far from the cap is an ordinary error.
+            mlua::Value::String(e)
+                if e.as_bytes() == b"not enough memory"
+                    && lua.used_memory() >= s.memory_limit / 2 =>
+            {
+                Some(Abort::Memory)
+            }
             mlua::Value::Error(err) => match classify(err) {
                 ErrorClass::Memory => Some(Abort::Memory),
                 ErrorClass::Budget => Some(Abort::Budget),
@@ -566,12 +601,30 @@ return pcall_, xpcall_, setmetatable_
     env.raw_set(
         "print",
         lua.create_function(move |_, args: MultiValue| {
-            let mut parts = Vec::with_capacity(args.len());
-            for a in args {
-                let s: mlua::LuaString = tostring.call(a)?;
-                parts.push(s.to_string_lossy());
+            // A host keeps these lines, outside the script's memory cap, so
+            // they are capped here: lines per second of host time, and bytes
+            // per line. Lines over the cap are dropped.
+            let second = s.now.get() / 1000;
+            let (at, count) = s.prints.get();
+            let count = if at == second { count } else { 0 };
+            if count >= MAX_PRINTS_PER_SECOND {
+                return Ok(());
             }
-            s.effects.borrow_mut().push(Effect::Print(parts.join("\t")));
+            s.prints.set((second, count + 1));
+            let mut line = String::new();
+            for (i, a) in args.into_iter().enumerate() {
+                if i > 0 {
+                    line.push('\t');
+                }
+                let part: mlua::LuaString = tostring.call(a)?;
+                line.push_str(&part.to_string_lossy());
+                if line.len() > MAX_PRINT_LINE {
+                    break;
+                }
+            }
+            s.effects
+                .borrow_mut()
+                .push(Effect::Print(truncate(line, MAX_PRINT_LINE)));
             Ok(())
         })?,
     )?;
@@ -971,11 +1024,17 @@ impl<A: Api> Script<A> {
 
     /// Moves host time to `now_ms`, firing due timers in order of due time,
     /// then of scheduling. Each firing is its own call; the outcome is the
-    /// first error among them, or empty values.
+    /// first error among them, or empty values. At most
+    /// [`MAX_FIRINGS_PER_ADVANCE`] firings run; the rest stay due.
     pub fn advance_to(&mut self, now_ms: u64) -> Outcome {
         let mut effects = Vec::new();
         let mut first_error = None;
+        let mut fired = 0;
         while let Some(state) = self.running() {
+            if fired >= MAX_FIRINGS_PER_ADVANCE {
+                break;
+            }
+            fired += 1;
             let next = {
                 let mut timers = state.shared.timers.borrow_mut();
                 let pick = timers
@@ -1069,6 +1128,18 @@ impl<A: Api> Script<A> {
         }
         out
     }
+}
+
+/// Cuts `s` to at most `max` bytes, on a character boundary.
+pub fn truncate(mut s: String, max: usize) -> String {
+    if s.len() > max {
+        let mut end = max;
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s.truncate(end);
+    }
+    s
 }
 
 /// Joins two outcomes: the first one's values, the first error, all effects.

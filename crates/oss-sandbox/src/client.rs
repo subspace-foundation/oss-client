@@ -21,6 +21,9 @@ pub const SENDS_PER_SECOND: u32 = 20;
 pub const SOUNDS_PER_SECOND: u32 = 8;
 /// Drawing calls per hook call.
 pub const MAX_DRAWS: u32 = 1000;
+/// The longest text, label, title, id or asset path a drawing call keeps,
+/// in bytes; longer ones are cut.
+pub const MAX_DRAW_TEXT: usize = 256;
 
 /// What `oss.me()` and `oss.visible_players()` return for one player. A field
 /// is `None` when the client does not know it.
@@ -143,13 +146,19 @@ fn opt_number(v: &LuaValue, what: &str) -> mlua::Result<Option<f64>> {
     }
 }
 
+/// A text argument (a string, or a number as text), cut to
+/// [`MAX_DRAW_TEXT`] bytes: the host keeps it outside the script's memory.
 fn text(v: &LuaValue, what: &str) -> mlua::Result<String> {
-    match v {
-        LuaValue::String(s) => Ok(s.to_string_lossy()),
-        LuaValue::Integer(i) => Ok(i.to_string()),
-        LuaValue::Number(n) => Ok(n.to_string()),
-        _ => Err(mlua::Error::runtime(format!("{what} must be a string"))),
-    }
+    let s = match v {
+        LuaValue::String(s) => {
+            let b = s.as_bytes();
+            String::from_utf8_lossy(&b[..b.len().min(MAX_DRAW_TEXT + 4)]).into_owned()
+        }
+        LuaValue::Integer(i) => i.to_string(),
+        LuaValue::Number(n) => n.to_string(),
+        _ => return Err(mlua::Error::runtime(format!("{what} must be a string"))),
+    };
+    Ok(crate::truncate(s, MAX_DRAW_TEXT))
 }
 
 fn opt_field(opts: &LuaValue, key: &str) -> mlua::Result<Option<String>> {
