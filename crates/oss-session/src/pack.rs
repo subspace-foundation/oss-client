@@ -1,0 +1,1008 @@
+//! Packs: the archive and manifest checks, the content hash, loose packs for
+//! development, and the cache downloaded packs are kept in.
+//!
+//! Everything here follows the `pack-format` page of the Open SubSpace
+//! extension spec (version 0.1.0, draft), and `tests/pack_vectors.rs` runs its
+//! conformance vectors against this module. The messages are the spec's,
+//! word for word, so a pack author sees the same sentence from every client,
+//! server and tool.
+//!
+//! Archives come from servers, and servers are not trusted. A pack is read in
+//! memory and never unpacked to disk: nothing in it is used until every check
+//! has passed, inflating stops at each entry's declared size, and a cached
+//! archive is hashed again every time it is read.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+/// The pack script API this client implements. No script runtime exists yet;
+/// 1 is the first version, and the lowest a pack may ask for.
+pub const API_VERSION: u8 = 1;
+/// Largest archive, in bytes (`too_large`).
+pub const MAX_ARCHIVE: usize = 4 * 1024 * 1024;
+/// Most files in a pack, `manifest.toml` included (`too_many_files`).
+pub const MAX_FILES: usize = 256;
+/// Largest script, declared size (`script_too_large`).
+pub const MAX_SCRIPT: u64 = 256 * 1024;
+/// Largest unpacked total, declared sizes (`too_large_unpacked`).
+pub const MAX_UNPACKED: u64 = 16 * 1024 * 1024;
+/// Longest pack path, in bytes.
+const MAX_PATH: usize = 128;
+
+/// Why a pack was refused: the spec's `code`, `where` the problem is, and
+/// its one-sentence message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackError {
+    /// The spec's code, such as `unsafe_path`.
+    pub code: &'static str,
+    /// A field name, a pack path, `manifest.toml`, or nothing.
+    pub at: Option<String>,
+    /// The message for the pack's author and the player.
+    pub message: String,
+}
+
+impl PackError {
+    fn new(code: &'static str, at: Option<&str>, message: String) -> Self {
+        Self {
+            code,
+            at: at.map(str::to_string),
+            message,
+        }
+    }
+}
+
+impl fmt::Display for PackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PackError {}
+
+/// A valid `manifest.toml`, with the defaults filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Manifest {
+    pub pack_id: String,
+    pub version: String,
+    pub api_version: u8,
+    pub name: String,
+    pub description: String,
+    pub authors: Vec<String>,
+    pub license: Option<String>,
+    pub homepage: Option<String>,
+    /// The entry script as written, if set.
+    pub entry: Option<String>,
+    pub min_ext_protocol: u8,
+    pub requires: Vec<String>,
+    pub conflicts: Vec<String>,
+    /// `[files]`: pack path to lower-case hex SHA-256, if present.
+    pub files: Option<BTreeMap<String, String>>,
+}
+
+/// A pack that passed every check, held in memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pack {
+    /// SHA-256 of the archive: the pack's identity on the wire and in the
+    /// cache. `None` for a loose directory, which has no archive.
+    pub archive_sha256: Option<[u8; 32]>,
+    /// The [content hash](content_hash) of the files.
+    pub content_hash: [u8; 32],
+    pub manifest: Manifest,
+    /// The entry script, resolved: `entry`, else `scripts/main.lua` if
+    /// present, else none (the pack runs no code).
+    pub entry: Option<String>,
+    /// Every file but `manifest.toml`, by pack path.
+    pub files: BTreeMap<String, Vec<u8>>,
+}
+
+/// SHA-256 of `data`.
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+
+/// Lower-case hex.
+pub fn hex(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The content hash and the listing it is the SHA-256 of: one line
+/// `<sha256 hex>  <path>\n` per file, sorted by path bytes. `files` excludes
+/// `manifest.toml`.
+pub fn content_hash(files: &BTreeMap<String, Vec<u8>>) -> ([u8; 32], String) {
+    // A BTreeMap of Strings iterates in byte order, which is the order asked for.
+    let listing: String = files
+        .iter()
+        .map(|(path, data)| format!("{}  {path}\n", hex(&sha256(data))))
+        .collect();
+    (sha256(listing.as_bytes()), listing)
+}
+
+// ---- paths, ids and versions ----
+
+fn is_pack_id(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
+fn is_version(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    parts.len() == 3
+        && parts.iter().all(|p| {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && (p.len() == 1 || !p.starts_with('0'))
+                && p.len() <= 5
+                && p.parse::<u32>().is_ok_and(|n| n <= 65535)
+        })
+}
+
+/// The spec's pack path rules.
+pub fn is_pack_path(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_PATH
+        && s.split('/').all(|c| {
+            !c.is_empty()
+                && c != "."
+                && c != ".."
+                && c.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+                })
+        })
+}
+
+fn top_level_ok(path: &str, is_dir: bool) -> bool {
+    if !is_dir && path == "manifest.toml" {
+        return true;
+    }
+    let top = path.split('/').next().unwrap_or("");
+    let nested = path.contains('/');
+    matches!(top, "scripts" | "assets" | "sounds") && (is_dir || nested)
+}
+
+fn file_type_ok(path: &str) -> bool {
+    if path == "manifest.toml" {
+        return true;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    let allowed: &[&str] = match path.split('/').next() {
+        Some("scripts") => &["lua"],
+        Some("sounds") => &["wav", "wa2"],
+        Some("assets") => &["png", "bmp", "bm2", "wav", "wa2", "json", "txt"],
+        _ => &[],
+    };
+    allowed.contains(&ext)
+}
+
+/// The checks every path goes through, archive entry or loose file, in the
+/// spec's order after the zip-specific ones.
+fn check_path(
+    name: &str,
+    path: &str,
+    is_dir: bool,
+    size: u64,
+    seen: &mut BTreeSet<String>,
+) -> Result<(), PackError> {
+    if !is_pack_path(path) {
+        return Err(PackError::new(
+            "unsafe_path",
+            Some(name),
+            format!(
+                "{name} is not a valid pack path: use relative paths with \"/\" and only lowercase letters, digits, \".\", \"_\" and \"-\"."
+            ),
+        ));
+    }
+    if !seen.insert(name.to_string()) {
+        return Err(PackError::new(
+            "duplicate_path",
+            Some(name),
+            format!("{name} appears more than once in the pack."),
+        ));
+    }
+    if !top_level_ok(path, is_dir) {
+        return Err(PackError::new(
+            "unexpected_path",
+            Some(name),
+            format!("{name} is outside manifest.toml, scripts/, assets/ and sounds/."),
+        ));
+    }
+    if is_dir {
+        return Ok(());
+    }
+    if !file_type_ok(path) {
+        return Err(PackError::new(
+            "file_type",
+            Some(name),
+            format!("{name} has a file type packs may not contain."),
+        ));
+    }
+    if path.starts_with("scripts/") && size > MAX_SCRIPT {
+        return Err(PackError::new(
+            "script_too_large",
+            Some(name),
+            format!("{name} is {size} bytes; scripts may be at most 256 KiB (262144 bytes)."),
+        ));
+    }
+    Ok(())
+}
+
+// ---- manifest ----
+
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+fn wrong_type(f: &str, t: &str) -> PackError {
+    PackError::new("wrong_type", Some(f), format!("{f} must be {t}."))
+}
+
+fn bad_length(f: &str, at: &str, lo: usize, hi: usize) -> PackError {
+    PackError::new(
+        "bad_length",
+        Some(at),
+        format!("{f} must be {lo} to {hi} characters long."),
+    )
+}
+
+fn invalid_pack_id(f: &str, at: &str, v: &str) -> PackError {
+    PackError::new(
+        "invalid_pack_id",
+        Some(at),
+        format!(
+            "{f} \"{v}\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+        ),
+    )
+}
+
+struct Fields<'a>(&'a dyn toml_edit::TableLike);
+
+impl Fields<'_> {
+    fn item(&self, f: &str) -> Option<&toml_edit::Item> {
+        self.0.get(f).filter(|i| !i.is_none())
+    }
+
+    fn required(&self, f: &str) -> Result<&toml_edit::Item, PackError> {
+        self.item(f).ok_or_else(|| {
+            PackError::new(
+                "missing_field",
+                Some(f),
+                format!("manifest.toml is missing the required field \"{f}\"."),
+            )
+        })
+    }
+
+    fn text(&self, f: &str, item: &toml_edit::Item) -> Result<String, PackError> {
+        item.as_str()
+            .map(str::to_string)
+            .ok_or_else(|| wrong_type(f, "text"))
+    }
+
+    fn sized_text(&self, f: &str, lo: usize, hi: usize) -> Result<Option<String>, PackError> {
+        let Some(item) = self.item(f) else {
+            return Ok(None);
+        };
+        let v = self.text(f, item)?;
+        if !(lo..=hi).contains(&chars(&v)) {
+            return Err(bad_length(f, f, lo, hi));
+        }
+        Ok(Some(v))
+    }
+
+    fn byte(&self, f: &str, item: &toml_edit::Item) -> Result<u8, PackError> {
+        let n = match item.as_value() {
+            Some(toml_edit::Value::Integer(n)) => *n.value(),
+            _ => return Err(wrong_type(f, "a whole number")),
+        };
+        u8::try_from(n).ok().filter(|n| *n >= 1).ok_or_else(|| {
+            PackError::new(
+                "out_of_range",
+                Some(f),
+                format!("{f} must be a whole number from 1 to 255."),
+            )
+        })
+    }
+
+    fn text_list(&self, f: &str, max: usize) -> Result<Vec<String>, PackError> {
+        let Some(item) = self.item(f) else {
+            return Ok(Vec::new());
+        };
+        let list = item
+            .as_array()
+            .ok_or_else(|| wrong_type(f, "a list of text"))?;
+        let items: Vec<String> = list
+            .iter()
+            .map(|v| v.as_str().map(str::to_string))
+            .collect::<Option<_>>()
+            .ok_or_else(|| wrong_type(f, "a list of text"))?;
+        if items.len() > max {
+            return Err(PackError::new(
+                "too_many",
+                Some(f),
+                format!("{f} may list at most {max} entries."),
+            ));
+        }
+        Ok(items)
+    }
+
+    fn id_list(&self, f: &str, own: &str) -> Result<Vec<String>, PackError> {
+        let ids = self.text_list(f, 32)?;
+        for id in &ids {
+            if !is_pack_id(id) {
+                return Err(invalid_pack_id(&format!("{f} entry"), f, id));
+            }
+            if id == own {
+                return Err(PackError::new(
+                    "self_reference",
+                    Some(f),
+                    format!("{f} cannot name this pack itself (\"{id}\")."),
+                ));
+            }
+        }
+        Ok(ids)
+    }
+}
+
+/// Validates `manifest.toml`, stopping at the first problem in the spec's
+/// field order, then the compatibility gates against a client implementing
+/// script API `api` and extension protocol `ext`.
+pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackError> {
+    let doc = toml_edit::Document::parse(text).map_err(|_| {
+        PackError::new(
+            "toml_syntax",
+            Some("manifest.toml"),
+            "manifest.toml is not valid TOML.".into(),
+        )
+    })?;
+    let m = Fields(doc.as_table());
+
+    let pack_id = m.text("pack_id", m.required("pack_id")?)?;
+    if !is_pack_id(&pack_id) {
+        return Err(invalid_pack_id("pack_id", "pack_id", &pack_id));
+    }
+    let version = m.text("version", m.required("version")?)?;
+    if !is_version(&version) {
+        return Err(PackError::new(
+            "invalid_version",
+            Some("version"),
+            format!(
+                "version \"{version}\" is not a version like \"1.0.0\" (each part at most 65535)."
+            ),
+        ));
+    }
+    let api_version = m.byte("api_version", m.required("api_version")?)?;
+    m.required("name")?;
+    let name = m.sized_text("name", 1, 64)?.unwrap_or_default();
+    m.required("description")?;
+    let description = m.sized_text("description", 1, 280)?.unwrap_or_default();
+    let authors = m.text_list("authors", 16)?;
+    if authors.iter().any(|a| !(1..=64).contains(&chars(a))) {
+        return Err(bad_length("each of authors", "authors", 1, 64));
+    }
+    let license = m.sized_text("license", 1, 64)?;
+    let homepage = m.sized_text("homepage", 1, 256)?;
+    if let Some(h) = &homepage
+        && !(h.starts_with("https://") || h.starts_with("http://"))
+    {
+        return Err(PackError::new(
+            "bad_homepage",
+            Some("homepage"),
+            "homepage must be a web address starting with https:// or http://.".into(),
+        ));
+    }
+    let entry = match m.item("entry") {
+        None => None,
+        Some(item) => {
+            let e = m.text("entry", item)?;
+            if !(is_pack_path(&e) && e.starts_with("scripts/") && e.ends_with(".lua")) {
+                return Err(PackError::new(
+                    "bad_entry",
+                    Some("entry"),
+                    format!("entry \"{e}\" must be a .lua file under scripts/."),
+                ));
+            }
+            Some(e)
+        }
+    };
+    let min_ext_protocol = match m.item("min_ext_protocol") {
+        None => 1,
+        Some(item) => m.byte("min_ext_protocol", item)?,
+    };
+    let requires = m.id_list("requires", &pack_id)?;
+    let conflicts = m.id_list("conflicts", &pack_id)?;
+    let files = match m.item("files") {
+        None => None,
+        Some(item) => {
+            let table = item.as_table_like().ok_or_else(|| {
+                PackError::new("wrong_type", Some("files"), "files must be a table.".into())
+            })?;
+            let mut listed: Vec<(&str, &toml_edit::Item)> = table.iter().collect();
+            listed.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+            let mut files = BTreeMap::new();
+            for (path, hash) in listed {
+                if !is_pack_path(path) || path == "manifest.toml" {
+                    return Err(PackError::new(
+                        "bad_files_path",
+                        Some("files"),
+                        format!("[files] lists \"{path}\", which is not a valid pack path."),
+                    ));
+                }
+                let hash = hash.as_str().filter(|h| {
+                    h.len() == 64
+                        && h.bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                });
+                let Some(hash) = hash else {
+                    return Err(PackError::new(
+                        "bad_files_hash",
+                        Some("files"),
+                        format!(
+                            "[files] entry \"{path}\" must be a 64-character lowercase SHA-256."
+                        ),
+                    ));
+                };
+                files.insert(path.to_string(), hash.to_string());
+            }
+            Some(files)
+        }
+    };
+    if api_version > api {
+        return Err(PackError::new(
+            "api_unsupported",
+            Some("api_version"),
+            format!(
+                "This pack needs script API {api_version}, but this client supports API {api}."
+            ),
+        ));
+    }
+    if min_ext_protocol > ext {
+        return Err(PackError::new(
+            "protocol_unsupported",
+            Some("min_ext_protocol"),
+            format!(
+                "This pack needs extension protocol {min_ext_protocol}, but this client supports protocol {ext}."
+            ),
+        ));
+    }
+    Ok(Manifest {
+        pack_id,
+        version,
+        api_version,
+        name,
+        description,
+        authors,
+        license,
+        homepage,
+        entry,
+        min_ext_protocol,
+        requires,
+        conflicts,
+        files,
+    })
+}
+
+// ---- zip ----
+
+/// One central directory entry.
+struct ZipEntry {
+    name: String,
+    flags: u16,
+    method: u16,
+    crc32: u32,
+    compressed: u64,
+    size: u64,
+    external: u32,
+    local_offset: u64,
+}
+
+impl ZipEntry {
+    fn is_dir(&self) -> bool {
+        self.name.ends_with('/')
+    }
+}
+
+fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// The central directory, or `None` when `b` is not a zip this reader can
+/// follow (no end record, a directory outside the file, or Zip64).
+fn central_directory(b: &[u8]) -> Option<Vec<ZipEntry>> {
+    const EOCD: u32 = 0x0605_4b50;
+    const CENTRAL: u32 = 0x0201_4b50;
+    let lowest = b.len().saturating_sub(22 + 0xFFFF);
+    let eocd = (lowest..=b.len().checked_sub(22)?)
+        .rev()
+        .find(|&i| u32_at(b, i) == Some(EOCD))?;
+    let count = usize::from(u16_at(b, eocd + 10)?);
+    let cd_size = u32_at(b, eocd + 12)? as usize;
+    let cd_offset = u32_at(b, eocd + 16)? as usize;
+    if count == 0xFFFF || cd_offset == 0xFFFF_FFFF || cd_offset.checked_add(cd_size)? > eocd {
+        return None;
+    }
+    let mut at = cd_offset;
+    let mut entries = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        if u32_at(b, at)? != CENTRAL {
+            return None;
+        }
+        let name_len = usize::from(u16_at(b, at + 28)?);
+        let extra_len = usize::from(u16_at(b, at + 30)?);
+        let comment_len = usize::from(u16_at(b, at + 32)?);
+        let name = b.get(at + 46..at + 46 + name_len)?;
+        entries.push(ZipEntry {
+            name: String::from_utf8_lossy(name).into_owned(),
+            flags: u16_at(b, at + 8)?,
+            method: u16_at(b, at + 10)?,
+            crc32: u32_at(b, at + 16)?,
+            compressed: u64::from(u32_at(b, at + 20)?),
+            size: u64::from(u32_at(b, at + 24)?),
+            external: u32_at(b, at + 38)?,
+            local_offset: u64::from(u32_at(b, at + 42)?),
+        });
+        at += 46 + name_len + extra_len + comment_len;
+    }
+    Some(entries)
+}
+
+fn corrupt(name: &str) -> PackError {
+    PackError::new(
+        "corrupt",
+        Some(name),
+        format!("{name} is damaged: its contents do not match the zip directory."),
+    )
+}
+
+/// An entry's contents, checked against its local header, declared size and
+/// CRC-32. Inflating stops one byte past the declared size.
+fn read_entry(b: &[u8], e: &ZipEntry) -> Result<Vec<u8>, PackError> {
+    const LOCAL: u32 = 0x0403_4b50;
+    let bad = || corrupt(&e.name);
+    let at = usize::try_from(e.local_offset).map_err(|_| bad())?;
+    if u32_at(b, at) != Some(LOCAL) {
+        return Err(bad());
+    }
+    let name_len = usize::from(u16_at(b, at + 26).ok_or_else(bad)?);
+    let extra_len = usize::from(u16_at(b, at + 28).ok_or_else(bad)?);
+    let local_name = b.get(at + 30..at + 30 + name_len).ok_or_else(bad)?;
+    if local_name != e.name.as_bytes() {
+        return Err(bad());
+    }
+    let start = at + 30 + name_len + extra_len;
+    let len = usize::try_from(e.compressed).map_err(|_| bad())?;
+    let data = b
+        .get(start..start.checked_add(len).ok_or_else(bad)?)
+        .ok_or_else(bad)?;
+    let out = match e.method {
+        0 => data.to_vec(),
+        _ => {
+            let mut out = Vec::new();
+            flate2::read::DeflateDecoder::new(data)
+                .take(e.size + 1)
+                .read_to_end(&mut out)
+                .map_err(|_| bad())?;
+            out
+        }
+    };
+    if out.len() as u64 != e.size || crc32fast::hash(&out) != e.crc32 {
+        return Err(bad());
+    }
+    Ok(out)
+}
+
+/// Runs the spec's archive checks on `bytes`, in order, and returns the
+/// pack. `api` and `ext` are what this client implements, for the manifest's
+/// compatibility gates.
+pub fn validate_archive(bytes: &[u8], api: u8, ext: u8) -> Result<Pack, PackError> {
+    if bytes.len() > MAX_ARCHIVE {
+        return Err(PackError::new(
+            "too_large",
+            None,
+            format!(
+                "The pack is {} bytes; packs may be at most 4 MiB (4194304 bytes).",
+                bytes.len()
+            ),
+        ));
+    }
+    let entries = central_directory(bytes).ok_or_else(|| {
+        PackError::new(
+            "not_zip",
+            None,
+            "The pack is not a readable zip archive.".into(),
+        )
+    })?;
+    let file_count = entries.iter().filter(|e| !e.is_dir()).count();
+    if file_count > MAX_FILES {
+        return Err(PackError::new(
+            "too_many_files",
+            None,
+            format!("The pack has {file_count} files; packs may have at most 256."),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for e in &entries {
+        let name = e.name.as_str();
+        if !matches!(e.method, 0 | 8) || e.flags & 1 != 0 {
+            return Err(PackError::new(
+                "unsupported_zip",
+                Some(name),
+                format!(
+                    "{name} is encrypted or uses a compression method other than stored or deflate."
+                ),
+            ));
+        }
+        if (e.external >> 16) & 0xF000 == 0xA000 {
+            return Err(PackError::new(
+                "symlink",
+                Some(name),
+                format!("{name} is a symbolic link; packs may not contain links."),
+            ));
+        }
+        let path = if e.is_dir() {
+            &name[..name.len() - 1]
+        } else {
+            name
+        };
+        check_path(name, path, e.is_dir(), e.size, &mut seen)?;
+    }
+    let unpacked: u64 = entries.iter().filter(|e| !e.is_dir()).map(|e| e.size).sum();
+    if unpacked > MAX_UNPACKED {
+        return Err(PackError::new(
+            "too_large_unpacked",
+            None,
+            format!(
+                "The pack unpacks to {unpacked} bytes; packs may unpack to at most 16 MiB (16777216 bytes)."
+            ),
+        ));
+    }
+    if !entries.iter().any(|e| e.name == "manifest.toml") {
+        return Err(missing_manifest());
+    }
+    let mut manifest_bytes = Vec::new();
+    let mut files = BTreeMap::new();
+    for e in entries.iter().filter(|e| !e.is_dir()) {
+        let data = read_entry(bytes, e)?;
+        if e.name == "manifest.toml" {
+            manifest_bytes = data;
+        } else {
+            files.insert(e.name.clone(), data);
+        }
+    }
+    let mut pack = finish(&manifest_bytes, files, api, ext, true)?;
+    pack.archive_sha256 = Some(sha256(bytes));
+    Ok(pack)
+}
+
+fn missing_manifest() -> PackError {
+    PackError::new(
+        "missing_manifest",
+        None,
+        "The pack has no manifest.toml at its root.".into(),
+    )
+}
+
+/// Steps 8 to 10 of the archive checks: the manifest, `[files]` (required
+/// in an archive, optional in a loose directory) and the entry script.
+fn finish(
+    manifest_bytes: &[u8],
+    files: BTreeMap<String, Vec<u8>>,
+    api: u8,
+    ext: u8,
+    archive: bool,
+) -> Result<Pack, PackError> {
+    let text = std::str::from_utf8(manifest_bytes).map_err(|_| {
+        PackError::new(
+            "toml_syntax",
+            Some("manifest.toml"),
+            "manifest.toml is not valid TOML.".into(),
+        )
+    })?;
+    let manifest = validate_manifest(text, api, ext)?;
+    match &manifest.files {
+        None if archive => {
+            return Err(PackError::new(
+                "missing_files_table",
+                Some("files"),
+                "manifest.toml has no [files] table; run the pack tool to fill it.".into(),
+            ));
+        }
+        None => {}
+        Some(listed) => {
+            let paths: BTreeSet<&String> = files.keys().chain(listed.keys()).collect();
+            for p in paths {
+                match (files.get(p), listed.get(p)) {
+                    (Some(_), None) => {
+                        return Err(PackError::new(
+                            "file_not_listed",
+                            Some(p),
+                            format!("{p} is in the pack but not listed in [files]."),
+                        ));
+                    }
+                    (None, _) => {
+                        return Err(PackError::new(
+                            "file_missing",
+                            Some(p),
+                            format!("{p} is listed in [files] but missing from the pack."),
+                        ));
+                    }
+                    (Some(data), Some(hash)) if hex(&sha256(data)) != *hash => {
+                        return Err(PackError::new(
+                            "hash_mismatch",
+                            Some(p),
+                            format!("{p} does not match its hash in [files]."),
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    let entry = match &manifest.entry {
+        Some(e) if !files.contains_key(e) => {
+            return Err(PackError::new(
+                "missing_entry",
+                Some(e),
+                format!("{e} is listed as entry but missing from the pack."),
+            ));
+        }
+        Some(e) => Some(e.clone()),
+        None => files
+            .contains_key("scripts/main.lua")
+            .then(|| "scripts/main.lua".to_string()),
+    };
+    let (content_hash, _) = content_hash(&files);
+    Ok(Pack {
+        archive_sha256: None,
+        content_hash,
+        manifest,
+        entry,
+        files,
+    })
+}
+
+/// Loads a loose pack directory for development (`--pack <dir>`): the same
+/// path, type and size rules as an archive, with `[files]` optional. Links
+/// are refused, never followed.
+pub fn load_dir(dir: &Path, api: u8, ext: u8) -> Result<Pack, PackError> {
+    let io = |what: &Path, e: std::io::Error| {
+        PackError::new(
+            "io",
+            None,
+            format!("{} could not be read: {e}.", what.display()),
+        )
+    };
+    let mut found: Vec<(String, PathBuf)> = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).map_err(|e| io(&d, e))? {
+            let entry = entry.map_err(|e| io(&d, e))?;
+            let path = entry.path();
+            let rel = path
+                .strip_prefix(dir)
+                .map(|r| {
+                    r.components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                })
+                .unwrap_or_default();
+            let kind = entry.file_type().map_err(|e| io(&path, e))?;
+            if kind.is_symlink() {
+                return Err(PackError::new(
+                    "symlink",
+                    Some(&rel),
+                    format!("{rel} is a symbolic link; packs may not contain links."),
+                ));
+            }
+            if kind.is_dir() {
+                stack.push(path);
+            } else {
+                found.push((rel, path));
+            }
+        }
+    }
+    found.sort();
+    if found.len() > MAX_FILES {
+        return Err(PackError::new(
+            "too_many_files",
+            None,
+            format!(
+                "The pack has {} files; packs may have at most 256.",
+                found.len()
+            ),
+        ));
+    }
+    // Every path and declared size is checked before anything is read.
+    let mut seen = BTreeSet::new();
+    let mut unpacked = 0u64;
+    for (rel, path) in &found {
+        let size = std::fs::metadata(path).map_err(|e| io(path, e))?.len();
+        check_path(rel, rel, false, size, &mut seen)?;
+        unpacked += size;
+    }
+    if unpacked > MAX_UNPACKED {
+        return Err(PackError::new(
+            "too_large_unpacked",
+            None,
+            format!(
+                "The pack unpacks to {unpacked} bytes; packs may unpack to at most 16 MiB (16777216 bytes)."
+            ),
+        ));
+    }
+    let mut manifest_bytes = None;
+    let mut files = BTreeMap::new();
+    for (rel, path) in found {
+        let data = std::fs::read(&path).map_err(|e| io(&path, e))?;
+        if rel == "manifest.toml" {
+            manifest_bytes = Some(data);
+        } else {
+            files.insert(rel, data);
+        }
+    }
+    let manifest_bytes = manifest_bytes.ok_or_else(missing_manifest)?;
+    finish(&manifest_bytes, files, api, ext, false)
+}
+
+/// Loads `--pack <dir|zip>`: a directory as a loose pack, anything else as
+/// an archive.
+pub fn load_local(path: &Path) -> Result<Pack, PackError> {
+    if path.is_dir() {
+        return load_dir(path, API_VERSION, oss_proto::ext::PROTO);
+    }
+    let bytes = std::fs::read(path).map_err(|e| {
+        PackError::new(
+            "io",
+            None,
+            format!("{} could not be read: {e}.", path.display()),
+        )
+    })?;
+    validate_archive(&bytes, API_VERSION, oss_proto::ext::PROTO)
+}
+
+// ---- cache ----
+
+/// Downloaded pack archives, one file per archive hash:
+/// `<dir>/<sha256 hex>.zip`. One cache serves every zone, so two zones that
+/// serve the same bytes share one copy.
+#[derive(Debug, Clone)]
+pub struct PackCache {
+    dir: PathBuf,
+}
+
+impl PackCache {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Where the archive with this hash is kept. The name is the hash in hex,
+    /// so nothing from the network reaches the file system.
+    pub fn path(&self, sha256: &[u8; 32]) -> PathBuf {
+        self.dir.join(format!("{}.zip", hex(sha256)))
+    }
+
+    /// The cached pack with this hash, checked again: its bytes must still
+    /// hash to `sha256` and pass the archive checks. Anything else is a miss,
+    /// and the bad file is removed so it is fetched afresh.
+    pub fn load(&self, sha256: &[u8; 32], api: u8, ext: u8) -> Option<Pack> {
+        let path = self.path(sha256);
+        let bytes = std::fs::read(&path).ok()?;
+        let valid = (self::sha256(&bytes) == *sha256)
+            .then(|| validate_archive(&bytes, api, ext).ok())
+            .flatten();
+        if valid.is_none() {
+            log::warn!(
+                "cached pack {} is damaged; fetching it again",
+                path.display()
+            );
+            let _ = std::fs::remove_file(&path);
+        }
+        valid
+    }
+
+    /// Stores an archive that has already passed its checks. Written to a
+    /// temporary name and renamed, so a reader never sees half a file.
+    pub fn store(&self, sha256: &[u8; 32], bytes: &[u8]) -> std::io::Result<()> {
+        std::fs::create_dir_all(&self.dir)?;
+        let path = self.path(sha256);
+        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, &path)
+    }
+}
+
+/// The per-user pack cache: `packs/` under the same root as the map cache
+/// ([`crate::map::cache_root`]).
+pub fn default_pack_dir() -> PathBuf {
+    crate::map::cache_root().join("packs")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_and_paths() {
+        assert!(is_version("0.0.0") && is_version("65535.1.10"));
+        for bad in [
+            "1.0",
+            "1.02.0",
+            "1.65536.0",
+            "01.0.0",
+            "1.0.0.0",
+            "a.b.c",
+            "1..0",
+        ] {
+            assert!(!is_version(bad), "{bad}");
+        }
+        assert!(is_pack_path("scripts/main.lua"));
+        for bad in ["", "/a", "a//b", "a/../b", "A", "a\\b", "c:/x", "./a"] {
+            assert!(!is_pack_path(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_cache_misses_on_damaged_or_foreign_bytes() {
+        let dir = std::env::temp_dir().join(format!("oss-pack-cache-{}", std::process::id()));
+        let cache = PackCache::new(&dir);
+        let key = [7; 32];
+        assert_eq!(cache.load(&key, 1, 1), None, "nothing there");
+        // Bytes that do not hash to the key are a miss, and are removed.
+        cache.store(&key, b"not the pack").unwrap();
+        assert_eq!(cache.load(&key, 1, 1), None);
+        assert!(!cache.path(&key).exists());
+        // Bytes that hash right but are not a pack are a miss too.
+        let junk = b"junk".to_vec();
+        let k = sha256(&junk);
+        cache.store(&k, &junk).unwrap();
+        assert_eq!(cache.load(&k, 1, 1), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A loose directory may omit `[files]`, resolves `scripts/main.lua` as
+    /// its entry, and is held to the same path rules; a link is refused, not
+    /// followed.
+    #[test]
+    fn a_loose_directory_loads_and_a_link_in_it_is_refused() {
+        let dir = std::env::temp_dir().join(format!("oss-pack-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(
+            dir.join("manifest.toml"),
+            "pack_id = \"example.loose\"\nversion = \"0.1.0\"\napi_version = 1\nname = \"Loose\"\ndescription = \"A pack in a folder.\"\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("scripts/main.lua"), "-- invented\n").unwrap();
+        let pack = load_local(&dir).unwrap();
+        assert_eq!(pack.manifest.pack_id, "example.loose");
+        assert_eq!(pack.entry.as_deref(), Some("scripts/main.lua"));
+        assert_eq!(pack.archive_sha256, None);
+
+        std::fs::write(dir.join("notes.txt"), "x").unwrap();
+        assert_eq!(load_local(&dir).unwrap_err().code, "unexpected_path");
+        std::fs::remove_file(dir.join("notes.txt")).unwrap();
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("/etc/hosts", dir.join("scripts/link.lua")).unwrap();
+            let e = load_local(&dir).unwrap_err();
+            assert_eq!(e.code, "symlink");
+            assert_eq!(e.at.as_deref(), Some("scripts/link.lua"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

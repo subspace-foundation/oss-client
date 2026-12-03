@@ -66,6 +66,8 @@ Options:
   --continuum-dir <dir>     Take graphics/sounds from a Continuum install
                             (also OSS_CONTINUUM_DIR)
   --lvz <file.lvz>          Show an LVZ file, offline or in a zone (repeatable)
+  --pack <dir|zip>          Load a pack from a folder or zip, offline or in a
+                            zone, checked like a downloaded one (repeatable)
   --scale <n>               Integer pixel scale (default: from display DPI)
   --vsync                   Cap frame rate to the display refresh
   --fullscreen              Borderless fullscreen
@@ -191,6 +193,7 @@ fn parse_args(
     let mut mute = false;
     let mut config = None;
     let mut lvz = Vec::new();
+    let mut packs = Vec::new();
     let mut follow = None;
     let mut attach = None;
     let mut record = None;
@@ -285,6 +288,7 @@ fn parse_args(
             "--mute" => mute = true,
             "--config" => config = Some(PathBuf::from(value("--config")?)),
             "--lvz" => lvz.push(PathBuf::from(value("--lvz")?)),
+            "--pack" => packs.push(PathBuf::from(value("--pack")?)),
             "--follow" => follow = Some(value("--follow")?),
             "--attach" => attach = Some(value("--attach")?),
             "--record" => record = Some(PathBuf::from(value("--record")?)),
@@ -454,6 +458,7 @@ fn parse_args(
             open_zones,
             pad: Default::default(),
             lvz,
+            packs,
             player_name: None,
             login_file: None,
             saved: Default::default(),
@@ -542,6 +547,7 @@ fn parse_args(
         open_zones,
         pad: Default::default(),
         lvz,
+        packs,
         player_name: None,
         login_file: None,
         saved: Default::default(),
@@ -793,6 +799,22 @@ mod tests {
             parse("--sandbox").unwrap().unwrap().security,
             SecurityMode::Auto
         );
+    }
+
+    /// `--pack` repeats, offline and in a zone alike.
+    #[test]
+    fn packs_are_taken_from_the_command_line() {
+        for line in [
+            "--sandbox --pack mine --pack other.zip",
+            "--pack mine --pack other.zip",
+        ] {
+            let o = parse(line).unwrap().unwrap();
+            assert_eq!(
+                o.packs,
+                [PathBuf::from("mine"), PathBuf::from("other.zip")],
+                "{line}"
+            );
+        }
     }
 
     /// The start-up screen is a way into a zone like any other, so what the command

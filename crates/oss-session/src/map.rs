@@ -146,6 +146,14 @@ pub fn default_cache_dir(server: &str) -> PathBuf {
             }
         })
         .collect();
+    cache_root().join("maps").join(safe)
+}
+
+/// The per-user cache root that maps (`maps/`) and packs (`packs/`) live
+/// under: `%LOCALAPPDATA%\OpenSubSpace` on Windows,
+/// `$XDG_CACHE_HOME/open-subspace` (or `~/.cache/...`) elsewhere, else the
+/// temporary folder.
+pub fn cache_root() -> PathBuf {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("OpenSubSpace"))
     } else {
@@ -155,8 +163,6 @@ pub fn default_cache_dir(server: &str) -> PathBuf {
             .map(|d| d.join("open-subspace"))
     };
     base.unwrap_or_else(std::env::temp_dir)
-        .join("maps")
-        .join(safe)
 }
 
 #[cfg(test)]

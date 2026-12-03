@@ -225,6 +225,8 @@ pub struct Options {
     pub pad: crate::game::input::PadBindings,
     /// `--lvz`: LVZ files to show in the sandbox.
     pub lvz: Vec<PathBuf>,
+    /// `--pack`: loose packs (a directory or a zip) to load, for development.
+    pub packs: Vec<PathBuf>,
     /// Player name from the settings file (the login screen's default).
     pub player_name: Option<String>,
     /// Where the login screen remembers the last zone and name.
@@ -557,6 +559,9 @@ impl ApplicationHandler for App {
                                 Ok(data) => s.load_lvz(&path.display().to_string(), &data),
                                 Err(e) => log::warn!("{e}"),
                             }
+                        }
+                        for path in &self.options.packs {
+                            s.load_local_pack(path);
                         }
                         s.macros = self.options.macros.clone();
                         s.palette = self.options.palette;
@@ -1234,6 +1239,9 @@ impl App {
                             Ok(data) => s.load_lvz(&path.display().to_string(), &data),
                             Err(e) => log::warn!("{e}"),
                         }
+                    }
+                    for path in &self.options.packs {
+                        s.load_local_pack(path);
                     }
                     s.macros = self.options.macros.clone();
                     s.palette = self.options.palette;
