@@ -1,0 +1,277 @@
+//! Runs the vendored `lua-sandbox` and `lua-client-api` conformance vectors
+//! (see `tests/vectors/README.md`) against the sandbox.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use oss_sandbox::client::{ClientApi, ClientState, Player, Screen};
+use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
+use serde_json::{Value as Json, json};
+
+fn dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors")
+}
+
+/// Vectors run on host time only, so the CPU-time check (a SHOULD measured on
+/// the real clock) is off.
+fn limits() -> Limits {
+    Limits {
+        cpu_per_second: None,
+        call_time: None,
+        ..Limits::default()
+    }
+}
+
+fn to_value(j: &Json) -> Value {
+    match j {
+        Json::Null => Value::Nil,
+        Json::Bool(b) => Value::Bool(*b),
+        Json::Number(n) => Value::Number(n.as_f64().unwrap()),
+        Json::String(s) => Value::str(s),
+        Json::Array(a) => Value::Array(a.iter().map(to_value).collect()),
+        Json::Object(o) => {
+            if let Some(Json::String(h)) = o.get("bytes_hex") {
+                return Value::String(hex_decode(h));
+            }
+            Value::Object(o.iter().map(|(k, v)| (k.clone(), to_value(v))).collect())
+        }
+    }
+}
+
+fn hex_decode(h: &str) -> Vec<u8> {
+    (0..h.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&h[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn to_json(v: &Value) -> Json {
+    match v {
+        Value::Nil => Json::Null,
+        Value::Bool(b) => json!(b),
+        Value::Number(n) => json!(n),
+        Value::String(s) => json!(String::from_utf8_lossy(s)),
+        Value::Array(a) => Json::Array(a.iter().map(to_json).collect()),
+        Value::Object(o) => Json::Object(o.iter().map(|(k, v)| (k.clone(), to_json(v))).collect()),
+    }
+}
+
+fn effect_json(e: &Effect) -> Json {
+    match e {
+        Effect::Print(s) => json!({ "print": s }),
+        Effect::Send { pack_idx, payload } => {
+            json!({ "send": { "pack_idx": pack_idx, "payload_hex": hex(payload) } })
+        }
+        Effect::Sound { asset, volume, pos } => {
+            json!({ "sound": { "asset": asset, "volume": volume, "x": pos.map(|p| p.0), "y": pos.map(|p| p.1) } })
+        }
+        Effect::Draw { op, .. } => json!({ "ui": match op {
+            DrawOp::Panel { x, y, w, h, title } => json!({ "op": "panel", "x": x, "y": y, "w": w, "h": h, "title": title }),
+            DrawOp::Text { x, y, text } => json!({ "op": "text", "x": x, "y": y, "text": text }),
+            DrawOp::Button { x, y, w, h, label, id } => json!({ "op": "button", "x": x, "y": y, "w": w, "h": h, "label": label, "id": id }),
+            DrawOp::Image { asset, x, y, w, h } => json!({ "op": "image", "asset": asset, "x": x, "y": y, "w": w, "h": h }),
+        }}),
+        _ => json!({ "unknown": format!("{e:?}") }),
+    }
+}
+
+fn outcome_json(o: &Outcome) -> Json {
+    match &o.result {
+        Ok(values) => {
+            json!({ "values": values.iter().map(to_json).collect::<Vec<_>>(), "effects": o.effects.iter().map(effect_json).collect::<Vec<_>>() })
+        }
+        Err(f) => json!({ "error": f.class.as_str() }),
+    }
+}
+
+/// JSON equality with numbers compared by value.
+fn same(a: &Json, b: &Json) -> bool {
+    match (a, b) {
+        (Json::Number(x), Json::Number(y)) => x.as_f64() == y.as_f64(),
+        (Json::Array(x), Json::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b))
+        }
+        (Json::Object(x), Json::Object(y)) => {
+            x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w)))
+        }
+        _ => a == b,
+    }
+}
+
+fn player(j: &Json) -> Player {
+    Player {
+        pid: j["pid"].as_i64(),
+        name: j["name"].as_str().map(String::from),
+        ship: j["ship"].as_i64(),
+        freq: j["freq"].as_i64(),
+        x: j["x"].as_f64(),
+        y: j["y"].as_f64(),
+    }
+}
+
+fn client_api(host: &Json) -> ClientApi {
+    let strings = |k: &str| {
+        host[k]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    ClientApi::new(ClientState {
+        pack_idx: host["pack_idx"].as_u64().unwrap_or(0) as u16,
+        me: if host["me"].is_object() {
+            Some(player(&host["me"]))
+        } else {
+            None
+        },
+        visible_players: host["visible_players"]
+            .as_array()
+            .map(|a| a.iter().map(player).collect())
+            .unwrap_or_default(),
+        arena_name: host["arena_name"].as_str().map(String::from),
+        sounds: strings("sounds"),
+        reserved_keys: strings("reserved_keys"),
+    })
+}
+
+/// How a step calls into the script; only the client profile has drawing
+/// contexts.
+trait Runner {
+    fn call_step(&mut self, name: &str, args: &[Json], now: u64) -> Outcome;
+}
+
+impl Runner for Script<Common> {
+    fn call_step(&mut self, name: &str, args: &[Json], now: u64) -> Outcome {
+        self.call(name, &args.iter().map(to_value).collect::<Vec<_>>(), now)
+    }
+}
+
+impl Runner for Script<ClientApi> {
+    fn call_step(&mut self, name: &str, args: &[Json], now: u64) -> Outcome {
+        if let Some(ui) = args.first().and_then(|a| a.get("ui")) {
+            let screen = Screen {
+                width: ui["width"].as_f64().unwrap(),
+                height: ui["height"].as_f64().unwrap(),
+                scale: ui["scale"].as_f64().unwrap(),
+            };
+            let layer = if name == "on_draw_world" {
+                Layer::World
+            } else {
+                Layer::Hud
+            };
+            return self.draw(layer, screen, now);
+        }
+        self.call(name, &args.iter().map(to_value).collect::<Vec<_>>(), now)
+    }
+}
+
+fn run<A: Api>(api: A, input: &Json) -> Json
+where
+    Script<A>: Runner,
+{
+    let source = match (&input["source"], &input["source_file"]) {
+        (Json::String(s), _) => s.as_bytes().to_vec(),
+        (_, Json::String(f)) => std::fs::read(dir().join("fixtures").join(f)).unwrap(),
+        _ => panic!("no source"),
+    };
+    let files: BTreeMap<String, Vec<u8>> = input["files"]
+        .as_object()
+        .map(|o| {
+            o.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap().as_bytes().to_vec()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let (mut script, load) = Script::load(api, &source, files, limits(), 0);
+    let mut now = 0;
+    let mut steps = Vec::new();
+    for step in input["steps"].as_array().cloned().unwrap_or_default() {
+        if let Some(t) = step["at_ms"].as_u64() {
+            now = t;
+        }
+        let out = if let Some(name) = step["call"].as_str() {
+            let args = step["args"].as_array().cloned().unwrap_or_default();
+            script.call_step(name, &args, now)
+        } else if let Some(t) = step["advance_to_ms"].as_u64() {
+            now = t;
+            script.advance_to(t)
+        } else if let Some(src) = step["reload"].as_str() {
+            script.reload(src.as_bytes(), now)
+        } else {
+            panic!("unknown step {step}");
+        };
+        steps.push(outcome_json(&out));
+    }
+    json!({ "load": outcome_json(&load), "steps": steps })
+}
+
+fn run_file(rel: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(dir().join(rel)).unwrap();
+    let file: Json = serde_json::from_str(&text).unwrap();
+    let mut failures = Vec::new();
+    for case in file["cases"].as_array().unwrap() {
+        let input = &case["input"];
+        let got = match input["profile"].as_str() {
+            Some("common") => run(Common, input),
+            Some("client") => run(client_api(&input["host"]), input),
+            p => panic!("profile {p:?}"),
+        };
+        let want = &case["expect"]["ok"];
+        if !same(&got, want) {
+            let id = format!(
+                "{}/{}",
+                rel.trim_end_matches(".json"),
+                case["id"].as_str().unwrap()
+            );
+            failures.push(format!("{id}\n  want {want}\n  got  {got}"));
+        }
+    }
+    failures
+}
+
+fn check(files: &[&str]) {
+    let failures: Vec<String> = files.iter().flat_map(|f| run_file(f)).collect();
+    assert!(
+        failures.is_empty(),
+        "{} failing case(s):\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+}
+
+#[test]
+fn sandbox_globals() {
+    check(&["lua-sandbox/globals.json"]);
+}
+
+#[test]
+fn sandbox_language() {
+    check(&["lua-sandbox/language.json"]);
+}
+
+#[test]
+fn sandbox_lifecycle() {
+    check(&["lua-sandbox/lifecycle.json"]);
+}
+
+#[test]
+fn sandbox_limits() {
+    check(&["lua-sandbox/limits.json"]);
+}
+
+#[test]
+fn sandbox_require() {
+    check(&["lua-sandbox/require.json"]);
+}
+
+#[test]
+fn client_pack_api() {
+    check(&["lua-client-api/api.json", "lua-client-api/example.json"]);
+}

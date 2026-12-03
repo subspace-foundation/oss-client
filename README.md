@@ -190,6 +190,7 @@ Run `oss-client --help` for every flag.
 | `oss-client` | The game | GPL-2.0-or-later |
 | `oss-session` | The client side of a game session over `oss-net`: login, arena entry, settings, map download and cache, security answers, players, positions, chat. Sans-IO, with a UDP driver | GPL-2.0-or-later |
 | `oss-bot` | Headless client and load swarm, on `oss-session` | GPL-2.0-or-later |
+| `oss-sandbox` | The Lua (Luau) sandbox that client packs run in: allowed globals, instruction budget, memory cap, string and pattern guards, timers, `require` inside the pack, and the client pack API. Kept separate so a server can reuse it for its modules | GPL-2.0-or-later |
 | `oss-credstore` | "Remember password": keeps it in the operating system's own password store and nowhere else (see [docs/encryption.md](docs/encryption.md)) | GPL-2.0-or-later |
 | `oss-assets` | `.bm2`/`.bmp`/`.png`/`.jpg`/`.gif` and `.wa2`/`.wav` decoders, and the asset search path | MIT |
 
