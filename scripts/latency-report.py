@@ -1,0 +1,509 @@
+#!/usr/bin/env python3
+"""Turns a latency-audit.sh work folder into the report (docs/latency-audit.md).
+
+Usage: latency-report.py WORKDIR
+
+WORKDIR holds <encoding>/<profile>/ runs, each with the two bots' traces
+(a.csv, b.csv), their jitter-buffer replays (a.replay.csv, b.replay.csv) and
+the two proxies' logs (proxy-a.csv, proxy-b.csv). Both directions (a to b
+and b to a) count. Prints Markdown.
+
+Ship and weapon numbers used by the hit model are the default zone's warbird:
+radius 14 px, bullets 2000 px/10 s (2 px a tick) added to the ship's own
+velocity, alive 550 ticks.
+"""
+
+import bisect
+import math
+import os
+import random
+import sys
+from collections import defaultdict
+
+RADIUS = 14.0  # px
+BULLET = 2.0  # px per tick
+ALIVE = 550  # ticks
+LERP_TICKS = 20
+SNAP = 64.0
+MAX_EXTRAPOLATION = 100
+PHASES = ["stationary", "straight", "turning", "thrusting", "weave"]
+ENCODINGS = ["classic", "posext", "rate"]
+ENC_NAMES = {
+    "classic": "original 0x28",
+    "posext": "POS_EXT",
+    "rate": "POS_EXT + position_rate",
+}
+PROFILE_NAMES = {
+    "p0": "0 ms",
+    "p40": "40 ms ±5",
+    "p100": "100 ms ±20, 1% loss",
+    "p180": "180 ms ±40, 3% loss",
+}
+
+
+def pct(xs, p):
+    if not xs:
+        return None
+    s = sorted(xs)
+    k = max(0, min(len(s) - 1, math.ceil(p / 100 * len(s)) - 1))
+    return s[k]
+
+
+def fmt3(xs):
+    if not xs:
+        return "–"
+    return "/".join(f"{pct(xs, p):.0f}" for p in (50, 95, 99))
+
+
+class Trace:
+    def __init__(self, path, replay_path):
+        self.me = None
+        self.selfs = []  # (us, x, y, xs, ys, phase)
+        self.ins = []  # (us, bits)
+        self.warps = []
+        self.tx = []  # (us, x, y, xs, ys, rot, time, weapon)
+        self.rx = []  # (us, pid, x, y, xs, ys, rot, stamp, weapon, now)
+        self.deaths = []  # (us, killer)
+        self.kills = []  # (us, killer, killed)
+        for line in open(path):
+            f = line.rstrip("\n").split(",")
+            k = f[0]
+            if k == "me":
+                self.me = int(f[1])
+            elif k == "self":
+                v = list(map(int, f[1:]))
+                self.selfs.append((v[0], v[2], v[3], v[4], v[5], v[8]))
+            elif k == "in":
+                self.ins.append((int(f[1]), int(f[2])))
+            elif k == "warp":
+                self.warps.append(int(f[1]))
+            elif k == "tx":
+                self.tx.append(tuple(map(int, f[1:])))
+            elif k == "rx":
+                self.rx.append(tuple(map(int, f[1:])))
+            elif k == "death":
+                self.deaths.append((int(f[1]), int(f[2])))
+            elif k == "kill":
+                self.kills.append(tuple(map(int, f[1:])))
+        self.replay = []  # per rx: (frame, pushed, release, age)
+        for line in open(replay_path):
+            f = list(map(int, line.split(",")))
+            self.replay.append(tuple(f[1:]))
+        self.self_t = [s[0] for s in self.selfs]
+        self.tx_t = [t[0] for t in self.tx]
+
+    def true_at(self, us):
+        """Where the ship really was at wall time us (between ticks: the
+        earlier tick)."""
+        i = bisect.bisect_right(self.self_t, us) - 1
+        if i < 0:
+            return None
+        s = self.selfs[i]
+        return (s[1], s[2], s[3], s[4], s[5])
+
+    def near_warp(self, us, before=200_000, after=1_000_000):
+        return any(w - before <= us <= w + after for w in self.warps)
+
+
+class Proxy:
+    def __init__(self, path):
+        self.up = []  # (in, out)
+        self.down = []
+        for line in list(open(path))[1:]:
+            d, _, i, o = line.strip().split(",")
+            (self.up if d == "up" else self.down).append((int(i), int(o)))
+        self.up.sort()
+        self.down_by_out = sorted(r for r in self.down if r[1] >= 0)
+        self.up_in = [r[0] for r in self.up]
+        self.down_out = [r[1] for r in self.down_by_out]
+
+    def up_for(self, us):
+        """The datagram a client sent at wall time us."""
+        i = bisect.bisect_left(self.up_in, us - 500)
+        if i < len(self.up) and self.up[i][0] - us < 3000:
+            return self.up[i]
+        return None
+
+    def down_for(self, us):
+        """The last datagram delivered to the client by wall time us."""
+        i = bisect.bisect_right(self.down_out, us) - 1
+        if i >= 0 and us - self.down_out[i] < 3000:
+            return self.down_by_out[i]
+        return None
+
+
+class Display:
+    """Where a viewer draws another ship over time: each released report is
+    carried forward by its age along its velocity, and a correction under 64
+    pixels glides in over 20 ticks (oss-sim `set_remote_state`); walls are
+    ignored. Sampled every tick from the first release."""
+
+    def __init__(self, viewer, pid, lerp_ticks=LERP_TICKS, true_age=None):
+        """`true_age`, if given, maps an rx index to the report's real age
+        in ticks at release, used in place of the age the client works out
+        (what if the age were right)."""
+        rel = []
+        for i, r in enumerate(viewer.rx):
+            if r[1] != pid:
+                continue
+            frame, pushed, release, age = viewer.replay[i]
+            if pushed != i or release < 0:
+                continue
+            if true_age is not None:
+                if i not in true_age:
+                    continue
+                age = true_age[i]
+            rel.append((release, age, viewer.rx[i]))
+        rel.sort()
+        self.t0 = None
+        self.pos = []  # (x, y, vx, vy) per tick
+        self.weapon_spawn = {}  # rx index -> spawn (us, x, y, vx, vy)
+        if not rel:
+            return
+        self.t0 = rel[0][0]
+        end = rel[-1][0] + 1_000_000
+        x = y = vx = vy = lx = ly = 0.0
+        lerp = 0
+        j = 0
+        started = False
+        t = self.t0
+        while t <= end:
+            while j < len(rel) and rel[j][0] <= t:
+                _, age, r = rel[j]
+                a = min(age, MAX_EXTRAPOLATION)
+                rvx, rvy = r[4] / 1000.0, r[5] / 1000.0
+                tx, ty = r[2] + rvx * a, r[3] + rvy * a
+                if r[2] < 0:
+                    j += 1
+                    continue
+                dx, dy = tx - x, ty - y
+                if not started or abs(dx) >= SNAP or abs(dy) >= SNAP or not lerp_ticks:
+                    x, y, lerp = tx, ty, 0
+                    started = True
+                else:
+                    lx, ly, lerp = dx / lerp_ticks, dy / lerp_ticks, lerp_ticks
+                vx, vy = rvx, rvy
+                j += 1
+            self.pos.append((x, y, vx, vy))
+            x += vx
+            y += vy
+            if lerp:
+                x += lx
+                y += ly
+                lerp -= 1
+            t += 10_000
+
+    def at(self, us):
+        if self.t0 is None or us < self.t0:
+            return None
+        k = int((us - self.t0) // 10_000)
+        return self.pos[k] if k < len(self.pos) else None
+
+
+def match_rx(sender, receiver):
+    """Pairs each update the receiver decoded from the sender with the
+    packet the sender sent: same content, sent before it arrived, the one
+    whose send time is closest under the update's stamp."""
+    by_key = defaultdict(list)
+    for t in sender.tx:
+        by_key[t[1:6] + (t[7],)].append(t)
+    pairs = []
+    for i, r in enumerate(receiver.rx):
+        if r[1] != sender.me:
+            continue
+        cands = [
+            t
+            for t in by_key.get(r[2:7] + (r[8],), [])
+            if r[0] - 3_000_000 < t[0] <= r[0]
+        ]
+        if not cands:
+            continue
+        # stamp - send time is the uplink in ticks, so >= 0 (allow -2 for
+        # clock sync)
+        best = min(cands, key=lambda t: (r[7] - t[6] < -2, abs(r[7] - t[6])))
+        pairs.append((best, i, r))
+    return pairs
+
+
+def intercept(rx, ry, wx, wy, speed):
+    """Time for a projectile at speed from the origin to meet a target at
+    (rx, ry) moving at (wx, wy), relative; None if it never can."""
+    a = wx * wx + wy * wy - speed * speed
+    b = 2 * (rx * wx + ry * wy)
+    c = rx * rx + ry * ry
+    if abs(a) < 1e-9:
+        return -c / b if b < 0 else None
+    disc = b * b - 4 * a * c
+    if disc < 0:
+        return None
+    roots = [(-b - math.sqrt(disc)) / (2 * a), (-b + math.sqrt(disc)) / (2 * a)]
+    roots = [t for t in roots if t > 0]
+    return min(roots) if roots else None
+
+
+def first_contact(bullet, target, ticks):
+    """Whether a bullet (x, y, vx, vy at tick 0) comes within RADIUS of
+    target(k) (the target at tick k) in `ticks` ticks."""
+    bx, by, bvx, bvy = bullet
+    for k in range(int(ticks)):
+        p = target(k)
+        if p is None:
+            return False
+        if math.hypot(bx + bvx * k - p[0], by + bvy * k - p[1]) <= RADIUS:
+            return True
+    return False
+
+
+def analyse_run(run):
+    a = Trace(os.path.join(run, "a.csv"), os.path.join(run, "a.replay.csv"))
+    b = Trace(os.path.join(run, "b.csv"), os.path.join(run, "b.replay.csv"))
+    pa = Proxy(os.path.join(run, "proxy-a.csv"))
+    pb = Proxy(os.path.join(run, "proxy-b.csv"))
+    st = defaultdict(list)
+    counts = defaultdict(int)
+    rng = random.Random(7)
+    hits = defaultdict(lambda: defaultdict(int))
+    for (s, ps), (r, pr) in (((a, pa), (b, pb)), ((b, pb), (a, pa))):
+        # input -> send: a player's input comes at no particular moment, so
+        # every simulation tick counts as one: the wait from that tick until
+        # the next packet, which carries what the tick did
+        for us in s.self_t:
+            k = bisect.bisect_left(s.tx_t, us)
+            if k < len(s.tx_t):
+                st["input → packet sent"].append((s.tx_t[k] - us) / 1000)
+        # a change of the steering controls (thrust, reverse, left, right)
+        # -> the next packet. The change is stamped at its tick's start on
+        # the session's millisecond clock, up to 1 ms late against the wall
+        # clock, so a packet stamped up to 1 ms earlier can carry it.
+        prev = 0
+        for us, bits in s.ins:
+            if (bits ^ prev) & 0xF:
+                k = bisect.bisect_left(s.tx_t, us - 1000)
+                if k < len(s.tx_t):
+                    st["steering change → packet sent"].append(max(0, s.tx_t[k] - us) / 1000)
+            prev = bits
+        disp = Display(r, s.me)
+        view_of_shooter = disp
+        shooter_view = Display(s, r.me)
+        # what if: the age were right; there were no glide; both
+        real = {}
+        for t, i, rx in match_rx(r, s):
+            rel = s.replay[i][2]
+            if rel >= 0:
+                real[i] = round((rel - t[0]) / 10_000)
+        whatif = {
+            "true age": Display(s, r.me, true_age=real),
+            "no glide": Display(s, r.me, lerp_ticks=0),
+            "true age, no glide": Display(s, r.me, lerp_ticks=0, true_age=real),
+        }
+        for t, i, rx in match_rx(s, r):
+            if r.near_warp(rx[0]) or s.near_warp(t[0]):
+                continue
+            frame, pushed, release, age = r.replay[i]
+            counts["updates"] += 1
+            weapon = t[7] != 0
+            up = ps.up_for(t[0])
+            down = pr.down_for(rx[0])
+            if up and up[1] >= 0 and down:
+                st["sent → zone receives"].append((up[1] - t[0]) / 1000)
+                st["zone receives → zone sends"].append((down[0] - up[1]) / 1000)
+                st["zone sends → receiver gets"].append((down[1] - down[0]) / 1000)
+                st["receiver gets → decoded"].append((rx[0] - down[1]) / 1000)
+            if frame >= 0:
+                st["decoded → frame picks up"].append((frame - rx[0]) / 1000)
+            if pushed != i:
+                counts["superseded in a frame"] += 1
+                if weapon:
+                    counts["weapons superseded"] += 1
+            elif release >= 0:
+                st["frame → jitter buffer releases"].append((release - frame) / 1000)
+                st["sent → drawn (end to end)"].append((release - t[0]) / 1000)
+                if weapon:
+                    st["weapon: fired → drawn"].append((release - t[0]) / 1000)
+            if weapon:
+                counts["weapons received"] += 1
+            # how far the age the client extrapolates by falls short of the
+            # report's real age (ticks -> ms)
+            if pushed == i and release >= 0:
+                true_age_ms = (release - t[0]) / 1000
+                st["age short of real age"].append(true_age_ms - age * 10)
+        counts["weapons fired"] += sum(1 for t in s.tx if t[7] != 0)
+        # death report -> others see the kill
+        for us, killer in s.deaths:
+            seen = [k for k in r.kills if k[2] == s.me and k[0] >= us]
+            if seen:
+                st["death reported → others see kill"].append((seen[0][0] - us) / 1000)
+        # shots: where the shooter saw the target, and who calls the hit
+        weapon_rx = {}
+        for t, i, rx in match_rx(s, r):
+            if t[7] != 0:
+                weapon_rx[t[0]] = i
+        for t in s.tx:
+            if t[7] == 0 or s.near_warp(t[0]) or r.near_warp(t[0]):
+                continue
+            tf = t[0]
+            seen = shooter_view.at(tf)
+            truth = r.true_at(tf)
+            me = s.true_at(tf)
+            if not seen or not truth or not me:
+                continue
+            phase = PHASES[truth[4]]
+            err = math.hypot(seen[0] - truth[0], seen[1] - truth[1])
+            st[f"shot: error, {phase}"].append(err)
+            st["shot: error, all"].append(err)
+            if phase != "stationary":
+                st["moving: error, now"].append(err)
+                for name, view in whatif.items():
+                    v = view.at(tf)
+                    if v:
+                        st[f"moving: error, {name}"].append(
+                            math.hypot(v[0] - truth[0], v[1] - truth[1])
+                        )
+            # aim (in the shooter's view, leading the target), then off by a
+            # random lateral offset of up to 3 radii
+            svx, svy = me[2] / 1000, me[3] / 1000
+            relx, rely = seen[0] - me[0], seen[1] - me[1]
+            tau = intercept(relx, rely, seen[2] - svx, seen[3] - svy, BULLET)
+            if tau is None or tau > ALIVE:
+                continue
+            ax, ay = relx + (seen[2] - svx) * tau, rely + (seen[3] - svy) * tau
+            n = math.hypot(ax, ay) or 1.0
+            off = rng.uniform(-3, 3) * RADIUS
+            ax, ay = ax - ay / n * off, ay + ax / n * off
+            n = math.hypot(ax, ay) or 1.0
+            bvx, bvy = ax / n * BULLET + svx, ay / n * BULLET + svy
+
+            def disp_target(k, tf=tf):
+                return shooter_view.at(tf + k * 10_000)
+
+            def true_target(k, us):
+                p = r.true_at(us + k * 10_000)
+                return p and (p[0], p[1])
+
+            life = min(ALIVE, tau * 3 + 50)
+            shooter_hit = first_contact((me[0], me[1], bvx, bvy), disp_target, life)
+            truth_hit = first_contact(
+                (me[0], me[1], bvx, bvy), lambda k: true_target(k, tf), life
+            )
+            # the victim's client: the shot appears when its report is
+            # released, at the shooter's drawn position, not advanced
+            i = weapon_rx.get(tf)
+            victim_hit = victim_fix = False
+            if i is not None:
+                frame, pushed, release, age = r.replay[i]
+                if pushed == i and release >= 0:
+                    origin = view_of_shooter.at(release)
+                    if origin:
+                        victim_hit = first_contact(
+                            (origin[0], origin[1], bvx, bvy),
+                            lambda k: true_target(k, release),
+                            life,
+                        )
+                    el = (release - tf) / 10_000
+                    victim_fix = first_contact(
+                        (me[0] + bvx * el, me[1] + bvy * el, bvx, bvy),
+                        lambda k: true_target(k, release),
+                        max(0, life - el),
+                    )
+            for tag in (phase, "all"):
+                h = hits[tag]
+                h["shots"] += 1
+                h["shooter hit"] += shooter_hit
+                h["truth hit"] += truth_hit
+                h["victim hit"] += victim_hit
+                h["shooter hit, victim miss"] += shooter_hit and not victim_hit
+                h["shooter miss, victim hit"] += victim_hit and not shooter_hit
+                h["fix: shooter hit, victim miss"] += shooter_hit and not victim_fix
+                h["fix: shooter miss, victim hit"] += victim_fix and not shooter_hit
+    return st, counts, hits
+
+
+STAGES = [
+    "input → packet sent",
+    "steering change → packet sent",
+    "sent → zone receives",
+    "zone receives → zone sends",
+    "zone sends → receiver gets",
+    "receiver gets → decoded",
+    "decoded → frame picks up",
+    "frame → jitter buffer releases",
+    "sent → drawn (end to end)",
+    "age short of real age",
+    "weapon: fired → drawn",
+    "death reported → others see kill",
+]
+
+
+def main():
+    work = sys.argv[1]
+    results = {}
+    for enc in ENCODINGS:
+        for prof in PROFILE_NAMES:
+            run = os.path.join(work, enc, prof)
+            if os.path.exists(os.path.join(run, "a.replay.csv")):
+                results[(enc, prof)] = analyse_run(run)
+    encs = [e for e in ENCODINGS if any(k[0] == e for k in results)]
+    print("Milliseconds, p50/p95/p99, both directions pooled.\n")
+    for prof, pname in PROFILE_NAMES.items():
+        if not any(k[1] == prof for k in results):
+            continue
+        print(f"### {pname}\n")
+        print("| stage | " + " | ".join(ENC_NAMES[e] for e in encs) + " |")
+        print("|---|" + "---|" * len(encs))
+        for stage in STAGES:
+            cells = [fmt3(results[(e, prof)][0][stage]) if (e, prof) in results else "–" for e in encs]
+            print(f"| {stage} | " + " | ".join(cells) + " |")
+        cells = []
+        for e in encs:
+            c = results.get((e, prof), (None, {}, None))[1]
+            u = c.get("updates", 0)
+            cells.append(
+                f"{c.get('superseded in a frame', 0)}/{u} updates, "
+                f"{c.get('weapons superseded', 0)}/{c.get('weapons received', 0)} weapons"
+            )
+        print("| superseded in one frame (never drawn) | " + " | ".join(cells) + " |")
+        print()
+    print("### Shots: where the shooter saw the target (pixels, p50/p95/p99)\n")
+    print("| profile | encoding | " + " | ".join(PHASES) + " | all |")
+    print("|---|---|" + "---|" * (len(PHASES) + 1))
+    for (enc, prof), (st, _, _) in results.items():
+        cells = [fmt3(st[f"shot: error, {p}"]) for p in PHASES + ["all"]]
+        print(f"| {PROFILE_NAMES[prof]} | {ENC_NAMES[enc]} | " + " | ".join(cells) + " |")
+    print()
+    print("### What if: where the shooter saw a moving target (pixels, p50/p95/p99)\n")
+    wcols = ["now", "true age", "no glide", "true age, no glide"]
+    print("| profile | encoding | " + " | ".join(wcols) + " |")
+    print("|---|---|" + "---|" * len(wcols))
+    for (enc, prof), (st, _, _) in results.items():
+        cells = [fmt3(st[f"moving: error, {c}"]) for c in wcols]
+        print(f"| {PROFILE_NAMES[prof]} | {ENC_NAMES[enc]} | " + " | ".join(cells) + " |")
+    print()
+    print("### Shots: who calls the hit (percent of shots)\n")
+    cols = [
+        "shooter hit",
+        "victim hit",
+        "truth hit",
+        "shooter hit, victim miss",
+        "shooter miss, victim hit",
+        "fix: shooter hit, victim miss",
+        "fix: shooter miss, victim hit",
+    ]
+    print("| profile | encoding | target | shots | " + " | ".join(cols) + " |")
+    print("|---|---|---|---|" + "---|" * len(cols))
+    for (enc, prof), (_, _, hits) in results.items():
+        for tag in PHASES + ["all"]:
+            h = hits.get(tag)
+            if not h or not h["shots"]:
+                continue
+            n = h["shots"]
+            cells = [f"{100 * h[c] / n:.0f}" for c in cols]
+            print(
+                f"| {PROFILE_NAMES[prof]} | {ENC_NAMES[enc]} | {tag} | {n} | "
+                + " | ".join(cells)
+                + " |"
+            )
+    print()
+
+
+if __name__ == "__main__":
+    main()

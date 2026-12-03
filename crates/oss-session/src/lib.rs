@@ -382,6 +382,15 @@ pub struct RemotePosition {
     pub weapon: Option<WeaponInfo>,
 }
 
+/// One position update as the session decoded it ([`Session::trace_positions`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TracedPosition {
+    pub pid: i16,
+    pub pos: RemotePosition,
+    /// The session's clock when the datagram carrying it was handled.
+    pub now_ms: u64,
+}
+
 /// Your own ship, as reported to the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct OwnPosition {
@@ -796,6 +805,9 @@ pub struct Session {
     /// answer).
     pending_security: Option<u32>,
     last_now_ms: u64,
+    /// Every position update as it was decoded, when tracing is on
+    /// ([`Session::trace_positions`]).
+    position_trace: Option<Vec<TracedPosition>>,
     buf: Vec<u8>,
     /// Records the session to a replay file.
     recorder: Option<replay::Recorder>,
@@ -913,6 +925,7 @@ impl Session {
             steering_sent: 0,
             pending_security: None,
             last_now_ms: now_ms,
+            position_trace: None,
             buf: Vec::with_capacity(512),
             recorder: None,
             playback: false,
@@ -2187,6 +2200,13 @@ impl Session {
 
     fn update_position(&mut self, pid: i16, pos: RemotePosition) {
         self.jitter.arrival(pid, self.last_now_ms, pos.server_ticks);
+        if let Some(t) = self.position_trace.as_mut() {
+            t.push(TracedPosition {
+                pid,
+                pos,
+                now_ms: self.last_now_ms,
+            });
+        }
         if let Some(p) = self.players.get_mut(&pid) {
             // Drop out-of-order updates.
             if let Some(old) = p.position
@@ -2882,6 +2902,25 @@ impl Session {
         self.ext_grant
             .as_ref()
             .and_then(|g| g.grant.caps.position_rate)
+    }
+
+    /// Starts (or stops) keeping every position update the session decodes,
+    /// for [`Session::take_traced_positions`]. Off by default. A measuring
+    /// tool needs this: [`SessionEvent::PlayerMoved`] only says that a
+    /// player moved, and by the time it is read the player's position may
+    /// already be a later update from the same datagram or pump.
+    pub fn trace_positions(&mut self, on: bool) {
+        self.position_trace = on.then(Vec::new);
+    }
+
+    /// The position updates decoded since the last call, oldest first,
+    /// including those dropped as out of order. Empty unless
+    /// [`Session::trace_positions`] is on.
+    pub fn take_traced_positions(&mut self) -> Vec<TracedPosition> {
+        self.position_trace
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
     }
 
     /// Records the steering controls of the tick just simulated: thrust
@@ -4759,6 +4798,35 @@ mod tests {
             s.players.insert(pid, arena_player(pid));
         }
         s
+    }
+
+    /// Tracing keeps every decoded update, each with the clock it came in
+    /// at, even when a later one in the same pump has replaced the
+    /// player's position; it is off unless asked for.
+    #[test]
+    fn traced_positions_keep_every_update() {
+        let body = "a086010001\
+                    0700fdff800002000004d00700000a002c0101b004";
+        let mut frame = unhex("40011300ffff1a00");
+        frame.extend(unhex(body));
+
+        let mut s = pos_granted();
+        s.handle_packet(0, &frame);
+        assert!(s.take_traced_positions().is_empty());
+
+        let mut s = pos_granted();
+        s.trace_positions(true);
+        s.last_now_ms = 4_321;
+        s.handle_packet(0, &frame);
+        s.handle_packet(0, &frame);
+        let traced = s.take_traced_positions();
+        assert_eq!(traced.len(), 2);
+        assert!(traced.iter().all(|t| t.pid == 7 && t.now_ms == 4_321));
+        assert_eq!(Some(traced[0].pos), s.players[&7].position);
+        assert!(s.take_traced_positions().is_empty());
+        s.trace_positions(false);
+        s.handle_packet(0, &frame);
+        assert!(s.take_traced_positions().is_empty());
     }
 
     /// The spec's worked example, as a whole frame written out by hand from

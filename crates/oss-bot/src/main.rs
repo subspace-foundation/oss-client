@@ -17,6 +17,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
+use oss_bot::probe::{self, Manoeuvre, PHASE_TICKS, Trace};
 use oss_session::map::{MapCache, default_cache_dir};
 use oss_session::pack::Pack;
 use oss_session::pack::PackCache;
@@ -26,7 +27,7 @@ use oss_session::{
     MAX_NAME, SPECTATOR, Session, SessionConfig, SessionEvent, State, chat_type, name_refusal,
 };
 use oss_sim::fixed::Rng;
-use oss_sim::{ShipInput, World};
+use oss_sim::{Pos, ShipInput, Vel, World};
 
 /// The `--help` text for the mechanisms in `mechanisms`: the words `--security`
 /// accepts, and the order `auto` tries, are read from them.
@@ -83,6 +84,18 @@ Options:
   --identity <file>      Offer an OpenSec identity key, one per bot number and
                          zone, kept in <file> (made if missing); a renamed bot
                          keeps its key
+  --manoeuvre <how>      Fly a scripted manoeuvre instead of the random walk
+                         (needs --ship): stationary, straight, turning,
+                         thrusting, weave, or cycle (each in turn, 3 s each)
+  --fire-every <ticks>   With --manoeuvre: fire the gun every n ticks
+  --start <x>,<y>        With --manoeuvre: start there (pixels), and go back
+                         there when a phase ends more than 600 pixels away
+  --die-every <secs>     Report a death every n seconds, killed by the first
+                         other player in the arena (for timing kill messages)
+  --trace <file>         Write every position sent and received, with the
+                         wall clock, as CSV (one bot only; see
+                         docs/latency-audit.md)
+  --poll-ms <ms>         Sleep this long between polls (default 5)
   -v, --verbose          Log every bot's events (default: bot 1 only)
   -h, --help             Show this help
   --version              Show the version and exit";
@@ -126,6 +139,12 @@ struct Options {
     new_user: bool,
     no_client_features: bool,
     no_extensions: bool,
+    manoeuvre: Option<Manoeuvre>,
+    fire_every: u32,
+    start: Option<(i32, i32)>,
+    die_every: Option<Duration>,
+    trace: Option<PathBuf>,
+    poll: Duration,
 }
 
 fn parse_args(
@@ -153,6 +172,12 @@ fn parse_args(
         new_user: false,
         no_client_features: false,
         no_extensions: false,
+        manoeuvre: None,
+        fire_every: 0,
+        start: None,
+        die_every: None,
+        trace: None,
+        poll: Duration::from_millis(5),
     };
     while let Some(a) = args.next() {
         let mut value = |n: &str| args.next().ok_or_else(|| format!("{n} needs a value"));
@@ -215,12 +240,56 @@ fn parse_args(
                     .ok_or("--key must be <secs>:<key>, e.g. 1.5:F3")?;
                 o.keys.push((at, key.to_string()));
             }
+            "--manoeuvre" => {
+                let v = value("--manoeuvre")?;
+                o.manoeuvre = Some(Manoeuvre::parse(&v).ok_or(
+                    "--manoeuvre must be stationary, straight, turning, thrusting, weave or cycle",
+                )?);
+                o.fly = true;
+            }
+            "--fire-every" => {
+                o.fire_every = value("--fire-every")?
+                    .parse()
+                    .map_err(|_| "--fire-every must be ticks")?
+            }
+            "--start" => {
+                let v = value("--start")?;
+                o.start = Some(
+                    v.split_once(',')
+                        .and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)))
+                        .filter(|&(x, y): &(i32, i32)| {
+                            (0..16384).contains(&x) && (0..16384).contains(&y)
+                        })
+                        .ok_or("--start must be <x>,<y> in pixels")?,
+                )
+            }
+            "--die-every" => {
+                let s: f64 = value("--die-every")?
+                    .parse()
+                    .ok()
+                    .filter(|s: &f64| s.is_finite() && *s > 0.0)
+                    .ok_or("--die-every must be seconds")?;
+                o.die_every = Some(Duration::from_secs_f64(s));
+            }
+            "--trace" => o.trace = Some(PathBuf::from(value("--trace")?)),
+            "--poll-ms" => {
+                o.poll = Duration::from_millis(
+                    value("--poll-ms")?
+                        .parse()
+                        .ok()
+                        .filter(|&ms| ms <= 100)
+                        .ok_or("--poll-ms must be 0-100")?,
+                )
+            }
             "-v" | "--verbose" => o.verbose = true,
             other => return Err(format!("unknown argument {other}")),
         }
     }
     if o.server.is_empty() {
         return Err("--server is required".into());
+    }
+    if o.trace.is_some() && o.count != 1 {
+        return Err("--trace is for one bot (--count 1)".into());
     }
     // The client's name box stops at MAX_NAME, and a zone is never sent a
     // longer name. The numbered names are checked too: the number goes on the
@@ -260,6 +329,32 @@ struct Bot {
     /// How many `--key` presses are done.
     keys_done: usize,
     last_pack_tick: Instant,
+    /// `--manoeuvre`'s state and `--trace`'s file.
+    probe: Probe,
+}
+
+/// What a measuring bot keeps (see [`oss_bot::probe`]).
+#[derive(Default)]
+struct Probe {
+    trace: Option<Trace>,
+    /// The controls of the last tick, as trace bits.
+    last_input: u8,
+    /// Wall-clock microseconds at session millisecond 0.
+    wall_base_us: i64,
+    last_death: Option<Instant>,
+}
+
+impl Probe {
+    fn line(&mut self, args: std::fmt::Arguments) {
+        if let Some(t) = self.trace.as_mut() {
+            t.line(args);
+        }
+    }
+
+    /// The wall clock at session time `ms`, in microseconds.
+    fn wall(&self, ms: u64) -> i64 {
+        self.wall_base_us + ms as i64 * 1000
+    }
 }
 
 impl Bot {
@@ -309,6 +404,7 @@ impl Bot {
                 }
                 SessionEvent::LoggedIn => self.log("logged in"),
                 SessionEvent::EnteredArena { pid } => {
+                    self.probe.line(format_args!("me,{pid}"));
                     self.log(format_args!("entering arena as pid {pid}"))
                 }
                 SessionEvent::MapNeeded { name, checksum } => {
@@ -399,7 +495,7 @@ impl Bot {
                     if opts.ship != SPECTATOR && current != opts.ship {
                         self.session.set_ship(opts.ship);
                     } else if opts.fly && opts.ship != SPECTATOR {
-                        self.start_flying(opts.ship);
+                        self.start_flying(opts.ship, opts.start);
                     }
                 }
                 SessionEvent::PlayerEntered(pid) => {
@@ -418,7 +514,7 @@ impl Bot {
                 {
                     self.log(format_args!("now in ship {} on freq {freq}", ship + 1));
                     if opts.fly && ship != SPECTATOR && self.world.is_none() {
-                        self.start_flying(ship);
+                        self.start_flying(ship, opts.start);
                     }
                 }
                 SessionEvent::Chat {
@@ -428,6 +524,8 @@ impl Bot {
                     self.log(format_args!("chat({kind}) {who}> {text}"));
                 }
                 SessionEvent::Kill { killer, killed, .. } => {
+                    self.probe
+                        .line(format_args!("kill,{},{killer},{killed}", probe::wall_us()));
                     self.log(format_args!("{killer} killed {killed}"))
                 }
                 SessionEvent::ShipReset => {
@@ -525,7 +623,7 @@ impl Bot {
         }
     }
 
-    fn start_flying(&mut self, ship: u8) {
+    fn start_flying(&mut self, ship: u8, start: Option<(i32, i32)>) {
         let (Some(map), Some(settings)) = (self.map.as_ref(), self.session.settings()) else {
             return;
         };
@@ -534,42 +632,165 @@ impl Bot {
         let pid = self.session.pid().unwrap_or(0) as u16;
         let freq = self.session.me().map(|p| p.freq).unwrap_or(0) as u16;
         world.add_ship(pid, ship, freq);
+        if let Some((x, y)) = start {
+            world.ships[0].pos = Pos::from_pixels(x, y);
+            world.ships[0].vel = Vel::default();
+        }
         self.world = Some(world);
     }
 
     /// Advances the simulated ship to `now` and sends positions/weapons.
-    fn fly(&mut self, now: u64) {
+    fn fly(&mut self, now: u64, opts: &Options) {
         let Some(world) = self.world.as_mut() else {
             return;
         };
         let mut fired = None;
         while self.last_step_ms + 10 <= now {
             self.last_step_ms += 10;
-            // Random walk: mostly thrust, turn in bursts, shoot now and then.
-            let r = self.rng.next_u32();
             let t = world.tick;
-            let input = ShipInput {
-                forward: t % 400 < 300,
-                left: (t / 150) % 3 == 0,
-                right: (t / 150) % 3 == 1,
-                gun: r.is_multiple_of(40),
-                bomb: r % 600 == 1,
-                afterburner: t % 1000 < 100,
-                ..Default::default()
+            let input = match opts.manoeuvre {
+                Some(m) => {
+                    if t.is_multiple_of(PHASE_TICKS) {
+                        steer(
+                            world,
+                            m.at(t),
+                            t,
+                            opts.start,
+                            &mut self.probe,
+                            self.last_step_ms,
+                        );
+                    }
+                    m.input(t, opts.fire_every)
+                }
+                None => {
+                    // Random walk: mostly thrust, turn in bursts, shoot now and then.
+                    let r = self.rng.next_u32();
+                    ShipInput {
+                        forward: t % 400 < 300,
+                        left: (t / 150) % 3 == 0,
+                        right: (t / 150) % 3 == 1,
+                        gun: r.is_multiple_of(40),
+                        bomb: r % 600 == 1,
+                        afterburner: t % 1000 < 100,
+                        ..Default::default()
+                    }
+                }
             };
+            if opts
+                .manoeuvre
+                .is_some_and(|m| m.at(t) == Manoeuvre::Stationary)
+            {
+                world.ships[0].vel = Vel::default();
+            }
+            let bits = probe::input_bits(&input);
+            if bits != self.probe.last_input {
+                self.probe.last_input = bits;
+                let at = self.probe.wall(self.last_step_ms);
+                self.probe.line(format_args!("in,{at},{bits}"));
+            }
             self.session.set_steering(&input);
             for ev in world.step(&[input]) {
                 if fired.is_none() {
                     fired = weapon_for(&ev, &world.ships[0]);
                 }
             }
+            if self.probe.trace.is_some() {
+                let s = &world.ships[0];
+                let (p, v) = (s.pos.pixels(), s.vel.to_wire());
+                let phase = opts.manoeuvre.map_or(0, |m| m.at(t).number());
+                let at = self.probe.wall(self.last_step_ms);
+                self.probe.line(format_args!(
+                    "self,{at},{t},{},{},{},{},{},{bits},{phase}",
+                    p.x,
+                    p.y,
+                    v.x,
+                    v.y,
+                    s.direction()
+                ));
+            }
         }
         let ship = &world.ships[0];
         if fired.is_some() || self.session.position_due(now) {
             let pos = own_position(ship, fired);
             self.session.send_position(now, &pos);
+            let time = self.session.server_ticks(now);
+            self.probe.line(format_args!(
+                "tx,{},{},{},{},{},{},{time},{}",
+                probe::wall_us(),
+                pos.x,
+                pos.y,
+                pos.x_speed,
+                pos.y_speed,
+                pos.rotation,
+                pos.weapon.kind()
+            ));
+        }
+        if let Some(every) = opts.die_every {
+            let last = *self.probe.last_death.get_or_insert_with(Instant::now);
+            let me = self.session.pid();
+            let killer = self
+                .session
+                .players()
+                .map(|p| p.pid)
+                .find(|&p| Some(p) != me);
+            if last.elapsed() >= every
+                && let Some(killer) = killer
+            {
+                self.probe.last_death = Some(Instant::now());
+                self.session.send_death(killer, 0);
+                self.probe
+                    .line(format_args!("death,{},{killer}", probe::wall_us()));
+            }
         }
     }
+
+    /// Logs every position update decoded since the last call.
+    fn trace_received(&mut self, now: u64) {
+        if self.probe.trace.is_none() {
+            return;
+        }
+        let at = probe::wall_us();
+        let ticks = self.session.server_ticks(now);
+        for t in self.session.take_traced_positions() {
+            let p = t.pos;
+            let w = p.weapon.map_or(0, |w| w.kind());
+            self.probe.line(format_args!(
+                "rx,{at},{},{},{},{},{},{},{},{w},{ticks}",
+                t.pid, p.x, p.y, p.x_speed, p.y_speed, p.rotation, p.server_ticks
+            ));
+        }
+    }
+}
+
+/// At the start of a `--manoeuvre` phase: a ship that has wandered more than
+/// 600 pixels from `--start` is put back there, and the straight phase starts
+/// at a steady speed, the other way each cycle so it comes back.
+fn steer(
+    world: &mut World,
+    m: Manoeuvre,
+    tick: u32,
+    start: Option<(i32, i32)>,
+    probe: &mut Probe,
+    step_ms: u64,
+) {
+    let ship = &mut world.ships[0];
+    if let Some((x, y)) = start {
+        let p = ship.pos.pixels();
+        if (p.x - x).abs().max((p.y - y).abs()) > 600 {
+            ship.pos = Pos::from_pixels(x, y);
+            ship.prev_pos = ship.pos;
+            ship.vel = Vel::default();
+            probe.line(format_args!("warp,{}", probe.wall(step_ms)));
+        }
+    }
+    ship.vel = match m {
+        Manoeuvre::Straight => {
+            let cycle = tick / (PHASE_TICKS * 5);
+            let sign = if cycle.is_multiple_of(2) { 1 } else { -1 };
+            Vel::from_wire(sign * 1500, 0)
+        }
+        _ => Vel::default(),
+    };
 }
 
 fn main() {
@@ -669,6 +890,20 @@ fn main() {
                 }
             };
         let mut session = Session::with_negotiation(cfg, driver.now_ms(), negotiation);
+        let mut probe = Probe {
+            wall_base_us: probe::wall_us() as i64 - driver.now_ms() as i64 * 1000,
+            ..Default::default()
+        };
+        if let Some(path) = &opts.trace {
+            match Trace::create(path) {
+                Ok(t) => probe.trace = Some(t),
+                Err(e) => {
+                    eprintln!("error: --trace {}: {e}", path.display());
+                    std::process::exit(1);
+                }
+            }
+            session.trace_positions(true);
+        }
         session.set_pack_cache(opts.pack_cache.clone().map(PackCache::new));
         bots.push(Bot {
             label: name,
@@ -685,6 +920,7 @@ fn main() {
             playing_since: None,
             keys_done: 0,
             last_pack_tick: Instant::now(),
+            probe,
         });
     }
     log::info!("{} bot(s) connecting to {}", bots.len(), opts.server);
@@ -701,6 +937,7 @@ fn main() {
                 log::warn!("[{}] socket error: {e}", bot.label);
                 bot.session.disconnect();
             }
+            bot.trace_received(bot.driver.now_ms());
             bot.handle_events(&opts, &cache);
             let now = bot.driver.now_ms();
             if bot.world.is_none() {
@@ -729,7 +966,7 @@ fn main() {
                 }
                 bot.run_packs(&opts.keys);
                 if bot.world.is_some() {
-                    bot.fly(now);
+                    bot.fly(now, &opts);
                 } else if bot.session.position_due(now) {
                     // Spectators still report in so the server knows they're alive.
                     bot.session.send_position(now, &Default::default());
@@ -749,7 +986,15 @@ fn main() {
             log::info!("time is up; disconnected");
             break;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(opts.poll);
+    }
+    for bot in bots {
+        if let Some(t) = bot.probe.trace
+            && let Err(e) = t.finish()
+        {
+            eprintln!("error: writing the trace: {e}");
+            std::process::exit(1);
+        }
     }
 }
 
