@@ -986,6 +986,24 @@ impl Session {
         self.settings.as_deref()
     }
 
+    /// The zone's cap on the world a player sees, in game pixels (width,
+    /// height): `Misc:MaxViewWidth`/`Misc:MaxViewHeight`, which a zone sends in
+    /// the last two zone-wide shorts of the settings packet (ASSS's
+    /// `Unused:Unused2` and `Unused:Unused1`). 0 on an axis, or no settings yet,
+    /// is no cap.
+    pub fn view_cap(&self) -> (u16, u16) {
+        self.settings().map_or((0, 0), |s| {
+            let n = s.shorts.len();
+            (s.shorts[n - 2].max(0) as u16, s.shorts[n - 1].max(0) as u16)
+        })
+    }
+
+    /// The world size, in game pixels, reported as the resolution in the next
+    /// `GoArena` (an arena change). The window less any view cap.
+    pub fn set_resolution(&mut self, resolution: (u16, u16)) {
+        self.cfg.resolution = resolution;
+    }
+
     /// Server time in ticks (1/100 s), from the transport's clock sync (or, playing
     /// a replay, from the recording's clock).
     pub fn server_ticks(&self, now_ms: u64) -> u32 {
@@ -3994,6 +4012,32 @@ mod tests {
             drained(&mut s).first(),
             Some(SessionEvent::Settings(_))
         ));
+    }
+
+    /// The zone's view cap comes from the last two zone-wide shorts
+    /// (`Misc:MaxViewWidth`, `Misc:MaxViewHeight`); none sent, or 0, is no cap.
+    /// The resolution set from it is what the next `GoArena` reports.
+    #[test]
+    fn the_view_cap_is_read_from_the_settings() {
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        assert_eq!(s.view_cap(), (0, 0), "no settings yet");
+        s.state = State::Playing;
+        let mut cs = ClientSettings::default();
+        cs.shorts[56] = 1280;
+        cs.shorts[57] = 800;
+        let mut settings = Vec::new();
+        cs.encode(&mut settings);
+        s.handle_packet(0, &settings);
+        assert_eq!(s.view_cap(), (1280, 800));
+        // A negative value (a mistyped setting) is no cap, not a huge one.
+        cs.shorts[57] = -1;
+        settings.clear();
+        cs.encode(&mut settings);
+        s.handle_packet(0, &settings);
+        assert_eq!(s.view_cap(), (1280, 0));
+
+        s.set_resolution((1280, 800));
+        assert_eq!(s.cfg.resolution, (1280, 800));
     }
 
     /// Before a valid handshake nothing but a `CAPS_ACK` is acted on, and a

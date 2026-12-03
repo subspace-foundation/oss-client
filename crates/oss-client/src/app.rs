@@ -22,7 +22,7 @@ use crate::game::remember;
 use crate::game::sandbox::Sandbox;
 use crate::game::settings_ui::{SettingsUi, UiAction};
 use crate::game::start_spots::{Rect, Spot, Spots};
-use crate::game::view::{Canvas, color, ui_color};
+use crate::game::view::{self, Canvas, color, ui_color};
 use crate::gfx::{FrameError, Renderer, TextureId};
 
 /// An in-game screen `--screen` can put up at start, so that a screenshot can
@@ -221,6 +221,8 @@ pub struct Options {
     /// Accessibility settings.
     pub palette: crate::game::palette::PaletteKind,
     pub ui_scale: u32,
+    /// The player's own view cap (game pixels, 0 = none), for zones that set none.
+    pub view_cap: (u16, u16),
     /// Gamepad buttons per action.
     pub pad: crate::game::input::PadBindings,
     /// `--lvz`: LVZ files to show in the sandbox.
@@ -566,6 +568,7 @@ impl ApplicationHandler for App {
                         s.macros = self.options.macros.clone();
                         s.palette = self.options.palette;
                         s.ui_scale_extra = self.options.ui_scale;
+                        s.view_cap_local = self.options.view_cap;
                         Screen::Game(Box::new(s))
                     }
                     Err(e) => return self.fail(event_loop, e),
@@ -576,7 +579,7 @@ impl ApplicationHandler for App {
                 apply_settings(&self.options, &mut z);
                 let z = &z;
                 let size = window.inner_size();
-                let res = ((size.width / scale) as u16, (size.height / scale) as u16);
+                let res = view::world_rect(size.into(), scale, self.options.view_cap).resolution();
                 let net = match Online::connect(z, res, &self.options.supplied) {
                     Ok(n) => n,
                     Err(e) => return self.fail(event_loop, e),
@@ -1063,6 +1066,7 @@ impl App {
                             s.macros = self.options.macros.clone();
                             s.palette = self.options.palette;
                             s.ui_scale_extra = self.options.ui_scale;
+                            s.view_cap_local = self.options.view_cap;
                             run.screen = Screen::Game(Box::new(s));
                         }
                         Err(e) => return self.fail(event_loop, e),
@@ -1078,10 +1082,8 @@ impl App {
                         ls.login.save(path);
                     }
                     let size = run.window.inner_size();
-                    let res = (
-                        (size.width / run.scale) as u16,
-                        (size.height / run.scale) as u16,
-                    );
+                    let res = view::world_rect(size.into(), run.scale, self.options.view_cap)
+                        .resolution();
                     match Online::connect(&opts, res, &self.options.supplied) {
                         Ok(net) => {
                             self.zone_names = ls
@@ -1246,6 +1248,7 @@ impl App {
                     s.macros = self.options.macros.clone();
                     s.palette = self.options.palette;
                     s.ui_scale_extra = self.options.ui_scale;
+                    s.view_cap_local = self.options.view_cap;
                     run.screen = Screen::Game(Box::new(s));
                 }
                 Err(e) => return self.fail(event_loop, e),
@@ -1457,6 +1460,7 @@ impl App {
         o.macros = cfg.macros.clone();
         o.palette = cfg.palette;
         o.ui_scale = cfg.ui_scale;
+        o.view_cap = cfg.view_cap;
         o.pad = cfg.pad.clone();
         self.input.set_bindings(cfg.bindings.clone());
         self.input.set_pad_bindings(cfg.pad.clone());
@@ -1482,6 +1486,7 @@ impl App {
                     cfg.palette,
                     cfg.ui_scale,
                 );
+                game.view_cap_local = cfg.view_cap;
             }
         }
         self.options.fullscreen = cfg.fullscreen;

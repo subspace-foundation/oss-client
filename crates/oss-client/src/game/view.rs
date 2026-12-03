@@ -48,6 +48,70 @@ const FALLBACK: [[f32; 4]; 5] = [
     [0.094, 0.224, 0.063, 1.0],
 ];
 
+/// Where the world is drawn this frame, once a view cap is applied.
+///
+/// A zone can bound how much of the map a player sees (`Misc:MaxViewWidth` and
+/// `Misc:MaxViewHeight`, in game pixels), so a wide window is no advantage. The
+/// world keeps the player's integer scale and is drawn in a rectangle centred
+/// on the window no larger than the cap; the rest of the window is a black bar.
+/// The interface is not capped: it still uses the whole window.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WorldRect {
+    /// The world's size in game pixels: what the player sees, and what the
+    /// client reports to the zone as its resolution.
+    pub view: (f32, f32),
+    /// The bars around the world, in physical pixels (x, y, w, h).
+    pub bars: Vec<[f32; 4]>,
+}
+
+impl WorldRect {
+    /// [`view`](Self::view) as `GoArena`'s `x_res`/`y_res`.
+    pub fn resolution(&self) -> (u16, u16) {
+        (
+            self.view.0.clamp(0.0, u16::MAX as f32) as u16,
+            self.view.1.clamp(0.0, u16::MAX as f32) as u16,
+        )
+    }
+}
+
+/// The world rectangle for a window of `screen` physical pixels at integer
+/// `scale`, with `cap` (game pixels; 0 on an axis is no cap on that axis).
+///
+/// Letterboxing rather than raising the scale: the scale is the player's
+/// choice (zoom), and a larger scale would usually show less than the cap
+/// allows, so two windows with the same cap would not see the same amount.
+pub fn world_rect(screen: (u32, u32), scale: u32, cap: (u16, u16)) -> WorldRect {
+    let scale = scale.max(1) as f32;
+    let (sw, sh) = (screen.0 as f32, screen.1 as f32);
+    let fit = |full: f32, cap: u16| {
+        if cap == 0 {
+            full
+        } else {
+            full.min(f32::from(cap))
+        }
+    };
+    let view = (fit(sw / scale, cap.0), fit(sh / scale, cap.1));
+    let (w, h) = (
+        (view.0 * scale).round().min(sw),
+        (view.1 * scale).round().min(sh),
+    );
+    let (x0, y0) = (((sw - w) / 2.0).floor(), ((sh - h) / 2.0).floor());
+    let mut bars = Vec::new();
+    if y0 > 0.0 {
+        bars.push([0.0, 0.0, sw, y0]);
+    }
+    if y0 + h < sh {
+        bars.push([0.0, y0 + h, sw, sh - y0 - h]);
+    }
+    if x0 > 0.0 {
+        bars.push([0.0, y0, x0, h]);
+    }
+    if x0 + w < sw {
+        bars.push([x0 + w, y0, sw - x0 - w, h]);
+    }
+    WorldRect { view, bars }
+}
+
 /// Maps game pixels to physical pixels for one frame.
 pub struct Canvas {
     pub atlas: TextureId,
@@ -92,6 +156,19 @@ impl Canvas {
             view_w: screen.0 as f32 / scale,
             view_h: screen.1 as f32 / scale,
             tints: None,
+        }
+    }
+
+    /// Bounds the world this canvas draws to `rect`'s view (see [`world_rect`]).
+    pub fn limit_to(&mut self, rect: &WorldRect) {
+        self.view_w = self.view_w.min(rect.view.0);
+        self.view_h = self.view_h.min(rect.view.1);
+    }
+
+    /// Paints `rect`'s bars black, over whatever the world drew there.
+    pub fn draw_bars(&self, r: &mut Renderer, rect: &WorldRect) {
+        for [x, y, w, h] in &rect.bars {
+            r.quad(self.atlas, self.white, *x, *y, *w, *h, [0.0, 0.0, 0.0, 1.0]);
         }
     }
 
@@ -600,4 +677,73 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
     }
 
     s.lvz.draw(layer::AFTER_SHIPS, c, ui, r, t, &s.screen_refs);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two windows of different shapes, same cap, same world: the wide one
+    /// gets bars, the one that already fits gets none.
+    #[test]
+    fn the_same_cap_shows_the_same_world_in_any_window() {
+        let cap = (1280, 800);
+        let wide = world_rect((1920, 1080), 1, cap);
+        let fits = world_rect((1280, 800), 1, cap);
+        assert_eq!(wide.view, (1280.0, 800.0));
+        assert_eq!(fits.view, wide.view);
+        assert_eq!(wide.resolution(), (1280, 800));
+        assert!(fits.bars.is_empty());
+        assert_eq!(
+            wide.bars,
+            [
+                [0.0, 0.0, 1920.0, 140.0],
+                [0.0, 940.0, 1920.0, 140.0],
+                [0.0, 140.0, 320.0, 800.0],
+                [1600.0, 140.0, 320.0, 800.0],
+            ]
+        );
+    }
+
+    /// The cap is in game pixels, so it holds at any scale: at scale 2 the
+    /// same world fills twice as many physical pixels.
+    #[test]
+    fn the_cap_is_in_game_pixels() {
+        let r = world_rect((3840, 2160), 2, (1280, 800));
+        assert_eq!(r.view, (1280.0, 800.0));
+        assert_eq!(r.bars[2], [0.0, 280.0, 640.0, 1600.0]);
+        // A window already smaller than the cap is left alone.
+        let small = world_rect((1024, 768), 1, (1280, 800));
+        assert_eq!(small.view, (1024.0, 768.0));
+        assert!(small.bars.is_empty());
+    }
+
+    /// No cap (0) leaves the view as wide as the window, on each axis alone.
+    #[test]
+    fn zero_is_no_cap() {
+        let r = world_rect((1920, 1080), 1, (0, 0));
+        assert_eq!(r.view, (1920.0, 1080.0));
+        assert!(r.bars.is_empty());
+        let w = world_rect((1920, 1080), 1, (1280, 0));
+        assert_eq!(w.view, (1280.0, 1080.0));
+        assert_eq!(w.bars.len(), 2);
+    }
+
+    /// Limiting a canvas leaves its centre and scale alone and narrows only
+    /// what it culls to.
+    #[test]
+    fn a_limited_canvas_keeps_its_camera() {
+        let art = Art::default();
+        let mut c = Canvas::new(
+            &art,
+            TextureId::for_test(0),
+            (1920, 1080),
+            1,
+            (500.0, 500.0),
+        );
+        let before = c.world_to_ui(500.0, 500.0);
+        c.limit_to(&world_rect((1920, 1080), 1, (1280, 800)));
+        assert_eq!((c.view_w, c.view_h), (1280.0, 800.0));
+        assert_eq!(c.world_to_ui(500.0, 500.0), before);
+    }
 }

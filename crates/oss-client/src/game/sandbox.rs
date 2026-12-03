@@ -130,6 +130,9 @@ pub struct Sandbox {
     /// Accessibility: colour palette and extra interface scale.
     pub palette: super::palette::PaletteKind,
     pub ui_scale_extra: u32,
+    /// The player's own view cap in game pixels (0 = none), used only when the
+    /// zone sets none: a way to see what a capped zone looks like.
+    pub view_cap_local: (u16, u16),
     /// The ship you're attached to as a turret.
     attached_to: Option<u16>,
     /// Every turret in the arena: rider → host.
@@ -419,6 +422,7 @@ impl Sandbox {
             macros: Vec::new(),
             palette: Default::default(),
             ui_scale_extra: 0,
+            view_cap_local: (0, 0),
             crowned: Default::default(),
             crown_deadline: None,
             ball_rules: net
@@ -2545,8 +2549,13 @@ impl Sandbox {
             self.lvz.art_changed = false;
             self.rebuild_art(r);
         }
+        let world = view::world_rect(r.size(), self.scale, self.view_cap());
         let mut c = Canvas::new(&self.art, self.atlas, r.size(), self.scale, cam);
+        c.limit_to(&world);
         c.tints = tints;
+        if let Some(net) = self.net.as_mut() {
+            net.session.set_resolution(world.resolution());
+        }
         // The interface (HUD, text, stat box, LVZ screen objects) can be drawn larger
         // than the world for readability.
         let mut ui = Canvas::new(
@@ -2567,6 +2576,7 @@ impl Sandbox {
             &self.radar_line,
         );
         view::draw_world(self, &c, &ui, r, alpha);
+        c.draw_bars(r, &world);
         hud::draw(self, &ui, r);
         let (clock, refs) = (self.clock, self.screen_refs);
         self.lvz.draw(layer::AFTER_GAUGES, &c, &ui, r, clock, &refs);
@@ -2587,6 +2597,16 @@ impl Sandbox {
         StarParams {
             camera: [cam.0, cam.1],
             scale: c.scale,
+        }
+    }
+
+    /// The view cap in force: the zone's when it sets one, else the player's own.
+    fn view_cap(&self) -> (u16, u16) {
+        let zone = self.net.as_ref().map_or((0, 0), |n| n.session.view_cap());
+        if zone != (0, 0) {
+            zone
+        } else {
+            self.view_cap_local
         }
     }
 
