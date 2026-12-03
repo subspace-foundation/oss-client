@@ -13,6 +13,7 @@ pub mod client;
 pub mod directory;
 pub mod machine;
 pub mod map;
+pub mod pack;
 pub mod replay;
 pub mod security;
 pub mod sim;
@@ -626,17 +627,24 @@ pub enum SessionEvent {
         /// The packs, required and optional, with their session indexes.
         packs: Vec<ext::AckPack>,
     },
-    /// A pack archive (`PACK_BLOB`). **Untrusted**: check `zip` against
-    /// `sha256` before using it.
-    PackBlob {
-        sha256: [u8; 32],
-        zip: Vec<u8>,
+    /// A pack the zone listed is ready: from the cache (`cached`), or
+    /// downloaded, its hash checked and every archive check passed
+    /// ([`pack::validate_archive`]), then stored in the cache.
+    PackReady {
+        /// The zone's listing: id, version, hash, required, index.
+        listing: ext::AckPack,
+        pack: Box<pack::Pack>,
+        cached: bool,
     },
-    /// The server cannot send the pack with this hash (`PACK_UNAVAILABLE`):
-    /// 1 not found, 2 refused, 3 busy, other values as received.
-    PackUnavailable {
-        sha256: [u8; 32],
-        reason: u8,
+    /// A pack the zone listed is **inactive**: its archive did not match its
+    /// hash, failed a check, or the zone could not send it. `reason` is the
+    /// sentence to show the player (the spec's message where it has one). The
+    /// session plays on, and the same hash is not asked for again on this
+    /// connection; a required pack keeps the player out of arenas that need
+    /// it, which is the zone's decision.
+    PackFailed {
+        listing: ext::AckPack,
+        reason: String,
     },
     /// Opaque data for the granted pack at `pack_idx` (`DATA`).
     ExtData {
@@ -762,6 +770,12 @@ pub struct Session {
     ext_offer: Option<ext::Caps>,
     /// What the server granted, once a valid `CAPS_ACK` arrived.
     ext_grant: Option<ExtGrant>,
+    /// Where downloaded packs are kept ([`Session::set_pack_cache`]).
+    pack_cache: Option<pack::PackCache>,
+    /// Hashes asked for with `PACK_WANT` and not yet answered.
+    packs_wanted: std::collections::BTreeSet<[u8; 32]>,
+    /// Hashes that failed on this connection: not asked for again.
+    packs_failed: std::collections::BTreeSet<[u8; 32]>,
 }
 
 /// A valid handshake: the terms and the packs the server listed.
@@ -856,6 +870,9 @@ impl Session {
             mechanism: None,
             ext_offer: None,
             ext_grant: None,
+            pack_cache: None,
+            packs_wanted: Default::default(),
+            packs_failed: Default::default(),
         }
     }
 
@@ -1777,9 +1794,13 @@ impl Session {
             return;
         };
         let event = match frame.message {
-            ext::Message::PackBlob { sha256, zip } => SessionEvent::PackBlob { sha256, zip },
+            ext::Message::PackBlob { sha256, zip } => {
+                self.on_pack_blob(sha256, &zip);
+                return;
+            }
             ext::Message::PackUnavailable { sha256, reason } => {
-                SessionEvent::PackUnavailable { sha256, reason }
+                self.on_pack_unavailable(sha256, reason);
+                return;
             }
             ext::Message::Data(payload)
                 if granted.packs.iter().any(|p| p.pack_idx == frame.pack_idx) =>
@@ -1834,9 +1855,130 @@ impl Session {
                     grant,
                     packs: ack.packs,
                 });
+                self.fetch_packs();
             }
             Err(e) => log::warn!("ignored a CAPS_ACK ({e}); staying classic"),
         }
+    }
+
+    /// Where downloaded packs are kept. Without one, packs are still fetched
+    /// and checked, but downloaded again on every connection.
+    pub fn set_pack_cache(&mut self, cache: Option<pack::PackCache>) {
+        self.pack_cache = cache;
+    }
+
+    /// After a grant: every listed pack, required ones first, comes from the
+    /// cache when a checked copy is there, and is asked for with one
+    /// `PACK_WANT` otherwise.
+    fn fetch_packs(&mut self) {
+        let Some(granted) = self.ext_grant.as_ref() else {
+            return;
+        };
+        let mut listed = granted.packs.clone();
+        listed.sort_by_key(|p| !p.required);
+        for listing in listed {
+            let sha = listing.pack.sha256;
+            if self.packs_failed.contains(&sha) || self.packs_wanted.contains(&sha) {
+                continue;
+            }
+            let cached = self
+                .pack_cache
+                .as_ref()
+                .and_then(|c| c.load(&sha, pack::API_VERSION, ext::PROTO));
+            if let Some(found) = cached {
+                self.events.push_back(SessionEvent::PackReady {
+                    listing,
+                    pack: Box::new(found),
+                    cached: true,
+                });
+                continue;
+            }
+            let want = ext::Frame::control(ext::Message::PackWant { sha256: sha });
+            match want.encode(ext::Via::DATAGRAM) {
+                Ok(bytes) => {
+                    self.packs_wanted.insert(sha);
+                    self.send_bytes(&bytes, true);
+                }
+                Err(e) => log::warn!("could not ask for pack {}: {e}", listing.pack.id),
+            }
+        }
+    }
+
+    /// The listing of a pack this session asked for, taking it off the
+    /// wanted list; `None` for an archive nobody asked for.
+    fn answered(&mut self, sha256: &[u8; 32]) -> Option<ext::AckPack> {
+        if !self.packs_wanted.remove(sha256) {
+            log::debug!(
+                "dropped an answer for pack {}: not asked for",
+                pack::hex(sha256)
+            );
+            return None;
+        }
+        self.ext_grant
+            .as_ref()?
+            .packs
+            .iter()
+            .find(|p| p.pack.sha256 == *sha256)
+            .cloned()
+    }
+
+    /// `PACK_BLOB`: hash first, then the archive checks, then the cache.
+    fn on_pack_blob(&mut self, sha256: [u8; 32], zip: &[u8]) {
+        let Some(listing) = self.answered(&sha256) else {
+            return;
+        };
+        if pack::sha256(zip) != sha256 {
+            self.pack_failed(
+                listing,
+                "The pack's archive does not match the hash the zone listed for it.".into(),
+            );
+            return;
+        }
+        match pack::validate_archive(zip, pack::API_VERSION, ext::PROTO) {
+            Ok(found) => {
+                if let Some(cache) = self.pack_cache.as_ref()
+                    && let Err(e) = cache.store(&sha256, zip)
+                {
+                    log::warn!("could not cache pack {}: {e}", listing.pack.id);
+                }
+                self.events.push_back(SessionEvent::PackReady {
+                    listing,
+                    pack: Box::new(found),
+                    cached: false,
+                });
+            }
+            Err(e) => self.pack_failed(listing, e.message),
+        }
+    }
+
+    /// `PACK_UNAVAILABLE`: the pack stays inactive.
+    fn on_pack_unavailable(&mut self, sha256: [u8; 32], reason: u8) {
+        let Some(listing) = self.answered(&sha256) else {
+            return;
+        };
+        let why = match reason {
+            1 => "it was not found".to_string(),
+            2 => "it refused".to_string(),
+            3 => "it is busy".to_string(),
+            n => format!("reason {n}"),
+        };
+        self.pack_failed(
+            listing,
+            format!("The zone could not send this pack ({why})."),
+        );
+    }
+
+    fn pack_failed(&mut self, listing: ext::AckPack, reason: String) {
+        log::warn!(
+            "pack {} {}.{}.{} is inactive: {reason}",
+            listing.pack.id,
+            listing.pack.version[0],
+            listing.pack.version[1],
+            listing.pack.version[2]
+        );
+        self.packs_failed.insert(listing.pack.sha256);
+        self.events
+            .push_back(SessionEvent::PackFailed { listing, reason });
     }
 
     /// One entry of a batched position packet (S2C `0x39`/`0x3A`).
@@ -3755,12 +3897,14 @@ mod tests {
         s.handle_packet(0, &unhex("40011100ffff05000102030405"));
         // decode-ship-visual-no-sprite
         s.handle_packet(0, &unhex("40011200ffff06002a0014000400"));
-        // decode-pack-unavailable
+        // Answers for packs this session did not ask for are dropped: the
+        // listed pack is [0x11; 32], and these are for other hashes
+        // (decode-pack-unavailable, and a long-flag PACK_BLOB as a sized
+        // transfer carries it).
         let mut unavailable = unhex("40010500ffff2100");
         unavailable.extend([0x3c; 32]);
         unavailable.push(1);
         s.handle_packet(0, &unavailable);
-        // A PACK_BLOB with the long flag, as a sized transfer carries it.
         let blob = ext::Frame {
             pack_idx: ext::CONTROL,
             long: true,
@@ -3787,14 +3931,6 @@ mod tests {
                     ship_kind: 4,
                     sprite_id: None,
                 }),
-                SessionEvent::PackUnavailable {
-                    sha256: [0x3c; 32],
-                    reason: 1
-                },
-                SessionEvent::PackBlob {
-                    sha256: [0x22; 32],
-                    zip: vec![0x50; 600]
-                },
             ]
         );
     }

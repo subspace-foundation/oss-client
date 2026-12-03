@@ -298,6 +298,11 @@ impl Online {
             session.record_to(rec, now);
             log::info!("recording to {}", path.display());
         }
+        // One pack cache for every zone, beside the maps: two zones serving
+        // the same archive share one copy.
+        session.set_pack_cache(Some(oss_session::pack::PackCache::new(
+            oss_session::pack::default_pack_dir(),
+        )));
         Ok(Self {
             session,
             source: Source::Live(driver),

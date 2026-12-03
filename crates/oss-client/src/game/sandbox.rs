@@ -101,6 +101,9 @@ pub struct Sandbox {
     /// player list is hidden.
     pub(super) statbox_corner: (f32, f32),
     pub(super) lvz: Lvz,
+    /// Packs ready to use: downloaded from the zone or loaded with `--pack`.
+    /// Nothing runs their scripts yet.
+    pub(super) packs: Vec<oss_session::pack::Pack>,
     pub(super) flags: Flags,
     pub(super) balls: Balls,
     /// The chat box, its log and its history.
@@ -395,6 +398,7 @@ impl Sandbox {
             statbox: StatBox::default(),
             statbox_corner: (0.0, 0.0),
             lvz: Lvz::default(),
+            packs: Vec::new(),
             flags: Flags::new(flag_tiles),
             flag_deadline: None,
             dropped_for_silence: false,
@@ -1705,23 +1709,35 @@ impl Sandbox {
                         .unwrap_or_default();
                     self.message(format!("{msg}. Press Esc, then Q to go back."), color::RED);
                 }
-                // The extension protocol. Nothing here uses packs, tile layers or
-                // ship visuals yet (the pack cache comes next), so they are logged
-                // rather than dropped unseen; the default offer grants neither of
-                // the last two.
+                // The extension protocol. Packs are fetched, checked and cached by
+                // the session; nothing runs their scripts yet, so a ready pack is
+                // reported and kept, and a failed one is reported and the player
+                // flies on. Tile layers and ship visuals are not drawn yet (the
+                // default offer grants neither).
                 SessionEvent::ExtGranted { grant, packs } => log::info!(
                     "zone extensions: protocol {}, {} pack(s) listed",
                     grant.ext_protocol,
                     packs.len()
                 ),
-                SessionEvent::PackBlob { sha256, zip } => log::debug!(
-                    "pack archive {} ({} bytes): no pack cache yet",
-                    hex8(&sha256),
-                    zip.len()
-                ),
-                SessionEvent::PackUnavailable { sha256, reason } => {
-                    log::debug!("pack {} unavailable (reason {reason})", hex8(&sha256))
+                SessionEvent::PackReady { pack, cached, .. } => {
+                    let from = if cached {
+                        "from the cache"
+                    } else {
+                        "downloaded"
+                    };
+                    self.message(
+                        format!(
+                            "Pack {} {} ready ({from}).",
+                            pack.manifest.name, pack.manifest.version
+                        ),
+                        color::GREEN,
+                    );
+                    self.packs.push(*pack);
                 }
+                SessionEvent::PackFailed { listing, reason } => self.message(
+                    format!("Pack {} is off: {reason}", listing.pack.id),
+                    color::RED,
+                ),
                 SessionEvent::ExtData { pack_idx, payload } => log::trace!(
                     "{} byte(s) for pack {pack_idx}: no pack loaded",
                     payload.len()
@@ -2196,6 +2212,27 @@ impl Sandbox {
     pub fn disconnect(&mut self) {
         if let Some(net) = self.net.as_mut() {
             net.disconnect();
+        }
+    }
+
+    /// `--pack <dir|zip>`: a loose pack for development, checked like a
+    /// downloaded one (a directory may omit `[files]`). A bad pack is
+    /// reported and left out; the game goes on.
+    pub fn load_local_pack(&mut self, path: &std::path::Path) {
+        match oss_session::pack::load_local(path) {
+            Ok(pack) => {
+                self.message(
+                    format!(
+                        "Pack {} {} loaded from {}.",
+                        pack.manifest.name,
+                        pack.manifest.version,
+                        path.display()
+                    ),
+                    color::GREEN,
+                );
+                self.packs.push(pack);
+            }
+            Err(e) => self.message(format!("{}: {e}", path.display()), color::RED),
         }
     }
 
@@ -2815,11 +2852,6 @@ impl FpsCounter {
             self.window_start = Some(now);
         }
     }
-}
-
-/// The first eight bytes of a hash, in hex, for a log line.
-fn hex8(sha256: &[u8; 32]) -> String {
-    sha256[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

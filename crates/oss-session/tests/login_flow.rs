@@ -98,6 +98,10 @@ struct Zone {
     ext: Vec<oss_proto::ext::Frame>,
     /// Answer a `CAPS` with this `CAPS_ACK` frame.
     caps_ack: Option<Vec<u8>>,
+    /// Archives this zone serves to a `PACK_WANT`, by the hash asked for.
+    pack_archives: Vec<([u8; 32], Vec<u8>)>,
+    /// Hashes asked for with `PACK_WANT`, in order.
+    pack_wants: Vec<[u8; 32]>,
 }
 
 /// Stand-in LVZ contents (the session doesn't parse them).
@@ -116,6 +120,32 @@ impl Zone {
             if let (oss_proto::ext::Message::Caps(_), Some(ack)) = (&frame.message, &self.caps_ack)
             {
                 server.send(&ADDR, ack, true);
+            }
+            if let oss_proto::ext::Message::PackWant { sha256 } = frame.message {
+                use oss_proto::ext::{CONTROL, Frame, Message, Via};
+                self.pack_wants.push(sha256);
+                match self.pack_archives.iter().find(|(h, _)| *h == sha256) {
+                    // As the spec has it: PACK_BLOB in a sized transfer, long flag.
+                    Some((_, zip)) => {
+                        let blob = Frame {
+                            pack_idx: CONTROL,
+                            long: true,
+                            message: Message::PackBlob {
+                                sha256,
+                                zip: zip.clone(),
+                            },
+                        }
+                        .encode(Via::Sized)
+                        .unwrap();
+                        server.connection_mut(&ADDR).unwrap().send_sized(blob);
+                    }
+                    None => {
+                        let gone = Frame::control(Message::PackUnavailable { sha256, reason: 1 })
+                            .encode(Via::DATAGRAM)
+                            .unwrap();
+                        server.send(&ADDR, &gone, true);
+                    }
+                }
             }
             self.ext.push(frame);
             return;
@@ -1265,4 +1295,163 @@ fn caps_follows_the_login_and_a_valid_ack_turns_extensions_on() {
             .count();
         assert_eq!(granted, usize::from(answer), "{extensions:?}/{answer}");
     }
+}
+
+fn pack_fixture(name: &str) -> Vec<u8> {
+    std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/vectors/pack-format/fixtures")
+            .join(name),
+    )
+    .unwrap()
+}
+
+/// A CAPS_ACK listing one required pack with this archive hash.
+fn ack_listing(sha256: [u8; 32]) -> Vec<u8> {
+    use oss_proto::ext::{AckPack, Capabilities, CapsAck, Frame, Message, PackEntry, Via};
+    Frame::control(Message::CapsAck(CapsAck {
+        ext_protocol: 1,
+        caps: Capabilities::default(),
+        packs: vec![AckPack {
+            pack: PackEntry {
+                id: "example.voice-menu".into(),
+                version: [1, 0, 0],
+                sha256,
+            },
+            required: true,
+            pack_idx: 0,
+        }],
+    }))
+    .encode(Via::DATAGRAM)
+    .unwrap()
+}
+
+/// Logs in and plays against `zone` with `cache`, returning the pack events.
+fn visit_with_packs(zone: &mut Zone, cache: &std::path::Path) -> Vec<SessionEvent> {
+    let mut now = 1_000u64;
+    let mut server = vie_server();
+    let cfg = SessionConfig {
+        name: "packed".into(),
+        want_lvz: true,
+        ..Default::default()
+    };
+    let mut client = Session::new(cfg, now, 0x9AC);
+    client.set_pack_cache(Some(oss_session::pack::PackCache::new(cache)));
+    let mut packs = Vec::new();
+    let mut playing = false;
+    for _ in 0..600 {
+        for ev in step(&mut client, &mut server, zone, &mut now) {
+            match ev {
+                SessionEvent::MapNeeded { .. } => client.download_map(),
+                SessionEvent::Playing => playing = true,
+                SessionEvent::PackReady { .. } | SessionEvent::PackFailed { .. } => packs.push(ev),
+                _ => {}
+            }
+        }
+        if playing && !packs.is_empty() {
+            break;
+        }
+    }
+    assert!(playing, "the player flies whatever happens to the pack");
+    assert_eq!(client.state(), State::Playing);
+    packs
+}
+
+/// The first visit downloads the pack over a sized transfer, checks it and
+/// caches it; the next visit finds it in the cache and asks for nothing.
+#[test]
+fn a_pack_is_downloaded_once_then_comes_from_the_cache() {
+    let cache = std::env::temp_dir().join(format!("oss-pack-flow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let zip = pack_fixture("voice-menu.zip");
+    let sha = oss_session::pack::sha256(&zip);
+
+    let mut zone = Zone {
+        caps_ack: Some(ack_listing(sha)),
+        pack_archives: vec![(sha, zip.clone())],
+        ..Default::default()
+    };
+    let first = visit_with_packs(&mut zone, &cache);
+    assert_eq!(zone.pack_wants, [sha], "a miss asks once");
+    match &first[..] {
+        [
+            SessionEvent::PackReady {
+                pack,
+                cached: false,
+                listing,
+            },
+        ] => {
+            assert_eq!(pack.manifest.pack_id, "example.voice-menu");
+            assert_eq!(pack.entry.as_deref(), Some("scripts/main.lua"));
+            assert_eq!(listing.pack.sha256, sha);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        oss_session::pack::PackCache::new(&cache)
+            .path(&sha)
+            .exists()
+    );
+
+    let mut zone = Zone {
+        caps_ack: Some(ack_listing(sha)),
+        pack_archives: vec![(sha, zip)],
+        ..Default::default()
+    };
+    let second = visit_with_packs(&mut zone, &cache);
+    assert!(zone.pack_wants.is_empty(), "a hit asks for nothing");
+    assert!(matches!(
+        &second[..],
+        [SessionEvent::PackReady { cached: true, .. }]
+    ));
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// An archive that does not match the hash it was listed under, one whose
+/// files do not match its own `[files]`, and a pack the zone cannot send all
+/// leave the pack inactive, cache nothing, and let the player fly on.
+#[test]
+fn a_bad_or_missing_pack_is_inactive_and_the_player_flies_on() {
+    let cache = std::env::temp_dir().join(format!("oss-pack-bad-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let good = pack_fixture("voice-menu.zip");
+    let listed = oss_session::pack::sha256(&good);
+    let tampered = pack_fixture("hash-mismatch.zip");
+    let tampered_sha = oss_session::pack::sha256(&tampered);
+
+    for (sha, served, why) in [
+        (
+            listed,
+            Some(pack_fixture("asset-only.zip")),
+            "The pack's archive does not match the hash the zone listed for it.",
+        ),
+        (
+            tampered_sha,
+            Some(tampered.clone()),
+            "sounds/clip3.wav does not match its hash in [files].",
+        ),
+        (
+            listed,
+            None,
+            "The zone could not send this pack (it was not found).",
+        ),
+    ] {
+        let mut zone = Zone {
+            caps_ack: Some(ack_listing(sha)),
+            pack_archives: served.into_iter().map(|z| (sha, z)).collect(),
+            ..Default::default()
+        };
+        let events = visit_with_packs(&mut zone, &cache);
+        match &events[..] {
+            [SessionEvent::PackFailed { reason, .. }] => assert_eq!(reason, why),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(zone.pack_wants, [sha], "asked once, not again");
+        assert!(
+            !oss_session::pack::PackCache::new(&cache)
+                .path(&sha)
+                .exists()
+        );
+    }
+    let _ = std::fs::remove_dir_all(&cache);
 }
