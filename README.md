@@ -86,6 +86,22 @@ turns the zone browser off**, and the client then contacts no directory at all. 
 with `[directory] servers = host:port`, or `--directory host:port`, which **adds to** the list
 rather than replacing it.
 
+## Make a pack
+
+Zones add features to the client with packs: a zip of a `manifest.toml`, Lua scripts that run
+in a sandbox, and sounds and images. `oss-pack` makes, checks, zips and tries them out:
+
+```bash
+cargo build --release -p oss-pack -p oss-bot
+target/release/oss-pack new blank my-pack        # or: new voice-menu my-pack
+target/release/oss-pack validate my-pack
+target/release/oss-pack run my-pack --key 1:F8
+target/release/oss-pack pack my-pack             # writes my-pack-0.1.0.zip
+```
+
+[docs/packs.md](docs/packs.md) walks through it, including trying a pack in a local zone.
+`oss-pack help <command>` says what each command does.
+
 ## Why you would trust it
 
 A claim here names its evidence.
@@ -180,6 +196,8 @@ played by a hundred people at once.
   palettes and scaling, and the order graphics and sounds are looked up in.
 - [docs/encryption.md](docs/encryption.md) — OpenSec and VIE, key pinning, per-zone identity
   keys, and the Continuum policy in full.
+- [docs/packs.md](docs/packs.md) — making a pack with `oss-pack`: templates, checking,
+  zipping, and trying it offline or in a local zone.
 - [docs/testing.md](docs/testing.md) — `oss-bot`, a minimal local zone, a local directory
   server, and the flags that drive the client without hands.
 
@@ -192,6 +210,7 @@ Run `oss-client --help` for every flag.
 | `oss-client` | The game | GPL-2.0-or-later |
 | `oss-session` | The client side of a game session over `oss-net`: login, arena entry, settings, map download and cache, security answers, players, positions, chat. Sans-IO, with a UDP driver | GPL-2.0-or-later |
 | `oss-bot` | Headless client and load swarm, on `oss-session` | GPL-2.0-or-later |
+| `oss-pack` | Pack authoring tool: `new` from a template, `validate` with the client's own checks, `pack` (fills in `[files]`, writes the zip), `run` offline or in a zone | GPL-2.0-or-later |
 | `oss-sandbox` | The Lua (Luau) sandbox that client packs run in: allowed globals, instruction budget, memory cap, string and pattern guards, timers, `require` inside the pack, and the client pack API. Kept separate so a server can reuse it for its modules | GPL-2.0-or-later |
 | `oss-credstore` | "Remember password": keeps it in the operating system's own password store and nowhere else (see [docs/encryption.md](docs/encryption.md)) | GPL-2.0-or-later |
 | `oss-assets` | `.bm2`/`.bmp`/`.png`/`.jpg`/`.gif` and `.wa2`/`.wav` decoders, and the asset search path | MIT |

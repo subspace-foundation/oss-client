@@ -7,9 +7,8 @@
 //! positions (and optionally firing). Many bots can run in one process.
 //!
 //! A bot that asks for extensions also takes the zone's packs and runs their
-//! scripts headless (see [`packs`]); `--key` presses keys for them.
-
-mod packs;
+//! scripts headless (see [`oss_bot::packs`]); `--key` presses keys for them,
+//! and `--pack` runs a pack from a folder or zip in place of the zone's.
 
 use oss_session::security::{
     Identities, MechanismRegistry, SecurityMode, client_handshake, context, fingerprint,
@@ -17,7 +16,9 @@ use oss_session::security::{
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
 use oss_session::map::{MapCache, default_cache_dir};
+use oss_session::pack::Pack;
 use oss_session::pack::PackCache;
 use oss_session::sim::{arena_world, own_position, weapon_for};
 use oss_session::udp::UdpDriver;
@@ -26,7 +27,6 @@ use oss_session::{
 };
 use oss_sim::fixed::Rng;
 use oss_sim::{ShipInput, World};
-use packs::{BotPacks, Out};
 
 /// The `--help` text for the mechanisms in `mechanisms`: the words `--security`
 /// accepts, and the order `auto` tries, are read from them.
@@ -70,6 +70,11 @@ Options:
   --pack-cache <dir>     Where downloaded packs are kept; a pack found there
                          is not downloaded again (default: none, download
                          every time)
+  --pack <dir|zip>       Run this pack (a folder or zip, checked like a
+                         downloaded one) in place of the zone's pack with the
+                         same pack_id, on that pack's index, so its DATA
+                         reaches the zone. A pack the zone does not list runs
+                         too, but its DATA goes nowhere. Repeatable.
   --key <secs>:<key>     Press a key for the zone's pack scripts that many
                          seconds after entering the arena, e.g. --key 1:F3
                          --key 1.5:2 opens the Voice Menu and asks for clip 2
@@ -110,6 +115,10 @@ struct Options {
     duration: Option<Duration>,
     map_cache: Option<PathBuf>,
     pack_cache: Option<PathBuf>,
+    /// `--pack` paths, in order.
+    packs: Vec<PathBuf>,
+    /// The `--pack` packs, loaded by `main` before any bot connects.
+    local_packs: Vec<(PathBuf, Pack)>,
     keys: Vec<(f32, String)>,
     verbose: bool,
     security: SecurityMode,
@@ -135,6 +144,8 @@ fn parse_args(
         duration: None,
         map_cache: None,
         pack_cache: None,
+        packs: Vec::new(),
+        local_packs: Vec::new(),
         keys: Vec::new(),
         verbose: false,
         security: SecurityMode::Auto,
@@ -194,6 +205,7 @@ fn parse_args(
             }
             "--map-cache" => o.map_cache = Some(PathBuf::from(value("--map-cache")?)),
             "--pack-cache" => o.pack_cache = Some(PathBuf::from(value("--pack-cache")?)),
+            "--pack" => o.packs.push(PathBuf::from(value("--pack")?)),
             "--key" => {
                 let v = value("--key")?;
                 let (at, key) = v
@@ -336,15 +348,18 @@ impl Bot {
                         pack.manifest.pack_id,
                         pack.manifest.version
                     );
-                    let out = self.packs.start(&pack, listing.pack_idx);
-                    self.carry(out);
+                    if !self.start_local(opts, &pack.manifest.pack_id, listing.pack_idx) {
+                        let out = self.packs.start(&pack, listing.pack_idx);
+                        self.carry(out);
+                    }
                 }
                 SessionEvent::PackFailed { listing, reason } => {
                     log::warn!(
                         "[{}] pack {} inactive: {reason}",
                         self.label,
                         listing.pack.id
-                    )
+                    );
+                    self.start_local(opts, &listing.pack.id, listing.pack_idx);
                 }
                 SessionEvent::ExtData { pack_idx, payload } => {
                     let out = self.packs.ext(pack_idx, &payload);
@@ -352,6 +367,13 @@ impl Bot {
                 }
                 SessionEvent::Playing => {
                     self.playing_since.get_or_insert_with(Instant::now);
+                    // A --pack pack the zone did not list (none of its listings
+                    // started it) still runs, on an index the zone never grants.
+                    for (_, pack) in &opts.local_packs {
+                        if !self.packs.has(&pack.manifest.pack_id) {
+                            self.start_local(opts, &pack.manifest.pack_id, LOCAL_PACK_IDX);
+                        }
+                    }
                     let n = self.session.players().count();
                     self.log(format_args!("in the arena with {n} player(s)"));
                     // Servers start you as a spectator; ask for the ship.
@@ -410,6 +432,33 @@ impl Bot {
                 _ => {}
             }
         }
+    }
+
+    /// Starts the `--pack` pack with this `pack_id`, if there is one, on
+    /// `pack_idx`. Whether there was.
+    fn start_local(&mut self, opts: &Options, pack_id: &str, pack_idx: u16) -> bool {
+        let Some((path, pack)) = opts
+            .local_packs
+            .iter()
+            .find(|(_, p)| p.manifest.pack_id == pack_id)
+        else {
+            return false;
+        };
+        let on = if pack_idx == LOCAL_PACK_IDX {
+            "the zone does not list it, so its DATA goes nowhere".to_string()
+        } else {
+            format!("in place of the zone's, on pack index {pack_idx}")
+        };
+        log::info!(
+            "[{}] pack {} {} from {} ({on})",
+            self.label,
+            pack_id,
+            pack.manifest.version,
+            path.display()
+        );
+        let out = self.packs.start(pack, pack_idx);
+        self.carry(out);
+        true
     }
 
     /// Carries out what the packs did: sends go to the zone, the rest is
@@ -507,7 +556,7 @@ impl Bot {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let mechanisms = MechanismRegistry::builtin();
-    let opts = match parse_args(std::env::args().skip(1), &mechanisms) {
+    let mut opts = match parse_args(std::env::args().skip(1), &mechanisms) {
         Ok(Parsed::Run(o)) => *o,
         Ok(Parsed::Help) => {
             println!("{}\n\n{}", version_line(), usage(&mechanisms));
@@ -524,6 +573,15 @@ fn main() {
     };
     for line in startup_lines(&mechanisms) {
         log::info!("{line}");
+    }
+    for path in &opts.packs {
+        match oss_session::pack::load_local(path) {
+            Ok(pack) => opts.local_packs.push((path.clone(), pack)),
+            Err(e) => {
+                eprintln!("error: {}: {e}", path.display());
+                std::process::exit(1);
+            }
+        }
     }
     let cache = MapCache::new(
         opts.map_cache
@@ -700,10 +758,21 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(o.pack_cache, Some(PathBuf::from("packs")));
+        assert!(o.packs.is_empty());
         assert_eq!(o.keys, [(1.0, "F3".to_string()), (1.5, "2".to_string())]);
         for bad in ["--key F3", "--key x:F3", "--key 1:", "--key -1:F3"] {
             assert!(parse(&format!("--server x:1 {bad}")).is_err(), "{bad}");
         }
+    }
+
+    /// `--pack` repeats and keeps its order.
+    #[test]
+    fn local_packs_are_taken_from_the_command_line() {
+        let o = parse("--server x:1 --pack mine --pack other.zip")
+            .unwrap()
+            .unwrap();
+        assert_eq!(o.packs, [PathBuf::from("mine"), PathBuf::from("other.zip")]);
+        assert!(parse("--server x:1 --pack").is_err());
     }
 
     #[test]

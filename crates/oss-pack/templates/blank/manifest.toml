@@ -1,0 +1,8 @@
+# The pack's manifest. Every field is described on the pack-format page of
+# the Open SubSpace extension spec; `oss-pack validate` checks them all.
+pack_id = "blank"
+version = "0.1.0"
+api_version = 1
+name = "My pack"
+description = "Say what the pack does in a sentence or two."
+authors = ["Your name"]

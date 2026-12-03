@@ -1,0 +1,201 @@
+# Making a pack
+
+A pack is how a zone adds a feature to the client without a new client: a zip holding a
+`manifest.toml`, Lua scripts that run in the client's sandbox, and sounds and images. The
+zone lists its packs when a player arrives, the client downloads them once and keeps them
+in its cache, and a classic client never sees any of it.
+
+`oss-pack` is the tool for making one. It has four commands:
+
+| Command | What it does |
+|---|---|
+| `oss-pack new <template> <dir>` | Makes a new pack folder from a template |
+| `oss-pack validate <dir\|zip>` | Checks a pack exactly as the client checks it |
+| `oss-pack pack <dir>` | Fills in `[files]` in `manifest.toml` and writes the zip |
+| `oss-pack run <dir\|zip>` | Runs the pack's script, offline or in a bot in a zone |
+
+`oss-pack help <command>` prints the details of each one.
+
+## Building it
+
+From the root of this repository:
+
+```bash
+cargo build --release -p oss-pack -p oss-bot
+```
+
+That puts `oss-pack` and `oss-bot` in `target/release/`. `oss-pack run --server` starts
+`oss-bot`, and looks for it beside `oss-pack` first. The examples below assume
+`target/release` is on your `PATH`; otherwise write `target/release/oss-pack`.
+
+## 1. Start from a template
+
+```bash
+oss-pack new blank my-pack
+```
+
+This makes the folder `my-pack` with everything a valid pack needs. The templates are:
+
+- `blank`: a `manifest.toml` and a `scripts/main.lua` that binds a free key (F8, F9 or F10)
+  and prints a line when it is pressed. Start here for something new.
+- `voice-menu`: the example Voice Menu. A key opens a menu, a digit asks the zone to play
+  one of three clips to the arena, and the zone's answer plays it. It needs a zone that
+  runs the `voice` module, as the zone in `oss-server` does.
+
+`oss-pack help new` always has the current list.
+
+The pack's id (`pack_id`) is taken from the folder's name: `my-pack` here. Ids are lower
+case letters, digits, `.`, `_` and `-`. Give `--id` to choose another one, such as
+`--id myzone.scoreboard`. Before you share the pack, open `my-pack/manifest.toml` and set
+`name`, `description` and `authors`.
+
+A pack folder looks like this:
+
+```
+my-pack/
+  manifest.toml        required: the pack's id, version, name, description...
+  scripts/main.lua     the script that runs when the pack loads
+  sounds/...           .wav or .wa2
+  assets/...           .png, .bmp, .bm2, .wav, .wa2, .json, .txt
+```
+
+Nothing else may be in it: file names are lower case, and every file sits under
+`scripts/`, `sounds/` or `assets/`, except `manifest.toml`.
+
+## 2. Check it
+
+```bash
+oss-pack validate my-pack
+```
+
+`validate` runs the client's own checks, the same ones a downloaded pack goes through.
+They follow the pack-format page of the extension spec and pass its conformance tests. A
+pack `validate` accepts is one the client will load.
+
+When something is wrong it prints one line: the file the problem is in, then what is wrong,
+naming the field when the problem is in `manifest.toml`. It stops at the first problem.
+
+```
+error: my-pack/manifest.toml: version "1.0" is not a version like "1.0.0" (each part at most 65535).
+error: my-pack/scripts/Main.lua: scripts/Main.lua is not a valid pack path: use relative paths with "/" and only lowercase letters, digits, ".", "_" and "-".
+```
+
+Run it again after every change. It works on a zip too: `oss-pack validate my-pack-0.1.0.zip`.
+
+## 3. Try it
+
+```bash
+oss-pack run my-pack --key 1:F8
+```
+
+`run` checks the pack, then runs its script in the client's sandbox with no window, and
+prints everything the script does: its `print` lines, the data it sends the zone, the
+sounds it plays and the errors it hits. `--key <secs>:<key>` presses a key that many
+seconds in (repeat it for more keys). `--ext <secs>:<hex>` hands the script data as if the
+zone had sent it. For the Voice Menu:
+
+```bash
+oss-pack new voice-menu my-menu
+oss-pack run my-menu --key 1:F3 --key 1.5:2 --ext 2:02020700
+```
+
+```
+[  0.00s] starts scripts/main.lua
+[  0.00s] prints: Voice Menu: press F3
+[  1.00s] key F3
+[  1.50s] key 2
+[  1.50s] sends the zone DATA 01 02
+[  2.00s] the zone sends DATA 02 02 07 00
+[  2.00s] plays sounds/clip2.wav
+[  4.00s] done
+```
+
+It exits with status 1 if the script hit an error, so it can go in a script of your own.
+
+To see the pack on screen, load the folder in the client. It is checked the same way, and
+works offline or in a zone:
+
+```bash
+cargo run --release -p oss-client -- --sandbox --pack my-pack --pack-watch
+```
+
+`--pack-watch` reloads the pack whenever a file in it changes.
+
+## 4. Try it in a local zone
+
+With `--server`, `run` starts `oss-bot`, which logs in to the zone, enters an arena and
+runs your pack there:
+
+```bash
+oss-pack run my-menu --server 127.0.0.1:5000 --key 3:F3 --key 3.5:2
+```
+
+A pack's data only reaches the zone if the zone offers a pack with the same `pack_id` (any
+version): the bot then runs your folder in place of the zone's copy, on that pack's index.
+A pack the zone does not offer still runs, but the data it sends goes nowhere, and the bot
+says so. The bot runs until `--duration <secs>` or Ctrl+C. `--name` sets its login name
+(default `oss-pack`; the bot creates the name if the zone does not know it). Anything
+after `--` goes to `oss-bot` unchanged, for example `-- --arena 2`.
+
+To make a local `oss-server` zone offer your pack, first make the zip (step 5), then:
+
+1. copy the zip into the zone's `packs/` folder (make it if it is not there). Keep the name
+   `pack` gives it, `<pack_id>-<version>.zip`;
+2. in the zone's `conf/global.conf`, under `[Packs]`, list it as
+   `Optional = <pack_id> <version>` (`Directory`, left as it is, means `packs/`);
+3. restart the zone.
+
+From then on you only need to change the folder and run `oss-pack run` again. The bot uses
+your folder, not the zip in the zone, so there is no need to repack between tries until
+the version the zone serves should change.
+
+`scripts/voice-menu-e2e.sh` does all of this for the Voice Menu, with several bots.
+
+## 5. Make the zip
+
+```bash
+oss-pack pack my-pack
+```
+
+```
+Filled in [files] in my-pack/manifest.toml.
+Wrote my-pack-0.1.0.zip (983 bytes): pack my-pack 0.1.0, 1 file(s).
+  identity (the zip's SHA-256): 317a9d08c44d6a38e0dc1e886fdcec4cbe2966523ddd90d0912bd6511d8a7250
+```
+
+`pack` does three things:
+
+1. It lists every file with its SHA-256 in the `[files]` table of `manifest.toml`. A zip
+   without that table, or with a hash that does not match, is refused by every client.
+2. It writes the zip, by default `<pack_id>-<version>.zip` in the current folder, which
+   is the name a zone's `packs/` folder uses. Use `-o <file.zip>` to choose another.
+3. It checks the zip exactly as a client checks a download, and writes nothing if that
+   fails.
+
+Hidden files and folders, such as `.DS_Store` and `.git`, are left out of the zip, and `pack`
+says which.
+
+The zip's SHA-256 is the pack's identity: it is how a zone names the pack and how the
+client's cache finds it. The same files always make the same zip, byte for byte, so the
+identity only changes when a file does. **Raise `version` in `manifest.toml` whenever you
+publish a change**, so players and zones can tell the two apart.
+
+### `[files]` while you work
+
+Once `[files]` is filled in, a change to any file makes the folder fail its checks until
+you pack again:
+
+```
+error: my-pack/scripts/main.lua: scripts/main.lua does not match its hash in [files].
+  [files] lists the files as they were when the pack was last packed; run `oss-pack pack my-pack` to list them again, or delete [files] while you work.
+```
+
+A folder does not need `[files]` at all, so you can delete the table while you work, and
+`pack` puts it back. A new pack from `oss-pack new` starts without one.
+
+## Limits
+
+The checks enforce the spec's limits. A pack is at most 4 MiB zipped and 16 MiB unpacked,
+with at most 256 files and no script over 256 KiB. `api_version` must be one the client
+supports (1 today). The pack-format page of the extension spec has every field and rule;
+`validate` tells you which one a pack breaks.
