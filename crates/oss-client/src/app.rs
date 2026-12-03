@@ -1862,6 +1862,11 @@ fn draw_start_screen(
         // sit there for the whole fetch and the refresh would have no answer at
         // all -- which is the half of this the wording never fixed.
         (None, Some(hint)) if !b.busy() => (hint, color::YELLOW),
+        // A cold install says what Enter will do there, over how the zone list
+        // is getting on: the list is no use to someone with no name yet.
+        (None, _) if login.welcome().is_some() => {
+            (login.welcome().unwrap_or_default(), color::GREEN)
+        }
         (None, _) => (b.status.as_str(), color::WHITE),
     };
     // Wrapped, not cut. A refused connection explains itself in a sentence and a
