@@ -54,8 +54,9 @@ buttons, macros, volume, the sound levels, mute, pixel scale, fullscreen, vsync,
 and interface size. Vsync switches the surface's present mode between two frames: on is
 `Fifo`, which waits for the display; off is `Mailbox` where the system has it, else
 `Immediate`. `OSS_GFX_PRESENT`, when set, overrides both. Turning sound back on takes
-effect at the next start after a start with mute set (no sound device is opened then). The window shows the palette you are picking as you
-pick it, so you see it before you save it. It does not have a player name: that is set on
+effect at the next start after a start with mute set (no sound device is opened then). The window shows the palette and the interface size you are
+picking as you pick them, so you see them before you save them. It is drawn at the interface
+size, like the HUD, but never larger than the screen can hold. It does not have a player name: that is set on
 the start-up screen.
 
 ### Effects only you see
