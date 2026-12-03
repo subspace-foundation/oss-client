@@ -1926,10 +1926,12 @@ impl Sandbox {
                 }
                 continue;
             }
-            self.world
-                .set_remote_state(i, &remote_state(&pos), full_age(due.age, &pos));
+            let st = remote_state(&pos);
+            let age = full_age(due.age, &pos);
+            self.world.set_remote_state(i, &st, age);
             if let Some(w) = pos.weapon.and_then(remote_weapon) {
-                self.world.fire_remote(i, w, sim_events);
+                // From where it was fired, flown on by the same age as the ship.
+                self.world.fire_remote(i, &st, w, age, sim_events);
             }
         }
     }

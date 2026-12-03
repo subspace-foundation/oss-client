@@ -91,8 +91,12 @@ OSS_SERVER_DIR=../oss-server scripts/latency-audit.sh /tmp/latency-work
   client, where the shot appears when its report is released, at the
   shooter's drawn position, without being advanced (what oss-sim
   `fire_remote` does); *truth hit* against where both ships really were.
-  *Fix* advances the shot by its real age from where it was really fired.
-  About 250 shots per cell: differences of a few points are noise.
+  *Fix* advances the shot by its real age from where it was really fired
+  (what `fire_remote` does since oss-core#33, given the full age).
+  Each cell shows a 95% interval. About 250 shots per cell at the default
+  rate, so differences of a few points are noise; a second table compares
+  disagreement now and with the fix shot by shot (paired), which resolves
+  a smaller change from the same shots.
 - **Kills.** Death reported (the victim's death packet leaves it) → the other
   player decodes the kill.
 
@@ -116,7 +120,8 @@ OSS_SERVER_DIR=../oss-server scripts/latency-audit.sh /tmp/latency-work
 - **Extrapolation and glide** (oss-sim `set_remote_state`): carried forward
   by age, corrections glide over 200 ms (finding 4).
 - **Coalescing** in the client's event handling (finding 5; fixed since by oss-client#84).
-- **Remote shots** not advanced by age (finding 6).
+- **Remote shots** not advanced by age (finding 6; fixed since by
+  oss-core#33 and oss-client#92).
 - Positions queued behind reliable traffic: not seen. Positions are
   unreliable and sent at once; only the reliable weapons and kill messages
   pay for a lost reliable.
@@ -269,6 +274,7 @@ same player in one frame, so never drawn.
 
 `scripts/latency-report.py WORKDIR` rebuilds the tables from a work folder.
 `LATENCY_ENCODINGS`, `LATENCY_PROFILES` and `LATENCY_SECONDS` choose a
-subset, and `LATENCY_PORT` a port (by default a free one is found, so runs
+subset, `LATENCY_FIRE_EVERY` the ticks between shots (more shots for the
+hit model), and `LATENCY_PORT` a port (by default a free one is found, so runs
 can go side by side; see the script's header); a fix's PR can quote the before and after
 from the same harness.
