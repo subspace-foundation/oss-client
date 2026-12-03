@@ -263,5 +263,6 @@ same player in one frame, so never drawn.
 
 `scripts/latency-report.py WORKDIR` rebuilds the tables from a work folder.
 `LATENCY_ENCODINGS`, `LATENCY_PROFILES` and `LATENCY_SECONDS` choose a
-subset (see the script's header); a fix's PR can quote the before and after
+subset, and `LATENCY_PORT` a port (by default a free one is found, so runs
+can go side by side; see the script's header); a fix's PR can quote the before and after
 from the same harness.

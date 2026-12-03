@@ -22,7 +22,9 @@
 #   OSS_SERVER_DIR      an oss-server checkout (default ../oss-server beside
 #                       this repository), with oss-core beside it
 #   LATENCY_SECONDS     seconds per run (default 75: five cycles)
-#   LATENCY_PORT        the zone's port (default 5460; proxies on +10, +11)
+#   LATENCY_PORT        the zone's port; the zone also takes the next one and
+#                       the proxies take +10 and +11 (default: a free set,
+#                       found at start, so runs side by side do not collide)
 #   LATENCY_ENCODINGS   which encodings (default "classic posext rate")
 #   LATENCY_PROFILES    which profiles, as name:delay:jitter:loss with one-way
 #                       milliseconds and percent (default the four above)
@@ -33,7 +35,7 @@ repo=$(cd "$(dirname "$0")/.." && pwd)
 server_src=$(cd "${OSS_SERVER_DIR:-$repo/../oss-server}" && pwd)
 work=${1:-$(mktemp -d "${TMPDIR:-/tmp}/latency-audit.XXXXXX")}
 seconds=${LATENCY_SECONDS:-75}
-port=${LATENCY_PORT:-5460}
+port=${LATENCY_PORT:-}
 encodings=${LATENCY_ENCODINGS:-classic posext rate}
 profiles=${LATENCY_PROFILES:-p0:0:0:0 p40:20:2.5:0 p100:50:10:1 p180:90:20:3}
 mkdir -p "$work"
@@ -46,13 +48,40 @@ fail() {
 }
 
 say "building oss-bot, the playout replay and oss-server (release)"
-(cd "$repo" && cargo build --release -q -p oss-bot -p oss-client --example playout_replay)
+# Two commands: with --example, cargo builds only the example, not oss-bot.
+(cd "$repo" && cargo build --release -q -p oss-bot)
+(cd "$repo" && cargo build --release -q -p oss-client --example playout_replay)
 (cd "$server_src" && cargo build --release -q -p oss-server)
 target=${CARGO_TARGET_DIR:-$repo/target}/release
 bot=$target/oss-bot
 replay=$target/examples/playout_replay
 server=${CARGO_TARGET_DIR:-$server_src/target}/release/oss-server
 [ -x "$bot" ] && [ -x "$replay" ] && [ -x "$server" ] || fail "missing a build"
+
+# A port p with p, p+1, p+10 and p+11 free for UDP, unless one was given.
+if [ -z "$port" ]; then
+	port=$(python3 - <<'EOF'
+import random, socket
+for _ in range(200):
+    p = random.randrange(20000, 60000)
+    socks = []
+    try:
+        for q in (p, p + 1, p + 10, p + 11):
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            socks.append(s)
+            s.bind(("0.0.0.0", q))
+    except OSError:
+        continue
+    finally:
+        for s in socks:
+            s.close()
+    print(p)
+    break
+EOF
+)
+	[ -n "$port" ] || fail "no free port found; set LATENCY_PORT"
+fi
+say "zone on port $port, proxies on $((port + 10)) and $((port + 11))"
 
 # An open spot near the middle of the scf map: the centre of the nearest
 # 60x60-tile square with no tile in it.
