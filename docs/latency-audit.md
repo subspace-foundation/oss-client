@@ -46,8 +46,9 @@ OSS_SERVER_DIR=../oss-server scripts/latency-audit.sh /tmp/latency-work
 - **Network.** Each bot reaches the zone through its own
   `scripts/latency-proxy.py`, which delays each datagram, each way, by half
   the profile's round trip plus a uniform jitter of up to half its spread,
-  and drops the profile's loss percentage each way. Profiles: 0 ms; 40 ms
-  ±5; 100 ms ±20 with 1% loss; 180 ms ±40 with 3% loss. A path from A to B
+  and drops the profile's loss percentage each way. Profiles, as round
+  trips to the zone (half each way): 0 ms; 40 ms ±5; 100 ms ±20 with 1%
+  loss; 180 ms ±40 with 3% loss. A path from A to B
   crosses two such legs. Datagrams may be reordered by the jitter, as with
   Linux netem. The proxy logs when every datagram came in and went out.
 - **Ships.** Two `oss-bot`s in warbirds, 250 px apart in open space, fly the

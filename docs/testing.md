@@ -97,14 +97,6 @@ It checks that:
 `MAXDG_E2E_PORT` picks the zone's port (default 5360; the proxy listens 10 above it) and
 `MAXDG_E2E_LOSS` the loss (default 2%).
 
-### Movement and combat latency
-
-`scripts/latency-audit.sh` measures how late two bots see each other's positions, shots and
-kills, stage by stage, through `scripts/latency-proxy.py` (delay, jitter and loss each way) at
-four network profiles and three position encodings. Bots take `--manoeuvre`, `--fire-every`,
-`--start`, `--die-every`, `--poll-ms` and `--trace` for it. Method, results and the fixes they
-led to are in `docs/latency-audit.md`.
-
 `examples/voice-menu.zip` is the `examples/voice-menu` directory zipped, and a test checks they
 hold the same files. After changing a file there, put its new SHA-256 in the manifest's
 `[files]` table and zip the directory again from inside it:
@@ -112,6 +104,14 @@ hold the same files. After changing a file there, put its new SHA-256 in the man
 ```sh
 cd examples/voice-menu && zip -X -D -r ../voice-menu.zip manifest.toml scripts sounds
 ```
+
+### Movement and combat latency
+
+`scripts/latency-audit.sh` measures how late two bots see each other's positions, shots and
+kills, stage by stage, through `scripts/latency-proxy.py` (delay, jitter and loss each way) at
+four network profiles and three position encodings. Bots take `--manoeuvre`, `--fire-every`,
+`--start`, `--die-every`, `--poll-ms` and `--trace` for it. Method, results and the fixes they
+led to are in `docs/latency-audit.md`.
 
 ## A play test by hand
 
