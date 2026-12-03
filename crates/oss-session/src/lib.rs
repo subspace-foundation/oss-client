@@ -4139,7 +4139,7 @@ mod tests {
                     pid: 42,
                     radius_px: 20,
                     ship_kind: 4,
-                    sprite_id: None,
+                    sprite: None,
                 }),
             ]
         );
