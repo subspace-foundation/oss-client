@@ -69,6 +69,15 @@ impl Drop for Scratch {
 /// Runs the client with `args` and `--screenshot`, and returns the saved frame
 /// as (width, height, RGBA pixels).
 fn screenshot(name: &str, args: &[&str]) -> (u32, u32, Vec<u8>) {
+    screenshot_with(name, args, &[]).0
+}
+
+/// [`screenshot`] with extra environment, also returning the client's log.
+fn screenshot_with(
+    name: &str,
+    args: &[&str],
+    env: &[(&str, &str)],
+) -> ((u32, u32, Vec<u8>), String) {
     let scratch = Scratch::new(name);
     let shot = scratch.0.join("frame.png");
     let mut child = Command::new(env!("CARGO_BIN_EXE_oss-client"))
@@ -82,6 +91,7 @@ fn screenshot(name: &str, args: &[&str]) -> (u32, u32, Vec<u8>) {
         .env("XDG_CACHE_HOME", &scratch.0)
         .env("XDG_DATA_HOME", &scratch.0)
         .env("RUST_LOG", "info")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -111,7 +121,7 @@ fn screenshot(name: &str, args: &[&str]) -> (u32, u32, Vec<u8>) {
     }
     assert!(status.success(), "{name}: exited with {status}\n{log}");
     assert!(shot.exists(), "{name}: left without saving a frame\n{log}");
-    decode(&shot)
+    (decode(&shot), log.into_owned())
 }
 
 fn decode(path: &Path) -> (u32, u32, Vec<u8>) {
@@ -162,6 +172,33 @@ fn assert_drawn(name: &str, (width, height, rgba): (u32, u32, Vec<u8>)) {
 fn the_sandbox_draws_a_frame() {
     let frame = screenshot("sandbox", &["--sandbox"]);
     assert_drawn("sandbox", frame);
+}
+
+/// Vsync can change while the game runs (#7): with `OSS_GFX_VSYNC_FLIP` the
+/// renderer turns it on and off every frame, reconfiguring the surface each
+/// time, and frames keep being drawn. A surface that offers only `Fifo` (some
+/// software drivers) has nothing to switch to, which the log then shows.
+#[test]
+#[ignore = "needs a display and a GPU or software driver; CI runs it under xvfb"]
+fn vsync_switches_while_running() {
+    let (frame, log) =
+        screenshot_with("vsync-flip", &["--sandbox"], &[("OSS_GFX_VSYNC_FLIP", "1")]);
+    assert_drawn("vsync-flip", frame);
+    let switches = log
+        .lines()
+        .filter(|l| l.contains("present mode ") && l.contains(" -> "))
+        .count();
+    let modes = log
+        .lines()
+        .find(|l| l.contains("surface format"))
+        .unwrap_or_default();
+    eprintln!("vsync-flip: {switches} present-mode switches; {modes}");
+    if modes.contains("Mailbox") || modes.contains("Immediate") {
+        assert!(
+            switches >= 2,
+            "vsync-flip: the present mode never changed\n{log}"
+        );
+    }
 }
 
 #[test]

@@ -50,9 +50,11 @@ cancels the wait, and so does a click. On a macro, typing goes into the line it 
 The line at the foot says what the picked line, or the one under the pointer, does.
 
 Save writes the file and applies at once everything that can change while playing: keys,
-buttons, macros, volume, the sound levels, mute, pixel scale, fullscreen, palette and
-interface size. Vsync takes effect at the next start, and so does turning sound back on
-after a start with mute set (no sound device is opened then). The window shows the palette you are picking as you
+buttons, macros, volume, the sound levels, mute, pixel scale, fullscreen, vsync, palette
+and interface size. Vsync switches the surface's present mode between two frames: on is
+`Fifo`, which waits for the display; off is `Mailbox` where the system has it, else
+`Immediate`. `OSS_GFX_PRESENT`, when set, overrides both. Turning sound back on takes
+effect at the next start after a start with mute set (no sound device is opened then). The window shows the palette you are picking as you
 pick it, so you see it before you save it. It does not have a player name: that is set on
 the start-up screen.
 

@@ -1473,6 +1473,9 @@ impl App {
         self.input.set_bindings(cfg.bindings.clone());
         self.input.set_pad_bindings(cfg.pad.clone());
         if let Some(run) = self.running.as_mut() {
+            // The present mode is a swapchain setting, which wgpu lets a
+            // surface change between any two frames: vsync applies now.
+            run.renderer.set_vsync(cfg.vsync);
             if cfg.fullscreen != o.fullscreen {
                 run.window.set_fullscreen(
                     cfg.fullscreen
