@@ -372,7 +372,8 @@ impl Config {
         s += &format!(
             "[audio]\nmute = {}\nvolume = {}         ; 0-100\n\
              ; Each kind of sound, 0-100, on top of the volume: weapons and other\n\
-             ; game effects, interface sounds, voice (Voice Menu clips), the engine.\n",
+             ; game effects, interface sounds, voice (Voice Menu clips), the engine,\n\
+             ; and packs (the sounds of a zone's other packs).\n",
             self.mute, self.volume
         );
         for cat in Category::ALL {
@@ -694,6 +695,7 @@ mod tests {
                 ui: 0,
                 voice: 100,
                 engine: 75,
+                packs: 20,
             },
             palette: crate::game::palette::PaletteKind::Tritanopia,
             ui_scale: 2,
@@ -926,7 +928,7 @@ spectate = F10
     #[test]
     fn audio_category_keys() {
         let (c, warnings) =
-            Config::parse("[audio]\nvolume = 50\nweapons = 30\nui = 80\nvoice = 0\n");
+            Config::parse("[audio]\nvolume = 50\nweapons = 30\nui = 80\nvoice = 0\npacks = 60\n");
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(c.volume, 50);
         assert_eq!(
@@ -936,6 +938,7 @@ spectate = F10
                 ui: 80,
                 voice: 0,
                 engine: 100,
+                packs: 60,
             }
         );
         let (old, _) = Config::parse("[audio]\nvolume = 50\n");

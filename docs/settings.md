@@ -28,7 +28,7 @@ picked section's settings on the right.
 | Section | Holds |
 |---|---|
 | Video | Pixel scale (or "from display"), fullscreen, vsync, bomb trails, radar view box |
-| Audio | Mute, volume, a level for each kind of sound (weapons, interface, voice, engine), engine pitch |
+| Audio | Mute, volume, a level for each kind of sound (weapons, interface, voice, engine, pack sounds), engine pitch |
 | Accessibility | Colour palette, interface size |
 | Keys | The keys for every action: Change, Add or Clear each one, or restore Continuum's defaults |
 | Gamepad | The button for every action: Change or Clear each one, or restore the default layout |
@@ -80,12 +80,13 @@ also 0-100 and 100 by default, so turning one down leaves the others alone:
 | Key | Sounds |
 |---|---|
 | `weapons` | Guns, bombs, mines, explosions, repels and the other items |
-| `ui` | Prizes, flags, goals, switches such as cloak or X-radar, and pack sounds |
+| `ui` | Prizes, flags, goals, and switches such as cloak or X-radar |
 | `voice` | The Voice Menu pack's clips |
 | `engine` | Thrust |
+| `packs` | Sounds from the zone's other packs (Pack sounds in the settings window) |
 
 A pack's sound plays in the category of its pack: the Voice Menu pack's are voice, other
-packs' are interface. Where a sound sits in the stereo field, and how it fades with
+packs' are pack sounds. Where a sound sits in the stereo field, and how it fades with
 distance, is the same at every level.
 
 ## Accessibility and scaling

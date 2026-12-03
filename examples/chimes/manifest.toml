@@ -1,0 +1,13 @@
+pack_id = "example.chimes"
+version = "1.0.0"
+api_version = 1
+name = "Chimes"
+description = "Plays a short tone when you enter an arena, when your ship changes and when a player comes into view."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[files]
+"scripts/main.lua" = "54522419b7755b774398bdae321a7efefcc91414d376381ba8d64f7dea05751a"
+"sounds/arena.wav" = "61c6d0c2bcaeaad361f085f56fc88cc08316fae4b52f1c7896a446dcb1317878"
+"sounds/contact.wav" = "426ee4ec8377d75e92811ca5484f7d95ad2bf62993f21b12244dd6fb439c4e90"
+"sounds/ship.wav" = "0630ff249b57cdca8ba6d084d57b54dc1602a1b35da3fb0a8ba25fd23e9ce2b0"
