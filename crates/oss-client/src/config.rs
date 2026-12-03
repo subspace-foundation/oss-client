@@ -24,6 +24,7 @@ use std::path::{Path, PathBuf};
 use oss_session::security::{MechanismPolicy, MechanismRegistry};
 use winit::keyboard::KeyCode;
 
+use crate::audio::Category;
 use crate::game::input::{Action, Binding, Bindings, Mods, PadBindings, PadButton};
 
 pub const FILE_NAME: &str = "oss-client.ini";
@@ -75,6 +76,8 @@ pub struct Config {
     pub mute: bool,
     /// Master volume, 0-100.
     pub volume: u32,
+    /// Volume per sound category, 0-100 each, on top of `volume`.
+    pub mix: crate::audio::Mix,
     /// Default player name online.
     pub name: Option<String>,
     pub bindings: Bindings,
@@ -106,6 +109,7 @@ impl Default for Config {
             view_cap: (0, 0),
             mute: false,
             volume: 60,
+            mix: crate::audio::Mix::default(),
             name: None,
             bindings: Bindings::default(),
             macros: Vec::new(),
@@ -214,6 +218,10 @@ impl Config {
                 }
                 ("audio", "mute") => flag(value).map(|b| c.mute = b),
                 ("audio", "volume") => number(value, 0, 100).map(|n| c.volume = n),
+                ("audio", k) if Category::from_key(k).is_some() => {
+                    let cat = Category::from_key(k).unwrap_or(Category::Weapons);
+                    number(value, 0, 100).map(|n| *c.mix.get_mut(cat) = n)
+                }
                 ("accessibility", "palette") => crate::game::palette::PaletteKind::from_name(value)
                     .map(|p| c.palette = p)
                     .ok_or_else(|| format!("unknown palette `{value}`")),
@@ -324,9 +332,15 @@ impl Config {
             self.view_cap.0, self.view_cap.1
         );
         s += &format!(
-            "[audio]\nmute = {}\nvolume = {}         ; 0-100\n\n",
+            "[audio]\nmute = {}\nvolume = {}         ; 0-100\n\
+             ; Each kind of sound, 0-100, on top of the volume: weapons and other\n\
+             ; game effects, interface sounds, voice (Voice Menu clips), the engine.\n",
             self.mute, self.volume
         );
+        for cat in Category::ALL {
+            s += &format!("{} = {}\n", cat.key(), self.mix.get(cat));
+        }
+        s += "\n";
         s += &format!(
             "[accessibility]\n\
              palette = {}  ; standard, deuteranopia, protanopia, tritanopia, high_contrast\n\
@@ -620,6 +634,12 @@ mod tests {
             vsync: true,
             mute: true,
             volume: 25,
+            mix: crate::audio::Mix {
+                weapons: 40,
+                ui: 0,
+                voice: 100,
+                engine: 75,
+            },
             palette: crate::game::palette::PaletteKind::Tritanopia,
             ui_scale: 2,
             view_cap: (1280, 0),
@@ -836,6 +856,34 @@ spectate = F10
                 .macros,
             c.macros
         );
+    }
+
+    /// The category volumes are `[audio]` keys beside `volume`. A file from
+    /// before they existed reads as every category at full.
+    #[test]
+    fn audio_category_keys() {
+        let (c, warnings) =
+            Config::parse("[audio]\nvolume = 50\nweapons = 30\nui = 80\nvoice = 0\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(c.volume, 50);
+        assert_eq!(
+            c.mix,
+            crate::audio::Mix {
+                weapons: 30,
+                ui: 80,
+                voice: 0,
+                engine: 100,
+            }
+        );
+        let (old, _) = Config::parse("[audio]\nvolume = 50\n");
+        assert_eq!(old.mix, crate::audio::Mix::default());
+        let (bad, warnings) = Config::parse("[audio]\nengine = 300\n");
+        assert_eq!(bad.mix.engine, 100, "out of range keeps the default");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        let text = Config::default().to_text(&MechanismRegistry::builtin());
+        for key in ["weapons = 100", "ui = 100", "voice = 100", "engine = 100"] {
+            assert!(text.contains(key), "{text}");
+        }
     }
 
     #[test]

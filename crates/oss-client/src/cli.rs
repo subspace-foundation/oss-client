@@ -626,6 +626,8 @@ fn finish_options(opts: &mut app::Options, cfg: config::Config) -> Result<(), St
     opts.fullscreen |= cfg.fullscreen;
     opts.mute |= cfg.mute;
     opts.volume = cfg.volume;
+    // The sound levels are shared with the mixer, so set them before it starts.
+    crate::audio::apply_settings(cfg.volume, cfg.mute, cfg.mix);
     opts.bindings = cfg.bindings;
     opts.macros = cfg.macros;
     opts.palette = cfg.palette;
