@@ -323,7 +323,12 @@ def analyse_run(run):
                 st["receiver gets → decoded"].append((rx[0] - down[1]) / 1000)
             if frame >= 0:
                 st["decoded → frame picks up"].append((frame - rx[0]) / 1000)
-            if pushed != i:
+            if pushed == -2 and weapon:
+                # the position was stale, but its weapon was fired late
+                counts["superseded in a frame"] += 1
+                counts["weapons fired late"] += 1
+                st["weapon: fired → drawn"].append((release - t[0]) / 1000)
+            elif pushed != i:
                 counts["superseded in a frame"] += 1
                 if weapon:
                     counts["weapons superseded"] += 1
@@ -403,7 +408,7 @@ def analyse_run(run):
             victim_hit = victim_fix = False
             if i is not None:
                 frame, pushed, release, age = r.replay[i]
-                if pushed == i and release >= 0:
+                if pushed in (i, -2) and release >= 0:
                     origin = view_of_shooter.at(release)
                     if origin:
                         victim_hit = first_contact(
@@ -473,7 +478,8 @@ def main():
             u = c.get("updates", 0)
             cells.append(
                 f"{c.get('superseded in a frame', 0)}/{u} updates, "
-                f"{c.get('weapons superseded', 0)}/{c.get('weapons received', 0)} weapons"
+                f"{c.get('weapons superseded', 0)}/{c.get('weapons received', 0)} weapons lost, "
+                f"{c.get('weapons fired late', 0)} fired late"
             )
         print("| superseded in one frame (never drawn) | " + " | ".join(cells) + " |")
         print()
