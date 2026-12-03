@@ -222,6 +222,22 @@ impl Audio {
         }
     }
 
+    /// Plays a sound that is not in the asset folders (a pack's own), decoded
+    /// from `data` the first time `key` is played and cached under it.
+    pub fn play_data(&mut self, key: &str, data: &[u8], gain: f32, pan: f32) {
+        if !self.cache.contains_key(key) {
+            let decoded = match oss_assets::decode_wave(data) {
+                Ok(snd) => Some(to_mono_resampled(&snd, self.rate)),
+                Err(e) => {
+                    log::warn!("{key}: {e}");
+                    None
+                }
+            };
+            self.cache.insert(key.to_string(), decoded);
+        }
+        self.play(key, gain, pan);
+    }
+
     /// Master volume, 0-100.
     pub fn set_volume(&mut self, volume: u32) {
         let _ = self
