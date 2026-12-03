@@ -2,6 +2,8 @@
 //! clicks, their drawing, and carrying out what they ask for.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use oss_sandbox::Layer;
 use oss_sandbox::client::{Player, Screen};
@@ -17,7 +19,153 @@ use crate::gfx::Renderer;
 /// a pack on it, so its sends go nowhere; it is for trying a pack out.
 pub(super) const LOCAL_PACK_IDX: u16 = 0xFFFE;
 
+/// How often `--pack-watch` looks at the packs' files.
+const WATCH_EVERY: Duration = Duration::from_millis(500);
+
+/// What a pack path looks like on disk without reading it: how many files,
+/// their total size and the newest change. A change to any file changes it.
+type Stamp = (u64, u64, Option<SystemTime>);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_dir() {
+        return Some((1, meta.len(), meta.modified().ok()));
+    }
+    let (mut files, mut bytes, mut newest) = (0u64, 0u64, None);
+    let mut dirs = vec![path.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                dirs.push(entry.path());
+                continue;
+            }
+            files += 1;
+            bytes += meta.len();
+            newest = newest.max(meta.modified().ok());
+        }
+    }
+    Some((files, bytes, newest))
+}
+
+/// One `--pack` path under `--pack-watch`.
+struct Watched {
+    path: PathBuf,
+    stamp: Option<Stamp>,
+    /// A change seen at the last look, waiting for the files to settle (an
+    /// editor may write a file in several steps).
+    pending: Option<Option<Stamp>>,
+    /// The content hash of the version running, to skip a save that changed
+    /// nothing.
+    hash: Option<[u8; 32]>,
+}
+
+/// `--pack-watch`: reloads `--pack` packs when their files change, without
+/// reconnecting.
+pub(in crate::game) struct PackWatch {
+    paths: Vec<Watched>,
+    next: Instant,
+}
+
+impl Default for PackWatch {
+    fn default() -> Self {
+        Self {
+            paths: Vec::new(),
+            next: Instant::now() + WATCH_EVERY,
+        }
+    }
+}
+
+impl PackWatch {
+    /// Watches `path`, whose current version is `loaded` (`None` if it did
+    /// not load).
+    pub(super) fn add(&mut self, path: &Path, loaded: Option<&oss_session::pack::Pack>) {
+        self.paths.push(Watched {
+            path: path.to_path_buf(),
+            stamp: stamp(path),
+            pending: None,
+            hash: loaded.map(|p| p.content_hash),
+        });
+    }
+
+    /// The paths whose files changed and have settled since the last look.
+    fn changed(&mut self, now: Instant) -> Vec<PathBuf> {
+        if now < self.next {
+            return Vec::new();
+        }
+        self.next = now + WATCH_EVERY;
+        let mut changed = Vec::new();
+        for w in &mut self.paths {
+            let s = stamp(&w.path);
+            if s == w.stamp {
+                w.pending = None;
+            } else if w.pending != Some(s) {
+                w.pending = Some(s);
+            } else {
+                w.stamp = s;
+                w.pending = None;
+                changed.push(w.path.clone());
+            }
+        }
+        changed
+    }
+}
+
 impl Sandbox {
+    /// `--pack-watch`: from now on, `--pack` packs reload when their files
+    /// change. Call before loading them.
+    pub fn watch_packs(&mut self) {
+        self.pack_watch.get_or_insert_with(PackWatch::default);
+    }
+
+    /// Reloads watched packs whose files changed.
+    pub(super) fn poll_pack_watch(&mut self) {
+        let Some(w) = self.pack_watch.as_mut() else {
+            return;
+        };
+        for path in w.changed(Instant::now()) {
+            self.reload_local_pack(&path);
+        }
+    }
+
+    /// Loads `path` again and swaps it in for the running version. If it does
+    /// not load, or its script fails, the running version stays and the
+    /// error goes to the console.
+    fn reload_local_pack(&mut self, path: &Path) {
+        let pack = match oss_session::pack::load_local(path) {
+            Ok(pack) => pack,
+            Err(e) => {
+                let text = format!("{e} The previous version keeps running.");
+                self.pack_host
+                    .console_error(&path.display().to_string(), &text);
+                return;
+            }
+        };
+        let Some(w) = self
+            .pack_watch
+            .as_mut()
+            .and_then(|w| w.paths.iter_mut().find(|w| w.path == path))
+        else {
+            return;
+        };
+        if w.hash == Some(pack.content_hash) {
+            return;
+        }
+        w.hash = Some(pack.content_hash);
+        let id = pack.manifest.pack_id.clone();
+        match self.packs.iter_mut().find(|p| p.manifest.pack_id == id) {
+            Some(old) => *old = pack.clone(),
+            None => self.packs.push(pack.clone()),
+        }
+        let out = if self.pack_host.has(&id) {
+            self.pack_host.reload(&pack)
+        } else {
+            self.pack_host
+                .start(&pack, LOCAL_PACK_IDX, self.pack_reserved.clone())
+        };
+        self.pack_requests(out);
+    }
+
     /// The arena name packs see: the one the client asked for, `""` for a
     /// public arena (the classic protocol never names it), and `None` offline.
     pub(super) fn pack_arena_name(&self) -> Option<String> {
@@ -165,19 +313,22 @@ impl Sandbox {
         self.pack_requests(out);
     }
 
-    /// Runs the packs' draw hooks for `layer` and draws what they drew.
+    /// Runs the packs' draw hooks for `layer` and draws what they drew. On
+    /// the HUD layer the console overlay goes on top while it is up.
     pub(super) fn draw_packs(&mut self, layer: Layer, ui: &Canvas, r: &mut Renderer) {
-        if !self.pack_host.any() {
-            return;
+        if self.pack_host.any() {
+            let screen = Screen {
+                width: ui.view_w as f64,
+                height: ui.view_h as f64,
+                scale: ui.scale as f64,
+            };
+            let out = self.pack_host.draw_hooks(layer, screen);
+            self.pack_requests(out);
+            self.pack_host.render(layer, ui, r);
         }
-        let screen = Screen {
-            width: ui.view_w as f64,
-            height: ui.view_h as f64,
-            scale: ui.scale as f64,
-        };
-        let out = self.pack_host.draw_hooks(layer, screen);
-        self.pack_requests(out);
-        self.pack_host.render(layer, ui, r);
+        if layer == Layer::Hud {
+            self.pack_host.render_console(ui, r);
+        }
     }
 
     /// A click on a pack's button. Returns whether one took it.
@@ -185,5 +336,57 @@ impl Sandbox {
         let (taken, out) = self.pack_host.click(x, y);
         self.pack_requests(out);
         taken
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::{PackWatch, WATCH_EVERY};
+    use crate::game::packs::Packs;
+
+    const MANIFEST: &str = "pack_id = \"test.watch\"\nname = \"Watch\"\ndescription = \"A test pack.\"\nversion = \"1.0.0\"\napi_version = 1\nlicense = \"MIT\"\nauthors = [\"Test\"]\n";
+
+    fn write(dir: &std::path::Path, title: &str) {
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(dir.join("manifest.toml"), MANIFEST).unwrap();
+        std::fs::write(
+            dir.join("scripts/main.lua"),
+            format!("function on_draw_hud(ui) ui.panel(0, 0, 50, 20, {{ title = '{title}' }}) end -- {}", title.len()),
+        )
+        .unwrap();
+    }
+
+    /// An edit is picked up once the files have settled for one look, and a
+    /// look with no change picks up nothing.
+    #[test]
+    fn an_edit_is_seen_once_it_settles() {
+        let dir = std::env::temp_dir().join(format!("oss-pack-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write(&dir, "One");
+        let first = oss_session::pack::load_local(&dir).expect("the test pack loads");
+        let mut w = PackWatch::default();
+        w.add(&dir, Some(&first));
+        let mut t = Instant::now() + WATCH_EVERY;
+        let mut look = |w: &mut PackWatch| {
+            t += WATCH_EVERY + Duration::from_millis(1);
+            w.changed(t)
+        };
+        assert!(look(&mut w).is_empty());
+
+        write(&dir, "Twenty");
+        assert!(look(&mut w).is_empty(), "waits for the files to settle");
+        assert_eq!(look(&mut w), std::slice::from_ref(&dir));
+        assert!(look(&mut w).is_empty());
+
+        // What the sandbox then does with it: the new version replaces the old.
+        let mut packs = Packs::default();
+        packs.start(&first, 1, Default::default());
+        let second = oss_session::pack::load_local(&dir).unwrap();
+        assert_ne!(second.content_hash, first.content_hash);
+        packs.reload(&second);
+        assert!(packs.any());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

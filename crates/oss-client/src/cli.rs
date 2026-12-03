@@ -68,6 +68,9 @@ Options:
   --lvz <file.lvz>          Show an LVZ file, offline or in a zone (repeatable)
   --pack <dir|zip>          Load a pack from a folder or zip, offline or in a
                             zone, checked like a downloaded one (repeatable)
+  --pack-watch              Reload --pack packs when their files change,
+                            without reconnecting; a version that fails to
+                            load leaves the previous one running
   --scale <n>               Integer pixel scale (default: from display DPI)
   --vsync                   Cap frame rate to the display refresh
   --fullscreen              Borderless fullscreen
@@ -194,6 +197,7 @@ fn parse_args(
     let mut config = None;
     let mut lvz = Vec::new();
     let mut packs = Vec::new();
+    let mut pack_watch = false;
     let mut follow = None;
     let mut attach = None;
     let mut record = None;
@@ -289,6 +293,7 @@ fn parse_args(
             "--config" => config = Some(PathBuf::from(value("--config")?)),
             "--lvz" => lvz.push(PathBuf::from(value("--lvz")?)),
             "--pack" => packs.push(PathBuf::from(value("--pack")?)),
+            "--pack-watch" => pack_watch = true,
             "--follow" => follow = Some(value("--follow")?),
             "--attach" => attach = Some(value("--attach")?),
             "--record" => record = Some(PathBuf::from(value("--record")?)),
@@ -460,6 +465,7 @@ fn parse_args(
             pad: Default::default(),
             lvz,
             packs,
+            pack_watch,
             player_name: None,
             login_file: None,
             saved: Default::default(),
@@ -550,6 +556,7 @@ fn parse_args(
         pad: Default::default(),
         lvz,
         packs,
+        pack_watch,
         player_name: None,
         login_file: None,
         saved: Default::default(),
@@ -619,6 +626,8 @@ fn finish_options(opts: &mut app::Options, cfg: config::Config) -> Result<(), St
     opts.fullscreen |= cfg.fullscreen;
     opts.mute |= cfg.mute;
     opts.volume = cfg.volume;
+    // The sound levels are shared with the mixer, so set them before it starts.
+    crate::audio::apply_settings(cfg.volume, cfg.mute, cfg.mix);
     opts.bindings = cfg.bindings;
     opts.macros = cfg.macros;
     opts.palette = cfg.palette;
@@ -802,6 +811,18 @@ mod tests {
             parse("--sandbox").unwrap().unwrap().security,
             SecurityMode::Auto
         );
+    }
+
+    /// `--pack-watch` is a switch; without it packs load once.
+    #[test]
+    fn pack_watch_is_a_switch() {
+        assert!(
+            parse("--sandbox --pack mine --pack-watch")
+                .unwrap()
+                .unwrap()
+                .pack_watch
+        );
+        assert!(!parse("--sandbox --pack mine").unwrap().unwrap().pack_watch);
     }
 
     /// `--pack` repeats, offline and in a zone alike.

@@ -19,12 +19,14 @@
 //!
 //! Opened from the start-up screen (F2, or Options) and from the Esc menu (O).
 //! Edits a copy of the settings; Save writes `oss-client.ini` and applies what
-//! can change while playing (bindings, macros, volume, pixel scale, fullscreen).
+//! can change while playing (bindings, macros, volume and the sound levels,
+//! mute, pixel scale, fullscreen).
 //! Rebinding waits for the next key press, which is captured with its modifiers
 //! (see [`SettingsUi::capture`]).
 
 use winit::keyboard::KeyCode;
 
+use crate::audio::Category;
 use crate::config::Config;
 use crate::game::chat::{MAX_CHAT, wrap};
 use crate::game::input::{Action, Binding, Mods, PadButton, Stroke, key_name};
@@ -135,6 +137,8 @@ enum Row {
     Vsync,
     Mute,
     Volume,
+    /// The loudness of one kind of sound, on top of the volume.
+    Mix(Category),
     Palette,
     InterfaceSize,
     Key(Action),
@@ -187,7 +191,7 @@ impl Part {
 impl Row {
     fn kind(self) -> Kind {
         match self {
-            Row::Scale | Row::Volume | Row::InterfaceSize => Kind::Number,
+            Row::Scale | Row::Volume | Row::Mix(_) | Row::InterfaceSize => Kind::Number,
             Row::Fullscreen | Row::Vsync | Row::Mute => Kind::Toggle,
             Row::Palette => Kind::Choice,
             Row::Key(_) | Row::Pad(_) | Row::Macro(_) => Kind::Parts,
@@ -292,6 +296,17 @@ const INTERFACE_MAX: i32 = 4;
 /// How far one press moves the volume.
 const VOLUME_STEP: i32 = 5;
 
+/// A level moved one step: to the next multiple of the step, so a volume of 63
+/// from the old slider goes to 65 or 60 rather than staying off the grid.
+fn volume_step(level: u32, dir: i32) -> i32 {
+    let v = level as i32;
+    if dir > 0 {
+        (v / VOLUME_STEP + 1) * VOLUME_STEP
+    } else {
+        (v + VOLUME_STEP - 1) / VOLUME_STEP * VOLUME_STEP - VOLUME_STEP
+    }
+}
+
 impl SettingsUi {
     pub fn new(cfg: Config) -> Self {
         Self {
@@ -366,7 +381,10 @@ impl SettingsUi {
     }
 
     /// The settings as they are now have been written: closing loses nothing.
+    ///
+    /// The sound levels take effect here, in whatever is playing.
     pub fn mark_saved(&mut self) {
+        crate::audio::apply_settings(self.cfg.volume, self.cfg.mute, self.cfg.mix);
         self.saved = self.cfg.clone();
         self.warned = false;
     }
@@ -375,7 +393,10 @@ impl SettingsUi {
     fn rows(&self) -> Vec<Row> {
         match self.section {
             Section::Video => vec![Row::Scale, Row::Fullscreen, Row::Vsync],
-            Section::Audio => vec![Row::Mute, Row::Volume],
+            Section::Audio => [Row::Mute, Row::Volume]
+                .into_iter()
+                .chain(Category::ALL.into_iter().map(Row::Mix))
+                .collect(),
             Section::Accessibility => vec![Row::Palette, Row::InterfaceSize],
             Section::Keys => Action::ALL
                 .into_iter()
@@ -569,16 +590,10 @@ impl SettingsUi {
                 let v = around(self.cfg.scale.unwrap_or(0) as i32 + dir, SCALE_MAX);
                 self.cfg.scale = (v > 0).then_some(v as u32);
             }
-            Row::Volume => {
-                // To the next multiple of the step, so a volume of 63 from the
-                // old slider goes to 65 or 60 rather than staying off the grid.
-                let v = self.cfg.volume as i32;
-                let next = if dir > 0 {
-                    (v / VOLUME_STEP + 1) * VOLUME_STEP
-                } else {
-                    (v + VOLUME_STEP - 1) / VOLUME_STEP * VOLUME_STEP - VOLUME_STEP
-                };
-                self.cfg.volume = around(next, 100) as u32;
+            Row::Volume => self.cfg.volume = around(volume_step(self.cfg.volume, dir), 100) as u32,
+            Row::Mix(cat) => {
+                let level = self.cfg.mix.get_mut(cat);
+                *level = around(volume_step(*level, dir), 100) as u32;
             }
             Row::InterfaceSize => {
                 self.cfg.ui_scale = around(self.cfg.ui_scale as i32 + dir, INTERFACE_MAX) as u32;
@@ -704,6 +719,13 @@ impl SettingsUi {
             Row::Vsync => "Vsync".into(),
             Row::Mute => "Mute".into(),
             Row::Volume => "Volume".into(),
+            Row::Mix(cat) => match cat {
+                Category::Weapons => "Weapons",
+                Category::Ui => "Interface",
+                Category::Voice => "Voice",
+                Category::Engine => "Engine",
+            }
+            .into(),
             Row::Palette => "Colour palette".into(),
             Row::InterfaceSize => "Interface size".into(),
             Row::Key(a) | Row::Pad(a) => action_title(a),
@@ -730,6 +752,7 @@ impl SettingsUi {
             Row::Vsync => on(self.cfg.vsync),
             Row::Mute => on(self.cfg.mute),
             Row::Volume => self.cfg.volume.to_string(),
+            Row::Mix(cat) => self.cfg.mix.get(cat).to_string(),
             Row::Palette => self.cfg.palette.name().replace('_', " "),
             Row::InterfaceSize => match self.cfg.ui_scale {
                 0 => "normal".into(),
@@ -777,8 +800,21 @@ impl SettingsUi {
             }
             Row::Fullscreen => "Borderless fullscreen. Applies when saved.".into(),
             Row::Vsync => "Caps the frame rate to the display's. Applies at the next start.".into(),
-            Row::Mute => "No sound at all. Applies at the next start.".into(),
+            Row::Mute => {
+                "No sound at all. Applies when saved; sound off at start-up needs a restart.".into()
+            }
             Row::Volume => "How loud, 0 to 100. Applies when saved.".into(),
+            Row::Mix(cat) => match cat {
+                Category::Weapons => {
+                    "Guns, bombs, mines, explosions and items. Applies when saved."
+                }
+                Category::Ui => {
+                    "Prizes, flags, goals, switches and pack sounds. Applies when saved."
+                }
+                Category::Voice => "Voice clips from packs. Applies when saved.",
+                Category::Engine => "Thrust. Applies when saved.",
+            }
+            .into(),
             Row::Palette => match self.cfg.palette {
                 PaletteKind::Standard => "Continuum's own colours.",
                 PaletteKind::Deuteranopia => "For red-green colour blindness (green-weak).",
@@ -919,7 +955,7 @@ impl SettingsUi {
                 Kind::Toggle => {
                     c.text(r, px, ry, label_colour, &self.label(row));
                     c.text(r, vx, ry, color::WHITE, &self.value(row));
-                    if matches!(row, Row::Vsync | Row::Mute) {
+                    if matches!(row, Row::Vsync) {
                         c.text(r, vx + 6.0 * 8.0, ry, color::GREEN, "(next start)");
                     }
                 }
@@ -1185,6 +1221,29 @@ mod tests {
         // Enter steps up and goes round, so one key reaches every value.
         press(&mut ui, &[KeyCode::Enter]);
         assert_eq!(ui.cfg.scale, None);
+    }
+
+    /// Each kind of sound has its own line under the volume, and moving one
+    /// leaves the volume and the other kinds where they were.
+    #[test]
+    fn each_sound_category_has_its_own_level() {
+        let mut ui = SettingsUi::new(Config::default());
+        press(
+            &mut ui,
+            &[KeyCode::Tab, KeyCode::ArrowDown, KeyCode::ArrowDown],
+        );
+        assert_eq!(ui.current(), Some(Row::Mix(Category::Weapons)));
+        press(&mut ui, &[KeyCode::ArrowLeft, KeyCode::ArrowLeft]);
+        assert_eq!(ui.cfg.mix.weapons, 90);
+        press(&mut ui, &[KeyCode::ArrowDown, KeyCode::ArrowLeft]);
+        assert_eq!(ui.current(), Some(Row::Mix(Category::Ui)));
+        assert_eq!(ui.cfg.mix.ui, 95);
+        assert_eq!(ui.cfg.volume, Config::default().volume);
+        assert_eq!((ui.cfg.mix.voice, ui.cfg.mix.engine), (100, 100));
+        assert_eq!(ui.label(Row::Mix(Category::Ui)), "Interface");
+        assert_eq!(ui.value(Row::Mix(Category::Weapons)), "90");
+        press(&mut ui, &[KeyCode::ArrowDown, KeyCode::ArrowDown]);
+        assert_eq!(ui.current(), Some(Row::Mix(Category::Engine)));
     }
 
     /// The volume moves in fives and lands on them, whatever the old slider left.
