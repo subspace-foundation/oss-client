@@ -157,13 +157,19 @@ impl Sandbox {
             Some(old) => *old = pack.clone(),
             None => self.packs.push(pack.clone()),
         }
-        let out = if self.pack_host.has(&id) {
-            self.pack_host.reload(&pack)
+        if self.pack_list.is_off(&id) {
+            // Turned off in the Packs menu: the new files wait until it is on.
+            return;
+        }
+        if self.pack_host.has(&id) {
+            let out = self.pack_host.reload(&pack);
+            self.pack_requests(out);
+            if self.pack_host.any_running(&id) {
+                self.pack_list.restarted(&id);
+            }
         } else {
-            self.pack_host
-                .start(&pack, LOCAL_PACK_IDX, self.pack_reserved.clone())
-        };
-        self.pack_requests(out);
+            self.start_pack(&pack, LOCAL_PACK_IDX);
+        }
     }
 
     /// The arena name packs see: the one the client asked for, `""` for a

@@ -12,6 +12,7 @@ pub mod login;
 pub mod lvz;
 pub mod netgraph;
 pub mod online;
+pub mod pack_list;
 pub mod packs;
 pub mod palette;
 pub mod playout;

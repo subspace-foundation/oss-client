@@ -1,0 +1,622 @@
+//! What the Packs menu shows and remembers: every pack the zone offered and
+//! every `--pack` loaded, what state each is in and why, and the player's
+//! choices (optional packs turned off, packs muted), which are kept across
+//! connections in `packs.txt` beside the settings file.
+//!
+//! Nothing here draws or touches the network, so the rules can be checked
+//! without a window: the sandbox feeds it the session's pack events and
+//! carries out what a choice asks for.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use oss_proto::ext::AckPack;
+use oss_session::pack::Pack;
+
+/// Where a pack row came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Listed by the zone, not here yet (being fetched, or it failed).
+    Zone,
+    /// The zone's, read from the pack cache.
+    Cached,
+    /// The zone's, downloaded this connection.
+    Downloaded,
+    /// Loaded with `--pack`, for development.
+    Local,
+}
+
+/// What a pack is doing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    /// Asked for; the zone has not answered yet.
+    Fetching,
+    /// Loaded, and its script (if it has one) running.
+    On,
+    /// Turned off by the player in this menu.
+    Off,
+    /// Its script stopped by itself; the sentence says why.
+    Stopped(String),
+    /// Inactive: it never loaded, and the sentence says why (the spec's
+    /// message where there is one).
+    Failed(String),
+}
+
+/// One pack in the menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub pack_id: String,
+    /// `1.2.3`.
+    pub version: String,
+    /// The manifest's name, or the pack id until the pack is here.
+    pub name: String,
+    /// The manifest's authors, joined.
+    pub authors: String,
+    /// The pack's files, unpacked, in bytes; 0 until the pack is here.
+    pub size: u64,
+    /// The zone requires it: it cannot be turned off here, since the zone
+    /// keeps a player without it out of the arenas that need it.
+    pub required: bool,
+    /// The `DATA` index the pack's script talks on.
+    pub pack_idx: u16,
+    pub source: Source,
+    pub state: State,
+    pub muted: bool,
+}
+
+impl Row {
+    /// Whether the player may turn this pack off (or back on).
+    pub fn switchable(&self) -> bool {
+        !self.required && matches!(self.state, State::On | State::Off | State::Stopped(_))
+    }
+
+    /// The state in a few words, for the row.
+    pub fn state_text(&self) -> String {
+        match &self.state {
+            State::Fetching => "fetching".into(),
+            State::On => "on".into(),
+            State::Off => "off".into(),
+            State::Stopped(why) => format!("stopped: {why}"),
+            State::Failed(why) => format!("failed: {why}"),
+        }
+    }
+
+    /// Where the pack came from, in a word.
+    pub fn source_text(&self) -> &'static str {
+        match self.source {
+            Source::Zone => "zone",
+            Source::Cached => "cached",
+            Source::Downloaded => "downloaded",
+            Source::Local => "local",
+        }
+    }
+}
+
+/// `1.2.3` from the wire's three numbers.
+fn version(v: [u16; 3]) -> String {
+    format!("{}.{}.{}", v[0], v[1], v[2])
+}
+
+/// A size for people: bytes, then KB and MB (1024s), one decimal under 10.
+pub fn size_text(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    let (n, unit) = if b < KB {
+        return format!("{bytes} B");
+    } else if b < KB * KB {
+        (b / KB, "KB")
+    } else {
+        (b / (KB * KB), "MB")
+    };
+    if n < 10.0 {
+        format!("{n:.1} {unit}")
+    } else {
+        format!("{n:.0} {unit}")
+    }
+}
+
+/// The player's choices, by pack id, so they hold for every version of a pack
+/// and on every zone that serves it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Prefs {
+    /// Optional packs turned off.
+    pub off: BTreeSet<String>,
+    /// Packs whose sounds are not played.
+    pub muted: BTreeSet<String>,
+}
+
+impl Prefs {
+    /// Reads `packs.txt`: `off = a, b` and `muted = c` lines. A missing or
+    /// unreadable file is no choices; a line it doesn't know is skipped.
+    pub fn parse(text: &str) -> Self {
+        let mut p = Prefs::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let set = match key.trim().to_ascii_lowercase().as_str() {
+                "off" => &mut p.off,
+                "muted" => &mut p.muted,
+                _ => continue,
+            };
+            set.extend(
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            );
+        }
+        p
+    }
+
+    pub fn to_text(&self) -> String {
+        let list = |s: &BTreeSet<String>| s.iter().cloned().collect::<Vec<_>>().join(", ");
+        format!(
+            "; The Packs menu's choices, by pack id. Required packs are never off.\n\
+             off = {}\n\
+             muted = {}\n",
+            list(&self.off),
+            list(&self.muted)
+        )
+    }
+
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .map(|t| Self::parse(&t))
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, self.to_text())
+    }
+}
+
+/// What a key in the menu asks the game to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Choice {
+    /// Stop this pack's script; it stays off on later connections.
+    TurnOff { pack_id: String },
+    /// Start this pack's script again, on its `DATA` index.
+    TurnOn { pack_id: String, pack_idx: u16 },
+    /// Play or silence this pack's sounds.
+    Mute { pack_id: String, muted: bool },
+    /// Empty the pack cache (asked twice).
+    ClearCache,
+}
+
+/// The Packs menu: its rows, the selected one, the saved choices.
+#[derive(Debug, Default)]
+pub struct PackList {
+    pub rows: Vec<Row>,
+    pub selected: usize,
+    pub prefs: Prefs,
+    /// Where `prefs` are saved; `None` keeps them for this run only.
+    prefs_path: Option<PathBuf>,
+    /// C was pressed once: the next C clears the cache.
+    pub clear_armed: bool,
+    /// The pack cache's archives and their bytes, counted when the menu opens.
+    pub cache: (usize, u64),
+    /// The menu is on screen.
+    pub open: bool,
+}
+
+impl PackList {
+    /// Reads the saved choices from `path` and saves there from now on.
+    pub fn use_prefs(&mut self, path: Option<PathBuf>) {
+        self.prefs = path.as_deref().map(Prefs::load).unwrap_or_default();
+        self.prefs_path = path;
+    }
+
+    fn save(&self) {
+        if let Some(path) = &self.prefs_path
+            && let Err(e) = self.prefs.save(path)
+        {
+            log::warn!("couldn't save {}: {e}", path.display());
+        }
+    }
+
+    fn row_mut(&mut self, pack_id: &str) -> Option<&mut Row> {
+        self.rows.iter_mut().find(|r| r.pack_id == pack_id)
+    }
+
+    /// The zone's list (`CAPS_ACK`): a row per pack, required first, each
+    /// fetching until it is ready or fails.
+    pub fn listed(&mut self, packs: &[AckPack]) {
+        let mut sorted: Vec<&AckPack> = packs.iter().collect();
+        sorted.sort_by_key(|p| !p.required);
+        for p in sorted {
+            let row = Row {
+                pack_id: p.pack.id.clone(),
+                version: version(p.pack.version),
+                name: p.pack.id.clone(),
+                authors: String::new(),
+                size: 0,
+                required: p.required,
+                pack_idx: p.pack_idx,
+                source: Source::Zone,
+                state: State::Fetching,
+                muted: self.prefs.muted.contains(&p.pack.id),
+            };
+            match self.row_mut(&p.pack.id) {
+                Some(old) => *old = row,
+                None => self.rows.push(row),
+            }
+        }
+    }
+
+    /// A pack is here. Returns whether to start it: not when the player
+    /// turned it off, which only an optional pack can be.
+    pub fn ready(&mut self, listing: &AckPack, pack: &Pack, cached: bool) -> bool {
+        let source = if cached {
+            Source::Cached
+        } else {
+            Source::Downloaded
+        };
+        self.arrived(pack, listing.required, listing.pack_idx, source)
+    }
+
+    /// A `--pack` loaded for development. Returns whether to start it.
+    pub fn local(&mut self, pack: &Pack, pack_idx: u16) -> bool {
+        self.arrived(pack, false, pack_idx, Source::Local)
+    }
+
+    fn arrived(&mut self, pack: &Pack, required: bool, pack_idx: u16, source: Source) -> bool {
+        let id = &pack.manifest.pack_id;
+        let off = !required && self.prefs.off.contains(id);
+        let row = Row {
+            pack_id: id.clone(),
+            version: pack.manifest.version.clone(),
+            name: pack.manifest.name.clone(),
+            authors: pack.manifest.authors.join(", "),
+            size: pack.files.values().map(|f| f.len() as u64).sum(),
+            required,
+            pack_idx,
+            source,
+            state: if off { State::Off } else { State::On },
+            muted: self.prefs.muted.contains(id),
+        };
+        match self.row_mut(id) {
+            Some(old) => *old = row,
+            None => self.rows.push(row),
+        }
+        !off
+    }
+
+    /// A pack the zone listed is inactive, with the reason to show.
+    pub fn failed(&mut self, listing: &AckPack, reason: &str) {
+        if self.row_mut(&listing.pack.id).is_none() {
+            self.listed(std::slice::from_ref(listing));
+        }
+        if let Some(row) = self.row_mut(&listing.pack.id) {
+            row.state = State::Failed(reason.to_string());
+        }
+    }
+
+    /// A running pack's script stopped by itself (it overran, or failed).
+    pub fn stopped(&mut self, pack_id: &str, why: String) {
+        if let Some(row) = self.row_mut(pack_id)
+            && row.state == State::On
+        {
+            row.state = State::Stopped(why);
+        }
+    }
+
+    /// A stopped pack's script runs again (a `--pack-watch` reload).
+    pub fn restarted(&mut self, pack_id: &str) {
+        if let Some(row) = self.row_mut(pack_id)
+            && matches!(row.state, State::Stopped(_))
+        {
+            row.state = State::On;
+        }
+    }
+
+    /// Whether the player turned this pack off.
+    pub fn is_off(&self, pack_id: &str) -> bool {
+        self.rows
+            .iter()
+            .any(|r| r.pack_id == pack_id && r.state == State::Off)
+    }
+
+    /// Up or down the list, staying on it.
+    pub fn select(&mut self, step: isize) {
+        let last = self.rows.len().saturating_sub(1) as isize;
+        self.selected = (self.selected as isize + step).clamp(0, last) as usize;
+        self.clear_armed = false;
+    }
+
+    /// On or off for the selected pack, if it may be switched. The choice
+    /// is saved, so it holds after a reconnect.
+    pub fn toggle_selected(&mut self) -> Option<Choice> {
+        self.clear_armed = false;
+        let row = self.rows.get_mut(self.selected)?;
+        if !row.switchable() {
+            return None;
+        }
+        let choice = if row.state == State::Off {
+            row.state = State::On;
+            self.prefs.off.remove(&row.pack_id);
+            Choice::TurnOn {
+                pack_id: row.pack_id.clone(),
+                pack_idx: row.pack_idx,
+            }
+        } else {
+            row.state = State::Off;
+            self.prefs.off.insert(row.pack_id.clone());
+            Choice::TurnOff {
+                pack_id: row.pack_id.clone(),
+            }
+        };
+        self.save();
+        Some(choice)
+    }
+
+    /// Mutes or unmutes the selected pack's sounds, and saves the choice.
+    pub fn mute_selected(&mut self) -> Option<Choice> {
+        self.clear_armed = false;
+        let row = self.rows.get_mut(self.selected)?;
+        row.muted = !row.muted;
+        if row.muted {
+            self.prefs.muted.insert(row.pack_id.clone());
+        } else {
+            self.prefs.muted.remove(&row.pack_id);
+        }
+        let choice = Choice::Mute {
+            pack_id: row.pack_id.clone(),
+            muted: row.muted,
+        };
+        self.save();
+        Some(choice)
+    }
+
+    /// C: the first press asks, the second clears.
+    pub fn clear_cache(&mut self) -> Option<Choice> {
+        if self.clear_armed {
+            self.clear_armed = false;
+            Some(Choice::ClearCache)
+        } else {
+            self.clear_armed = true;
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use oss_proto::ext::{AckPack, PackEntry};
+    use oss_session::pack::{Manifest, Pack};
+
+    use super::{Choice, PackList, Prefs, Source, State, size_text};
+
+    fn listing(id: &str, required: bool, pack_idx: u16) -> AckPack {
+        AckPack {
+            pack_idx,
+            required,
+            pack: PackEntry {
+                id: id.into(),
+                version: [1, 2, 0],
+                sha256: [7; 32],
+            },
+        }
+    }
+
+    fn pack(id: &str) -> Pack {
+        let mut files = BTreeMap::new();
+        files.insert("scripts/main.lua".to_string(), vec![0; 1500]);
+        files.insert("sounds/hi.wav".to_string(), vec![0; 548]);
+        Pack {
+            archive_sha256: Some([7; 32]),
+            content_hash: [0; 32],
+            manifest: Manifest {
+                pack_id: id.into(),
+                version: "1.2.0".into(),
+                api_version: 1,
+                name: format!("The {id} pack"),
+                description: String::new(),
+                authors: vec!["A. Author".into(), "B. Author".into()],
+                license: None,
+                homepage: None,
+                entry: None,
+                min_ext_protocol: 1,
+                requires: Vec::new(),
+                conflicts: Vec::new(),
+                files: None,
+            },
+            entry: Some("scripts/main.lua".into()),
+            files,
+        }
+    }
+
+    #[test]
+    fn the_zones_packs_are_listed_required_first_and_filled_in_as_they_arrive() {
+        let mut list = PackList::default();
+        list.listed(&[
+            listing("example.lights", false, 2),
+            listing("example.voice", true, 1),
+        ]);
+        let ids: Vec<_> = list.rows.iter().map(|r| r.pack_id.as_str()).collect();
+        assert_eq!(ids, ["example.voice", "example.lights"]);
+        assert!(list.rows.iter().all(|r| r.state == State::Fetching));
+        assert_eq!(list.rows[0].version, "1.2.0");
+
+        assert!(list.ready(
+            &listing("example.voice", true, 1),
+            &pack("example.voice"),
+            true
+        ));
+        let row = &list.rows[0];
+        assert_eq!(row.name, "The example.voice pack");
+        assert_eq!(row.authors, "A. Author, B. Author");
+        assert_eq!(row.size, 2048);
+        assert_eq!(row.source, Source::Cached);
+        assert_eq!(row.source_text(), "cached");
+        assert_eq!(row.state, State::On);
+
+        list.failed(
+            &listing("example.lights", false, 2),
+            "The zone could not send this pack (it is busy).",
+        );
+        assert_eq!(
+            list.rows[1].state_text(),
+            "failed: The zone could not send this pack (it is busy)."
+        );
+        assert!(
+            !list.rows[1].switchable(),
+            "a failed pack has nothing to switch"
+        );
+    }
+
+    #[test]
+    fn an_optional_pack_turned_off_stays_off_after_a_reconnect() {
+        let dir = std::env::temp_dir().join(format!("oss-pack-prefs-{}", std::process::id()));
+        let path = dir.join("packs.txt");
+        let _ = std::fs::remove_file(&path);
+
+        let mut first = PackList::default();
+        first.use_prefs(Some(path.clone()));
+        first.listed(&[listing("example.lights", false, 2)]);
+        assert!(first.ready(
+            &listing("example.lights", false, 2),
+            &pack("example.lights"),
+            false
+        ));
+        assert_eq!(
+            first.toggle_selected(),
+            Some(Choice::TurnOff {
+                pack_id: "example.lights".into()
+            })
+        );
+        assert_eq!(first.rows[0].state, State::Off);
+
+        // The next connection: a new list reads the same file.
+        let mut second = PackList::default();
+        second.use_prefs(Some(path.clone()));
+        second.listed(&[listing("example.lights", false, 2)]);
+        assert!(
+            !second.ready(
+                &listing("example.lights", false, 2),
+                &pack("example.lights"),
+                true
+            ),
+            "not started"
+        );
+        assert_eq!(second.rows[0].state, State::Off);
+
+        // And back on, which is saved too.
+        assert_eq!(
+            second.toggle_selected(),
+            Some(Choice::TurnOn {
+                pack_id: "example.lights".into(),
+                pack_idx: 2
+            })
+        );
+        assert!(Prefs::load(&path).off.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_required_pack_cannot_be_turned_off_even_by_an_old_choice() {
+        let mut list = PackList::default();
+        list.prefs.off.insert("example.voice".into());
+        list.listed(&[listing("example.voice", true, 1)]);
+        assert!(list.ready(
+            &listing("example.voice", true, 1),
+            &pack("example.voice"),
+            true
+        ));
+        assert_eq!(list.rows[0].state, State::On);
+        assert_eq!(list.toggle_selected(), None);
+        assert_eq!(list.rows[0].state, State::On);
+        // Muting is the player's alone, required or not.
+        assert_eq!(
+            list.mute_selected(),
+            Some(Choice::Mute {
+                pack_id: "example.voice".into(),
+                muted: true
+            })
+        );
+        assert!(list.prefs.muted.contains("example.voice"));
+    }
+
+    #[test]
+    fn a_stopped_pack_can_be_turned_off_and_back_on() {
+        let mut list = PackList::default();
+        assert!(list.local(&pack("example.dev"), 0xFFFF));
+        assert_eq!(list.rows[0].source_text(), "local");
+        list.stopped("example.dev", "it used too much time".into());
+        assert_eq!(list.rows[0].state_text(), "stopped: it used too much time");
+        assert!(matches!(
+            list.toggle_selected(),
+            Some(Choice::TurnOff { .. })
+        ));
+        assert!(matches!(
+            list.toggle_selected(),
+            Some(Choice::TurnOn {
+                pack_idx: 0xFFFF,
+                ..
+            })
+        ));
+        // `stopped` only moves a running pack: one turned off stays off.
+        list.toggle_selected();
+        list.stopped("example.dev", "late".into());
+        assert_eq!(list.rows[0].state, State::Off);
+        assert!(list.is_off("example.dev"));
+        // A reload that runs again puts a stopped row back on, and only that.
+        list.restarted("example.dev");
+        assert_eq!(list.rows[0].state, State::Off);
+        list.toggle_selected();
+        list.stopped("example.dev", "late".into());
+        list.restarted("example.dev");
+        assert_eq!(list.rows[0].state, State::On);
+    }
+
+    #[test]
+    fn clearing_the_cache_asks_first() {
+        let mut list = PackList::default();
+        list.listed(&[listing("a.b", false, 1), listing("c.d", false, 2)]);
+        assert_eq!(list.clear_cache(), None);
+        assert!(list.clear_armed);
+        assert_eq!(list.clear_cache(), Some(Choice::ClearCache));
+        assert!(!list.clear_armed);
+        // Anything else in between takes the question back.
+        assert_eq!(list.clear_cache(), None);
+        list.select(1);
+        assert_eq!(list.clear_cache(), None);
+        // Selection stays on the list.
+        list.select(5);
+        assert_eq!(list.selected, 1);
+        list.select(-9);
+        assert_eq!(list.selected, 0);
+    }
+
+    #[test]
+    fn choices_are_read_back_as_written() {
+        let mut p = Prefs::default();
+        p.off.insert("example.lights".into());
+        p.off.insert("example.hud".into());
+        p.muted.insert("example.voice".into());
+        assert_eq!(Prefs::parse(&p.to_text()), p);
+        // Hand-edited files: case, spaces, comments and strangers.
+        let p = Prefs::parse("; mine\nOFF = a.b ,, c.d\nvolume = 3\nnonsense\n# x\n");
+        assert_eq!(p.off.into_iter().collect::<Vec<_>>(), ["a.b", "c.d"]);
+        assert!(p.muted.is_empty());
+    }
+
+    #[test]
+    fn sizes_read_as_people_say_them() {
+        assert_eq!(size_text(0), "0 B");
+        assert_eq!(size_text(1023), "1023 B");
+        assert_eq!(size_text(2048), "2.0 KB");
+        assert_eq!(size_text(40 * 1024), "40 KB");
+        assert_eq!(size_text(3 * 1024 * 1024 / 2), "1.5 MB");
+    }
+}
