@@ -102,6 +102,9 @@ struct Zone {
     pack_archives: Vec<([u8; 32], Vec<u8>)>,
     /// Hashes asked for with `PACK_WANT`, in order.
     pack_wants: Vec<[u8; 32]>,
+    /// An archive written into this cache as the zone reads the `CAPS`: a pack
+    /// the client holds but did not list.
+    cache_after_caps: Option<(std::path::PathBuf, [u8; 32], Vec<u8>)>,
 }
 
 /// Stand-in LVZ contents (the session doesn't parse them).
@@ -117,6 +120,13 @@ impl Zone {
         if pkt.first() == Some(&oss_proto::ext::TYPE) {
             let frame = oss_proto::ext::Frame::decode(pkt, oss_proto::ext::Via::DATAGRAM)
                 .expect("a valid extension frame");
+            if let (oss_proto::ext::Message::Caps(_), Some((dir, sha, zip))) =
+                (&frame.message, self.cache_after_caps.take())
+            {
+                oss_session::pack::PackCache::new(dir)
+                    .store(&sha, &zip)
+                    .unwrap();
+            }
             if let (oss_proto::ext::Message::Caps(_), Some(ack)) = (&frame.message, &self.caps_ack)
             {
                 server.send(&ADDR, ack, true);
@@ -1399,10 +1409,138 @@ fn a_pack_is_downloaded_once_then_comes_from_the_cache() {
         ..Default::default()
     };
     let second = visit_with_packs(&mut zone, &cache);
+    assert_eq!(listed_packs(&zone), [sha], "CAPS lists the cached pack");
     assert!(zone.pack_wants.is_empty(), "a hit asks for nothing");
     assert!(matches!(
         &second[..],
         [SessionEvent::PackReady { cached: true, .. }]
+    ));
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// The pack hashes the client's `CAPS` listed.
+fn listed_packs(zone: &Zone) -> Vec<[u8; 32]> {
+    let mut caps = zone.ext.iter().filter_map(|f| match &f.message {
+        oss_proto::ext::Message::Caps(c) => Some(c),
+        _ => None,
+    });
+    let c = caps.next().expect("a CAPS");
+    assert!(caps.next().is_none(), "one CAPS");
+    c.packs.iter().map(|p| p.sha256).collect()
+}
+
+/// A client that already holds the zone's required pack lists it in `CAPS`
+/// (id, version and hash), then enters with it from the cache and downloads
+/// nothing, even though the zone has never seen this client before.
+#[test]
+fn a_cached_required_pack_is_listed_and_entered_with_no_download() {
+    let cache = std::env::temp_dir().join(format!("oss-pack-listed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let zip = pack_fixture("voice-menu.zip");
+    let sha = oss_session::pack::sha256(&zip);
+    let store = oss_session::pack::PackCache::new(&cache);
+    store.store(&sha, &zip).unwrap();
+
+    let mut zone = Zone {
+        caps_ack: Some(ack_listing(sha)),
+        // The zone would serve it, but must not be asked.
+        pack_archives: vec![(sha, zip)],
+        ..Default::default()
+    };
+    let events = visit_with_packs(&mut zone, &cache);
+    let caps = zone
+        .ext
+        .iter()
+        .find_map(|f| match &f.message {
+            oss_proto::ext::Message::Caps(c) => Some(c.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        caps.packs,
+        [oss_proto::ext::PackEntry {
+            id: "example.voice-menu".into(),
+            version: [1, 0, 0],
+            sha256: sha,
+        }]
+    );
+    assert!(zone.pack_wants.is_empty(), "no PACK_WANT");
+    match &events[..] {
+        [
+            SessionEvent::PackReady {
+                cached: true,
+                listing,
+                ..
+            },
+        ] => {
+            assert_eq!(listing.pack.sha256, sha)
+        }
+        other => panic!("{other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// A cached copy of the same pack at other bytes (an older release, say) is
+/// still listed, but it is not what the zone wants: the client downloads the
+/// listed archive and keeps both.
+#[test]
+fn a_stale_cached_pack_is_listed_and_the_offered_one_downloaded() {
+    let cache = std::env::temp_dir().join(format!("oss-pack-stale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let old = pack_fixture("voice-menu-with-dirs.zip");
+    let old_sha = oss_session::pack::sha256(&old);
+    let new = pack_fixture("voice-menu.zip");
+    let new_sha = oss_session::pack::sha256(&new);
+    assert_ne!(old_sha, new_sha);
+    let store = oss_session::pack::PackCache::new(&cache);
+    store.store(&old_sha, &old).unwrap();
+
+    let mut zone = Zone {
+        caps_ack: Some(ack_listing(new_sha)),
+        pack_archives: vec![(new_sha, new)],
+        ..Default::default()
+    };
+    let events = visit_with_packs(&mut zone, &cache);
+    assert_eq!(listed_packs(&zone), [old_sha], "the stale copy is listed");
+    assert_eq!(zone.pack_wants, [new_sha], "the offered one is fetched");
+    match &events[..] {
+        [
+            SessionEvent::PackReady {
+                cached: false,
+                listing,
+                ..
+            },
+        ] => {
+            assert_eq!(listing.pack.sha256, new_sha)
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(store.path(&new_sha).exists() && store.path(&old_sha).exists());
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// The zone only knows what `CAPS` listed. A pack the client holds but did not
+/// list (it did not fit in the frame, or arrived after `CAPS` went) is unknown
+/// to the zone, so the client asks for it rather than assume.
+#[test]
+fn a_cached_pack_that_was_not_listed_is_asked_for() {
+    let cache = std::env::temp_dir().join(format!("oss-pack-unlisted-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let zip = pack_fixture("voice-menu.zip");
+    let sha = oss_session::pack::sha256(&zip);
+
+    let mut zone = Zone {
+        caps_ack: Some(ack_listing(sha)),
+        pack_archives: vec![(sha, zip.clone())],
+        cache_after_caps: Some((cache.clone(), sha, zip)),
+        ..Default::default()
+    };
+    let events = visit_with_packs(&mut zone, &cache);
+    assert!(listed_packs(&zone).is_empty());
+    assert_eq!(zone.pack_wants, [sha]);
+    assert!(matches!(
+        &events[..],
+        [SessionEvent::PackReady { cached: false, .. }]
     ));
     let _ = std::fs::remove_dir_all(&cache);
 }
