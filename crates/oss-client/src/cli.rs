@@ -449,6 +449,7 @@ fn parse_args(
             macros: Vec::new(),
             palette: Default::default(),
             ui_scale: 0,
+            view_cap: (0, 0),
             directories: directories.clone(),
             security: security.clone().unwrap_or_default(),
             security_from_cli: security.is_some(),
@@ -538,6 +539,7 @@ fn parse_args(
         macros: Vec::new(),
         palette: Default::default(),
         ui_scale: 0,
+        view_cap: (0, 0),
         directories,
         security_from_cli: security.is_some(),
         security: security.unwrap_or_default(),
@@ -621,6 +623,7 @@ fn finish_options(opts: &mut app::Options, cfg: config::Config) -> Result<(), St
     opts.macros = cfg.macros;
     opts.palette = cfg.palette;
     opts.ui_scale = cfg.ui_scale;
+    opts.view_cap = cfg.view_cap;
     opts.pad = cfg.pad;
     opts.directories.extend(cfg.directories);
     // The command line wins over the settings file. The file's word is read

@@ -68,6 +68,10 @@ pub struct Config {
     pub scale: Option<u32>,
     pub vsync: bool,
     pub fullscreen: bool,
+    /// The most of the map to show, in game pixels (width, height), when the
+    /// zone sets no cap of its own; the rest of the window is a black bar. 0 on
+    /// an axis is no cap, the default.
+    pub view_cap: (u16, u16),
     pub mute: bool,
     /// Master volume, 0-100.
     pub volume: u32,
@@ -99,6 +103,7 @@ impl Default for Config {
             scale: None,
             vsync: false,
             fullscreen: false,
+            view_cap: (0, 0),
             mute: false,
             volume: 60,
             name: None,
@@ -201,6 +206,12 @@ impl Config {
                 ("video", "scale") => number(value, 0, 8).map(|n| c.scale = (n > 0).then_some(n)),
                 ("video", "vsync") => flag(value).map(|b| c.vsync = b),
                 ("video", "fullscreen") => flag(value).map(|b| c.fullscreen = b),
+                ("video", "max_view_width") => {
+                    number(value, 0, u16::MAX.into()).map(|n| c.view_cap.0 = n as u16)
+                }
+                ("video", "max_view_height") => {
+                    number(value, 0, u16::MAX.into()).map(|n| c.view_cap.1 = n as u16)
+                }
                 ("audio", "mute") => flag(value).map(|b| c.mute = b),
                 ("audio", "volume") => number(value, 0, 100).map(|n| c.volume = n),
                 ("accessibility", "palette") => crate::game::palette::PaletteKind::from_name(value)
@@ -305,9 +316,12 @@ impl Config {
             "scale = {}          ; integer pixel scale 1-8, 0 = from the display\n",
             self.scale.unwrap_or(0)
         );
+        s += &format!("vsync = {}\nfullscreen = {}\n", self.vsync, self.fullscreen);
         s += &format!(
-            "vsync = {}\nfullscreen = {}\n\n",
-            self.vsync, self.fullscreen
+            "; Show at most this much of the map, in game pixels, with black bars\n\
+             ; around it, when the zone sets no limit of its own. 0 = no limit.\n\
+             max_view_width = {}\nmax_view_height = {}\n\n",
+            self.view_cap.0, self.view_cap.1
         );
         s += &format!(
             "[audio]\nmute = {}\nvolume = {}         ; 0-100\n\n",
@@ -608,6 +622,7 @@ mod tests {
             volume: 25,
             palette: crate::game::palette::PaletteKind::Tritanopia,
             ui_scale: 2,
+            view_cap: (1280, 0),
             pad: {
                 let mut p = PadBindings::default();
                 p.set(Action::Gun, vec![PadButton::R2, PadButton::South]);
