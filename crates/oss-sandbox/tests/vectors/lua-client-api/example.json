@@ -1,0 +1,218 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.1.0",
+  "description": "The Voice Menu example pack script.",
+  "cases": [
+    {
+      "id": "voice-menu",
+      "description": "The Voice Menu example: open, draw, request clip 2, play it.",
+      "section": "example-voice-menu",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav",
+            "sounds/clip2.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "-- example.voice-menu\nlocal OPEN, N = false, 3\nlocal MSG_REQ, MSG_PLAY = 0x01, 0x02\nlocal CLIPS = { 'sounds/clip1.wav', 'sounds/clip2.wav', 'sounds/clip3.wav' }\n\nfunction on_load() oss.bind_key('F3') end\n\nlocal function request(id)\n  if id >= 1 and id <= N then oss.send(string.char(MSG_REQ, id)) end\nend\n\nfunction on_ui_event(ev)\n  if ev.kind == 'key' and ev.key == 'F3' and ev.down then\n    OPEN = not OPEN\n  elseif OPEN and ev.kind == 'key' and ev.down and ev.key >= '1' and ev.key <= '3' then\n    request(tonumber(ev.key))\n  elseif ev.kind == 'click' and ev.id and ev.id:find('^clip:') then\n    request(tonumber(ev.id:sub(6)))\n  end\nend\n\nfunction on_draw_hud(ui)\n  if not OPEN then return end\n  ui.panel(20, 80, 240, 120, { title = 'Voice' })\n  for i = 1, N do\n    ui.button(28, 88 + i * 28, 200, 24, i .. '  clip ' .. i, { id = 'clip:' .. i })\n  end\nend\n\nfunction on_ext(payload)\n  if #payload >= 2 and payload:byte(1) == MSG_PLAY then\n    local clip = CLIPS[payload:byte(2)]\n    if clip then oss.sound(clip, 1.0) end\n  end\nend\n",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 720,
+                  "scale": 1
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "key",
+                "key": "F3",
+                "down": true
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 720,
+                  "scale": 1
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "key",
+                "key": "2",
+                "down": true
+              }
+            ]
+          },
+          {
+            "call": "on_ext",
+            "args": [
+              {
+                "bytes_hex": "02020500"
+              }
+            ]
+          },
+          {
+            "call": "on_ext",
+            "args": [
+              {
+                "bytes_hex": "0209"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "panel",
+                    "x": 20,
+                    "y": 80,
+                    "w": 240,
+                    "h": 120,
+                    "title": "Voice"
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "button",
+                    "x": 28,
+                    "y": 116,
+                    "w": 200,
+                    "h": 24,
+                    "label": "1  clip 1",
+                    "id": "clip:1"
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "button",
+                    "x": 28,
+                    "y": 144,
+                    "w": 200,
+                    "h": 24,
+                    "label": "2  clip 2",
+                    "id": "clip:2"
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "button",
+                    "x": 28,
+                    "y": 172,
+                    "w": 200,
+                    "h": 24,
+                    "label": "3  clip 3",
+                    "id": "clip:3"
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "send": {
+                    "pack_idx": 3,
+                    "payload_hex": "0102"
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "sound": {
+                    "asset": "sounds/clip2.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

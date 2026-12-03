@@ -1,0 +1,14 @@
+# Lua conformance vectors (vendored)
+
+Copied unchanged from the Open SubSpace extension spec repository,
+`subspace-foundation/subspace-extensions`, at commit `5ce6b0f` (the Lua pages
+were added there):
+
+- `lua-sandbox/*.json` from `conformance/vectors/lua-sandbox/`
+- `lua-client-api/*.json` from `conformance/vectors/lua-client-api/`
+- `fixtures/lua-sandbox/*.lua` from `conformance/fixtures/lua-sandbox/`
+
+`source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.
+The server module API vectors (`lua-server-api/`) are not vendored: the client
+has no server profile. All of it is synthetic test data made for the spec.
+Refresh by copying the same files again; `tests/vectors.rs` runs every case.
