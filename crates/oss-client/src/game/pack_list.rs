@@ -309,6 +309,22 @@ impl PackList {
         }
     }
 
+    /// A stopped pack's script runs again (a `--pack-watch` reload).
+    pub fn restarted(&mut self, pack_id: &str) {
+        if let Some(row) = self.row_mut(pack_id)
+            && matches!(row.state, State::Stopped(_))
+        {
+            row.state = State::On;
+        }
+    }
+
+    /// Whether the player turned this pack off.
+    pub fn is_off(&self, pack_id: &str) -> bool {
+        self.rows
+            .iter()
+            .any(|r| r.pack_id == pack_id && r.state == State::Off)
+    }
+
     /// Up or down the list, staying on it.
     pub fn select(&mut self, step: isize) {
         let last = self.rows.len().saturating_sub(1) as isize;
@@ -553,6 +569,14 @@ mod tests {
         list.toggle_selected();
         list.stopped("example.dev", "late".into());
         assert_eq!(list.rows[0].state, State::Off);
+        assert!(list.is_off("example.dev"));
+        // A reload that runs again puts a stopped row back on, and only that.
+        list.restarted("example.dev");
+        assert_eq!(list.rows[0].state, State::Off);
+        list.toggle_selected();
+        list.stopped("example.dev", "late".into());
+        list.restarted("example.dev");
+        assert_eq!(list.rows[0].state, State::On);
     }
 
     #[test]

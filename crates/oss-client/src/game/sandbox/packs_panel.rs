@@ -22,14 +22,15 @@ impl Sandbox {
         self.pack_list.use_prefs(path);
     }
 
-    /// Starts a pack's script, muted if the player muted it.
+    /// Starts a pack's script, muted from its first call if the player
+    /// muted it.
     pub(super) fn start_pack(&mut self, pack: &Pack, pack_idx: u16) {
-        let started = self
-            .pack_host
-            .start(pack, pack_idx, self.pack_reserved.clone());
         let id = &pack.manifest.pack_id;
         self.pack_host
             .set_muted(id, self.pack_list.prefs.muted.contains(id));
+        let started = self
+            .pack_host
+            .start(pack, pack_idx, self.pack_reserved.clone());
         self.pack_requests(started);
     }
 

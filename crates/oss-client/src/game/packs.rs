@@ -195,6 +195,9 @@ pub(super) struct Packs {
     /// Textures of a reloaded pack's old images, freed at the next render.
     stale: Vec<TextureId>,
     console: Console,
+    /// Pack ids the player muted, so a pack started later is muted from its
+    /// first call (`on_load` included).
+    muted: BTreeSet<String>,
 }
 
 impl Default for Packs {
@@ -205,6 +208,7 @@ impl Default for Packs {
             images: HashMap::new(),
             stale: Vec::new(),
             console: Console::default(),
+            muted: BTreeSet::new(),
         }
     }
 }
@@ -265,7 +269,7 @@ impl Packs {
             world: Vec::new(),
             buttons: Vec::new(),
             told_disabled: false,
-            muted: false,
+            muted: self.muted.contains(&pack.manifest.pack_id),
         };
         let mut out = Vec::new();
         if running.script.is_running() {
@@ -282,6 +286,13 @@ impl Packs {
     /// Whether a pack with this id was started (running or not).
     pub fn has(&self, pack_id: &str) -> bool {
         self.list.iter().any(|p| p.pack_id == pack_id)
+    }
+
+    /// Whether this pack's script is running.
+    pub fn any_running(&self, pack_id: &str) -> bool {
+        self.list
+            .iter()
+            .any(|p| p.pack_id == pack_id && p.script.is_running())
     }
 
     /// Stops one pack (the player turned it off in the Packs menu). Its
@@ -301,6 +312,11 @@ impl Packs {
 
     /// Plays or silences one pack's sounds, now and after it is started again.
     pub fn set_muted(&mut self, pack_id: &str, muted: bool) {
+        if muted {
+            self.muted.insert(pack_id.to_string());
+        } else {
+            self.muted.remove(pack_id);
+        }
         for p in self.list.iter_mut().filter(|p| p.pack_id == pack_id) {
             p.muted = muted;
         }
@@ -876,6 +892,17 @@ mod tests {
         assert!(!packs.has("example.voice-menu"));
         assert!(packs.ext(9, &[0x02, 0x03]).is_empty(), "off");
         assert!(packs.stop("example.voice-menu").is_empty(), "already off");
+
+        // Muted before it starts: silent from its first call. Unmuted, the
+        // same pack plays on load, so the silence is the mute's.
+        let mut noisy = script_pack("oss.sound('sounds/x.wav')");
+        noisy.files.insert("sounds/x.wav".into(), vec![0; 64]);
+        let plays = |out: &[Request]| out.iter().any(|r| matches!(r, Request::Sound { .. }));
+        assert!(plays(&packs.start(&noisy, 2, reserved())));
+        packs.set_muted("test.script", true);
+        let out = packs.start(&noisy, 2, reserved());
+        assert!(!plays(&out), "{out:?}");
+        assert!(packs.any_running("test.script"));
     }
 
     /// A script that loops forever is stopped after three overruns and says
