@@ -204,6 +204,9 @@ pub struct Sandbox {
     link_spots: Vec<(Rect, String)>,
     /// A link the player clicked, waiting for Y or N. Nothing opens without it.
     pub(super) link_prompt: Option<String>,
+    /// The question went up this frame: keys already on their way, typed
+    /// before the player could read it, do not answer it.
+    link_prompt_fresh: bool,
     /// Watching instead of flying (online spectator mode).
     pub(super) spectating: bool,
     spec_cam: (f32, f32),
@@ -407,6 +410,7 @@ impl Sandbox {
             menu_spots: Vec::new(),
             link_spots: Vec::new(),
             link_prompt: None,
+            link_prompt_fresh: false,
             world,
             me_id,
             objects,
@@ -1024,7 +1028,9 @@ impl Sandbox {
             return;
         }
         if self.link_prompt.is_some() {
-            self.link_prompt_input(strokes);
+            if !std::mem::take(&mut self.link_prompt_fresh) {
+                self.link_prompt_input(strokes);
+            }
             edges.clear();
             return;
         }
@@ -1140,6 +1146,7 @@ impl Sandbox {
                 stroke.text,
                 matches!(key, Some(KeyCode::Enter | KeyCode::NumpadEnter)),
                 key == Some(KeyCode::Escape),
+                stroke.repeat,
             );
             match answer {
                 chat::LinkAnswer::Open => {
@@ -1165,10 +1172,15 @@ impl Sandbox {
     /// A click on a link in the chat log asks before opening it; `true` when the
     /// click was on one.
     pub(super) fn click_link(&mut self, x: f32, y: f32) -> bool {
+        // The help and the news cover the log; a click there is on them.
+        if self.help_open || self.news_open {
+            return false;
+        }
         let Some((_, url)) = self.link_spots.iter().find(|(rect, _)| rect.holds(x, y)) else {
             return false;
         };
         self.link_prompt = Some(url.clone());
+        self.link_prompt_fresh = true;
         true
     }
 
@@ -2957,8 +2969,6 @@ impl Sandbox {
     }
 }
 
-/// How many characters wide the chat area is: the view minus the radar beside it,
-/// as Continuum lays it out (nullspace keeps `surface_dim.x - radar_size` clear).
 /// The line under a link in the chat log.
 const LINK_UNDERLINE: [f32; 4] = [0.55, 0.75, 1.0, 0.9];
 
@@ -2999,6 +3009,8 @@ fn draw_link_prompt(c: &Canvas, r: &mut Renderer, url: &str) {
     );
 }
 
+/// How many characters wide the chat area is: the view minus the radar beside it,
+/// as Continuum lays it out (nullspace keeps `surface_dim.x - radar_size` clear).
 fn chat_width(c: &Canvas) -> usize {
     ((c.view_w - hud::radar_dim(c) - 12.0) / 8.0).max(16.0) as usize
 }

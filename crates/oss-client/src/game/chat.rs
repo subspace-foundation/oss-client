@@ -381,10 +381,15 @@ pub enum LinkAnswer {
     Wait,
 }
 
-/// The answer a key gives: `ch` is the character it types, if any, and `enter`
-/// and `escape` say whether it is one of those keys being pressed (not
-/// repeated). Only a deliberate Y or Enter opens a link.
-pub fn link_answer(ch: Option<char>, enter: bool, escape: bool) -> LinkAnswer {
+/// The answer a key gives: `ch` is the character it types, if any, `enter` and
+/// `escape` say whether it is one of those keys, and `repeat` that the OS sent
+/// it because a key is being held. Only a deliberate Y or Enter opens a link: a
+/// held key answers nothing, so a `y` held down from before the question came up
+/// cannot open it.
+pub fn link_answer(ch: Option<char>, enter: bool, escape: bool, repeat: bool) -> LinkAnswer {
+    if repeat {
+        return LinkAnswer::Wait;
+    }
     match ch {
         Some('y' | 'Y') => LinkAnswer::Open,
         Some('n' | 'N') => LinkAnswer::Cancel,
@@ -1400,19 +1405,31 @@ mod tests {
     /// And only a safe https address is ever handed to the system.
     #[test]
     fn links_never_open_silently() {
-        assert_eq!(link_answer(Some('y'), false, false), LinkAnswer::Open);
-        assert_eq!(link_answer(Some('Y'), false, false), LinkAnswer::Open);
-        assert_eq!(link_answer(None, true, false), LinkAnswer::Open);
-        assert_eq!(link_answer(Some('n'), false, false), LinkAnswer::Cancel);
-        assert_eq!(link_answer(None, false, true), LinkAnswer::Cancel);
+        assert_eq!(
+            link_answer(Some('y'), false, false, false),
+            LinkAnswer::Open
+        );
+        assert_eq!(
+            link_answer(Some('Y'), false, false, false),
+            LinkAnswer::Open
+        );
+        assert_eq!(link_answer(None, true, false, false), LinkAnswer::Open);
+        assert_eq!(
+            link_answer(Some('n'), false, false, false),
+            LinkAnswer::Cancel
+        );
+        assert_eq!(link_answer(None, false, true, false), LinkAnswer::Cancel);
         for ch in ['a', ' ', '1', 'h', '\'', ':'] {
             assert_eq!(
-                link_answer(Some(ch), false, false),
+                link_answer(Some(ch), false, false, false),
                 LinkAnswer::Wait,
                 "{ch:?}"
             );
         }
-        assert_eq!(link_answer(None, false, false), LinkAnswer::Wait);
+        assert_eq!(link_answer(None, false, false, false), LinkAnswer::Wait);
+        // A held key answers nothing, Y and Enter included.
+        assert_eq!(link_answer(Some('y'), false, false, true), LinkAnswer::Wait);
+        assert_eq!(link_answer(Some('\r'), true, false, true), LinkAnswer::Wait);
 
         assert!(safe_link("https://example.org/x?y=1&z=2"));
         assert!(!safe_link("http://example.org"));
