@@ -177,8 +177,9 @@ pub struct Options {
     /// that it is -- the same hole `--press` was, one screen along. Positions
     /// are in UI pixels (game pixels from the top-left), which is what every
     /// position in the drawing code is in, so a click can be aimed at what a
-    /// screenshot shows. The settings window is drawn in the same units, so a
-    /// click on it is aimed the same way.
+    /// screenshot shows. The settings window is drawn at the interface scale
+    /// but is clicked in these same units, converted when it reads them; at
+    /// the default interface size the two are the same.
     pub pointer: Vec<ScriptedPoint>,
     /// `--send`: lines to type in game at the given times, for scripted smoke tests
     /// (a live `?go`, say). Sorted soonest-last, so the game screen pops them off the
@@ -885,12 +886,18 @@ impl App {
         // underneath can, and the key table's actions are dropped so nothing
         // fires in the game when the window closes.
         if let Some(ui) = self.settings.as_mut() {
+            // In the window's units as the last frame drew it, before a key
+            // below can change the interface size.
+            let at = match (cursor, self.running.as_ref()) {
+                (Some(p), Some(run)) => Some(ui.pointer(run.renderer.size(), run.scale, p)),
+                _ => None,
+            };
             let strokes = self.input.take_strokes();
             self.input.take_edges();
             let mut action = ui.input(&strokes, self.input.shift(), self.input.ctrl());
             if std::mem::take(&mut self.clicked)
                 && action == UiAction::None
-                && let Some((mx, my)) = cursor
+                && let Some((mx, my)) = at
             {
                 action = ui.click(mx, my);
             }
@@ -1409,7 +1416,8 @@ fn load_art(dir: &AssetDirs, renderer: &mut Renderer) -> Result<(Art, TextureId)
 }
 
 /// Draws the settings window over whichever screen opened it, with that
-/// screen's artwork, at the pixel scale the pointer is measured in.
+/// screen's artwork, at the interface scale ([`SettingsUi::scale`]). The
+/// pointer arrives in the pixel scale's units and is converted here.
 fn draw_settings(
     ui: &mut SettingsUi,
     screen: &Screen,
@@ -1423,7 +1431,8 @@ fn draw_settings(
         Screen::Game(game) => game.artwork(),
         Screen::Empty => return,
     };
-    let mut c = Canvas::new(art, atlas, r.size(), scale, (0.0, 0.0));
+    let cursor = cursor.map(|p| ui.pointer(r.size(), scale, p));
+    let mut c = Canvas::new(art, atlas, r.size(), ui.scale(r.size(), scale), (0.0, 0.0));
     // In the palette being chosen, so a player picking one for their eyes sees
     // it before saving it rather than after.
     c.tints = ui.cfg.palette.text_tints();
