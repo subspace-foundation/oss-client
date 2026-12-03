@@ -1,0 +1,61 @@
+//! The packs `oss-pack new` starts from. Each is a complete, valid pack;
+//! `new` copies it and gives it the new folder's `pack_id`.
+
+/// A pack to start from.
+pub struct Template {
+    /// What `oss-pack new` is given, such as `voice-menu`.
+    pub name: &'static str,
+    /// One line for the help.
+    pub about: &'static str,
+    /// Every file, `manifest.toml` included, by pack path.
+    pub files: &'static [(&'static str, &'static [u8])],
+}
+
+macro_rules! file {
+    ($path:literal, $from:literal) => {
+        ($path, include_bytes!($from) as &[u8])
+    };
+}
+
+/// Every template, in the order the help lists them.
+pub const TEMPLATES: &[Template] = &[
+    Template {
+        name: "blank",
+        about: "a manifest and a script that binds a key and prints; nothing else",
+        files: &[
+            file!("manifest.toml", "../templates/blank/manifest.toml"),
+            file!("scripts/main.lua", "../templates/blank/scripts/main.lua"),
+        ],
+    },
+    Template {
+        name: "voice-menu",
+        about: "the example Voice Menu: a key opens a menu, a digit asks the zone to play a clip",
+        files: &[
+            file!(
+                "manifest.toml",
+                "../../../examples/voice-menu/manifest.toml"
+            ),
+            file!(
+                "scripts/main.lua",
+                "../../../examples/voice-menu/scripts/main.lua"
+            ),
+            file!(
+                "sounds/clip1.wav",
+                "../../../examples/voice-menu/sounds/clip1.wav"
+            ),
+            file!(
+                "sounds/clip2.wav",
+                "../../../examples/voice-menu/sounds/clip2.wav"
+            ),
+            file!(
+                "sounds/clip3.wav",
+                "../../../examples/voice-menu/sounds/clip3.wav"
+            ),
+        ],
+    },
+];
+
+/// The template called `name`.
+pub fn find(name: &str) -> Option<&'static Template> {
+    TEMPLATES.iter().find(|t| t.name == name)
+}
