@@ -119,12 +119,13 @@ pub struct Login {
     /// A cold install: there is no `login.ini` yet, so this form has never
     /// taken anyone into a zone, and the command line named no zone either.
     ///
-    /// While this holds and the name is empty, Enter flies the offline arena
-    /// that ships with the client instead of asking for a name, and the foot of
-    /// the screen says so ([`Self::welcome`]). A new player is in a ship after
-    /// one key, without having read anything; typing a name gives Enter back
-    /// to the zone list, and the first zone played writes `login.ini`, after
-    /// which the form is the ordinary one.
+    /// While this holds, the name is empty and the zone is still the default,
+    /// Enter flies the offline arena that ships with the client instead of
+    /// asking for a name, and the foot of the screen says so
+    /// ([`Self::welcome`]). A new player is in a ship after one key, without
+    /// having read anything; typing a name or picking a zone gives Enter back
+    /// to the zone, and the first zone played writes `login.ini`, after which
+    /// the form is the ordinary one.
     pub first_run: bool,
     /// Everything the command line asked for that this form does not own.
     ///
@@ -253,9 +254,12 @@ impl Login {
     }
 
     /// The line shown at the foot of a cold install's form, while Enter flies
-    /// the offline arena; `None` once there is a name to play a zone with.
+    /// the offline arena; `None` once there is a name to play a zone with, or
+    /// once a zone has been picked from the list or typed in -- someone who has
+    /// chosen a zone wants that zone, and is asked for a name for it.
     pub fn welcome(&self) -> Option<&'static str> {
-        (self.first_run && self.name.trim().is_empty()).then_some(
+        let untouched_zone = self.server == Login::default().server;
+        (self.first_run && untouched_zone && self.name.trim().is_empty()).then_some(
             "New here? Press Enter to fly now, offline in the sandbox. \
              Type a name to play a zone.",
         )
@@ -1213,6 +1217,22 @@ mod tests {
             l.input(&strokes(&[KeyCode::Enter], ""), false),
             Some(Choice::Sandbox)
         );
+    }
+
+    /// A zone picked from the list (or typed) on a cold install is a choice of
+    /// zone: Enter asks for a name for it rather than flying the sandbox.
+    #[test]
+    fn a_zone_picked_on_a_cold_install_asks_for_a_name() {
+        let s = Scratch::new("picked");
+        let mut l = Login::load(
+            Some(&s.file()),
+            None,
+            Box::new(Login::default().into_base()),
+        );
+        l.server = "zone.example:5000".into();
+        assert_eq!(l.welcome(), None);
+        assert_eq!(l.input(&strokes(&[KeyCode::Enter], ""), false), None);
+        assert_eq!(l.error.as_deref(), Some("Enter a name"));
     }
 
     /// Once a zone has been played the form is the ordinary one: an empty name

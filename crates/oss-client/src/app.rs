@@ -1854,6 +1854,7 @@ fn draw_start_screen(
     // key lines so that their regions are in before this asks what is under the
     // pointer.
     let hint = cursor.and_then(|(mx, my)| spots.at(mx, my)).map(Spot::hint);
+    let welcome = login.welcome();
     let (second, colour) = match (&login.error, hint) {
         (Some(err), _) => (err.as_str(), color::RED),
         // While a directory is still being waited on, how the list is getting on
@@ -1864,10 +1865,10 @@ fn draw_start_screen(
         (None, Some(hint)) if !b.busy() => (hint, color::YELLOW),
         // A cold install says what Enter will do there, over how the zone list
         // is getting on: the list is no use to someone with no name yet.
-        (None, _) if login.welcome().is_some() => {
-            (login.welcome().unwrap_or_default(), color::GREEN)
-        }
-        (None, _) => (b.status.as_str(), color::WHITE),
+        (None, _) => match welcome {
+            Some(w) => (w, color::GREEN),
+            None => (b.status.as_str(), color::WHITE),
+        },
     };
     // Wrapped, not cut. A refused connection explains itself in a sentence and a
     // half -- "the zone didn't prove the key on record; remove its line from

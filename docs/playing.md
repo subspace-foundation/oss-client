@@ -17,7 +17,8 @@ settings, no account and no server. Fly about, press **F1** for the keys, and **
 **Q** brings you back to the start-up screen.
 
 To play a zone, type a name on that screen first. With a name, Enter plays the zone named
-on the form, and **F3** lists the zones online to pick from. The first zone you play is
+on the form, and **F3** lists the zones online to pick from; once you pick a zone (or type
+one in), Enter asks for a name for it rather than going to the sandbox. The first zone you play is
 remembered (in `login.ini` beside the settings), and from then on the start-up screen is
 the ordinary one: Enter with no name asks for a name, and **F5** is still the sandbox.
 
