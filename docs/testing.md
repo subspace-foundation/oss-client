@@ -105,6 +105,14 @@ hold the same files. After changing a file there, put its new SHA-256 in the man
 cd examples/voice-menu && zip -X -D -r ../voice-menu.zip manifest.toml scripts sounds
 ```
 
+### Movement and combat latency
+
+`scripts/latency-audit.sh` measures how late two bots see each other's positions, shots and
+kills, stage by stage, through `scripts/latency-proxy.py` (delay, jitter and loss each way) at
+four network profiles and three position encodings. Bots take `--manoeuvre`, `--fire-every`,
+`--start`, `--die-every`, `--poll-ms` and `--trace` for it. Method, results and the fixes they
+led to are in `docs/latency-audit.md`.
+
 ## A play test by hand
 
 `scripts/playtest.sh` starts a zone of your own and joins the graphical client to it, with two
@@ -115,6 +123,10 @@ bots flying there, so the new pieces can be tried by hand. It needs an
 ```sh
 OSS_SERVER_DIR=../oss-server scripts/playtest.sh
 ```
+
+If oss-server's `main` does not build against the oss-core in use, check out the commit in
+[`oss-server.rev`](../oss-server.rev): it is the one CI's `playtest-smoke` job builds, and it is
+bumped together with `oss-core.rev`.
 
 It builds oss-server, oss-bot and the client (release), copies the server's sample zone into a
 work directory (default `$TMPDIR/oss-playtest`, kept between runs), offers
