@@ -615,7 +615,7 @@ mod tests {
         assert_eq!(p.stats().margin_ms, 25, "not rounded up to a tick");
     }
 
-    /// A steady path seen a frame at a time: reports sent every 10 ticks
+    /// A steady path seen a frame at a time: reports sent every 7 ticks
     /// take 43 ms, but the client reads them only at its 60 Hz frames, so
     /// each is seen 0-16 ms after it came. That spread, and the tick a stamp
     /// may stand for, is not jitter: the margin stays at nothing and every
@@ -632,8 +632,8 @@ mod tests {
             while next < 60 {
                 let now = frame * 50 / 3; // 60 Hz in ms
                 let mut pushed = 0;
-                while next < 60 && next * 100 + 43 + late(next) <= now {
-                    p.push_ms(9, next * 10, now, next);
+                while next < 60 && next * 70 + 43 + late(next) <= now {
+                    p.push_ms(9, next * 7, now, next);
                     next += 1;
                     pushed += 1;
                 }
