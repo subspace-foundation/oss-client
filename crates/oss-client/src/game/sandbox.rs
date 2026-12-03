@@ -1926,7 +1926,8 @@ impl Sandbox {
                 }
                 continue;
             }
-            self.world.set_remote_state(i, &remote_state(&pos), due.age);
+            self.world
+                .set_remote_state(i, &remote_state(&pos), full_age(due.age, &pos));
             if let Some(w) = pos.weapon.and_then(remote_weapon) {
                 self.world.fire_remote(i, w, sim_events);
             }
@@ -3199,6 +3200,14 @@ fn engine_rate(speed: i64, top_speed: u32) -> f32 {
     1.0 + 0.3 * share
 }
 
+/// How far to carry a remote report forward (ticks): its age by the zone's
+/// stamp, which the jitter buffer counts, plus the time it took from the
+/// sender to the zone, which the zone relays. Without the second part a
+/// moving ship is drawn behind where it is by the sender's one-way delay.
+fn full_age(age: u32, pos: &oss_session::RemotePosition) -> u32 {
+    age + u32::from(pos.uplink)
+}
+
 /// Hands one decoded position update to the jitter buffer, as decoded: every
 /// update, not the player's newest position. Two from one player can arrive
 /// in one pump, and a weapon fired in the first is only seen if the first is
@@ -3222,6 +3231,16 @@ mod tests {
     /// earlier one is fired. Pushing the player's newest position for each
     /// event, as the client used to, pushed the later report twice and the
     /// weapon was never seen.
+    #[test]
+    fn a_report_is_carried_forward_by_its_uplink_too() {
+        let pos = oss_session::RemotePosition {
+            uplink: 9,
+            ..Default::default()
+        };
+        assert_eq!(super::full_age(4, &pos), 13);
+        assert_eq!(super::full_age(4, &Default::default()), 4);
+    }
+
     #[test]
     fn two_updates_in_one_frame_both_play_out() {
         use super::buffer_update;

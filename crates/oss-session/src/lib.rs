@@ -371,10 +371,20 @@ pub struct RemotePosition {
     pub bounty: u16,
     /// Energy, when the server sends it.
     pub energy: Option<u16>,
-    /// Server time of the update (low 16 bits for small packets, extended).
+    /// Server time of the update (low 16 bits for small packets, extended):
+    /// when the zone received it.
     pub server_ticks: u32,
     /// A weapon fired with this update.
     pub weapon: Option<WeaponInfo>,
+    /// How long the update took from the sender to the zone (ticks), as the
+    /// zone relays it (`c2s_latency` in S2C `0x28`/`0x05`, the latency in a
+    /// POS_EXT record), at most [`MAX_UPLINK_TICKS`]; 0 where none is sent.
+    /// The update is that much older than [`RemotePosition::server_ticks`]
+    /// says, so a ship is carried forward by its age plus this. The stamp
+    /// itself stays the zone's, which is
+    /// what orders a player's updates and paces the jitter buffer: the
+    /// sender's uplink swinging is not this client's path jittering.
+    pub uplink: u8,
 }
 
 /// Your own ship, as reported to the server.
@@ -992,6 +1002,7 @@ impl Session {
                             energy: Some(p.energy.max(0) as u16),
                             server_ticks: p.time,
                             weapon: (p.weapon.kind() != 0).then_some(p.weapon),
+                            uplink: 0,
                         },
                     );
                 }
@@ -1660,6 +1671,7 @@ impl Session {
                         energy,
                         server_ticks: extend_ticks(now_ticks, p.time),
                         weapon: None,
+                        uplink: uplink_ticks(p.c2s_latency),
                     },
                 );
             }
@@ -1693,6 +1705,7 @@ impl Session {
                         energy: None,
                         server_ticks: extend_ticks(now_ticks, w.time),
                         weapon: (w.weapon.kind() != 0).then_some(w.weapon),
+                        uplink: uplink_ticks(w.c2s_latency),
                     },
                 );
             }
@@ -1973,6 +1986,7 @@ impl Session {
                     energy,
                     server_ticks: r.time(p.base_time),
                     weapon: weapon.filter(|w| w.kind() != 0),
+                    uplink: r.latency.map_or(0, uplink_ticks),
                 },
             );
         }
@@ -2170,6 +2184,8 @@ impl Session {
                 energy: None,
                 server_ticks: extend_ticks_bits(now_ticks, m.time, 10),
                 weapon: None,
+                // batched entries carry no latency
+                uplink: 0,
             },
         );
     }
@@ -3036,6 +3052,17 @@ impl Session {
     pub fn set_freq(&mut self, freq: i16) {
         self.send(&SetFreq { freq }, true);
     }
+}
+
+/// The most a remote update's relayed uplink latency counts for (ticks): half
+/// a second one way. The figure is the zone's receive time less the sender's
+/// own stamp, so a sender whose clock is badly out would otherwise have its
+/// ship thrown far ahead.
+pub const MAX_UPLINK_TICKS: u8 = 50;
+
+/// A relayed uplink latency (ticks), capped at [`MAX_UPLINK_TICKS`].
+fn uplink_ticks(latency: u8) -> u8 {
+    latency.min(MAX_UPLINK_TICKS)
 }
 
 /// Extends a 16-bit server timestamp to the full tick count nearest `now`.
@@ -4194,6 +4221,7 @@ mod tests {
             energy: None,
             server_ticks: expected_ticks,
             weapon: None,
+            uplink: 0,
         };
         assert_eq!(s.players[&5].position, Some(moved(0)));
         assert_eq!(s.players[&300].position, Some(moved(5)));
@@ -4525,6 +4553,7 @@ mod tests {
                 energy: Some(1200),
                 server_ticks: 99_997,
                 weapon: None,
+                uplink: 0,
             })
         );
         assert_eq!(
@@ -4646,6 +4675,64 @@ mod tests {
             (104, 1_002, None)
         );
         assert_eq!(s.players[&8].position, Some(moved[1]));
+    }
+
+    /// Each form that relays the sender's uplink latency carries it on the
+    /// update, capped at [`MAX_UPLINK_TICKS`]; the stamp stays the zone's, so
+    /// ordering and the jitter figure are unchanged.
+    #[test]
+    fn remote_updates_carry_the_relayed_uplink() {
+        use ext::pos::PosRecord;
+        let mut s = pos_granted();
+        let now = 50_000u64;
+        s.last_now_ms = now;
+        let zone = s.server_ticks(now).wrapping_sub(3);
+        let mut buf = Vec::new();
+        oss_proto::position::S2CPosition {
+            time: zone as u16,
+            c2s_latency: 7,
+            player_id: 7,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        s.handle_packet(now, &buf);
+        let p7 = s.players[&7].position.unwrap();
+        assert_eq!((p7.server_ticks, p7.uplink), (zone, 7), "0x28");
+
+        buf.clear();
+        oss_proto::position::S2CWeapon {
+            time: zone as u16,
+            c2s_latency: 12,
+            player_id: 8,
+            ..Default::default()
+        }
+        .encode(&mut buf);
+        s.handle_packet(now, &buf);
+        let p8 = s.players[&8].position.unwrap();
+        assert_eq!((p8.server_ticks, p8.uplink), (zone, 12), "0x05");
+
+        s.handle_packet(
+            now,
+            &pos_ext_frame(
+                zone,
+                vec![PosRecord {
+                    latency: Some(200),
+                    ..PosRecord::new(9, 0, 0, 0)
+                }],
+            ),
+        );
+        let p9 = s.players[&9].position.unwrap();
+        assert_eq!(
+            (p9.server_ticks, p9.uplink),
+            (zone, MAX_UPLINK_TICKS),
+            "POS_EXT, capped"
+        );
+        // A record without a latency has none.
+        s.handle_packet(
+            now,
+            &pos_ext_frame(zone.wrapping_add(1), vec![PosRecord::new(9, 0, 0, 0)]),
+        );
+        assert_eq!(s.players[&9].position.unwrap().uplink, 0);
     }
 
     /// A frame with a bad record is dropped whole: the good record before it
