@@ -2320,6 +2320,7 @@ dependencies = [
  "env_logger",
  "log",
  "oss-proto",
+ "oss-sandbox",
  "oss-session",
  "oss-sim",
 ]
