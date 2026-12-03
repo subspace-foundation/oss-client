@@ -1,0 +1,193 @@
+     52 LoggedIn
+     59 ExtGranted { grant: Grant { ext_protocol: 1, caps: Capabilities { positions_ext: false, tile_layer: false, ship_visual: false, compress: [], max_datagram: None, transport: [], login_token: false }, max_frame: 480 }, packs: [] }
+     90 EnteredArena { pid: 0 }
+     90 Settings
+     90 PlayerEntered(0)
+     90 MapNeeded { name: "smallmap.lvl", checksum: 3002814809 }
+     90 MapReady "smallmap.lvl" 4944 bytes
+     90 Bricks([])
+     90 Playing
+     90 Seeds { green_seed: 4006167409, door_seed: 3751803474, timestamp: 0 }
+     90 PlayerEntered(1)
+     90 PlayerEntered(2)
+    104 ShipChanged { pid: 1, ship: 8, freq: 8025 }
+    104 ShipChanged { pid: 2, ship: 8, freq: 8025 }
+    113 ShipChanged { pid: 1, ship: 1, freq: 1 }
+    113 Chat { kind: 2, pid: 1, name: Some("BotBravo"), text: "BotBravo reporting", sound: 0 }
+    113 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 0,0 r0 b0
+    113 ShipChanged { pid: 2, ship: 0, freq: 0 }
+    113 Chat { kind: 2, pid: 2, name: Some("BotAlpha"), text: "BotAlpha reporting", sound: 0 }
+    113 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 0,0 r0 b0
+    113 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8192,8192 r0 b0
+    217 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8192,8192 r0 b0
+    306 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8358,8501 r34 b500
+    312 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8358,8500 r34 b500
+    318 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8358,8500 r0 b0
+    421 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8358,8500 r0 b0
+    427 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8355,8497 r31 b500
+    509 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8352,8494 r30 b500
+    523 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8352,8494 r0 b0
+    621 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8345,8490 r27 b500
+    628 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8352,8494 r0 b0
+    635 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8344,8489 r27 b500
+    728 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8344,8489 r0 b0
+    814 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8329,8486 r22 b500
+    828 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8327,8486 r22 b500
+    828 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8327,8486 r0 b0
+    929 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8327,8486 r0 b0
+   1014 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8311,8488 r18 b500
+   1028 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8310,8488 r18 b500
+   1035 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8310,8488 r0 b0
+   1122 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8302,8491 r16 b500
+   1136 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8310,8488 r0 b0
+   1228 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8294,8496 r13 b500
+   1241 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8294,8496 r0 b0
+   1246 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8293,8497 r13 b500
+   1321 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8289,8501 r11 b500
+   1342 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8293,8497 r0 b0
+   1448 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8283,8509 r8 b500
+   1448 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8283,8509 r0 b0
+   1517 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8282,8512 r6 b500
+   1552 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8283,8509 r0 b0
+   1653 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8280,8518 r5 b500
+   1653 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8280,8518 r0 b0
+   1720 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8280,8520 r6 b500
+   1753 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8280,8518 r0 b0
+   1833 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8281,8522 r9 b500
+   1854 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8282,8523 r10 b500
+   1854 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8282,8523 r0 b0
+   1929 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8285,8524 r11 b500
+   1958 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8285,8524 r0 b0
+   2029 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8281,8527 r13 b500
+   2063 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8285,8524 r0 b0
+   2130 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8295,8529 r16 b500
+   2166 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8295,8529 r0 b0
+   2227 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8286,8536 r18 b500
+   2272 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8295,8529 r0 b0
+   2296 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8308,8537 r20 b500
+   2375 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8308,8537 r0 b0
+   2427 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8294,8551 r23 b500
+   2479 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8308,8537 r0 b0
+   2487 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8322,8552 r24 b500
+   2581 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8322,8552 r0 b0
+   2623 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8298,8572 r27 b500
+   2684 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8333,8573 r29 b500
+   2684 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8333,8573 r0 b0
+   2787 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8333,8573 r0 b0
+   2829 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8297,8595 r32 b500
+   2878 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8338,8596 r33 b500
+   2891 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8338,8596 r0 b0
+   2995 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8338,8596 r0 b0
+   3029 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8290,8617 r36 b500
+   3075 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8337,8614 r38 b500
+   3096 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8337,8614 r0 b0
+   3197 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8337,8614 r0 b0
+   3231 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8279,8634 r39 b500
+   3279 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8334,8629 r39 b500
+   3302 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8334,8629 r0 b0
+   3404 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8334,8629 r0 b0
+   3431 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8268,8651 r39 b500
+   3483 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8331,8645 r39 b500
+   3506 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8331,8645 r0 b0
+   3610 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8331,8645 r0 b0
+   3630 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8257,8668 r39 b500
+   3662 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8328,8659 r39 b500
+   3713 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8328,8659 r0 b0
+   3816 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8328,8659 r0 b0
+   3830 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8246,8684 r39 b500
+   3860 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8325,8675 r39 b500
+   3917 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8325,8675 r0 b0
+   3923 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8324,8680 r39 b500
+   4021 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8324,8680 r0 b0
+   4029 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8235,8701 r39 b500
+   4118 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8321,8694 r39 b500
+   4124 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8321,8694 r0 b0
+   4226 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8321,8694 r0 b0
+   4234 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8224,8717 r39 b500
+   4317 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8318,8706 r39 b500
+   4331 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8318,8706 r0 b0
+   4355 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8317,8708 r39 b500
+   4428 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8212,8726 r39 b500
+   4434 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8317,8708 r0 b0
+   4534 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8317,8708 r0 b0
+   4546 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8312,8712 r39 b500
+   4576 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8202,8729 r39 b500
+   4634 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8312,8712 r0 b0
+   4738 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8312,8712 r0 b0
+   4753 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8306,8709 r36 b500
+   4780 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8188,8727 r35 b500
+   4841 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8306,8709 r0 b0
+   4944 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8296,8702 r31 b500
+   4944 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8296,8702 r0 b0
+   4976 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8169,8720 r30 b500
+   5050 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8296,8702 r0 b0
+   5150 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8279,8694 r26 b500
+   5151 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8279,8694 r0 b0
+   5179 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8143,8713 r26 b500
+   5179 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8275,8692 r25 b500
+   5256 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8131,8712 r24 b500
+   5256 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8275,8692 r0 b0
+   5359 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8275,8692 r0 b0
+   5383 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8252,8689 r21 b500
+   5461 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8100,8712 r19 b500
+   5461 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8252,8689 r0 b0
+   5505 Ball(BallPosition { ball_id: 0, x: 7848, y: 9597, x_speed: 0, y_speed: 0, pid: -1, time: 57 })
+   5566 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8082,8714 r17 b500
+   5566 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8252,8689 r0 b0
+   5581 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8228,8691 r16 b500
+   5666 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8228,8691 r0 b0
+   5764 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8054,8723 r12 b500
+   5770 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8228,8691 r0 b0
+   5783 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8209,8699 r12 b500
+   5871 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8209,8699 r0 b0
+   5964 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8031,8734 r7 b500
+   5975 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8209,8699 r0 b0
+   5981 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8195,8709 r7 b500
+   6076 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8195,8709 r0 b0
+   6167 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8015,8743 r5 b500
+   6175 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8187,8716 r5 b500
+   6183 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8187,8716 r0 b0
+   6277 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8008,8746 r8 b500
+   6289 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8184,8718 r8 b500
+   6289 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8184,8718 r0 b0
+   6392 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8184,8718 r0 b0
+   6477 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8001,8750 r12 b500
+   6489 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8185,8721 r13 b500
+   6495 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8185,8721 r0 b0
+   6573 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8187,8722 r15 b500
+   6599 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8187,8722 r0 b0
+   6682 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 7999,8756 r17 b500
+   6701 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8187,8722 r0 b0
+   6771 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8195,8729 r19 b500
+   6801 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8195,8729 r0 b0
+   6847 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8199,8734 r21 b500
+   6882 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8001,8768 r21 b500
+   6903 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8199,8734 r0 b0
+   6931 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8001,8772 r23 b500
+   7004 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8199,8734 r0 b0
+   7034 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8207,8749 r25 b500
+   7106 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8207,8749 r0 b0
+   7132 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8000,8791 r27 b500
+   7206 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8207,8749 r0 b0
+   7238 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8212,8769 r30 b500
+   7252 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 7998,8805 r30 b500
+   7310 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8212,8769 r0 b0
+   7411 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8212,8769 r0 b0
+   7441 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8217,8789 r34 b500
+   7447 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 7999,8815 r35 b500
+   7511 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8217,8789 r0 b0
+   7571 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8221,8803 r38 b500
+   7612 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8221,8803 r0 b0
+   7648 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8001,8803 r39 b500
+   7712 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8221,8803 r0 b0
+   7765 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8225,8822 r39 b500
+   7812 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8225,8822 r0 b0
+   7852 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8002,8792 r39 b500
+   7918 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8225,8822 r0 b0
+   7969 moved pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8230,8842 r39 b500
+   8022 moved pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8230,8842 r0 b0
+   8047 moved pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8004,8781 r39 b500
+--- roster at the end
+pid 0 "Recorder" ship 8 freq 8025 kp 0 fp 0 w0/l0 at 8230,8842 r0 b0
+pid 1 "BotBravo" ship 1 freq 1 kp 0 fp 0 w0/l0 at 8230,8842 r39 b500
+pid 2 "BotAlpha" ship 0 freq 0 kp 0 fp 0 w0/l0 at 8004,8781 r39 b500

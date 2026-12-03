@@ -88,6 +88,43 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  # The render smoke: the client run in a window under a virtual X server,
+  # drawing with Mesa's software Vulkan (lavapipe) and GL (llvmpipe) drivers,
+  # with --screenshot on the built-in sandbox map and on the recorded replay
+  # case. It fails if the client crashes, hangs or saves a frame that is not a
+  # picture. Linux only: GitHub's Windows and macOS runners have no GPU path a
+  # window can draw with, and Linux is the one with a software driver to hand.
+  # Why the frame is checked structurally rather than against a stored image
+  # is written at the top of crates/oss-client/tests/render_smoke.rs.
+  render-smoke:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: oss-client
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: oss-client
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/oss-core
+          path: oss-core
+      - name: Linux system libraries, a virtual display and software drivers
+        run: >-
+          sudo apt-get update && sudo apt-get install -y
+          libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+          xvfb mesa-vulkan-drivers libgl1-mesa-dri libegl1 libxkbcommon-x11-0
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_PINNED }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: oss-client
+      - name: Render smoke
+        run: >-
+          xvfb-run -a -s "-screen 0 1280x1024x24"
+          cargo test -p oss-client --test render_smoke -- --ignored --nocapture
+
   docs:
     runs-on: ubuntu-latest
     defaults:
