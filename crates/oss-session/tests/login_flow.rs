@@ -92,6 +92,8 @@ struct Zone {
     redirect: Option<oss_proto::s2c::Redirect>,
     /// The login's redirect id, as the zone received it.
     redirect_id: Option<u32>,
+    /// The login's `field444`, as the zone received it.
+    field444: Option<i32>,
 }
 
 /// Stand-in LVZ contents (the session doesn't parse them).
@@ -127,6 +129,7 @@ impl Zone {
                     .push((l.password.0.to_vec(), l.machine_id, l.timezone_bias));
                 self.login_wire = Some((pkt.len(), l.kind, l.client_version));
                 self.redirect_id = Some(l.redirect_id);
+                self.field444 = Some(l.field444);
                 let code = match self.names {
                     Names::Any => 0,
                     Names::AskFirst if l.flags == 1 => 0,
@@ -1136,4 +1139,43 @@ fn a_redirect_is_followed_to_the_zone_it_names() {
     }
     assert_eq!(zone.redirect_id, Some(0x55));
     assert!(playing, "the second zone's arena is entered");
+}
+
+/// The login advertises the features the session handles in the upper half of
+/// `field444`, keeping 444 in the lower half; and the switch off sends the
+/// plain 444 the original client sends.
+#[test]
+fn the_login_advertises_the_features_the_session_handles() {
+    use oss_proto::c2s::client_features;
+
+    assert_ne!(oss_session::SUPPORTED_CLIENT_FEATURES, 0);
+    for (features, expected) in [
+        (
+            oss_session::SUPPORTED_CLIENT_FEATURES,
+            (u32::from(client_features::BATCH_POSITIONS) << 16 | 444) as i32,
+        ),
+        (0, 444),
+    ] {
+        let mut now = 1_000u64;
+        let mut server = vie_server();
+        let mut zone = Zone::default();
+        let cfg = SessionConfig {
+            name: "featured".into(),
+            client_features: features,
+            ..Default::default()
+        };
+        let mut client = Session::new(cfg, now, 0xFEA7);
+        for _ in 0..400 {
+            let events = step(&mut client, &mut server, &mut zone, &mut now);
+            if events.iter().any(|e| matches!(e, SessionEvent::LoggedIn)) {
+                break;
+            }
+        }
+        assert_eq!(zone.field444, Some(expected), "features {features:#x}");
+        let login = oss_proto::c2s::Login {
+            field444: expected,
+            ..oss_proto::c2s::Login::default()
+        };
+        assert_eq!(login.client_features(), features);
+    }
 }

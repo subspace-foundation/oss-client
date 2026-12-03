@@ -53,6 +53,9 @@ Options:
                          know it). Without this a bot declines and disconnects.
                          Subgame forgets its accounts when the zone restarts, so a
                          bot needs this against a zone that has just come up
+  --no-client-features   Send the plain 444 in the login, advertising no client
+                         features (batched positions), as the original client
+                         does: for a zone that objects to them
   --duration <secs>      Disconnect after this long (default: run until Ctrl+C)
   --map-cache <dir>      Where downloaded maps are kept
   --security <mode>      {security}
@@ -94,6 +97,7 @@ struct Options {
     security: SecurityMode,
     identity: Option<PathBuf>,
     new_user: bool,
+    no_client_features: bool,
 }
 
 fn parse_args(
@@ -115,6 +119,7 @@ fn parse_args(
         security: SecurityMode::Auto,
         identity: None,
         new_user: false,
+        no_client_features: false,
     };
     while let Some(a) = args.next() {
         let mut value = |n: &str| args.next().ok_or_else(|| format!("{n} needs a value"));
@@ -126,6 +131,7 @@ fn parse_args(
             "--password" => o.password = value("--password")?,
             "--arena" => o.arena = Some(value("--arena")?),
             "--new-user" => o.new_user = true,
+            "--no-client-features" => o.no_client_features = true,
             "--ship" => {
                 let v = value("--ship")?;
                 o.ship = if v.eq_ignore_ascii_case("spec") {
@@ -429,6 +435,11 @@ fn main() {
             ship: opts.ship,
             machine_id: bot_machine_id(i),
             new_user: opts.new_user,
+            client_features: if opts.no_client_features {
+                0
+            } else {
+                oss_session::SUPPORTED_CLIENT_FEATURES
+            },
             ..Default::default()
         };
         let seed = std::time::SystemTime::now()
@@ -595,6 +606,20 @@ mod tests {
             Ok(Parsed::Version) => Some("version"),
             Err(_) => None,
         }
+    }
+
+    /// `--no-client-features` is the switch for a zone that objects to the
+    /// feature bits in the login; without it a bot advertises them.
+    #[test]
+    fn client_features_can_be_switched_off() {
+        assert!(!parse("--server x:1").unwrap().unwrap().no_client_features);
+        assert!(
+            parse("--server x:1 --no-client-features")
+                .unwrap()
+                .unwrap()
+                .no_client_features
+        );
+        assert!(usage(&MechanismRegistry::builtin()).contains("\n  --no-client-features "));
     }
 
     /// `--version` is the version, wherever it comes on the line, as `--help`
