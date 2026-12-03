@@ -648,6 +648,20 @@ mod tests {
         assert!(margin >= 30, "60 ms of jitter still counts: {margin}");
     }
 
+    /// If the clock steps back between frames (a resync), a report pushed
+    /// after it is judged as if it came at `now`: no lateness made up from
+    /// a previous frame that is now in the future.
+    #[test]
+    fn a_frame_clock_stepping_back_is_read_as_now() {
+        let mut p = Playout::new(Mode::default());
+        p.push_ms(2, 100, 1_040, 'a'); // floor 40 ms
+        p.release_ms(1_040);
+        p.release_ms(2_000); // the previous frame, then the clock went back
+        p.push_ms(2, 110, 1_150, 'b'); // 50 ms old: 10 ms over the floor
+        assert!(p.stats().margin_ms <= 10, "{:?}", p.stats());
+        assert_eq!(p.release_ms(1_160).len(), 1);
+    }
+
     /// Both clocks wrap together: ten times 2^31 ticks is a whole number of
     /// 2^32 ms, so a report stamped just before the tick clock wraps is due
     /// just after.
