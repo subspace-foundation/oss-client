@@ -186,6 +186,9 @@ pub struct Sandbox {
     pub(super) fps_view: hud::FpsView,
     /// The net graph's readings, taken while online (see [`super::netgraph`]).
     net_graph: super::netgraph::NetGraph,
+    /// Other players' positions, held until they are due (see
+    /// [`super::playout`]).
+    playout: super::playout::Playout<oss_session::RemotePosition>,
     /// The zone's arena list, while it is on screen (Esc then A, or `?arena`).
     arena_list: Option<arenas::ArenaList>,
     /// The ship F11 goes back to after spectating.
@@ -472,6 +475,7 @@ impl Sandbox {
             menu: false,
             fps_view: Default::default(),
             net_graph: Default::default(),
+            playout: Default::default(),
             arena_list: None,
             last_ship: 0,
             big_radar: false,
@@ -1411,6 +1415,7 @@ impl Sandbox {
         };
         let events = net.pump();
         if !net.is_replay() {
+            self.net_graph.playout(self.playout.stats());
             self.net_graph.sample(
                 net.now_ms(),
                 clock_sync_ping(&net.session),
@@ -1449,6 +1454,7 @@ impl Sandbox {
                     self.attachments
                         .retain(|rider, host| *rider != id && *host != id);
                     if pid as u16 != self.me_id {
+                        self.playout.forget(pid);
                         self.world.remove_ship(pid as u16);
                     }
                 }
@@ -1466,6 +1472,7 @@ impl Sandbox {
                             self.spec_cam = self.me().pos.to_f32();
                         }
                     } else {
+                        self.playout.hold_back(pid, now_ticks);
                         self.world.remove_ship(pid as u16);
                         if ship != SPECTATOR {
                             self.world.add_remote_ship(pid as u16, ship, freq as u16);
@@ -1489,27 +1496,8 @@ impl Sandbox {
                     else {
                         continue;
                     };
-                    let Some(i) = self
-                        .world
-                        .ship_index(pid as u16)
-                        .filter(|_| pid as u16 != self.me_id)
-                    else {
-                        continue;
-                    };
-                    let age = now_ticks.wrapping_sub(pos.server_ticks);
-                    let age = if (age as i32) < 0 { 0 } else { age };
-                    if pos.x < 0 || pos.y < 0 {
-                        // (-1, -1): dead or not yet spawned.
-                        if self.world.ships[i].is_alive() {
-                            self.world.ships[i].state = ShipState::Dead {
-                                respawn_tick: self.world.tick,
-                            };
-                        }
-                        continue;
-                    }
-                    self.world.set_remote_state(i, &remote_state(&pos), age);
-                    if let Some(w) = pos.weapon.and_then(remote_weapon) {
-                        self.world.fire_remote(i, w, &mut sim_events);
+                    if pid as u16 != self.me_id {
+                        self.playout.push(pid, pos.server_ticks, now_ticks, pos);
                     }
                 }
                 SessionEvent::Kill {
@@ -1557,6 +1545,8 @@ impl Sandbox {
                         }
                     }
                     if killed as u16 != self.me_id {
+                        // a position held from before the kill would revive it
+                        self.playout.hold_back(killed, now_ticks);
                         self.world
                             .kill_ship(killed as u16, killer as u16, &mut sim_events);
                     }
@@ -1835,7 +1825,36 @@ impl Sandbox {
         for (name, data) in files {
             self.load_lvz(&name, &data);
         }
+        self.play_out(now_ticks, &mut sim_events);
         self.handle_events(&sim_events);
+    }
+
+    /// Applies the other players' positions that are due now (see
+    /// [`super::playout`]): each carried forward to now by its age.
+    fn play_out(&mut self, now_ticks: u32, sim_events: &mut Vec<Event>) {
+        for due in self.playout.release(now_ticks) {
+            let (pid, pos) = (due.pid, due.item);
+            let Some(i) = self
+                .world
+                .ship_index(pid as u16)
+                .filter(|_| pid as u16 != self.me_id)
+            else {
+                continue;
+            };
+            if pos.x < 0 || pos.y < 0 {
+                // (-1, -1): dead or not yet spawned.
+                if self.world.ships[i].is_alive() {
+                    self.world.ships[i].state = ShipState::Dead {
+                        respawn_tick: self.world.tick,
+                    };
+                }
+                continue;
+            }
+            self.world.set_remote_state(i, &remote_state(&pos), due.age);
+            if let Some(w) = pos.weapon.and_then(remote_weapon) {
+                self.world.fire_remote(i, w, sim_events);
+            }
+        }
     }
 
     /// Rebuilds the atlas with the LVZ replacement sheets. On failure (say the atlas
@@ -2154,6 +2173,7 @@ impl Sandbox {
             self.attachments.len(),
         );
         self.arena_change = true;
+        self.playout.clear();
         let out = self.pack_host.arena(None);
         self.pack_requests(out);
         let new_id = if self.is_replay() {

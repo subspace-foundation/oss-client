@@ -10,9 +10,10 @@
 //! except on the ship, where Up and Down walk the rows of the ship grid and
 //! reach spectator under it, and step out of the grid at either end.
 //! Left/Right change the ship, Enter plays, F2 opens the options, F3 asks the
-//! directories again, F5 flies the offline sandbox and Esc quits. The last zone, name,
-//! arena and ship (never the password) are remembered in `login.ini` beside the
-//! settings.
+//! directories again, F5 flies the offline sandbox and Esc quits. On a new install,
+//! with no name typed, Enter flies the sandbox too (see [`Login::first_run`]).
+//! The last zone, name, arena and ship (never the password) are remembered in
+//! `login.ini` beside the settings.
 //!
 //! The password is remembered only if the player ticks "Remember", and then only
 //! in the operating system's own password store (see `oss-credstore`). The line
@@ -115,6 +116,17 @@ pub struct Login {
     /// The account whose saved password the player has just unticked, for the
     /// screen to delete at once.
     forget: Option<String>,
+    /// A cold install: there is no `login.ini` yet, so this form has never
+    /// taken anyone into a zone, and the command line named no zone either.
+    ///
+    /// While this holds, the name is empty and the zone is still the default,
+    /// Enter flies the offline arena that ships with the client instead of
+    /// asking for a name, and the foot of the screen says so
+    /// ([`Self::welcome`]). A new player is in a ship after one key, without
+    /// having read anything; typing a name or picking a zone gives Enter back
+    /// to the zone, and the first zone played writes `login.ini`, after which
+    /// the form is the ordinary one.
+    pub first_run: bool,
     /// Everything the command line asked for that this form does not own.
     ///
     /// [`Self::submit`] lays its own five fields over this rather than building a
@@ -141,6 +153,7 @@ impl fmt::Debug for Login {
             .field("remember", &self.remember)
             .field("vault", &self.vault)
             .field("forget", &self.forget)
+            .field("first_run", &self.first_run)
             .field("base", &self.base)
             .finish()
     }
@@ -165,6 +178,7 @@ impl Default for Login {
             remember: false,
             vault: false,
             forget: None,
+            first_run: false,
             base: Box::new(ServerOptions {
                 server: String::new(),
                 name: String::new(),
@@ -234,9 +248,22 @@ impl Login {
         if let Some(v) = l.base.arena.as_deref().and_then(field) {
             l.arena = v;
         }
+        l.first_run = path.is_some_and(|p| !p.exists()) && l.base.server.is_empty();
         // Start where there's something to type.
         l.focus = usize::from(!l.name.is_empty());
         l
+    }
+
+    /// The line shown at the foot of a cold install's form, while Enter flies
+    /// the offline arena; `None` once there is a name to play a zone with, or
+    /// once a zone has been picked from the list or typed in -- someone who has
+    /// chosen a zone wants that zone, and is asked for a name for it.
+    pub fn welcome(&self) -> Option<&'static str> {
+        let untouched_zone = self.server == Login::default().server;
+        (self.first_run && untouched_zone && self.name.trim().is_empty()).then_some(
+            "New here? Press Enter to fly now, offline in the sandbox. \
+             Type a name to play a zone.",
+        )
     }
 
     /// The form exactly as a straight-in `--server` start would have connected:
@@ -545,6 +572,12 @@ impl Login {
     }
 
     fn submit(&mut self) -> Option<Choice> {
+        // A cold install with no name yet: straight into a ship, rather than an
+        // error asking for a name the player has no reason to have chosen.
+        if self.welcome().is_some() {
+            self.error = None;
+            return Some(Choice::Sandbox);
+        }
         let server = self.server.trim();
         if !server.contains(':') {
             self.error = Some("Zone must be host:port".into());
@@ -1121,6 +1154,135 @@ mod tests {
             assert_eq!(l.error.as_deref(), why, "{name:?}");
             assert_eq!(played.is_some(), why.is_none(), "{name:?}");
         }
+    }
+
+    /// A directory of its own for a test's `login.ini`, gone when dropped.
+    struct Scratch(std::path::PathBuf);
+    impl Scratch {
+        fn new(tag: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!("oss-login-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            Scratch(dir)
+        }
+        fn file(&self) -> std::path::PathBuf {
+            self.0.join(FILE_NAME)
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// H10: a cold install is in a ship after one key. No `login.ini` yet and
+    /// no name: the foot says what Enter does, and Enter flies the sandbox
+    /// rather than asking for a name.
+    #[test]
+    fn a_cold_install_flies_on_enter() {
+        let s = Scratch::new("cold");
+        let mut l = Login::load(
+            Some(&s.file()),
+            None,
+            Box::new(Login::default().into_base()),
+        );
+        assert!(l.first_run);
+        assert!(l.welcome().is_some(), "the foot says what Enter does");
+        assert_eq!(
+            l.input(&strokes(&[KeyCode::Enter], ""), false),
+            Some(Choice::Sandbox)
+        );
+        assert_eq!(l.error, None);
+        // The clickable Play does the same as the key.
+        assert_eq!(l.play(), Some(Choice::Sandbox));
+    }
+
+    /// Typing a name hands Enter back to the zone, and Backspacing it away
+    /// hands it to the sandbox again: the rule is the empty name, not a mode.
+    #[test]
+    fn a_name_on_a_cold_install_plays_the_zone() {
+        let s = Scratch::new("named");
+        let mut l = Login::load(
+            Some(&s.file()),
+            None,
+            Box::new(Login::default().into_base()),
+        );
+        l.input(&strokes(&[], "Nova"), false);
+        assert_eq!(l.welcome(), None);
+        assert!(matches!(
+            l.input(&strokes(&[KeyCode::Enter], ""), false),
+            Some(Choice::Connect(_))
+        ));
+        for _ in 0..4 {
+            l.input(&strokes(&[KeyCode::Backspace], ""), false);
+        }
+        assert_eq!(
+            l.input(&strokes(&[KeyCode::Enter], ""), false),
+            Some(Choice::Sandbox)
+        );
+    }
+
+    /// A zone picked from the list (or typed) on a cold install is a choice of
+    /// zone: Enter asks for a name for it rather than flying the sandbox.
+    #[test]
+    fn a_zone_picked_on_a_cold_install_asks_for_a_name() {
+        let s = Scratch::new("picked");
+        let mut l = Login::load(
+            Some(&s.file()),
+            None,
+            Box::new(Login::default().into_base()),
+        );
+        l.server = "zone.example:5000".into();
+        assert_eq!(l.welcome(), None);
+        assert_eq!(l.input(&strokes(&[KeyCode::Enter], ""), false), None);
+        assert_eq!(l.error.as_deref(), Some("Enter a name"));
+    }
+
+    /// Once a zone has been played the form is the ordinary one: an empty name
+    /// is an error again, not a trip to the sandbox.
+    #[test]
+    fn after_the_first_zone_the_form_is_ordinary() {
+        let s = Scratch::new("warm");
+        let mut first = Login::load(None, Some("Nova"), Box::new(Login::default().into_base()));
+        first.name.clear();
+        first.save(&s.file());
+        let mut l = Login::load(
+            Some(&s.file()),
+            None,
+            Box::new(Login::default().into_base()),
+        );
+        assert!(!l.first_run);
+        assert_eq!(l.welcome(), None);
+        assert_eq!(l.input(&strokes(&[KeyCode::Enter], ""), false), None);
+        assert_eq!(l.error.as_deref(), Some("Enter a name"));
+    }
+
+    /// A zone named on the command line, or a name from the settings, means the
+    /// player knows where they are going: no welcome, and Enter is Play.
+    #[test]
+    fn a_named_zone_or_player_is_not_a_cold_start() {
+        let s = Scratch::new("named-zone");
+        let base = ServerOptions {
+            server: "zone.example:5000".into(),
+            ..Login::default().into_base()
+        };
+        let l = Login::load(Some(&s.file()), None, Box::new(base));
+        assert!(!l.first_run);
+
+        let l = Login::load(
+            Some(&s.file()),
+            Some("Nova"),
+            Box::new(Login::default().into_base()),
+        );
+        assert!(l.first_run);
+        assert_eq!(l.welcome(), None, "a name from the settings plays a zone");
+    }
+
+    /// No settings directory at all (`login_file` is `None`): nothing to tell a
+    /// cold install from a warm one by, so the form stays as it always was.
+    #[test]
+    fn no_login_file_is_not_a_cold_start() {
+        let l = Login::load(None, None, Box::new(Login::default().into_base()));
+        assert!(!l.first_run);
     }
 
     #[test]

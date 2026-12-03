@@ -636,6 +636,10 @@ fn finish_options(opts: &mut app::Options, cfg: config::Config) -> Result<(), St
     opts.volume = cfg.volume;
     // The sound levels are shared with the mixer, so set them before it starts.
     crate::audio::apply_settings(cfg.volume, cfg.mute, cfg.mix);
+    crate::game::playout::configure(
+        cfg.jitter_buffer
+            .mode(cfg.jitter_buffer_min, cfg.jitter_buffer_max),
+    );
     opts.bindings = cfg.bindings;
     opts.macros = cfg.macros;
     opts.palette = cfg.palette;

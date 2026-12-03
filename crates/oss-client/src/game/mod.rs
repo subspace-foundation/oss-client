@@ -14,6 +14,7 @@ pub mod netgraph;
 pub mod online;
 pub mod packs;
 pub mod palette;
+pub mod playout;
 pub mod remember;
 pub mod sandbox;
 pub mod settings_ui;
