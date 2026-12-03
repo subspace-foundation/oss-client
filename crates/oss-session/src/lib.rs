@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 
 use oss_net::{
-    CipherKind, Config, Connection, DisconnectReason, Era, Event as NetEvent, Handshake,
+    CipherKind, Config, Connection, DisconnectReason, Era, Event as NetEvent, Handshake, Limits,
     VieClientHandshake,
 };
 use oss_proto::c2s::{
@@ -228,11 +228,13 @@ pub struct SessionConfig {
     /// ([`oss_proto::ext`]), or `None` to send no `CAPS` at all and stay a
     /// classic client.
     ///
-    /// The default offers the extension protocol, `positions_ext` and
-    /// `position_rate`, the optional capabilities the session implements
-    /// itself: a granted `POS_EXT` moves players exactly as the original
-    /// position packets do, and a granted `position_rate` makes
-    /// [`Session::position_interval`] shorter. For the
+    /// The default offers the extension protocol, `positions_ext`,
+    /// `position_rate` and `max_datagram`, the optional capabilities the
+    /// session implements itself: a granted `POS_EXT` moves players exactly as
+    /// the original position packets do, a granted `position_rate` makes
+    /// [`Session::position_interval`] shorter, and a granted `max_datagram`
+    /// lets the transport send larger datagrams with more reliable packets in
+    /// flight ([`MAX_DATAGRAM_OFFER`]). For the
     /// others the session only reports what a server sends
     /// ([`SessionEvent::ExtGranted`] and the events after it); a front end
     /// that draws tile layers or ship visuals offers those flags. A server
@@ -298,6 +300,7 @@ impl Default for SessionConfig {
             extensions: Some(ext::Capabilities {
                 positions_ext: true,
                 position_rate: Some(POSITION_RATE_OFFER),
+                max_datagram: Some(MAX_DATAGRAM_OFFER),
                 ..ext::Capabilities::default()
             }),
         }
@@ -309,6 +312,19 @@ impl Default for SessionConfig {
 /// regular update per frame, and a frame at 60 Hz is about 1.7 ticks, so a
 /// shorter delay would not be kept.
 pub const POSITION_RATE_OFFER: u8 = 2;
+
+/// The `max_datagram` the session offers by default, in bytes: the size that
+/// avoids IP fragmentation on almost every network. A front end on a path that
+/// carries less offers less in [`SessionConfig::extensions`]; behind a
+/// WebSocket relay that is at most the relay's own datagram limit (1024 for
+/// oss-core's relay).
+///
+/// From the `CAPS` on, the session accepts datagrams of this size and the
+/// 64-packet reliable window, and keeps doing so for the rest of the session
+/// whatever the zone answers; it sends with the larger limits only once a
+/// `CAPS_ACK` grants them, and then with the granted size
+/// ([`Session::max_datagram`]).
+pub const MAX_DATAGRAM_OFFER: u16 = 1200;
 
 /// Where the session is in the login sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1081,6 +1097,7 @@ impl Session {
             jitter_ms: self.jitter.jitter_ms(),
             position_interval: self.position_interval(),
             position_rate: self.position_rate().is_some(),
+            max_datagram: self.max_datagram(),
             ..self.net
         }
     }
@@ -1820,6 +1837,12 @@ impl Session {
         }
         match ext::Frame::control(ext::Message::Caps(offer.clone())).encode(ext::Via::DATAGRAM) {
             Ok(bytes) => {
+                // Accept the larger limits from the CAPS on: the zone may send
+                // with them as soon as it grants them. A valid frame holds an
+                // N in range.
+                if let Some(n) = offer.caps.max_datagram {
+                    self.conn.accept_limits(Limits::granted(n));
+                }
                 self.ext_offer = Some(offer);
                 self.send_bytes(&bytes, true);
             }
@@ -1966,6 +1989,9 @@ impl Session {
                     grant.ext_protocol,
                     ack.packs.len()
                 );
+                if let Some(n) = grant.caps.max_datagram {
+                    self.conn.use_limits(Limits::granted(n));
+                }
                 self.ext_grant = Some(ExtGrant {
                     grant: grant.clone(),
                     packs: ack.packs.clone(),
@@ -2821,6 +2847,15 @@ impl Session {
             .map_or(zone, |d| zone.min(u32::from(d)))
     }
 
+    /// The `max_datagram` the zone granted, in bytes, if it did: the session
+    /// sends datagrams of up to this size, with up to 64 reliable packets in
+    /// flight. `None` means the original limits (512 bytes).
+    pub fn max_datagram(&self) -> Option<u16> {
+        self.ext_grant
+            .as_ref()
+            .and_then(|g| g.grant.caps.max_datagram)
+    }
+
     /// The delay between position packets the zone granted with
     /// `position_rate`, in ticks, if it did.
     pub fn position_rate(&self) -> Option<u8> {
@@ -3526,6 +3561,79 @@ mod tests {
         });
         me(&mut slow, 0);
         assert_eq!(slow.position_interval(), 20);
+    }
+
+    /// The default offer carries `max_datagram`. The session accepts the larger
+    /// limits from the `CAPS` on, and sends with them, at the granted size,
+    /// only once a `CAPS_ACK` grants them.
+    #[test]
+    fn max_datagram_switches_in_the_spec_order() {
+        assert_eq!(
+            SessionConfig::default().extensions.unwrap().max_datagram,
+            Some(MAX_DATAGRAM_OFFER)
+        );
+        let classic = Session::new(SessionConfig::default(), 0, 1);
+        let (accept, send) = classic.connection().limits();
+        assert_eq!((accept.window, send.max_datagram), (32, 512));
+
+        let offered = |offer: Option<u16>, grant: Option<u16>| {
+            let mut s = Session::new(
+                SessionConfig {
+                    extensions: Some(ext::Capabilities {
+                        max_datagram: offer,
+                        ..ext::Capabilities::default()
+                    }),
+                    ..SessionConfig::default()
+                },
+                0,
+                1,
+            );
+            s.offer_extensions();
+            let after_caps = s.connection().limits();
+            let ack = ext::CapsAck {
+                ext_protocol: 1,
+                caps: ext::Capabilities {
+                    max_datagram: grant,
+                    ..ext::Capabilities::default()
+                },
+                packs: Vec::new(),
+            };
+            let frame = ext::Frame::control(ext::Message::CapsAck(ack))
+                .encode(ext::Via::DATAGRAM)
+                .unwrap();
+            s.handle_packet(0, &frame);
+            (after_caps, s)
+        };
+
+        // Offered 1200: accepted at once, sent with only after the grant.
+        let ((accept, send), s) = offered(Some(1200), Some(1200));
+        assert_eq!((accept.max_datagram, accept.window), (1200, 64));
+        assert_eq!(send.max_datagram, 512);
+        assert_eq!(s.max_datagram(), Some(1200));
+        let (_, send) = s.connection().limits();
+        assert_eq!(
+            (send.max_datagram, send.chunk, send.window),
+            (1200, 1168, 64)
+        );
+        assert_eq!(s.net_counters().max_datagram, Some(1200));
+
+        // Granted less: sends with the grant, still accepts the offer.
+        let (_, s) = offered(Some(1200), Some(1000));
+        let (accept, send) = s.connection().limits();
+        assert_eq!((accept.max_datagram, send.max_datagram), (1200, 1000));
+
+        // Not granted: sends classic, keeps accepting what it offered.
+        let (_, s) = offered(Some(1200), None);
+        assert_eq!(s.max_datagram(), None);
+        let (accept, send) = s.connection().limits();
+        assert_eq!((accept.max_datagram, accept.window), (1200, 64));
+        assert_eq!((send.max_datagram, send.window), (512, 24));
+
+        // Not offered: nothing changes, and a grant of it is refused.
+        let (after_caps, s) = offered(None, Some(1200));
+        assert_eq!(after_caps, classic.connection().limits());
+        assert_eq!(s.connection().limits(), classic.connection().limits());
+        assert_eq!(s.max_datagram(), None);
     }
 
     /// The default offer carries `position_rate` with the shortest delay the
@@ -4335,9 +4443,10 @@ mod tests {
             ext::Capabilities {
                 positions_ext: true,
                 position_rate: Some(POSITION_RATE_OFFER),
+                max_datagram: Some(MAX_DATAGRAM_OFFER),
                 ..Default::default()
             },
-            "the default offers positions_ext and position_rate, which the session implements"
+            "the default offers positions_ext, position_rate and max_datagram, which the session implements"
         );
         assert!(offer.packs.is_empty());
         s.offer_extensions();
