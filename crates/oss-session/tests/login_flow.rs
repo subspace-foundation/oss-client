@@ -94,6 +94,10 @@ struct Zone {
     redirect_id: Option<u32>,
     /// The login's `field444`, as the zone received it.
     field444: Option<i32>,
+    /// Extension frames received, decoded.
+    ext: Vec<oss_proto::ext::Frame>,
+    /// Answer a `CAPS` with this `CAPS_ACK` frame.
+    caps_ack: Option<Vec<u8>>,
 }
 
 /// Stand-in LVZ contents (the session doesn't parse them).
@@ -106,6 +110,16 @@ Second line.";
 
 impl Zone {
     fn handle(&mut self, server: &mut Server<u32>, pkt: &[u8]) {
+        if pkt.first() == Some(&oss_proto::ext::TYPE) {
+            let frame = oss_proto::ext::Frame::decode(pkt, oss_proto::ext::Via::DATAGRAM)
+                .expect("a valid extension frame");
+            if let (oss_proto::ext::Message::Caps(_), Some(ack)) = (&frame.message, &self.caps_ack)
+            {
+                server.send(&ADDR, ack, true);
+            }
+            self.ext.push(frame);
+            return;
+        }
         let mut out = Vec::new();
         let mut send = |server: &mut Server<u32>, p: &dyn Fn(&mut Vec<u8>)| {
             out.clear();
@@ -1177,5 +1191,78 @@ fn the_login_advertises_the_features_the_session_handles() {
             ..oss_proto::c2s::Login::default()
         };
         assert_eq!(login.client_features(), features);
+    }
+}
+
+/// A `CAPS` goes out once, right after the login is accepted, offering the
+/// extension protocol and nothing the session does not implement; a zone that
+/// answers gets an `ExtGranted`. With extensions switched off, nothing is
+/// sent, and a zone that never answers leaves the session playing as before.
+#[test]
+fn caps_follows_the_login_and_a_valid_ack_turns_extensions_on() {
+    use oss_proto::ext::{Capabilities, Message};
+
+    for (extensions, answer) in [
+        (Some(Capabilities::default()), true),
+        (Some(Capabilities::default()), false),
+        (None, false),
+    ] {
+        let mut now = 1_000u64;
+        let mut server = vie_server();
+        // CAPS_ACK granting nothing and listing no packs
+        // (spec vector `decode-caps-ack-minimal`).
+        let mut zone = Zone {
+            caps_ack: answer.then(|| {
+                vec![
+                    0x40, 0x01, 0x02, 0x00, 0xFF, 0xFF, 0x03, 0x00, 0x01, 0x00, 0x00,
+                ]
+            }),
+            ..Default::default()
+        };
+        let cfg = SessionConfig {
+            name: "extended".into(),
+            want_lvz: true,
+            extensions: extensions.clone(),
+            ..Default::default()
+        };
+        let mut client = Session::new(cfg, now, 0xE87);
+        let mut events = Vec::new();
+        let mut playing = false;
+        for _ in 0..400 {
+            for ev in step(&mut client, &mut server, &mut zone, &mut now) {
+                match ev {
+                    SessionEvent::MapNeeded { .. } => client.download_map(),
+                    SessionEvent::Playing => playing = true,
+                    _ => {}
+                }
+                events.push(ev);
+            }
+            if playing {
+                break;
+            }
+        }
+        assert!(playing, "{extensions:?}/{answer}: plays either way");
+        let offers: Vec<_> = zone
+            .ext
+            .iter()
+            .filter_map(|f| match &f.message {
+                Message::Caps(c) => Some(c.clone()),
+                _ => None,
+            })
+            .collect();
+        match &extensions {
+            Some(caps) => {
+                assert_eq!(offers.len(), 1, "one CAPS");
+                assert_eq!(offers[0].ext_protocol, oss_proto::ext::PROTO);
+                assert_eq!(&offers[0].caps, caps);
+                assert!(offers[0].packs.is_empty());
+            }
+            None => assert!(zone.ext.is_empty(), "no CAPS when switched off"),
+        }
+        let granted = events
+            .iter()
+            .filter(|e| matches!(e, SessionEvent::ExtGranted { .. }))
+            .count();
+        assert_eq!(granted, usize::from(answer), "{extensions:?}/{answer}");
     }
 }

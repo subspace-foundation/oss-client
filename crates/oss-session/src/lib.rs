@@ -29,6 +29,7 @@ use oss_net::{
 use oss_proto::c2s::{
     self, GoArena, Login, MapRequest, Registration, SecurityResponse, SetFreq, SetShip,
 };
+use oss_proto::ext;
 use oss_proto::s2c::ChatBody;
 use oss_proto::s2c::{self, MapFilename, login_code};
 use oss_proto::wire::Redacted;
@@ -221,6 +222,17 @@ pub struct SessionConfig {
     /// or subgame build ignores a non-zero upper half has not been checked
     /// against a live zone, so this is the switch to turn it off.
     pub client_features: u16,
+    /// The extension capabilities to offer in a `CAPS` right after login
+    /// ([`oss_proto::ext`]), or `None` to send no `CAPS` at all and stay a
+    /// classic client.
+    ///
+    /// The default offers the extension protocol and no optional capability:
+    /// the session itself implements none of them, it only reports what a
+    /// server sends ([`SessionEvent::ExtGranted`] and the events after it). A
+    /// front end that draws tile layers or ship visuals offers those flags. A
+    /// server that never answers leaves the session classic, exactly as
+    /// before.
+    pub extensions: Option<ext::Capabilities>,
 }
 
 /// The [`oss_proto::c2s::client_features`] this session handles, and so
@@ -258,6 +270,7 @@ impl fmt::Debug for SessionConfig {
             .field("client", &self.client)
             .field("redirect_id", &self.redirect_id)
             .field("client_features", &self.client_features)
+            .field("extensions", &self.extensions)
             .finish()
     }
 }
@@ -277,6 +290,7 @@ impl Default for SessionConfig {
             client: client::vie(),
             redirect_id: 0,
             client_features: SUPPORTED_CLIENT_FEATURES,
+            extensions: Some(ext::Capabilities::default()),
         }
     }
 }
@@ -600,6 +614,41 @@ pub enum SessionEvent {
     /// it is the arena you are in) (S2C `0x2F`). Zones send it in answer to
     /// `?arena`; the wire marks your own arena by sending its count negated.
     ArenaList(Vec<ArenaListed>),
+    /// The server answered the session's `CAPS` with a valid `CAPS_ACK`
+    /// ([`oss_proto::ext::check_ack`]): the extension protocol is on for this
+    /// connection. `packs` is the server's pack list, each with the index its
+    /// `DATA` frames will carry; fetching the ones not held is up to the
+    /// caller (`PACK_WANT`). A `CAPS_ACK` that grants something not offered is
+    /// ignored and the session stays classic, with no event.
+    ExtGranted {
+        /// The protocol and capabilities granted.
+        grant: ext::Grant,
+        /// The packs, required and optional, with their session indexes.
+        packs: Vec<ext::AckPack>,
+    },
+    /// A pack archive (`PACK_BLOB`). **Untrusted**: check `zip` against
+    /// `sha256` before using it.
+    PackBlob {
+        sha256: [u8; 32],
+        zip: Vec<u8>,
+    },
+    /// The server cannot send the pack with this hash (`PACK_UNAVAILABLE`):
+    /// 1 not found, 2 refused, 3 busy, other values as received.
+    PackUnavailable {
+        sha256: [u8; 32],
+        reason: u8,
+    },
+    /// Opaque data for the granted pack at `pack_idx` (`DATA`).
+    ExtData {
+        pack_idx: u16,
+        payload: Vec<u8>,
+    },
+    /// A tile overlay (`TILE_LAYER`), opaque in this version of the spec.
+    /// Only reported when `tile_layer` was granted.
+    TileLayer(Vec<u8>),
+    /// A ship drawing and collision override (`SHIP_VISUAL`). Only reported
+    /// when `ship_visual` was granted.
+    ShipVisual(ext::ShipVisual),
     /// Any packet the session doesn't interpret itself.
     Other(Box<S2CPacket>),
 }
@@ -709,6 +758,17 @@ pub struct Session {
     /// Which security mechanism the connection uses, when the session was
     /// opened with [`Session::with_negotiation`].
     mechanism: Option<security::MechanismInUse>,
+    /// The `CAPS` this session offered, once it has.
+    ext_offer: Option<ext::Caps>,
+    /// What the server granted, once a valid `CAPS_ACK` arrived.
+    ext_grant: Option<ExtGrant>,
+}
+
+/// A valid handshake: the terms and the packs the server listed.
+#[derive(Debug, Clone)]
+struct ExtGrant {
+    grant: ext::Grant,
+    packs: Vec<ext::AckPack>,
 }
 
 impl Session {
@@ -794,6 +854,8 @@ impl Session {
             awaiting_new_user: false,
             awaiting_registration: false,
             mechanism: None,
+            ext_offer: None,
+            ext_grant: None,
         }
     }
 
@@ -1090,6 +1152,17 @@ impl Session {
         self.buf = data;
     }
 
+    /// [`Session::send`] for bytes already encoded.
+    fn send_bytes(&mut self, data: &[u8], reliable: bool) {
+        if self.playback {
+            return;
+        }
+        if let Some(r) = self.recorder.as_mut() {
+            r.client_packet(self.last_now_ms, data);
+        }
+        self.conn.send(data, reliable);
+    }
+
     fn drain_net(&mut self, now_ms: u64) {
         while let Some(ev) = self.conn.poll_event() {
             match ev {
@@ -1192,6 +1265,10 @@ impl Session {
         if let Some(r) = self.recorder.as_mut() {
             r.server_packet(now_ms, data);
         }
+        if data.first() == Some(&ext::TYPE) {
+            self.on_ext(data);
+            return;
+        }
         let packet = match S2CPacket::decode(data) {
             Ok(p) => p,
             Err(e) => {
@@ -1240,6 +1317,7 @@ impl Session {
                 }
                 if let Some(form) = login_admits(r.code, r.demo_data, self.cfg.name.is_empty()) {
                     self.events.push_back(SessionEvent::LoggedIn);
+                    self.offer_extensions();
                     let notice = match r.code {
                         login_code::NO_SCORES => Some("Scores are not available in this zone."),
                         login_code::SPEC_ONLY => {
@@ -1626,6 +1704,138 @@ impl Session {
             }
             S2CPacket::Redirect(r) => self.on_redirect(&r),
             other => self.events.push_back(SessionEvent::Other(Box::new(other))),
+        }
+    }
+
+    /// Sends the `CAPS` once, right after the zone accepts the login, unless
+    /// [`SessionConfig::extensions`] is `None`. A recording played back sends
+    /// nothing but remembers the offer, so the `CAPS_ACK` in the recording is
+    /// checked against it the same way.
+    fn offer_extensions(&mut self) {
+        let Some(caps) = self.cfg.extensions.clone() else {
+            return;
+        };
+        if self.ext_offer.is_some() {
+            return;
+        }
+        let offer = ext::Caps {
+            ext_protocol: ext::PROTO,
+            // No pack script API is implemented yet; the field must be
+            // non-zero, and 1 is the first version.
+            api_version: 1,
+            caps,
+            // Installed packs come with the pack cache.
+            packs: Vec::new(),
+        };
+        match ext::Frame::control(ext::Message::Caps(offer.clone())).encode(ext::Via::DATAGRAM) {
+            Ok(bytes) => {
+                self.ext_offer = Some(offer);
+                self.send_bytes(&bytes, true);
+            }
+            // Only a hand-built offer too large for one datagram gets here.
+            Err(e) => log::warn!("not offering extensions: {e}"),
+        }
+    }
+
+    /// An extension frame (type [`ext::TYPE`]). Nothing here disconnects: a
+    /// frame that does not decode, or that the handshake did not allow, is
+    /// dropped, and an unknown `proto` or `msg` is ignored without complaint.
+    fn on_ext(&mut self, data: &[u8]) {
+        let max_frame = self
+            .ext_grant
+            .as_ref()
+            .map_or(ext::DEFAULT_FRAME_LIMIT, |g| g.grant.max_frame);
+        // The transport hands over finished sized transfers as packets too, with
+        // nothing to tell them from datagrams. A frame with the long flag, or one
+        // larger than any datagram may be, can only have come as a sized transfer.
+        let long = data.get(3).is_some_and(|f| f & 0x01 != 0);
+        let via = if long || data.len() > max_frame {
+            ext::Via::Sized
+        } else {
+            ext::Via::Datagram { max_frame }
+        };
+        let frame = match ext::Frame::decode(data, via) {
+            Ok(f) => f,
+            Err(e) if e.is_ignorable() => {
+                log::trace!("ignored: {e}");
+                return;
+            }
+            Err(e) => {
+                log::debug!("dropped: {e}");
+                return;
+            }
+        };
+        if let ext::Message::CapsAck(ack) = frame.message {
+            self.on_caps_ack(ack);
+            return;
+        }
+        let Some(granted) = self.ext_grant.as_ref() else {
+            log::debug!(
+                "dropped extension msg {:#04x}: no handshake on this connection",
+                frame.message.msg()
+            );
+            return;
+        };
+        let event = match frame.message {
+            ext::Message::PackBlob { sha256, zip } => SessionEvent::PackBlob { sha256, zip },
+            ext::Message::PackUnavailable { sha256, reason } => {
+                SessionEvent::PackUnavailable { sha256, reason }
+            }
+            ext::Message::Data(payload)
+                if granted.packs.iter().any(|p| p.pack_idx == frame.pack_idx) =>
+            {
+                SessionEvent::ExtData {
+                    pack_idx: frame.pack_idx,
+                    payload,
+                }
+            }
+            ext::Message::TileLayer(bytes) if granted.grant.caps.tile_layer => {
+                SessionEvent::TileLayer(bytes)
+            }
+            ext::Message::ShipVisual(v) if granted.grant.caps.ship_visual => {
+                SessionEvent::ShipVisual(v)
+            }
+            other => {
+                log::debug!(
+                    "dropped extension msg {:#04x} on pack_idx {}: not granted or not for a client",
+                    other.msg(),
+                    frame.pack_idx
+                );
+                return;
+            }
+        };
+        self.events.push_back(event);
+    }
+
+    /// `CAPS_ACK`: checked against what was offered. One that grants more than
+    /// that, arrives unasked or repeats an earlier one is ignored, and the
+    /// session carries on as it was.
+    fn on_caps_ack(&mut self, ack: ext::CapsAck) {
+        let Some(offer) = self.ext_offer.as_ref() else {
+            log::debug!("ignored a CAPS_ACK: no CAPS was sent");
+            return;
+        };
+        if self.ext_grant.is_some() {
+            log::debug!("ignored a second CAPS_ACK");
+            return;
+        }
+        match ext::check_ack(offer, &ack) {
+            Ok(grant) => {
+                log::info!(
+                    "extensions on: protocol {}, {} pack(s)",
+                    grant.ext_protocol,
+                    ack.packs.len()
+                );
+                self.ext_grant = Some(ExtGrant {
+                    grant: grant.clone(),
+                    packs: ack.packs.clone(),
+                });
+                self.events.push_back(SessionEvent::ExtGranted {
+                    grant,
+                    packs: ack.packs,
+                });
+            }
+            Err(e) => log::warn!("ignored a CAPS_ACK ({e}); staying classic"),
         }
     }
 
@@ -3482,5 +3692,195 @@ mod tests {
         );
         // The 16-bit form is unchanged.
         assert_eq!(extend_ticks(0x1_FFF0, 0x0010), 0x2_0010);
+    }
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// A session that has offered `caps` and been granted them, with one
+    /// pack on `pack_idx` 0.
+    fn granted(caps: ext::Capabilities) -> Session {
+        let mut s = Session::new(
+            SessionConfig {
+                extensions: Some(caps.clone()),
+                ..SessionConfig::default()
+            },
+            0,
+            1,
+        );
+        s.offer_extensions();
+        let ack = ext::CapsAck {
+            ext_protocol: 1,
+            caps,
+            packs: vec![ext::AckPack {
+                pack: ext::PackEntry {
+                    id: "example.voice-menu".into(),
+                    version: [1, 0, 0],
+                    sha256: [0x11; 32],
+                },
+                required: true,
+                pack_idx: 0,
+            }],
+        };
+        let frame = ext::Frame::control(ext::Message::CapsAck(ack))
+            .encode(ext::Via::DATAGRAM)
+            .unwrap();
+        s.handle_packet(0, &frame);
+        assert!(
+            matches!(s.events.pop_front(), Some(SessionEvent::ExtGranted { ref packs, .. }) if packs.len() == 1)
+        );
+        s
+    }
+
+    fn drained(s: &mut Session) -> Vec<SessionEvent> {
+        s.events.drain(..).collect()
+    }
+
+    /// Spec vectors fed through the session after a grant of tile layers and
+    /// ship visuals: each known message becomes its event.
+    #[test]
+    fn extension_vectors_become_events_once_granted() {
+        let mut s = granted(ext::Capabilities {
+            tile_layer: true,
+            ship_visual: true,
+            ..Default::default()
+        });
+        // decode-data-voice-play-req
+        s.handle_packet(0, &unhex("40011000000002000102"));
+        // decode-tile-layer-opaque
+        s.handle_packet(0, &unhex("40011100ffff05000102030405"));
+        // decode-ship-visual-no-sprite
+        s.handle_packet(0, &unhex("40011200ffff06002a0014000400"));
+        // decode-pack-unavailable
+        let mut unavailable = unhex("40010500ffff2100");
+        unavailable.extend([0x3c; 32]);
+        unavailable.push(1);
+        s.handle_packet(0, &unavailable);
+        // A PACK_BLOB with the long flag, as a sized transfer carries it.
+        let blob = ext::Frame {
+            pack_idx: ext::CONTROL,
+            long: true,
+            message: ext::Message::PackBlob {
+                sha256: [0x22; 32],
+                zip: vec![0x50; 600],
+            },
+        }
+        .encode(ext::Via::Sized)
+        .unwrap();
+        s.handle_packet(0, &blob);
+
+        assert_eq!(
+            drained(&mut s),
+            [
+                SessionEvent::ExtData {
+                    pack_idx: 0,
+                    payload: vec![1, 2]
+                },
+                SessionEvent::TileLayer(vec![1, 2, 3, 4, 5]),
+                SessionEvent::ShipVisual(ext::ShipVisual {
+                    pid: 42,
+                    radius_px: 20,
+                    ship_kind: 4,
+                    sprite_id: None,
+                }),
+                SessionEvent::PackUnavailable {
+                    sha256: [0x3c; 32],
+                    reason: 1
+                },
+                SessionEvent::PackBlob {
+                    sha256: [0x22; 32],
+                    zip: vec![0x50; 600]
+                },
+            ]
+        );
+    }
+
+    /// What must be ignored is ignored, and nothing disconnects: an unknown
+    /// proto or msg, a malformed frame, `DATA` for a pack not listed, and
+    /// messages the grant did not cover. Settings that follow still apply.
+    #[test]
+    fn unknown_or_ungranted_extension_frames_are_dropped_and_play_goes_on() {
+        let mut s = granted(ext::Capabilities::default());
+        s.state = State::Playing;
+        for frame in [
+            "40020100ffff040001010000",     // decode-unknown-proto
+            "40017f00ffff010000",           // decode-unknown-msg
+            "40010100ffff04000101000000",   // decode-trailing-bytes
+            "40011200ffff0600010010000800", // decode-ship-visual-bad-kind
+            "40011000ffff02000102",         // decode-data-with-control-idx
+            "40011000050002000102",         // DATA for a pack_idx not listed
+            "40011100ffff05000102030405",   // TILE_LAYER, not granted
+            "40011200ffff06002a0014000400", // SHIP_VISUAL, not granted
+            "40010100ffff040001010000",     // a CAPS, which is the client's to send
+        ] {
+            s.handle_packet(0, &unhex(frame));
+        }
+        assert_eq!(drained(&mut s), []);
+        assert_eq!(s.state, State::Playing);
+
+        let mut settings = Vec::new();
+        ClientSettings::default().encode(&mut settings);
+        s.handle_packet(0, &settings);
+        assert!(matches!(
+            drained(&mut s).first(),
+            Some(SessionEvent::Settings(_))
+        ));
+    }
+
+    /// Before a valid handshake nothing but a `CAPS_ACK` is acted on, and a
+    /// `CAPS_ACK` that grants what was not offered leaves the session classic.
+    #[test]
+    fn without_a_valid_ack_the_session_stays_classic() {
+        // No CAPS sent yet: a CAPS_ACK is ignored (decode-caps-ack-minimal).
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        s.handle_packet(0, &unhex("40010200ffff0300010000"));
+        assert_eq!(drained(&mut s), []);
+
+        // Offered nothing; the ack grants tile_layer (check-ack-unoffered-flag).
+        s.offer_extensions();
+        s.handle_packet(0, &unhex("40010200ffff05000101020000"));
+        assert_eq!(drained(&mut s), []);
+        assert!(s.ext_grant.is_none());
+        // So a DATA frame is not delivered.
+        s.handle_packet(0, &unhex("40011000000002000102"));
+        assert_eq!(drained(&mut s), []);
+
+        // A valid one afterwards still turns extensions on, once.
+        s.handle_packet(0, &unhex("40010200ffff0300010000"));
+        assert!(matches!(
+            drained(&mut s)[..],
+            [SessionEvent::ExtGranted { .. }]
+        ));
+        s.handle_packet(0, &unhex("40010200ffff0300010000"));
+        assert_eq!(drained(&mut s), [], "a second CAPS_ACK is ignored");
+    }
+
+    /// The offer is the protocol plus exactly the configured capabilities,
+    /// and `None` offers nothing.
+    #[test]
+    fn the_offer_is_what_the_config_says() {
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        s.offer_extensions();
+        let offer = s.ext_offer.clone().unwrap();
+        assert_eq!(offer.ext_protocol, ext::PROTO);
+        assert_eq!(offer.caps, ext::Capabilities::default());
+        assert!(offer.packs.is_empty());
+        s.offer_extensions();
+        assert_eq!(s.ext_offer, Some(offer), "offered once");
+
+        let mut off = Session::new(
+            SessionConfig {
+                extensions: None,
+                ..SessionConfig::default()
+            },
+            0,
+            1,
+        );
+        off.offer_extensions();
+        assert_eq!(off.ext_offer, None);
     }
 }
