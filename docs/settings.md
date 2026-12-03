@@ -64,6 +64,17 @@ suits you without zooming the game. `--scale <n>` sets the integer pixel scale f
 is borderless. `--vsync` caps the frame rate to the display refresh; `--mute` turns the sound
 off.
 
+## View size
+
+A larger window would otherwise show more of the map. A zone can cap how much a player sees
+with `Misc:MaxViewWidth` and `Misc:MaxViewHeight` (game pixels); the client then draws the
+world in a rectangle no larger than that, centred, with black bars around it, and reports that
+size to the zone as its resolution. The world keeps your pixel scale; the interface still uses
+the whole window. Two windows of different sizes under the same cap see the same amount of map.
+
+With no cap from the zone, `[video] max_view_width` and `max_view_height` set one of your own,
+to see what a capped zone looks like. 0 (the default) is no cap.
+
 ## Where graphics and sounds come from
 
 Each file is looked up, one at a time, in this order — so a folder that holds only a few
