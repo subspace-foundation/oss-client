@@ -688,6 +688,7 @@ impl Bot {
                 let at = self.probe.wall(self.last_step_ms);
                 self.probe.line(format_args!("in,{at},{bits}"));
             }
+            self.session.set_steering(&input);
             for ev in world.step(&[input]) {
                 if fired.is_none() {
                     fired = weapon_for(&ev, &world.ships[0]);
