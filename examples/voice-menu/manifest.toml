@@ -5,3 +5,9 @@ name = "Voice Menu"
 description = "Open a menu, pick a clip, ask the zone to play it for the arena."
 authors = ["Open SubSpace contributors"]
 license = "GPL-2.0-or-later"
+
+[files]
+"scripts/main.lua" = "b62293f61c158995ad0f61c87d811c31fbd34e88724a08d10a5c7da172c4d02a"
+"sounds/clip1.wav" = "1806069b72249a7fd91e037e9ebfe09c4201c426a382b3df07860c5ce4651dcc"
+"sounds/clip2.wav" = "766485495ad9ef64fd77267584c776590916b7c7840e626f1accabc190790c95"
+"sounds/clip3.wav" = "08d6a2587869d99b87dd85c46d05c3754dee5d67dd18259695255984105dc751"

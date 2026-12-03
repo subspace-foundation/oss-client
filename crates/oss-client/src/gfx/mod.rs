@@ -303,6 +303,10 @@ pub struct Renderer {
     vertices: Vec<Vertex>,
     batches: Vec<Batch>,
     pub present_mode: wgpu::PresentMode,
+    /// The present modes this surface supports, and the one `OSS_GFX_PRESENT`
+    /// forces, if any: what [`Renderer::set_vsync`] chooses from.
+    present_modes: Vec<wgpu::PresentMode>,
+    forced_present: Option<wgpu::PresentMode>,
     /// When set, the next rendered frame is also saved to this PNG file.
     pub capture: Option<std::path::PathBuf>,
     /// Frames given to the GPU that have not come back; see
@@ -310,6 +314,10 @@ pub struct Renderer {
     in_flight: InFlight<wgpu::SubmissionIndex>,
     /// Per-frame stage timings, off unless `OSS_PERF` is set.
     perf: Perf,
+    /// Set by `OSS_GFX_VSYNC_FLIP`: turns vsync on and off every frame, the
+    /// way the settings toggle does once, so a test can see the surface take a
+    /// new present mode while frames keep coming. `Some` holds the next state.
+    vsync_flip: Option<bool>,
     /// Set by `OSS_GFX_NO_STARS`: leaves the starfield out, which is how its
     /// share of a frame is priced -- a fullscreen procedural pass is the
     /// largest single thing a frame does on a software adapter.
@@ -332,6 +340,30 @@ pub enum FrameError {
     Skip,
     /// Unrecoverable surface/device failure.
     Fatal(String),
+}
+
+/// The present mode for a surface that supports `supported`: `forced` when
+/// given; with vsync, `Fifo`, which every surface supports and which waits for
+/// the display; without, the quickest mode that does not tear if there is one
+/// (`Mailbox`), then one that may (`Immediate`), and `Fifo` when the surface
+/// has neither.
+pub fn pick_present_mode(
+    supported: &[wgpu::PresentMode],
+    vsync: bool,
+    forced: Option<wgpu::PresentMode>,
+) -> wgpu::PresentMode {
+    use wgpu::PresentMode as P;
+    if let Some(m) = forced {
+        m
+    } else if vsync {
+        P::Fifo
+    } else if supported.contains(&P::Mailbox) {
+        P::Mailbox
+    } else if supported.contains(&P::Immediate) {
+        P::Immediate
+    } else {
+        P::Fifo
+    }
 }
 
 impl Renderer {
@@ -409,17 +441,7 @@ impl Renderer {
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
             .unwrap_or(1);
-        let present_mode = if let Some(m) = forced {
-            m
-        } else if vsync {
-            wgpu::PresentMode::Fifo
-        } else if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
-            wgpu::PresentMode::Mailbox
-        } else if caps.present_modes.contains(&wgpu::PresentMode::Immediate) {
-            wgpu::PresentMode::Immediate
-        } else {
-            wgpu::PresentMode::Fifo
-        };
+        let present_mode = pick_present_mode(&caps.present_modes, vsync, forced);
         log::info!(
             "surface format {format:?}, present mode {present_mode:?} of {:?}, frame latency {latency}",
             caps.present_modes
@@ -592,10 +614,13 @@ impl Renderer {
             vertices: Vec::new(),
             batches: Vec::new(),
             present_mode,
+            present_modes: caps.present_modes.clone(),
+            forced_present: forced,
             capture: None,
             in_flight: InFlight::new(MAX_FRAMES_IN_FLIGHT),
             perf: Perf::from_env(),
             skip_stars: flag("OSS_GFX_NO_STARS"),
+            vsync_flip: flag("OSS_GFX_VSYNC_FLIP").then_some(true),
             quad_px: 0,
         })
     }
@@ -612,6 +637,21 @@ impl Renderer {
     /// Surface size in physical pixels.
     pub fn size(&self) -> (u32, u32) {
         (self.config.width, self.config.height)
+    }
+
+    /// Turns vsync on or off now, by reconfiguring the surface with the
+    /// present mode [`pick_present_mode`] chooses. Swapchain settings may be
+    /// changed at any time between frames, so no restart is needed. Returns the
+    /// mode now in use; `OSS_GFX_PRESENT`, when set, still wins.
+    pub fn set_vsync(&mut self, vsync: bool) -> wgpu::PresentMode {
+        let mode = pick_present_mode(&self.present_modes, vsync, self.forced_present);
+        if mode != self.present_mode {
+            log::info!("present mode {:?} -> {mode:?}", self.present_mode);
+            self.present_mode = mode;
+            self.config.present_mode = mode;
+            self.surface.configure(&self.device, &self.config);
+        }
+        mode
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -771,6 +811,10 @@ impl Renderer {
 
     /// Draws everything queued since the last frame, over a starfield (or black).
     pub fn render(&mut self, stars: Option<StarParams>, time: f32) -> Result<(), FrameError> {
+        if let Some(on) = self.vsync_flip {
+            self.set_vsync(on);
+            self.vsync_flip = Some(!on);
+        }
         self.perf.begin();
         // Nothing past here is worth doing while the GPU is this far behind: the
         // frame could not be shown, and building it would only add to what is
@@ -1015,6 +1059,27 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Vsync on is always `Fifo`; off is the quickest mode the surface has.
+    /// `OSS_GFX_PRESENT` wins either way. This is what the settings toggle
+    /// hands [`Renderer::set_vsync`] while the game runs.
+    #[test]
+    fn present_mode_follows_vsync() {
+        use wgpu::PresentMode as P;
+        let all = [P::Fifo, P::FifoRelaxed, P::Mailbox, P::Immediate];
+        assert_eq!(pick_present_mode(&all, true, None), P::Fifo);
+        assert_eq!(pick_present_mode(&all, false, None), P::Mailbox);
+        assert_eq!(
+            pick_present_mode(&[P::Fifo, P::Immediate], false, None),
+            P::Immediate
+        );
+        assert_eq!(pick_present_mode(&[P::Fifo], false, None), P::Fifo);
+        assert_eq!(
+            pick_present_mode(&all, true, Some(P::Immediate)),
+            P::Immediate
+        );
+        assert_eq!(pick_present_mode(&all, false, Some(P::Fifo)), P::Fifo);
+    }
 
     /// The frame that would not stop.
     ///
