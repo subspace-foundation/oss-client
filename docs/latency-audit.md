@@ -57,13 +57,18 @@ Each "before" figure is from the first run's tables under Results; each "after" 
 
 ### Headlines (100 ms ±20, 1% loss, `position_rate`)
 
-- **A steering change reaches the wire at once:** steering change → packet sent is 0 ms p50, against about 24 ms p50 (and up to 50) before. A turn by one player is drawn on the other's screen about 117 ms p50 after it is made, about 38 ms sooner than the 155 ms before.
+- **A steering change reaches the wire at once:** steering change → packet sent is 0/28 ms, a stage first measured in this run.
+  - Before #88, a steering change waited for the next scheduled send like any other tick. The `input → packet sent` row measures that wait: 24/45 ms.
+  - That row counts every tick, so it is unchanged (27/49 ms): ticks with no steering change still wait for the schedule, as they should.
+  - Estimated the same way as in the Top findings, a turn by one player is drawn on the other's screen about 0 + 117 ms p50 after it is made, against 24 + 130 = 155 ms before.
 - **The age is nearly right:** the shortfall went from 40/56 to 3/15 ms.
   - Aim error at a moving target is 3/7/9 px instead of 7/17/22.
   - At 180 ms it is 6/10/16 instead of 12/27/32.
 - **End to end:** sent → drawn is 13 ms sooner at p50 (117 against 130) and 12 ms at p95.
 - **No weapons lost:** a weapon superseded in the same frame was lost before, up to 16 in 276 (5.8%) at 180 ms. Now none are lost in any cell, and late weapons are fired (3 at 180 ms).
-- **Hit disagreement:** 6% → 1.6% of shots. At 180 ms it went from 14–17% to 3–8%.
+- **Hit disagreement** (shooter and victim call a hit differently): with this run's about 250 shots per cell it is 6% → 1.6% of shots, and 14–17% → 3–8% at 180 ms. Those single-run figures are noisy.
+  - The firmer measure is the paired one in oss-client#94: 1415 and 2098 shots, each scored both ways. It shows 4.5 percentage points less disagreement at 100 ms (9.0 → 4.5%) and 4.2 less at 180 ms (12.2 → 8.0%).
+  - The first audit's model of this fix (its *fix* columns) predicted about 3% at 100 ms and 10% at 180 ms, with `position_rate`.
 
 ### Before and after, per profile
 
@@ -118,11 +123,15 @@ Each "before" figure is from the first run's tables under Results; each "after" 
 ### What got worse
 
 - **0 ms profile, classic encoding:** sent → drawn p50 rose from 8 to 15 ms, and the age shortfall from 1 to 7 ms. p95 is unchanged, and POS_EXT improved (25 → 18). This is within a frame and only shows on a perfect path; it is being looked into in oss-client#98.
+- **Small changes at 0 ms in the other encodings,** within a frame or a few pixels:
+  - POS_EXT age shortfall rose from 3/12/13 to 9/17/18 ms (also oss-client#98);
+  - `position_rate` aim error p95/p99 went from 5/7 to 7/9 px.
+- **Weapon fired → drawn p99 at 180 ms, `position_rate`:** 467 → 483 ms. One RTO per resend, as before (oss-core#40).
 - **Weapon fired → drawn p99 at 100 ms**, 148 → 238 ms (classic) and 155 → 221 (`position_rate`): not a regression. About 255 weapons give a p99 that rests on two or three samples.
-  - This run had 3–4 weapons resent after a loss, about the 1–2% that 1% loss each way gives.
+  - This run had 3–4 weapons resent after a loss (counted from the run's samples: weapons drawn more than 60 ms after the median), about the 1–2% that 1% loss each way gives.
   - Each now arrives about 115 ms after the median, instead of the 250 ms or more the old resend floor cost.
   - The first run happened to have no resent weapon in its top 1%. The same resends explain the classic sent → drawn p99 at 180 ms (255 → 394).
-- **Kill seen p95 at 180 ms, classic,** 196 → 460 ms: three of 16 kills needed a resend (3% loss each way), each about 250 ms late, which is one RTO at 180 ms RTT (oss-core#40).
+- **Kill seen p95 at 180 ms, classic,** 196 → 460 ms: three of 16 kills needed a resend (3% loss each way; from the run's samples), each about 250 ms late, which is one RTO at 180 ms RTT (oss-core#40).
 
 ### Delays left over 10 ms
 
@@ -185,6 +194,9 @@ OSS_SERVER_DIR=../oss-server scripts/latency-audit.sh /tmp/latency-work
 - **Input → packet sent.** Every simulation tick counts as a possible
   moment of input (a player's input is not tied to the send schedule): the
   wait from the tick until the next packet carrying it.
+- **Steering change → packet sent** (since oss-client#88): the same, only for
+  the ticks where the thrust or turn controls changed. Before #88 such a tick
+  waited like any other, so the row above stood for it.
 - **Shots.** For each shot, the shooter's view of the target is rebuilt from
   the shooter's released reports the way oss-sim draws a remote ship (each
   report carried forward by its age, corrections under 64 px glided in over
