@@ -5,7 +5,7 @@ A pack is how a zone adds a feature to the client without a new client: a zip ho
 zone lists its packs when a player arrives, the client downloads them once and keeps them
 in its cache, and a classic client never sees any of it.
 
-`oss-pack` is the tool for making one. It has four commands:
+`oss-pack` is the tool for making one. It has five commands:
 
 | Command | What it does |
 |---|---|
@@ -13,6 +13,7 @@ in its cache, and a classic client never sees any of it.
 | `oss-pack validate <dir\|zip>` | Checks a pack exactly as the client checks it |
 | `oss-pack pack <dir>` | Fills in `[files]` in `manifest.toml` and writes the zip |
 | `oss-pack run <dir\|zip>` | Runs the pack's script, offline or in a bot in a zone |
+| `oss-pack stubs <dir>` | Writes the API stubs an editor completes from (`new` does it too) |
 
 `oss-pack help <command>` prints the details of each one.
 
@@ -67,10 +68,28 @@ my-pack/
   scripts/main.lua     the script that runs when the pack loads
   sounds/...           .wav or .wa2
   assets/...           .png, .bmp, .bm2, .wav, .wa2, .json, .txt
+  .luarc.json          editor settings (see below); not part of the pack
+  .luals/              the API stubs the editor completes from; not part of the pack
 ```
 
 Nothing else may be in it: file names are lower case, and every file sits under
-`scripts/`, `sounds/` or `assets/`, except `manifest.toml`.
+`scripts/`, `sounds/` or `assets/`, except `manifest.toml`. Hidden files and folders
+(names starting with `.`, such as `.luarc.json`, `.git` or `.DS_Store`) are not part of
+the pack: the client and `oss-pack` skip them, and `pack` leaves them out of the zip.
+
+### Editor completion
+
+Open the pack folder in an editor that has the Lua language server: in VS Code, install
+the "Lua" extension (`sumneko.lua`). With the `.luarc.json` and `.luals/` that `new`
+wrote, it completes and explains the whole pack API as you type: the hooks
+(`on_load`, `on_draw_hud`, `on_kill`, ...), every `oss.` function with its arguments, the
+drawing functions and their options, colour and key names, and the fields of `oss.me()`,
+events and commands. A misspelt name is underlined.
+
+The stubs follow the extension spec's API pages, and a test keeps them matched to them.
+For a pack made before the API changed, `oss-pack stubs my-pack` writes the current ones
+(it keeps a `.luarc.json` you have changed). A zone's Lua server module gets the server
+API (`on`, `server`, `store`) with `oss-pack stubs --server <folder>`.
 
 ## 2. Check it
 
