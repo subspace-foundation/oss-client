@@ -182,8 +182,10 @@ the fixes. Taken apart on the re-audit's traces:
 - **What is left is the clients' clock sync,** in whole ticks.
   `oss-net` takes each client's server-clock offset from a single time sync
   every 5 s, in whole ticks, from `rtt*3/5`. With jitter, each resync moves
-  the clock by a tick or more. The re-audit's runs had 1–3 such steps per
-  pair of clients at 0–40 ms, and 13–14 at 180 ms. While the sender's and
+  the clock by a tick or more, and the rounding to whole ticks moves it
+  even on a steady path. The re-audit's 75 s runs had 2–6 such steps per
+  pair of clients at 0 ms, 3–10 at 40 ms, 7–13 at 100 ms and 18–20 at
+  180 ms. While the sender's and
   the receiver's clocks differ, a remote ship is placed whole ticks early or
   late. At warbird speed that is 3–4 px a tick.
 
@@ -195,22 +197,22 @@ clock as it ran. On the re-audit's traces (p50/p95/p99 ms):
 | profile | measure | original 0x28 | POS_EXT | POS_EXT + position_rate |
 |---|---|---|---|---|
 | 0 ms | age short of real age | 8/18/20 | 11/16/18 | 11/16/17 |
-| 0 ms | on the clients' ticks | 0/0/0 | 0/0/10 | −1/1/12 |
+| 0 ms | on the clients' ticks | 0/0/10 | 0/0/10 | 0/0/10 |
 | 40 ms ±5 | age short of real age | 2/12/20 | 12/26/29 | 4/16/21 |
 | 40 ms ±5 | on the clients' ticks | 0/10/10 | 0/10/10 | 0/10/10 |
 | 100 ms ±20, 1% | age short of real age | 4/15/20 | 8/22/27 | 2/15/20 |
-| 100 ms ±20, 1% | on the clients' ticks | 0/10/10 | 0/10/11 | 0/10/10 |
+| 100 ms ±20, 1% | on the clients' ticks | 0/10/20 | 0/10/10 | 0/10/10 |
 | 180 ms ±40, 3% | age short of real age | 6/18/26 | 3/19/25 | 6/16/21 |
-| 180 ms ±40, 3% | on the clients' ticks | 0/20/40 | 0/20/30 | 0/20/20 |
+| 180 ms ±40, 3% | on the clients' ticks | 0/20/40 | 0/20/40 | 0/20/20 |
 
-A tick or more off, either way:
+A tick or more off, late or early (share of updates):
 
-| profile | updates |
-|---|---|
-| 0 ms | 25–44% (1–3 clock steps in the run) |
-| 40 ms | 10–20% |
-| 100 ms | 33–50% |
-| 180 ms | 64–82% |
+| profile | late | early |
+|---|---|---|
+| 0 ms | 2–3% | 17–44% |
+| 40 ms | 12–28% | 10–27% |
+| 100 ms | 17–25% | 15–36% |
+| 180 ms | 30–37% | 33–43% |
 
 The fix is in `oss-net`, not the client: keep the offset in milliseconds,
 filter the samples, and do not step at each resync (oss-core#42).
