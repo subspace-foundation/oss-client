@@ -42,7 +42,8 @@ cp "$repo/LICENSE" "$out/LICENSE.txt"
 cp "$repo/assets/classic/README.md" "$out/ASSETS.md"
 
 commit=$(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)
-dirty=$(git -C "$repo" status --porcelain 2>/dev/null | grep -q . && echo true || echo false)
+dirty=false
+[ -n "$(git -C "$repo" status --porcelain --untracked-files=no 2>/dev/null)" ] && dirty=true
 bytes=$(wc -c <"$out/pkg/oss_client_bg.wasm" | tr -d ' ')
 cat >"$out/build.json" <<JSON
 {

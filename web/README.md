@@ -58,7 +58,8 @@ web/build.sh <out>
 ## Test locally
 
 oss-server's test-zone kit runs a zone, a gateway (with a self-signed certificate) and a page on one
-machine. Then build this page into the kit's page folder, so it serves this build:
+machine. It stays in the foreground, so in a second terminal build this page into the kit's page folder,
+and the kit serves this build:
 
 ```bash
 deploy/test-zone/local-test.sh --packs <oss-client>/examples <workdir>   # in oss-server
