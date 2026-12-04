@@ -122,9 +122,25 @@ Each "before" figure is from the first run's tables under Results; each "after" 
 
 ### What got worse
 
-- **0 ms profile, classic encoding:** sent → drawn p50 rose from 8 to 15 ms, and the age shortfall from 1 to 7 ms. p95 is unchanged, and POS_EXT improved (25 → 18). This is within a frame and only shows on a perfect path; it is being looked into in oss-client#98.
+- **0 ms profile, classic encoding:** sent → drawn p50 rose from 8 to 15 ms, and the age shortfall from 1 to 7 ms. p95 is unchanged, and POS_EXT improved (25 → 18). **Not a client regression; it was the replay's frame clock (oss-client#98).**
+  - The replay's 60 Hz frames were locked to the trace's clock. A classic sender reports every 200 ms, which is exactly 12 frames, and at 0 ms nothing spreads the arrivals, so every report met the frame at the same point for the whole run. That point was set by when the run started. In one 30 s run, every report waited 16 ms for its frame (decoded → frame picks up 16/16/17).
+  - Replaying that run's trace with the replay as it was at oss-client#83, #90 and #96 gives the same p50 (17 ms; p95 34), so no client change since the first audit moved it.
+  - The replay's frames now drift 0.1% against the trace, as a display's do against the zone's. Same trace, before → after: sent → drawn 17/18/18 → 11/18/18, age short 7/8/8 → 5/11/12, and frame pick-up 16/16/17 → 10/16/17.
+  - Every cell now picks up at 8/16/17, the even spread of a 16.7 ms frame. A run that drew a lucky phase now reads slightly higher instead: in the fresh run below, classic 0 ms went 11 → 13.
+  - Fresh run on current main (75 s cells), the same traces replayed both ways. Sent → drawn and age short, p50/p95/p99, locked clock → drifting clock:
+
+    | profile | measure | original 0x28 | POS_EXT | POS_EXT + position_rate |
+    |---|---|---|---|---|
+    | 0 ms | sent → drawn | 11/23/24 → 13/23/27 | 10/22/23 → 13/24/26 | 19/25/27 → 16/26/28 |
+    | 0 ms | age short | 6/14/22 → 6/17/21 | 0/2/3 → 0/7/9 | 6/11/12 → 3/11/12 |
+    | 40 ms ±5 | sent → drawn | 54/70/72 → 58/70/74 | 66/73/87 → 65/77/83 | 59/69/75 → 61/74/79 |
+    | 40 ms ±5 | age short | 9/17/21 → 8/20/21 | 4/19/22 → 3/17/22 | −2/10/12 → −3/9/11 |
+    | 100 ms ±20, 1% | sent → drawn | 119/133/139 → 118/134/140 | 125/139/149 → 123/141/146 | 115/133/142 → 116/136/143 |
+    | 100 ms ±20, 1% | age short | 6/20/25 → 7/20/26 | 5/16/20 → 4/15/20 | −3/19/22 → −1/20/22 |
+
+    Within a few ms either way, as a fair spread of frame phases should be. The client and its fixes are unchanged; only the measurement is. Figures above this note were taken with the locked clock, so a 0 ms cell in them may be off by up to half a frame (8 ms) by chance.
 - **Small changes at 0 ms in the other encodings,** within a frame or a few pixels:
-  - POS_EXT age shortfall rose from 3/12/13 to 9/17/18 ms (also oss-client#98);
+  - POS_EXT age shortfall rose from 3/12/13 to 9/17/18 ms (the same frame-phase chance, oss-client#98);
   - `position_rate` aim error p95/p99 went from 5/7 to 7/9 px.
 - **Weapon fired → drawn p99 at 180 ms, `position_rate`:** 467 → 483 ms. One RTO per resend, as before (oss-core#40).
 - **Weapon fired → drawn p99 at 100 ms**, 148 → 238 ms (classic) and 155 → 221 (`position_rate`): not a regression. About 255 weapons give a p99 that rests on two or three samples.
@@ -189,7 +205,13 @@ OSS_SERVER_DIR=../oss-server scripts/latency-audit.sh /tmp/latency-work
   Since oss-client#90 the client carries a report forward by its age plus
   the sender's relayed uplink; the trace records that uplink and the replay
   adds it the same way, and a trace without it counts as 0.) The
-  release frame is the frame that draws the report. Frames per second,
+  release frame is the frame that draws the report. Since oss-client#98 the
+  frame clock runs 0.1% slow (59.94 Hz), as a display's is not locked to
+  the zone's clock. Before, it was locked to the trace's, and the 200 ms
+  classic send interval is exactly 12 frames, so every classic report
+  landed at the same point in a frame for a whole run, set by when the run
+  started: a 0 ms classic cell waited 0–16 ms a frame by chance of the run
+  (see "What got worse"). Frames per second,
   render time and display lag are not measured.
 - **Input → packet sent.** Every simulation tick counts as a possible
   moment of input (a player's input is not tied to the send schedule): the
