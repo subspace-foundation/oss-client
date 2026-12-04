@@ -7,6 +7,14 @@ rust-version.workspace = true
 license = "GPL-2.0-or-later"
 repository.workspace = true
 
+[features]
+default = ["scripts"]
+# Lua packs, through the Luau engine. Without it a pack's scripts do not run
+# (the packs panel says scripts are not available in this build) and the
+# rest of the pack works: the browser build leaves it out until Luau builds
+# for the browser.
+scripts = ["oss-sandbox/lua"]
+
 [dependencies]
 oss-proto.workspace = true
 oss-net.workspace = true

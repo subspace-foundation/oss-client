@@ -2,11 +2,14 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(feature = "lua")]
 use mlua::{Lua, MultiValue};
 
+#[cfg(feature = "lua")]
 /// How deep [`Value::from_lua`] follows nested tables; deeper ones become `Nil`.
 const MAX_DEPTH: usize = 32;
 
+#[cfg(feature = "lua")]
 /// How many table entries [`Value::from_lua`] converts in one value, in all.
 const MAX_ENTRIES: usize = 65_536;
 
@@ -51,18 +54,21 @@ impl Value {
         }
     }
 
+    #[cfg(feature = "lua")]
     /// Converts a Lua value. Tables are read raw (no metamethods run).
     pub fn from_lua(v: &mlua::Value) -> Self {
         let mut budget = MAX_ENTRIES;
         convert(v, 0, &mut budget)
     }
 
+    #[cfg(feature = "lua")]
     /// Converts all of a call's return values.
     pub fn from_multi(values: &MultiValue) -> Vec<Self> {
         let mut budget = MAX_ENTRIES;
         values.iter().map(|v| convert(v, 0, &mut budget)).collect()
     }
 
+    #[cfg(feature = "lua")]
     /// Builds the Lua value.
     pub fn to_lua(&self, lua: &Lua) -> mlua::Result<mlua::Value> {
         Ok(match self {
@@ -88,6 +94,7 @@ impl Value {
     }
 }
 
+#[cfg(feature = "lua")]
 fn convert(v: &mlua::Value, depth: usize, budget: &mut usize) -> Value {
     match v {
         mlua::Value::Nil => Value::Nil,
