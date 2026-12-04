@@ -1,3 +1,3 @@
-3c06b357da8f79c3ce8272293160d79abc98253f
+6939153f8f1b68e294f73195d31d7e6ba859d9be
 # The oss-core commit CI builds against (first line; see "oss-core" in .github/workflows/ci.yml).
 # Bump it by pull request, with any fixes the new oss-core needs in the same pull request.

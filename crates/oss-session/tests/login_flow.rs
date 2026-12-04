@@ -1644,3 +1644,50 @@ fn pack_data_goes_out_only_on_a_granted_pack_idx() {
         .collect();
     assert_eq!(data, [(0, vec![0x01, 0x02])]);
 }
+
+/// The death report is an urgent reliable: when nothing comes back, `oss-net`
+/// sends it a second time 20 ms after the first, well before any timeout, so a
+/// lost report does not hold up the kill everyone sees. A chat, sent the same
+/// way, goes out once in the same time.
+#[test]
+fn the_death_report_is_repeated_when_unacknowledged_and_a_chat_is_not() {
+    let mut now = 1_000u64;
+    let mut server = vie_server();
+    let mut zone = Zone::default();
+    let cfg = SessionConfig {
+        name: "repeater".into(),
+        want_lvz: true,
+        ..Default::default()
+    };
+    let mut client = Session::new(cfg, now, 0xDEAD);
+    let mut logged_in = false;
+    for _ in 0..400 {
+        let events = step(&mut client, &mut server, &mut zone, &mut now);
+        if events.iter().any(|e| matches!(e, SessionEvent::LoggedIn)) {
+            logged_in = true;
+            break;
+        }
+    }
+    assert!(logged_in, "never logged in");
+    // Before each send, let everything outstanding be acked; then cut the link
+    // back to the client and count what it sends in the next 40 ms (inside the
+    // first 60 ms timeout).
+    let mut sent_after = |send: &dyn Fn(&mut Session)| {
+        for _ in 0..30 {
+            step(&mut client, &mut server, &mut zone, &mut now);
+        }
+        send(&mut client);
+        let mut n = 0;
+        for _ in 0..4 {
+            client.tick(now);
+            while client.poll_transmit().is_some() {
+                n += 1;
+            }
+            now += 10;
+        }
+        n
+    };
+    let chat = sent_after(&|c| c.send_chat(chat_type::PUBLIC, 0, "gg"));
+    let death = sent_after(&|c| c.send_death(3, 0));
+    assert_eq!(death, chat + 1, "death {death} datagrams, chat {chat}");
+}

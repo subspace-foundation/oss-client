@@ -1305,6 +1305,27 @@ impl Session {
         self.buf = data;
     }
 
+    /// A reliable packet that is drawn on arrival and rare (the death report):
+    /// `oss-net` repeats it once shortly after the first send unless it is
+    /// acked, so one lost datagram does not cost a whole retransmission timeout.
+    fn send_urgent_bytes(&mut self, data: &[u8]) {
+        if self.playback {
+            return;
+        }
+        if let Some(r) = self.recorder.as_mut() {
+            r.client_packet(self.last_now_ms, data);
+        }
+        self.net.packet_out(data.len(), true);
+        self.conn.send_with(
+            data,
+            oss_net::SendFlags {
+                reliable: true,
+                priority: oss_net::Priority::Urgent,
+                droppable: false,
+            },
+        );
+    }
+
     /// [`Session::send`] for bytes already encoded.
     fn send_bytes(&mut self, data: &[u8], reliable: bool) {
         if self.playback {
@@ -3159,13 +3180,15 @@ impl Session {
 
     /// Reports your death (C2S `0x05`).
     pub fn send_death(&mut self, killer: i16, bounty: u16) {
-        self.send(
-            &c2s::Death {
-                killer,
-                bounty: bounty.min(i16::MAX as u16) as i16,
-            },
-            true,
-        );
+        self.buf.clear();
+        c2s::Death {
+            killer,
+            bounty: bounty.min(i16::MAX as u16) as i16,
+        }
+        .encode(&mut self.buf);
+        let data = std::mem::take(&mut self.buf);
+        self.send_urgent_bytes(&data);
+        self.buf = data;
     }
 
     pub fn set_ship(&mut self, ship: u8) {
