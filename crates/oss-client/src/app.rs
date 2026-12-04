@@ -226,6 +226,7 @@ pub struct Options {
     pub view_cap: (u16, u16),
     /// Client-only effects (trails, engine pitch, radar view box).
     pub cosmetics: crate::config::Cosmetics,
+    pub lighting: crate::config::LightingCaps,
     /// Gamepad buttons per action.
     pub pad: crate::game::input::PadBindings,
     /// `--lvz`: LVZ files to show in the sandbox.
@@ -579,6 +580,7 @@ impl ApplicationHandler for App {
                         s.ui_scale_extra = self.options.ui_scale;
                         s.view_cap_local = self.options.view_cap;
                         s.cosmetics = self.options.cosmetics;
+                        s.lighting_caps = self.options.lighting;
                         Screen::Game(Box::new(s))
                     }
                     Err(e) => return self.fail(event_loop, e),
@@ -1084,6 +1086,7 @@ impl App {
                             s.ui_scale_extra = self.options.ui_scale;
                             s.view_cap_local = self.options.view_cap;
                             s.cosmetics = self.options.cosmetics;
+                            s.lighting_caps = self.options.lighting;
                             run.screen = Screen::Game(Box::new(s));
                         }
                         Err(e) => return self.fail(event_loop, e),
@@ -1271,6 +1274,7 @@ impl App {
                     s.ui_scale_extra = self.options.ui_scale;
                     s.view_cap_local = self.options.view_cap;
                     s.cosmetics = self.options.cosmetics;
+                    s.lighting_caps = self.options.lighting;
                     run.screen = Screen::Game(Box::new(s));
                 }
                 Err(e) => return self.fail(event_loop, e),
@@ -1486,6 +1490,7 @@ impl App {
         o.ui_scale = cfg.ui_scale;
         o.view_cap = cfg.view_cap;
         o.cosmetics = cfg.cosmetics;
+        o.lighting = cfg.lighting;
         o.pad = cfg.pad.clone();
         self.input.set_bindings(cfg.bindings.clone());
         self.input.set_pad_bindings(cfg.pad.clone());
@@ -1516,6 +1521,7 @@ impl App {
                 );
                 game.view_cap_local = cfg.view_cap;
                 game.cosmetics = cfg.cosmetics;
+                game.lighting_caps = cfg.lighting;
             }
         }
         self.options.fullscreen = cfg.fullscreen;

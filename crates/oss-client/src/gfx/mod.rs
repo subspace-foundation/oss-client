@@ -6,6 +6,7 @@
 //! game pixels stay smooth at high scales.
 
 pub mod atlas;
+pub mod lighting;
 pub mod perf;
 
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use bytemuck::{Pod, Zeroable};
 use winit::window::Window;
 
 pub use atlas::{AtlasBuilder, Region};
+pub use lighting::{Caps as LightCaps, Lighting};
 pub use perf::{FrameWork, Perf, Stage};
 
 #[repr(C)]
@@ -31,7 +33,9 @@ struct Globals {
     camera: [f32; 2],
     scale: f32,
     time: f32,
-    _pad: [f32; 2],
+    /// The starfield's brightness, 0 to 1 (see [`lighting::Levels`]).
+    background: f32,
+    _pad: f32,
 }
 
 /// Handle to a texture owned by the renderer.
@@ -325,6 +329,12 @@ pub struct Renderer {
     /// Pixels the frame's quads cover, counting overdraw: what the sprite pass
     /// actually asks the rasteriser to fill, which frame rate alone never says.
     quad_px: u64,
+    /// The frame's lights; see [`lighting`].
+    lighting: Lighting,
+    light_gpu: lighting::LightGpu,
+    /// Set where the world begins or ends, so the next quad starts a batch of its
+    /// own and the light passes can be drawn between batches.
+    batch_break: bool,
 }
 
 /// Whether an environment variable is set to something other than `0`. Used by
@@ -596,6 +606,14 @@ impl Renderer {
 
         let vbuf_capacity = 16 * 1024;
         let vbuf = Self::make_vbuf(&device, vbuf_capacity);
+        let light_gpu = lighting::LightGpu::new(
+            &device,
+            format,
+            &globals_layout,
+            &sprite_layout,
+            &shader,
+            sprite_fs(),
+        );
 
         Ok(Self {
             surface,
@@ -622,6 +640,9 @@ impl Renderer {
             skip_stars: flag("OSS_GFX_NO_STARS"),
             vsync_flip: flag("OSS_GFX_VSYNC_FLIP").then_some(true),
             quad_px: 0,
+            lighting: Lighting::default(),
+            light_gpu,
+            batch_break: false,
         })
     }
 
@@ -800,13 +821,75 @@ impl Renderer {
         self.vertices.extend_from_slice(&quad);
         self.quad_px += (w.max(0.0) * h.max(0.0)) as u64;
         match self.batches.last_mut() {
-            Some(b) if b.texture == texture && b.start + b.count == start => b.count += 6,
+            Some(b) if !self.batch_break && b.texture == texture && b.start + b.count == start => {
+                b.count += 6
+            }
             _ => self.batches.push(Batch {
                 texture,
                 start,
                 count: 6,
             }),
         }
+        self.batch_break = false;
+        self.lighting.observe(texture, region, x, y, w, h, color);
+    }
+
+    /// The world starts here: what is queued from now until [`Renderer::end_world`]
+    /// is lit, and its light sources give light, within the player's `caps`.
+    /// A frame that never calls this is drawn without lighting, which is every
+    /// frame unless a zone's pack turns lighting on.
+    pub fn begin_world(&mut self, caps: LightCaps) {
+        self.batch_break = true;
+        self.lighting.begin(caps, self.batches.len());
+    }
+
+    /// The world's surfaces (tiles, walls, map objects) end here. The light is
+    /// drawn on what came before; what comes after (shots, ships, explosions) is
+    /// drawn over it unlit, so a light never makes its own source glow. A world
+    /// that never says lights everything in it.
+    pub fn end_surfaces(&mut self) {
+        // Outside a lit world this is nothing, so an unlit frame is batched
+        // exactly as it was before lighting existed.
+        if self.lighting.levels().is_none() {
+            return;
+        }
+        self.batch_break = true;
+        self.lighting.end_surfaces(self.batches.len());
+    }
+
+    /// The world ends here: what is queued after this (the HUD) is drawn as is.
+    pub fn end_world(&mut self) {
+        if self.lighting.levels().is_none() {
+            return;
+        }
+        self.batch_break = true;
+        self.lighting.end(self.batches.len());
+    }
+
+    /// The lighting model, for the zone's look.
+    pub fn lighting(&mut self) -> &mut Lighting {
+        &mut self.lighting
+    }
+
+    /// Tells lighting what `atlas` holds (see [`lighting::Sheet`]) and hands it the
+    /// emissive atlas, `emissive_size` on a side, if any sheet has a mask. Frees the
+    /// emissive atlas this replaces.
+    pub fn set_light_sheets(
+        &mut self,
+        atlas: TextureId,
+        atlas_size: u32,
+        atlas_pixels: &[u8],
+        sheets: Vec<lighting::Sheet>,
+        emissive: Option<(u32, Vec<u8>)>,
+    ) {
+        if let Some((old, _)) = self.lighting.emissive.take() {
+            self.free_texture(old);
+        }
+        self.lighting.emissive = emissive
+            .filter(|(size, px)| *size > 0 && px.len() == (*size * *size * 4) as usize)
+            .map(|(size, px)| (self.create_texture(size, size, &px), size));
+        self.lighting
+            .set_atlas(atlas, atlas_size, atlas_pixels, sheets);
     }
 
     /// Draws everything queued since the last frame, over a starfield (or black).
@@ -860,7 +943,8 @@ impl Renderer {
             camera: stars.map(|s| s.camera).unwrap_or([0.0, 0.0]),
             scale: stars.map(|s| s.scale).unwrap_or(1.0),
             time,
-            _pad: [0.0; 2],
+            background: self.lighting.levels().map_or(1.0, |l| l.background),
+            _pad: 0.0,
         };
         self.queue
             .write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
@@ -873,6 +957,8 @@ impl Renderer {
             self.queue
                 .write_buffer(&self.vbuf, 0, bytemuck::cast_slice(&self.vertices));
         }
+        self.light_gpu
+            .upload(&self.device, &self.queue, &self.lighting);
 
         self.perf.end(Stage::Write);
         let view = frame
@@ -882,6 +968,7 @@ impl Renderer {
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
         let mut drawn = 0u32;
+        let light_draws;
         let stars_drawn;
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -906,17 +993,40 @@ impl Renderer {
                 pass.set_pipeline(&self.star_pipeline);
                 pass.draw(0..3, 0..1);
             }
-            if !self.batches.is_empty() {
+            // Without a lit world this frame there are no lights, and every batch
+            // is drawn in one run, as it always was.
+            let n = self.batches.len();
+            let (surfaces_end, world_end) = self.lighting.world.map_or((n, n), |(a, s, b)| {
+                let b = b.min(n);
+                (s.clamp(a.min(b), b), b)
+            });
+            let emissive = self
+                .lighting
+                .emissive
+                .and_then(|(id, _)| self.gpu(id))
+                .map(|t| &t.bind_group);
+            let mut sprites = |pass: &mut wgpu::RenderPass<'_>, range: std::ops::Range<usize>| {
+                if range.is_empty() {
+                    return;
+                }
                 pass.set_pipeline(&self.sprite_pipeline);
                 pass.set_vertex_buffer(0, self.vbuf.slice(..));
-                for b in &self.batches {
+                for b in &self.batches[range] {
                     if let Some(t) = self.gpu(b.texture) {
                         pass.set_bind_group(1, &t.bind_group, &[]);
                         pass.draw(b.start..b.start + b.count, 0..1);
                         drawn += 1;
                     }
                 }
-            }
+            };
+            sprites(&mut pass, 0..surfaces_end);
+            let lit = self.light_gpu.draw_lit(&mut pass, &self.lighting);
+            sprites(&mut pass, surfaces_end..world_end);
+            let glow = self
+                .light_gpu
+                .draw_emissive(&mut pass, &self.lighting, emissive);
+            sprites(&mut pass, world_end..n);
+            light_draws = u32::from(lit) + u32::from(glow);
             stars_drawn = starred;
         }
         let readback = self.capture.take().and_then(|path| {
@@ -964,10 +1074,11 @@ impl Renderer {
         if self.perf.on() {
             self.perf.work(FrameWork {
                 vertices: self.vertices.len() as u32,
-                draws: drawn,
+                draws: drawn + light_draws,
                 pixels: FrameWork::size(self.config.width, self.config.height),
                 quad_px: self.quad_px,
                 stars: stars_drawn,
+                lights: self.lighting.lights.len() as u32,
             });
         }
         self.clear_queue();
@@ -1053,6 +1164,8 @@ impl Renderer {
         self.vertices.clear();
         self.batches.clear();
         self.quad_px = 0;
+        self.batch_break = false;
+        self.lighting.clear_frame();
     }
 }
 

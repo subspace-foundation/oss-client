@@ -73,7 +73,7 @@ impl Stage {
 pub struct FrameWork {
     /// Vertices written to the vertex buffer.
     pub vertices: u32,
-    /// `draw` calls issued for sprites.
+    /// `draw` calls issued for sprites and lighting.
     pub draws: u32,
     /// Pixels in the surface, for the fill-rate question.
     pub pixels: u32,
@@ -82,6 +82,8 @@ pub struct FrameWork {
     pub quad_px: u64,
     /// Whether the starfield pass ran.
     pub stars: bool,
+    /// Lights drawn (see [`super::lighting`]).
+    pub lights: u32,
 }
 
 /// Microsecond samples for one stage.
@@ -144,6 +146,7 @@ pub struct Perf {
     total_vertices: u64,
     total_draws: u64,
     total_quad_px: u64,
+    total_lights: u64,
 }
 
 impl Perf {
@@ -164,6 +167,7 @@ impl Perf {
             total_vertices: 0,
             total_draws: 0,
             total_quad_px: 0,
+            total_lights: 0,
         }
     }
 
@@ -224,6 +228,7 @@ impl Perf {
             self.total_vertices += u64::from(work.vertices);
             self.total_draws += u64::from(work.draws);
             self.total_quad_px += work.quad_px;
+            self.total_lights += u64::from(work.lights);
         }
     }
 
@@ -257,7 +262,7 @@ impl Perf {
         let secs = self.started.elapsed().as_secs_f64().max(1e-9);
         log::info!(
             "perf [{label}] {} frames in {secs:.2}s = {:.1} fps ({} skipped); \
-             {}x{} px, {:.0} vertices, {:.0} draws and {:.0} quad px a frame, stars {}",
+             {}x{} px, {:.0} vertices, {:.0} draws and {:.0} quad px a frame, stars {}, {:.1} lights a frame",
             self.frames,
             self.frames as f64 / secs,
             self.skipped,
@@ -267,6 +272,7 @@ impl Perf {
             self.total_draws as f64 / self.frames.max(1) as f64,
             self.total_quad_px as f64 / self.frames.max(1) as f64,
             if self.work.stars { "on" } else { "off" },
+            self.total_lights as f64 / self.frames.max(1) as f64,
         );
         log::info!(
             "perf [{label}] {:>8} {:>7} {:>8} {:>8} {:>8} {:>8} {:>8} {:>8}",

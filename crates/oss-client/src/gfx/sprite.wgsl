@@ -5,7 +5,9 @@ struct Globals {
     camera: vec2<f32>,
     scale: f32,
     time: f32,
-    _pad: vec2<f32>,
+    // The starfield's brightness, 0 to 1: the lighting's background level.
+    background: f32,
+    _pad: f32,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -92,11 +94,11 @@ fn star(game_px: vec2<f32>, speed: f32, layer: u32) -> bool {
 fn fs_stars(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let game_px = floor((frag.xy - globals.screen * 0.5) / globals.scale);
     if (star(game_px, 0.5, 0u)) {
-        let v = 184.0 / 255.0;
+        let v = 184.0 / 255.0 * globals.background;
         return vec4<f32>(v, v, v, 1.0);
     }
     if (star(game_px, 0.25, 1u)) {
-        let v = 96.0 / 255.0;
+        let v = 96.0 / 255.0 * globals.background;
         return vec4<f32>(v, v, v, 1.0);
     }
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);

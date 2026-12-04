@@ -84,6 +84,9 @@ pub struct Manifest {
     /// The `[[ship_sheet]]` tables as written. A bad one doesn't make the
     /// pack invalid; [`Pack::ship_sheets`] checks them.
     pub ship_sheets: Vec<SheetDecl>,
+    /// The `[lighting]` table as written (spec page `lighting`), if any. A bad
+    /// entry doesn't make the pack invalid; [`Pack::lighting`] checks it.
+    pub lighting: Option<crate::lighting::LightingDecl>,
 }
 
 /// A pack that passed every check, held in memory.
@@ -489,6 +492,7 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
         conflicts,
         files,
         ship_sheets: sheet_decls(doc.as_table()),
+        lighting: crate::lighting::LightingDecl::from_manifest(doc.as_table()),
     })
 }
 

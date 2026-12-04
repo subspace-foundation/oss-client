@@ -360,6 +360,22 @@ sheet and a collision radius, and sends it with `SHIP_VISUAL` to clients that ho
 `scripts/example-ship.py`. Give a sheet a frame size close to twice the radius the zone
 uses with it. A sheet too large for the client's 4096-pixel texture atlas is drawn stock.
 
+## Lighting
+
+A pack with a `[lighting]` table turns on the client's lighting in the zone that offers it:
+shots, explosions and ships light the walls and map objects round them (spec page
+`lighting`). It needs no script. The table may name a look file under `assets/` and, per
+sheet, an emissive mask that makes some pixels glow:
+
+```toml
+[lighting]
+look = "assets/lighting.txt"
+emissive = { tiles = "assets/tiles.glow.png" }
+```
+
+The [Lighting](../examples/lighting) example writes out the client's own look.
+[lighting.md](lighting.md) has the look file's keys, the mask rules and the player's caps.
+
 ## Limits
 
 The checks enforce the spec's limits. A pack is at most 4 MiB zipped and 16 MiB unpacked,

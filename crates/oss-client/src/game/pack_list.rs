@@ -452,6 +452,7 @@ mod tests {
                 conflicts: Vec::new(),
                 files: None,
                 ship_sheets: Vec::new(),
+                lighting: None,
             },
             entry: Some("scripts/main.lua".into()),
             files,

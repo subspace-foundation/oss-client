@@ -77,6 +77,47 @@ pub struct Cosmetics {
     pub radar_view: bool,
 }
 
+/// The player's caps on a zone's lighting (spec page `lighting`), each a
+/// percentage of what the zone's lighting pack asks for: 100 takes the look as
+/// asked, 0 none of it. They only ever lower the look. Lighting is drawn only
+/// in a zone whose pack turns it on; `light = 0` turns it off everywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LightingCaps {
+    /// The light on walls and map objects.
+    pub light: u32,
+    /// The glow of a zone's emissive masks.
+    pub bloom: u32,
+    /// The light of explosions, warps and repels, on top of `light`.
+    pub flash: u32,
+}
+
+impl Default for LightingCaps {
+    fn default() -> Self {
+        Self {
+            light: 100,
+            bloom: 100,
+            flash: 100,
+        }
+    }
+}
+
+impl LightingCaps {
+    /// Whether the player has lighting on at all.
+    pub fn any(&self) -> bool {
+        self.light > 0 || self.bloom > 0
+    }
+
+    /// As the renderer's shares, 0 to 1.
+    pub fn shares(&self) -> crate::gfx::LightCaps {
+        let f = |v: u32| v.min(100) as f32 / 100.0;
+        crate::gfx::LightCaps {
+            light: f(self.light),
+            bloom: f(self.bloom),
+            flash: f(self.flash),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// Integer pixel scale; `None` picks one from the display.
@@ -120,6 +161,8 @@ pub struct Config {
     pub jitter_buffer_max: u32,
     /// Client-only effects, all off by default.
     pub cosmetics: Cosmetics,
+    /// `[lighting]`: the player's caps on a zone's lighting.
+    pub lighting: LightingCaps,
 }
 
 impl Default for Config {
@@ -145,6 +188,7 @@ impl Default for Config {
             jitter_buffer_min: 0,
             jitter_buffer_max: 150,
             cosmetics: Cosmetics::default(),
+            lighting: LightingCaps::default(),
         }
     }
 }
@@ -245,6 +289,9 @@ impl Config {
                 ("effects", "trails") => flag(value).map(|b| c.cosmetics.trails = b),
                 ("effects", "engine_pitch") => flag(value).map(|b| c.cosmetics.engine_pitch = b),
                 ("effects", "radar_view") => flag(value).map(|b| c.cosmetics.radar_view = b),
+                ("lighting", "light") => number(value, 0, 100).map(|n| c.lighting.light = n),
+                ("lighting", "bloom") => number(value, 0, 100).map(|n| c.lighting.bloom = n),
+                ("lighting", "flash") => number(value, 0, 100).map(|n| c.lighting.flash = n),
                 ("audio", "mute") => flag(value).map(|b| c.mute = b),
                 ("audio", "volume") => number(value, 0, 100).map(|n| c.volume = n),
                 ("audio", k) if Category::from_key(k).is_some() => {
@@ -387,6 +434,15 @@ impl Config {
              engine_pitch = {}  ; the engine sound rises with speed\n\
              radar_view = {}    ; outline the part of the map on screen on the radar\n\n",
             self.cosmetics.trails, self.cosmetics.engine_pitch, self.cosmetics.radar_view
+        );
+        s += &format!(
+            "[lighting]\n\
+             ; Only in a zone whose pack adds lighting. Each is 0-100, a share of\n\
+             ; what the zone asks for: 0 turns it off.\n\
+             light = {}   ; light from shots and explosions on walls\n\
+             bloom = {}   ; the zone's glowing tiles and objects\n\
+             flash = {}   ; the light of explosions and warps\n\n",
+            self.lighting.light, self.lighting.bloom, self.lighting.flash
         );
         s += &format!(
             "[accessibility]\n\
@@ -715,6 +771,11 @@ mod tests {
                 trails: true,
                 engine_pitch: false,
                 radar_view: true,
+            },
+            lighting: LightingCaps {
+                light: 70,
+                bloom: 0,
+                flash: 35,
             },
             ..Config::default()
         };

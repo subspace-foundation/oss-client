@@ -1,0 +1,13 @@
+pack_id = "example.lighting"
+version = "1.0.0"
+api_version = 1
+name = "Lighting"
+description = "Turns on the client's lighting: shots, mines, explosions, thrust and ships light the walls round them. No script; one look file with the client's default levels."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[lighting]
+look = "assets/lighting.txt"
+
+[files]
+"assets/lighting.txt" = "9d61c66d757b750618e0b55a337e08423de810ab736bb0a92c78527ceaf5a9cb"
