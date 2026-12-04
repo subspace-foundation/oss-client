@@ -299,7 +299,7 @@ struct Running {
     renderer: Renderer,
     screen: Screen,
     scale: u32,
-    started: std::time::Instant,
+    started: web_time::Instant,
     captured: bool,
     /// The window can't be seen (minimised/covered); Windows then stops sending
     /// redraws, so the game is driven from `about_to_wait` without drawing.
@@ -646,7 +646,7 @@ impl ApplicationHandler for App {
                 let hold = self.options.form_plays_itself.then(|| {
                     login.as_command_line(z);
                     crate::game::remember::Hold::new(
-                        std::time::Instant::now(),
+                        web_time::Instant::now(),
                         crate::game::remember::IfNone::Stay,
                     )
                 });
@@ -669,7 +669,7 @@ impl ApplicationHandler for App {
             screen,
             front_end: None,
             scale,
-            started: std::time::Instant::now(),
+            started: web_time::Instant::now(),
             captured: false,
             occluded: false,
         });
@@ -807,7 +807,7 @@ impl ApplicationHandler for App {
             // Keep the simulation and connection alive, at a modest rate.
             self.frame(event_loop, false);
             event_loop.set_control_flow(ControlFlow::WaitUntil(
-                std::time::Instant::now() + std::time::Duration::from_millis(5),
+                web_time::Instant::now() + std::time::Duration::from_millis(5),
             ));
         } else {
             event_loop.set_control_flow(ControlFlow::Poll);
@@ -818,7 +818,7 @@ impl ApplicationHandler for App {
 impl App {
     /// One frame: input, network, simulation and (when `draw`) rendering.
     fn frame(&mut self, event_loop: &ActiveEventLoop, draw: bool) {
-        let frame_at = std::time::Instant::now();
+        let frame_at = web_time::Instant::now();
         if let Some(g) = self.gilrs.as_mut() {
             while let Some(ev) = g.next_event() {
                 let pressed = self.input.gamepad(ev.event);
@@ -924,7 +924,7 @@ impl App {
             ls.login.set_vault(self.vault.store().is_some());
             if let Some(store) = self.vault.store() {
                 ls.recall
-                    .tick(&mut ls.login, &store, std::time::Instant::now());
+                    .tick(&mut ls.login, &store, web_time::Instant::now());
                 if let Some(who) = ls.login.take_forget() {
                     crate::game::remember::forget(&store, who);
                 }
@@ -1019,7 +1019,7 @@ impl App {
             }
             // Play with the password box empty while the store may still be
             // looking up a saved password for this name and zone: wait for it.
-            let now = std::time::Instant::now();
+            let now = web_time::Instant::now();
             if matches!(choice, Some(Choice::Connect(_)))
                 && remember::Hold::needed(&ls.login, &ls.recall, &self.vault)
             {
@@ -1348,7 +1348,7 @@ impl App {
                     }
                 }
                 draw.then(|| {
-                    let at = std::time::Instant::now();
+                    let at = web_time::Instant::now();
                     let stars = game.draw(&mut run.renderer);
                     let took = at.elapsed();
                     run.renderer.perf().record(crate::gfx::Stage::Draw, took);
@@ -1550,8 +1550,8 @@ fn screenshot_path(settings: Option<&std::path::Path>) -> std::io::Result<PathBu
         .and_then(std::path::Path::parent)
         .map_or_else(|| PathBuf::from("screenshots"), |d| d.join("screenshots"));
     std::fs::create_dir_all(&dir)?;
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let secs = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let stamp = utc_stamp(secs);
     for n in 0..100 {
