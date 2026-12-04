@@ -1296,7 +1296,11 @@ impl Sandbox {
                 // Servers don't echo your own messages; commands get their reply.
                 // Your own line is shown as the type it was sent as, so it takes
                 // the same colours and the same name column as everyone else's.
-                self.pack_chat(kind, self.me_id as i16, &text);
+                // A command to the server never reaches a pack. The sandbox
+                // checks this too, but only once it knows the player's id.
+                if !(text.starts_with('?') || text.starts_with('*')) {
+                    self.pack_chat(kind, self.me_id as i16, &text);
+                }
                 if let Some(echo) = echo {
                     self.chat_message(kind, Some(me_name.clone()), echo);
                 }
