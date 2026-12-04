@@ -1,0 +1,14 @@
+{
+  "name": "My zone",
+  "blurb": "Play in your browser. No download, no install.",
+  "zone": "zone.example.org:5000",
+  "gateway": "https://zone.example.org:4543/play/transport",
+  "certHash": "",
+  "security": "",
+  "arena": "",
+  "links": {
+    "register": "",
+    "forgot": "",
+    "website": ""
+  }
+}
