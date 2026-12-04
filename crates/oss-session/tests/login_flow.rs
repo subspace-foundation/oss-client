@@ -1645,12 +1645,13 @@ fn pack_data_goes_out_only_on_a_granted_pack_idx() {
     assert_eq!(data, [(0, vec![0x01, 0x02])]);
 }
 
-/// The death report is an urgent reliable: when nothing comes back, `oss-net`
-/// sends it a second time 20 ms after the first, well before any timeout, so a
-/// lost report does not hold up the kill everyone sees. A chat, sent the same
-/// way, goes out once in the same time.
+/// The death report and a position that carries a weapon are urgent
+/// reliables: when nothing comes back, `oss-net` sends them a second time 20 ms
+/// after the first, well before any timeout, so a lost one does not hold up
+/// what everyone sees. A chat (reliable) and a plain position (unreliable)
+/// go out once in the same time.
 #[test]
-fn the_death_report_is_repeated_when_unacknowledged_and_a_chat_is_not() {
+fn a_death_report_or_weapon_is_repeated_when_unacknowledged_and_a_chat_is_not() {
     let mut now = 1_000u64;
     let mut server = vie_server();
     let mut zone = Zone::default();
@@ -1671,23 +1672,42 @@ fn the_death_report_is_repeated_when_unacknowledged_and_a_chat_is_not() {
     assert!(logged_in, "never logged in");
     // Before each send, let everything outstanding be acked; then cut the link
     // back to the client and count what it sends in the next 40 ms (inside the
-    // first 60 ms timeout).
-    let mut sent_after = |send: &dyn Fn(&mut Session)| {
-        for _ in 0..30 {
-            step(&mut client, &mut server, &mut zone, &mut now);
-        }
-        send(&mut client);
-        let mut n = 0;
-        for _ in 0..4 {
-            client.tick(now);
-            while client.poll_transmit().is_some() {
-                n += 1;
-            }
-            now += 10;
-        }
-        n
+    // first 60 ms timeout). The session sometimes sends something of its own
+    // in that window (a time sync), which only ever adds, so each count is the
+    // fewest of three tries.
+    let mut sent_after = |send: &dyn Fn(&mut Session, u64)| {
+        (0..3)
+            .map(|_| {
+                for _ in 0..30 {
+                    step(&mut client, &mut server, &mut zone, &mut now);
+                }
+                send(&mut client, now);
+                let mut n = 0;
+                for _ in 0..4 {
+                    client.tick(now);
+                    while client.poll_transmit().is_some() {
+                        n += 1;
+                    }
+                    now += 10;
+                }
+                n
+            })
+            .min()
+            .unwrap()
     };
-    let chat = sent_after(&|c| c.send_chat(chat_type::PUBLIC, 0, "gg"));
-    let death = sent_after(&|c| c.send_death(3, 0));
+    let chat = sent_after(&|c, _| c.send_chat(chat_type::PUBLIC, 0, "gg"));
+    let death = sent_after(&|c, _| c.send_death(3, 0));
     assert_eq!(death, chat + 1, "death {death} datagrams, chat {chat}");
+    let plain = sent_after(&|c, now| c.send_position(now, &OwnPosition::default()));
+    let weapon = sent_after(&|c, now| {
+        let mut pos = OwnPosition::default();
+        pos.weapon
+            .set_kind(oss_proto::position::weapon_type::BULLET);
+        c.send_position(now, &pos)
+    });
+    assert_eq!(
+        weapon,
+        plain + 1,
+        "weapon {weapon} datagrams, plain {plain}"
+    );
 }
