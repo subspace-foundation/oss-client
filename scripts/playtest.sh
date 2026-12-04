@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A local play test: a zone of your own with the example packs on offer
-# (Voice Menu, Arena Clock and Chimes, all optional) and extended positions on, two bots flying in it, and the graphical client
+# (Voice Menu, Arena Clock, Chimes and Kill Streak, all optional) and extended positions on, two bots flying in it, and the graphical client
 # joined to it, so the new pieces can be tried by hand.
 #
 #   1. builds oss-server and oss-bot, and oss-client unless --no-client
@@ -153,7 +153,7 @@ cp -R "$server_src/zone" "$zone"
 mkdir -p "$zone/packs"
 # The other example packs, at the version their folder says: each is copied
 # into the zone's packs/ under the name the zone looks for.
-others=(arena-clock chimes)
+others=(arena-clock chimes kill-streak)
 offered="example.voice-menu $pack_version"
 for p in "${others[@]}"; do
 	id=$(sed -n 's/^pack_id = "\(.*\)"$/\1/p' "$repo/examples/$p/manifest.toml")
@@ -241,7 +241,7 @@ if [ -n "$no_client" ]; then
 			fail "Bot-$b never reached the arena (see $work/bot-$b.log)"
 		grep -q "pack example.voice-menu $pack_version ready" "$work/bot-$b.log" ||
 			fail "Bot-$b has no Voice Menu pack (see $work/bot-$b.log)"
-		for id in example.arena-clock example.chimes; do
+		for id in example.arena-clock example.chimes example.kill-streak; do
 			grep -q "pack $id [0-9.]* ready" "$work/bot-$b.log" ||
 				fail "Bot-$b has no $id pack (see $work/bot-$b.log)"
 		done
@@ -299,8 +299,10 @@ $([ -n "$classic" ] && echo "Classic run: the client offers no extensions, so it
   Chimes       tones on entering the arena, changing ship (Esc, then 1-8)
                and a player coming into view. Their volume is Pack sounds
                in the settings (Esc, then O).
+  Kill Streak  a banner and a tone from your second kill without dying;
+               type !streak in chat to see who is on a streak.
   Packs menu   Esc, then P: every pack, what it is doing, and a switch to
-               turn each one off (all three are optional here) or mute it.
+               turn each one off (all four are optional here) or mute it.
   Net graph    F12 three times: ping, jitter, loss, traffic, and the
                packets carrying positions by encoding. With extensions they
                arrive as POS_EXT; with --classic as the original packets.

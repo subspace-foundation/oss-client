@@ -1,0 +1,1308 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.2.0",
+  "description": "on_kill and on_chat, through the game step: what is delivered, and what a pack is never told.",
+  "cases": [
+    {
+      "id": "on-kill",
+      "description": "A kill reaches on_kill with both players, the bounty and the flags.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "function on_kill(ev) print(ev.killer.name .. ' > ' .. ev.killed.name .. ' ' .. ev.bounty .. ' ' .. ev.flags) end",
+        "steps": [
+          {
+            "game": "kill",
+            "data": {
+              "killer": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "killed": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 0,
+                "freq": 0,
+                "x": 7900,
+                "y": 8100
+              },
+              "bounty": 35,
+              "flags": 1
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "Pilot Nine > Pilot Two 35 1"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "kill-no-position",
+      "description": "Players in a kill event carry no position, even when the client knows it.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "function on_kill(ev) print(tostring(ev.killer.x), tostring(ev.killer.y), tostring(ev.killed.x), ev.killed.pid, ev.killed.ship, ev.killed.freq) end",
+        "steps": [
+          {
+            "game": "kill",
+            "data": {
+              "killer": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "killed": {
+                "pid": 5,
+                "name": "Pilot Five",
+                "ship": 2,
+                "freq": 0,
+                "x": 8192,
+                "y": 8192
+              },
+              "bounty": 20,
+              "flags": 0
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "nil\tnil\tnil\t5\t2\t0"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "own-death",
+      "description": "The player's own death is a kill whose killed.pid is the player's.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "function on_kill(ev) print(ev.killed.pid == oss.me().pid) end",
+        "steps": [
+          {
+            "game": "kill",
+            "data": {
+              "killer": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "killed": {
+                "pid": 5,
+                "name": "Pilot Five",
+                "ship": 2,
+                "freq": 0,
+                "x": 8192,
+                "y": 8192
+              },
+              "bounty": 20,
+              "flags": 0
+            }
+          },
+          {
+            "game": "kill",
+            "data": {
+              "killer": {
+                "pid": 5,
+                "name": "Pilot Five",
+                "ship": 2,
+                "freq": 0,
+                "x": 8192,
+                "y": 8192
+              },
+              "killed": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "bounty": 20,
+              "flags": 0
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "true"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "false"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "self-kill",
+      "description": "Killer and killed may be the same player.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "function on_kill(ev) print(ev.killer.name .. ' > ' .. ev.killed.name .. ' ' .. ev.bounty .. ' ' .. ev.flags) end",
+        "steps": [
+          {
+            "game": "kill",
+            "data": {
+              "killer": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "killed": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "bounty": 0,
+              "flags": 0
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "Pilot Nine > Pilot Nine 0 0"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "no-hook",
+      "description": "A game event for a pack without the hook is empty values.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "function on_tick() end",
+        "steps": [
+          {
+            "game": "kill",
+            "data": {
+              "killer": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "killed": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 0,
+                "freq": 0,
+                "x": 7900,
+                "y": 8100
+              },
+              "bounty": 20,
+              "flags": 0
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "public",
+              "from": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "text": "hi"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-kinds",
+      "description": "Public, team, freq and arena messages reach on_chat; an arena message has no sender.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "function on_chat(ev) print(ev.kind .. ' ' .. (ev.from and ev.from.name or '-') .. ': ' .. ev.text) end",
+        "steps": [
+          {
+            "game": "chat",
+            "data": {
+              "kind": "public",
+              "from": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "text": "hello all"
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "team",
+              "from": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 0,
+                "freq": 0,
+                "x": 7900,
+                "y": 8100
+              },
+              "text": "on me"
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "freq",
+              "from": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "text": "truce?"
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "arena",
+              "from": null,
+              "text": "Flag game in 1 minute"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "public Pilot Nine: hello all"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "team Pilot Two: on me"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "freq Pilot Nine: truce?"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "arena -: Flag game in 1 minute"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-own",
+      "description": "The player's own public and team messages are delivered, from the player.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "function on_chat(ev) print(ev.kind .. ' ' .. (ev.from and ev.from.name or '-') .. ': ' .. ev.text) end",
+        "steps": [
+          {
+            "game": "chat",
+            "data": {
+              "kind": "public",
+              "from": {
+                "pid": 5,
+                "name": "Pilot Five",
+                "ship": 2,
+                "freq": 0,
+                "x": 8192,
+                "y": 8192
+              },
+              "text": "gg"
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "team",
+              "from": {
+                "pid": 5,
+                "name": "Pilot Five",
+                "ship": 2,
+                "freq": 0,
+                "x": 8192,
+                "y": 8192
+              },
+              "text": "!start"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "public Pilot Five: gg"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "team Pilot Five: !start"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-sender-gone",
+      "description": "A public message from a sender the client no longer knows has no from.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "function on_chat(ev) print(ev.kind .. ' ' .. (ev.from and ev.from.name or '-') .. ': ' .. ev.text) end",
+        "steps": [
+          {
+            "game": "chat",
+            "data": {
+              "kind": "public",
+              "from": null,
+              "text": "bye"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "public -: bye"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-own-command",
+      "description": "A message the player sends starting with ? or * is a command and is not delivered; another player's public message starting with ? is.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "function on_chat(ev) print(ev.kind .. ' ' .. (ev.from and ev.from.name or '-') .. ': ' .. ev.text) end",
+        "steps": [
+          {
+            "game": "chat",
+            "data": {
+              "kind": "public",
+              "from": {
+                "pid": 5,
+                "name": "Pilot Five",
+                "ship": 2,
+                "freq": 0,
+                "x": 8192,
+                "y": 8192
+              },
+              "text": "?go 1"
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "team",
+              "from": {
+                "pid": 5,
+                "name": "Pilot Five",
+                "ship": 2,
+                "freq": 0,
+                "x": 8192,
+                "y": 8192
+              },
+              "text": "*info"
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "public",
+              "from": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "text": "?huh"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "public Pilot Nine: ?huh"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "chat-private-kinds",
+      "description": "Private, other-zone, channel and moderator messages are never delivered.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "function on_chat(ev) print(ev.kind .. ' ' .. (ev.from and ev.from.name or '-') .. ': ' .. ev.text) end",
+        "steps": [
+          {
+            "game": "chat",
+            "data": {
+              "kind": "private",
+              "from": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "text": "psst"
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "private",
+              "from": {
+                "pid": 5,
+                "name": "Pilot Five",
+                "ship": 2,
+                "freq": 0,
+                "x": 8192,
+                "y": 8192
+              },
+              "text": "to nine"
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "remote",
+              "from": null,
+              "text": "(Far) hi"
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "channel",
+              "from": null,
+              "text": "1:Someone> hey"
+            }
+          },
+          {
+            "game": "chat",
+            "data": {
+              "kind": "moderator",
+              "from": null,
+              "text": "Behave"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "chat-from-no-position",
+      "description": "The sender in a chat event carries no position.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "function on_chat(ev) print(tostring(ev.from.x), ev.from.pid) end",
+        "steps": [
+          {
+            "game": "chat",
+            "data": {
+              "kind": "public",
+              "from": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "text": "hi"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "nil\t9"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "game-event-error",
+      "description": "An error in on_kill is the step's outcome, like any hook call.",
+      "section": "game-events",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ]
+        },
+        "source": "function on_kill(ev) error('boom') end",
+        "steps": [
+          {
+            "game": "kill",
+            "data": {
+              "killer": {
+                "pid": 9,
+                "name": "Pilot Nine",
+                "ship": 7,
+                "freq": 1,
+                "x": 8000,
+                "y": 8400
+              },
+              "killed": {
+                "pid": 2,
+                "name": "Pilot Two",
+                "ship": 0,
+                "freq": 0,
+                "x": 7900,
+                "y": 8100
+              },
+              "bounty": 20,
+              "flags": 0
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -236,8 +236,8 @@ class Display:
         return self.pos[k] if k < len(self.pos) else None
 
 
-class Clock:
-    """A bot's own server clock, as it ran: its tick n started at wall time
+class _PhaseClock:
+    """A clock that only steps (Clock): its tick n started at wall time
     (n + offset) * 10 ms + phase. A time sync moves the clock by whole
     ticks, so the phase (under 10 ms) is fixed for the run and only the
     whole-tick offset changes. Each `rx` line records the tick (`now`) at a
@@ -267,8 +267,12 @@ class Clock:
         raw = offsets(coarse)
         steady = [v - o * 10_000 for v, o, m in zip(s, raw, smooth(raw)) if o == m]
         self.phase = min(steady) if steady else coarse
-        self.offs = smooth(offsets(self.phase))
+        raw = offsets(self.phase)
+        self.offs = smooth(raw)
         self.steps = changes(self.offs)
+        # lines whose own offset the smoothing overruled: a handful near
+        # tick edges on a clock that only steps, many on a slewed one
+        self.misfit = sum(1 for x, y in zip(raw, self.offs) if x != y)
 
     def _off(self, us):
         return self.offs[max(0, bisect.bisect_right(self.at, us) - 1)]
@@ -280,6 +284,149 @@ class Clock:
     def start(self, tick, us):
         """When the bot's tick started, on its clock as it was at us."""
         return (tick + self._off(us)) * 10_000 + self.phase
+
+
+class _EnvelopeClock:
+    """A slewed clock (Clock): tick n started at wall time
+    n * 10 ms + start, where `start` (the wall time of tick 0) moves by
+    whole ticks when a time sync steps the clock, and by a few ms at a time
+    when it is slewed (oss-core keeps the offset in ms since oss-core#43).
+
+    Each `rx` line records the tick (`now`) at a wall time, so wall - now *
+    10 ms lies in [start, start + 10 ms): its lower envelope is `start`. Per
+    line, the envelope is taken over the 2.5 s before it and the 2.5 s after
+    it. Across a step or a slew, one of the two is too low (by the move),
+    never too high, so the line takes the higher of the two that is
+    not above its own value."""
+
+    WINDOW = 2_500_000
+
+    def __init__(self, trace):
+        self.at = [rx[0] for rx in trace.rx]
+        s = [rx[0] - rx[9] * 10_000 for rx in trace.rx]
+        n = len(s)
+
+        def envelope(order):
+            # rolling minimum over lines within WINDOW, walking in `order`
+            out = [0] * n
+            win = []  # (index) monotonic deque of increasing s
+            lo = 0
+            idx = list(order)
+            for k, i in enumerate(idx):
+                while win and s[win[-1]] >= s[i]:
+                    win.pop()
+                win.append(i)
+                while abs(self.at[idx[lo]] - self.at[i]) > self.WINDOW:
+                    if win[0] == idx[lo]:
+                        win.pop(0)
+                    lo += 1
+                out[i] = s[win[0]]
+            return out
+
+        back = envelope(range(n))
+        fwd = envelope(range(n - 1, -1, -1))
+
+        # A window of few lines (at the run's ends) puts its envelope up to
+        # a tick too high; use it only when it holds 30 lines or more.
+        def count(i, step):
+            k = i
+            while 0 <= k + step < n and abs(self.at[k + step] - self.at[i]) <= self.WINDOW:
+                k += step
+            return abs(k - i) + 1
+
+        rough = []
+        for i in range(n):
+            ok = [
+                c
+                for c, m in ((back[i], count(i, -1)), (fwd[i], count(i, 1)))
+                if c <= s[i] and m >= 30
+            ]
+            rough.append(max(ok) if ok else min(back[i], fwd[i]))
+
+        # Near a move one window has few lines, so `rough` is noisy there.
+        # Split the run where it moves 1 ms from a stretch's first value, take each stretch's
+        # own envelope, and join neighbouring stretches whose envelopes are
+        # closer than the higher one's likely error, keeping the longer
+        # one's (so joins cannot creep across a move): k lines read at random
+        # points in a tick leave their minimum above the tick's start by
+        # more than 40 ms / (k + 1) about one time in 50. Never closer than
+        # 1.5 ms (a slew too small to matter).
+        def floor(vals):
+            # the lowest value, past a few stray low ones: a line from the
+            # neighbouring stretch can sit a few ms below this one's start,
+            # where the next lowest are packed tight above it
+            v = sorted(vals)
+            gap = max(1_000, 40_000 // (len(v) + 1))
+            k = 0
+            while k < min(3, len(v) // 20) and v[k + 1] - v[k] > gap:
+                k += 1
+            return v[k]
+
+        segs = []
+        i = 0
+        while i < n:
+            j = i + 1
+            while j < n and abs(rough[j] - rough[i]) < 1_000:
+                j += 1
+            segs.append([i, j, floor(s[i:j])])
+            i = j
+        merged = True
+        while merged:
+            merged = False
+            for k in range(len(segs) - 1):
+                hi = segs[k] if segs[k][2] > segs[k + 1][2] else segs[k + 1]
+                near = max(1_500, 40_000 // (hi[1] - hi[0] + 1))
+                if abs(segs[k][2] - segs[k + 1][2]) < near:
+                    a, b = segs[k], segs.pop(k + 1)
+                    big = a if a[1] - a[0] >= b[1] - b[0] else b
+                    segs[k] = [a[0], b[1], big[2]]
+                    merged = True
+                    break
+        self.starts = [0] * n
+        for i, j, m in segs:
+            for k in range(i, j):
+                self.starts[k] = m
+        # whole-tick moves: the start changing by half a tick or more
+        self.steps = sum(
+            1 for x, y in zip(self.starts, self.starts[1:]) if abs(y - x) >= 5_000
+        )
+
+    def _start(self, us):
+        if not self.starts:
+            return 0
+        return self.starts[max(0, bisect.bisect_right(self.at, us) - 1)]
+
+    def tick(self, us):
+        """The bot's tick at wall time us."""
+        return (us - self._start(us)) // 10_000
+
+    def start(self, tick, us):
+        """When the bot's tick started, on its clock as it was at us."""
+        return tick * 10_000 + self._start(us)
+
+
+class Clock:
+    """A bot's own server clock, as it ran. Before oss-core#43 a time sync
+    moved it by whole ticks at a fixed sub-tick phase (`_PhaseClock`); since
+    then it is kept in ms and slewed by a few ms at a time, so its phase
+    moves (`_EnvelopeClock`). The fixed-phase model is exact when it fits;
+    when more than 1% of the lines disagree with it, the clock was slewed
+    and the start is tracked instead. `steps` counts whole-tick moves."""
+
+    def __init__(self, trace):
+        c = _PhaseClock(trace)
+        if c.misfit > len(trace.rx) // 100:
+            c = _EnvelopeClock(trace)
+        self.model = c
+        self.steps = c.steps
+
+    def tick(self, us):
+        """The bot's tick at wall time us."""
+        return self.model.tick(us)
+
+    def start(self, tick, us):
+        """When the bot's tick started, on its clock as it was at us."""
+        return self.model.start(tick, us)
 
 
 def match_rx(sender, receiver):
@@ -563,8 +710,9 @@ STAGES = [
 
 def test_clock():
     """Clock reads the right tick on synthetic clocks that step by whole
-    ticks either way (a time sync) or not at all, away from the step and
-    from tick edges."""
+    ticks either way (an old-style time sync) or not at all, away from the
+    step and from tick edges; and on clocks that slew by a few ms at 2%, as
+    oss-core's does, where it also counts no steps."""
 
     class Fake:
         pass
@@ -588,6 +736,46 @@ def test_clock():
                 if abs(us - at_step) < 200_000 or (us - phase) % 10_000 < 200:
                     continue
                 assert clock.tick(us) == true_tick(us), (step, run, us - at_step)
+            assert clock.steps == (step != 0), (step, run, clock.steps)
+    # slewing, as oss-core's clock does: every 5 s the start moves by 2-4 ms
+    # either way, 1 ms per 50 ms. Away from tick edges and the half second
+    # after each move, nearly every read is right and no step is counted.
+    bad = total = steps = 0
+    for run in range(100):
+        rng = random.Random(1000 + run)
+        phase = rng.randrange(10_000)
+        moves = []
+        t = base + 5_000_000
+        while t < base + 30_000_000:
+            moves.append((t, rng.choice((-4, -3, -2, 2, 3, 4)) * 1_000))
+            t += 5_000_000
+
+        def start_at(us):
+            st = phase
+            for t0, d in moves:
+                if us > t0:
+                    done = min(abs(d), (us - t0) // 50_000 * 1_000)
+                    st += done if d > 0 else -done
+            return st
+
+        def slewed_tick(us):
+            return (us - start_at(us)) // 10_000
+
+        fake, at = Fake(), base
+        fake.rx = []
+        while at < base + 30_000_000:
+            at += rng.randrange(5_000, 60_000)
+            fake.rx.append((at,) + (0,) * 8 + (slewed_tick(at),))
+        clock = Clock(fake)
+        steps += clock.steps
+        for us in range(base + 600_000, base + 29_000_000, 37_000):
+            edge = (us - start_at(us)) % 10_000
+            if edge < 300 or edge > 9_700 or any(t0 <= us < t0 + 500_000 for t0, _ in moves):
+                continue
+            total += 1
+            bad += clock.tick(us) != slewed_tick(us)
+    assert bad < total // 20, (bad, total)
+    assert steps <= 10, steps
     print("Clock: ok")
 
 

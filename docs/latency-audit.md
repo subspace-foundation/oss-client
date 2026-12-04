@@ -224,6 +224,23 @@ be 0–10 ms off the zone's (oss-core#42 covers that too). The `rtt*3/5`
 rule puts every clock about RTT/10 ahead of the zone (+4, +9, +17 ms at 40,
 100, 180 ms), which cancels between players of equal ping.
 
+**After oss-core#43** (the offset kept in ms, estimated from the last 16
+syncs and slewed at 2% instead of stepped; oss-client#112), same harness,
+POS_EXT and POS_EXT + position_rate, before → after:
+
+| profile | on the clients' ticks, p50/p95/p99 ms | clock steps per bot (a/b) |
+|---|---|---|
+| 0 ms | -0/0/10, -10/0/0 → -0/0/0, -1/1/11 | 2/0, 0/0 → 0/0, 0/0 |
+| 40 ms ±5 | 0/10/20, 0/10/10 → 2/2/12, 1/3/11 | 8/6, 2/7 → 0/1, 0/0 |
+| 100 ms ±20, 1% | 0/10/30, -0/10/20 → 2/2/12, -1/6/9 | 6/8, 9/11 → 0/0, 0/0 |
+| 180 ms ±40, 3% | 0/10/20, -10/20/30 → 1/11/11, -1/8/12 | 8/7, 9/10 → 0/0, 0/1 |
+
+The two bots' clocks, compared on the one machine's wall clock, went from
+whole ticks apart (p95 10–31 ms) to within 1.5–4 ms (p95). Since the clock
+now moves by fractions of a tick, `latency-report.py`'s `Clock` tracks each
+bot's tick start over the run when one fixed phase does not fit its lines
+(`--test-clock` covers both kinds of clock).
+
 ## Method
 
 `scripts/latency-audit.sh` runs everything; it takes about 16 minutes:

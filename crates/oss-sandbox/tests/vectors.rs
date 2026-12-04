@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use oss_sandbox::client::{ClientApi, ClientState, Player, Screen};
+use oss_sandbox::client::{ChatKind, ClientApi, ClientState, GameEvent, Player, Screen};
 use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
 use serde_json::{Value as Json, json};
 
@@ -145,11 +145,44 @@ fn client_api(host: &Json) -> ClientApi {
 /// contexts.
 trait Runner {
     fn call_step(&mut self, name: &str, args: &[Json], now: u64) -> Outcome;
+    /// The `game` step: a game event as the client's game code receives it.
+    fn game_step(&mut self, kind: &str, data: &Json, now: u64) -> Outcome;
 }
 
 impl Runner for Script<Common> {
     fn call_step(&mut self, name: &str, args: &[Json], now: u64) -> Outcome {
         self.call(name, &args.iter().map(to_value).collect::<Vec<_>>(), now)
+    }
+
+    fn game_step(&mut self, kind: &str, _: &Json, _: u64) -> Outcome {
+        panic!("a game step ({kind}) in the common profile");
+    }
+}
+
+fn game_event(kind: &str, d: &Json) -> GameEvent {
+    match kind {
+        "kill" => GameEvent::Kill {
+            killer: player(&d["killer"]),
+            killed: player(&d["killed"]),
+            bounty: d["bounty"].as_i64().unwrap(),
+            flags: d["flags"].as_i64().unwrap(),
+        },
+        "chat" => GameEvent::Chat {
+            kind: match d["kind"].as_str().unwrap() {
+                "public" => ChatKind::Public,
+                "team" => ChatKind::Team,
+                "freq" => ChatKind::Freq,
+                "arena" => ChatKind::Arena,
+                "private" => ChatKind::Private,
+                "remote" => ChatKind::Remote,
+                "channel" => ChatKind::Channel,
+                "moderator" => ChatKind::Moderator,
+                k => panic!("chat kind {k:?}"),
+            },
+            from: d["from"].is_object().then(|| player(&d["from"])),
+            text: d["text"].as_str().unwrap().to_string(),
+        },
+        k => panic!("game event {k:?}"),
     }
 }
 
@@ -169,6 +202,10 @@ impl Runner for Script<ClientApi> {
             return self.draw(layer, screen, now);
         }
         self.call(name, &args.iter().map(to_value).collect::<Vec<_>>(), now)
+    }
+
+    fn game_step(&mut self, kind: &str, data: &Json, now: u64) -> Outcome {
+        self.game(&game_event(kind, data), now)
     }
 }
 
@@ -204,6 +241,8 @@ where
             script.advance_to(t)
         } else if let Some(src) = step["reload"].as_str() {
             script.reload(src.as_bytes(), now)
+        } else if let Some(kind) = step["game"].as_str() {
+            script.game_step(kind, &step["data"], now)
         } else {
             panic!("unknown step {step}");
         };
@@ -273,5 +312,9 @@ fn sandbox_require() {
 
 #[test]
 fn client_pack_api() {
-    check(&["lua-client-api/api.json", "lua-client-api/example.json"]);
+    check(&[
+        "lua-client-api/api.json",
+        "lua-client-api/example.json",
+        "lua-client-api/game-events.json",
+    ]);
 }

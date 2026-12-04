@@ -1,8 +1,8 @@
 # Lua conformance vectors (vendored)
 
 Copied unchanged from the Open SubSpace extension spec repository,
-`subspace-foundation/subspace-extensions`, at commit `5ce6b0f` (the Lua pages
-were added there):
+`subspace-foundation/subspace-extensions`, at commit `9f4c656` (the Lua pages
+at 0.2.0, with the kill and chat events):
 
 - `lua-sandbox/*.json` from `conformance/vectors/lua-sandbox/`
 - `lua-client-api/*.json` from `conformance/vectors/lua-client-api/`
