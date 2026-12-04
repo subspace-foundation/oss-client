@@ -255,6 +255,29 @@ messages, messages from other zones, chat channels, moderator messages, or the c
 the player types (`?` or `*`). A pack can send what it reads to its zone, so it only ever
 reads what everyone in the arena could.
 
+## Ship sheets
+
+A pack can carry larger or different ship sprites for a zone to use (spec page
+`ship-visual`). Each is a PNG under `assets/` holding the 40 rotation frames of one ship in
+10 columns and 4 rows, frame 0 pointing up and turning clockwise, declared in the manifest:
+
+```toml
+[[ship_sheet]]
+id = 1                          # 1 to 65535, used once in the pack
+asset = "assets/big-ship.png"
+frame_width = 56                # optional, with frame_height: 8 to 1024
+frame_height = 56
+```
+
+Without the frame size, it is the image's width over 10 and height over 4. `oss-pack
+validate` lists each sheet, or says that one is invalid; an invalid sheet doesn't stop the
+pack, and ships that would use it are drawn stock. The zone decides which players get a
+sheet and a collision radius, and sends it with `SHIP_VISUAL` to clients that hold the pack
+(oss-server's `shipvisual` module does it from an arena's `[ShipVisual]` section). The
+[Big Ship](../examples/big-ship) example has one sheet, drawn by
+`scripts/example-ship.py`. Give a sheet a frame size close to twice the radius the zone
+uses with it. A sheet too large for the client's 4096-pixel texture atlas is drawn stock.
+
 ## Limits
 
 The checks enforce the spec's limits. A pack is at most 4 MiB zipped and 16 MiB unpacked,

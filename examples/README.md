@@ -10,6 +10,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Arena Clock](arena-clock) | `example.arena-clock` | 1.0.0 | `a4fbd9fdc2dbc44022ebaeadb3025a58b7555eb7b52d79760505b1e41c4a21ba` |
 | [Chimes](chimes) | `example.chimes` | 1.0.0 | `e19145ece77f17f40b266deade950190cfecb2e2a51a2e848207900a73650c8c` |
 | [Kill Streak](kill-streak) | `example.kill-streak` | 1.0.0 | `1de9a4d6f7a768d216b737a61fc520c9581c984effe1296f85ff3f9038393a7e` |
+| [Big Ship](big-ship) | `example.big-ship` | 1.0.0 | `ca081921b7af909b87b43a91469e163faa42cd0a34620bb50eb1bb5af5d0e52d` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -26,9 +27,17 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   `!streak` in public or team chat shows the arena's current streaks for a few seconds
   (`on_chat`).
 
-All four are GPL-2.0-or-later, like the rest of this repository, and need nothing from a
-zone but to be offered. `scripts/playtest.sh` offers all four to its local zone as optional
-packs, so the Packs menu (Esc, then P) can turn each one off.
+- **Big Ship**: no script, one ship sheet (`[[ship_sheet]]` id 1): a larger hull in 56-pixel
+  frames, for a zone that gives a ship a 28-pixel radius with `SHIP_VISUAL` (spec page
+  `ship-visual`). oss-server's `shipvisual` module does that from an arena's `[ShipVisual]`
+  section (`JavelinRadius = 28`, `JavelinSheet = example.big-ship:1`). Clients holding the pack
+  draw that ship with this sheet; others draw the stock ship. The sheet is drawn from polygons
+  by [scripts/example-ship.py](../scripts/example-ship.py); nothing is copied.
+
+All five are GPL-2.0-or-later, like the rest of this repository. The first four need nothing
+from a zone but to be offered, and `scripts/playtest.sh` offers them to its local zone as
+optional packs, so the Packs menu (Esc, then P) can turn each one off. oss-server's test zone
+kit offers Big Ship with `prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
 
 A zone names a pack by the SHA-256 of its zip, so the hashes above are what a zone that
 serves these zips pins. A test (`crates/oss-pack`, `the_examples_list_matches_the_zips`)

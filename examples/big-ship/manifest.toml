@@ -1,0 +1,14 @@
+pack_id = "example.big-ship"
+version = "1.0.0"
+api_version = 1
+name = "Big Ship"
+description = "A larger ship sheet, drawn from code, for a zone to give a ship with SHIP_VISUAL: id 1, 56-pixel frames for a 28-pixel radius."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[[ship_sheet]]
+id = 1
+asset = "assets/big-ship.png"
+
+[files]
+"assets/big-ship.png" = "2484a9dd94421c09458a174bb23eda0def3200b032d3bd1a92fb8833159ae96e"
