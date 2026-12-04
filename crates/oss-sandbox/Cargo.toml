@@ -12,6 +12,9 @@ default = ["lua"]
 lua = ["dep:mlua"]
 
 [dependencies]
+# std::time's clocks panic in a browser (wasm32-unknown-unknown); this is
+# std's own types on native.
+web-time = "1"
 # The Luau engine. Without the `lua` feature the crate still builds (the
 # types a host draws and reports with), but no script runs: loading one
 # fails with a message saying so. A browser build needs that until Luau

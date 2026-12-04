@@ -115,8 +115,8 @@ fn random_id() -> u32 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u128(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos()),
     );
     h.write_u32(std::process::id());
@@ -164,8 +164,8 @@ mod sys {
     /// The standard offset is the smaller of two half a year apart, since
     /// daylight saving only ever adds; the bias is its negation.
     pub fn timezone_bias() -> Option<i32> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let now = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .ok()?
             .as_secs() as libc::time_t;
         let a = offset(now)?;
