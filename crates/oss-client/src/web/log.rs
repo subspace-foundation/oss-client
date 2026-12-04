@@ -18,7 +18,14 @@ struct Console;
 
 impl ::log::Log for Console {
     fn enabled(&self, metadata: &::log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("oss_") && metadata.level() <= ::log::Level::Info
+        // The game's own log down to info; other crates' (wgpu, naga) only
+        // their warnings and errors, which are what explain a failing GPU.
+        let level = if metadata.target().starts_with("oss_") {
+            ::log::Level::Info
+        } else {
+            ::log::Level::Warn
+        };
+        metadata.level() <= level
     }
 
     fn log(&self, record: &::log::Record<'_>) {
