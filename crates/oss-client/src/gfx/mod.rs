@@ -6,6 +6,7 @@
 //! game pixels stay smooth at high scales.
 
 pub mod atlas;
+pub mod capture;
 pub mod lighting;
 pub mod perf;
 
@@ -313,6 +314,13 @@ pub struct Renderer {
     forced_present: Option<wgpu::PresentMode>,
     /// When set, the next rendered frame is also saved to this PNG file.
     pub capture: Option<std::path::PathBuf>,
+    /// `--capture-frames`: while set, every rendered frame is also read back
+    /// and handed to this dump.
+    pub frame_dump: Option<capture::FrameDump>,
+    /// What the dump's frame times are counted on.
+    dump_clock: std::time::Instant,
+    /// What frames are drawn into while they are dumped (see `dump_target`).
+    dump_texture: Option<wgpu::Texture>,
     /// Frames given to the GPU that have not come back; see
     /// [`MAX_FRAMES_IN_FLIGHT`].
     in_flight: InFlight<wgpu::SubmissionIndex>,
@@ -635,6 +643,9 @@ impl Renderer {
             present_modes: caps.present_modes.clone(),
             forced_present: forced,
             capture: None,
+            frame_dump: None,
+            dump_clock: std::time::Instant::now(),
+            dump_texture: None,
             in_flight: InFlight::new(MAX_FRAMES_IN_FLIGHT),
             perf: Perf::from_env(),
             skip_stars: flag("OSS_GFX_NO_STARS"),
@@ -910,31 +921,44 @@ impl Renderer {
             return Err(FrameError::Skip);
         }
         self.perf.end(Stage::Wait);
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f) => f,
-            wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
-                self.surface.configure(&self.device, &self.config);
-                f
-            }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                log::debug!("frame skipped (timeout/occluded)");
-                self.perf.end(Stage::Acquire);
-                self.perf.skipped();
-                self.clear_queue();
-                return Err(FrameError::Skip);
-            }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                log::debug!("frame skipped (surface outdated/lost)");
-                self.surface.configure(&self.device, &self.config);
-                self.perf.end(Stage::Acquire);
-                self.perf.skipped();
-                self.clear_queue();
-                return Err(FrameError::Skip);
-            }
-            other => {
-                self.clear_queue();
-                return Err(FrameError::Fatal(format!("surface error: {other:?}")));
-            }
+        // While frames are being dumped they are drawn into a texture of our
+        // own rather than the window's: a covered or minimised window gets no
+        // drawable, and a video should not depend on the window being in view.
+        let offscreen = self.frame_dump.is_some().then(|| self.dump_target());
+        let frame = if offscreen.is_some() {
+            None
+        } else {
+            Some(match self.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(f) => f,
+                wgpu::CurrentSurfaceTexture::Suboptimal(f) => {
+                    self.surface.configure(&self.device, &self.config);
+                    f
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    log::debug!("frame skipped (timeout/occluded)");
+                    self.perf.end(Stage::Acquire);
+                    self.perf.skipped();
+                    self.clear_queue();
+                    return Err(FrameError::Skip);
+                }
+                wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                    log::debug!("frame skipped (surface outdated/lost)");
+                    self.surface.configure(&self.device, &self.config);
+                    self.perf.end(Stage::Acquire);
+                    self.perf.skipped();
+                    self.clear_queue();
+                    return Err(FrameError::Skip);
+                }
+                other => {
+                    self.clear_queue();
+                    return Err(FrameError::Fatal(format!("surface error: {other:?}")));
+                }
+            })
+        };
+        let target = match (&offscreen, &frame) {
+            (Some(t), _) => t.clone(),
+            (None, Some(f)) => f.texture.clone(),
+            (None, None) => unreachable!("a frame is acquired when not offscreen"),
         };
         self.perf.end(Stage::Acquire);
 
@@ -961,9 +985,7 @@ impl Renderer {
             .upload(&self.device, &self.queue, &self.lighting);
 
         self.perf.end(Stage::Write);
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
@@ -1029,47 +1051,30 @@ impl Renderer {
             light_draws = u32::from(lit) + u32::from(glow);
             stars_drawn = starred;
         }
-        let readback = self.capture.take().and_then(|path| {
-            if !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
-                log::warn!("screen capture unsupported on this surface");
-                return None;
-            }
-            let (w, h) = (self.config.width, self.config.height);
-            let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-                * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-            let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("capture"),
-                size: row as u64 * h as u64,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            encoder.copy_texture_to_buffer(
-                frame.texture.as_image_copy(),
-                wgpu::TexelCopyBufferInfo {
-                    buffer: &buffer,
-                    layout: wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(row),
-                        rows_per_image: None,
-                    },
-                },
-                wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-            );
-            Some((path, buffer, row))
-        });
+        let readback = self
+            .capture
+            .take()
+            .and_then(|path| Some((path, self.copy_out(&mut encoder, &target)?)));
+        let dumped = if self.frame_dump.is_some() {
+            self.copy_out(&mut encoder, &target)
+        } else {
+            None
+        };
         self.perf.end(Stage::Encode);
         let submission = self.queue.submit([encoder.finish()]);
         self.in_flight.push(submission);
         self.perf.end(Stage::Submit);
-        if let Some((path, buffer, row)) = readback {
+        if let Some((path, (buffer, row))) = readback {
             self.save_capture(&path, &buffer, row);
             self.perf.begin();
         }
-        self.queue.present(frame);
+        if let Some((buffer, row)) = dumped {
+            self.dump_frame(&buffer, row);
+            self.perf.begin();
+        }
+        if let Some(frame) = frame {
+            self.queue.present(frame);
+        }
         self.perf.end(Stage::Present);
         if self.perf.on() {
             self.perf.work(FrameWork {
@@ -1106,6 +1111,102 @@ impl Renderer {
                 })
                 .is_ok()
         })
+    }
+
+    /// Copies the frame into a buffer the CPU can read once the GPU is done,
+    /// with each row padded to the copy alignment; `None` where the surface
+    /// can't be copied from.
+    fn copy_out(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Texture,
+    ) -> Option<(wgpu::Buffer, u32)> {
+        if !target.usage().contains(wgpu::TextureUsages::COPY_SRC) {
+            log::warn!("screen capture unsupported on this surface");
+            return None;
+        }
+        let (w, h) = (self.config.width, self.config.height);
+        let row = (w * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("capture"),
+            size: row as u64 * h as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        Some((buffer, row))
+    }
+
+    /// The texture frames are drawn into while they are dumped: the window's
+    /// size and format, made again when either changes.
+    fn dump_target(&mut self) -> wgpu::Texture {
+        let (w, h, format) = (self.config.width, self.config.height, self.config.format);
+        if let Some(t) = &self.dump_texture
+            && (t.width(), t.height(), t.format()) == (w, h, format)
+        {
+            return t.clone();
+        }
+        let t = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("capture target"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        self.dump_texture = Some(t.clone());
+        t
+    }
+
+    /// Waits for `buffer` to be readable and gives its bytes to the frame dump.
+    fn dump_frame(&mut self, buffer: &wgpu::Buffer, row: u32) {
+        let at = self.dump_clock.elapsed().as_secs_f64();
+        buffer.map_async(wgpu::MapMode::Read, .., |_| {});
+        let wait = wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(std::time::Duration::from_secs(2)),
+        };
+        if let Err(e) = self.device.poll(wait) {
+            log::warn!("--capture-frames: {e}");
+            return;
+        }
+        let data = match buffer.get_mapped_range(..) {
+            Ok(d) => d.to_vec(),
+            Err(e) => {
+                log::warn!("--capture-frames: {e:?}");
+                return;
+            }
+        };
+        let bgra = matches!(
+            self.config.format,
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        let (w, h) = (self.config.width, self.config.height);
+        if let Some(dump) = self.frame_dump.as_mut() {
+            dump.push(at, w, h, row, bgra, data);
+        }
     }
 
     fn save_capture(&self, path: &std::path::Path, buffer: &wgpu::Buffer, row: u32) {

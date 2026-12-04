@@ -141,6 +141,19 @@ pub fn hold_events(at: f32, key: winit::keyboard::KeyCode, secs: f32) -> Vec<Scr
     v
 }
 
+/// The rate `--capture-frames` draws at: the video's frame rate.
+const CAPTURE_FPS: f64 = 60.0;
+
+/// `--capture-frames`: where the frames go and which stretch of the run.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameCapture {
+    pub dir: PathBuf,
+    /// Seconds after start the first frame is taken.
+    pub from: f32,
+    /// Seconds of frames.
+    pub length: f32,
+}
+
 pub struct Options {
     pub mode: Mode,
     /// Asset folder overriding the bundled assets (`--assets-dir`).
@@ -155,6 +168,11 @@ pub struct Options {
     pub screenshot: Option<PathBuf>,
     /// Seconds after start to take the screenshot.
     pub screenshot_at: f32,
+    /// `--capture-frames`: save every frame of a stretch of play, then leave.
+    pub capture_frames: Option<FrameCapture>,
+    /// `--no-hud`: draw the world and the packs' layers, without the gauges,
+    /// radar, stat box and chat.
+    pub no_hud: bool,
     /// `--quit-at`: leave after this many seconds, so a timed measurement run
     /// ends by itself and the frame-time summary is printed.
     pub quit_at: Option<f32>,
@@ -301,6 +319,10 @@ struct Running {
     scale: u32,
     started: std::time::Instant,
     captured: bool,
+    /// `--capture-frames` has started (and so is not started again).
+    dumped: bool,
+    /// `--capture-frames`: when the next frame is due.
+    next_capture: Option<std::time::Instant>,
     /// The window can't be seen (minimised/covered); Windows then stops sending
     /// redraws, so the game is driven from `about_to_wait` without drawing.
     occluded: bool,
@@ -559,6 +581,7 @@ impl ApplicationHandler for App {
                 ) {
                     Ok(mut s) => {
                         s.aim_bot = self.options.autopilot;
+                        s.no_hud = self.options.no_hud;
                         s.scripted = self.options.send.clone();
                         s.open_settings = self.options.open_settings;
                         s.open_screen(self.options.open_screen);
@@ -671,6 +694,8 @@ impl ApplicationHandler for App {
             scale,
             started: std::time::Instant::now(),
             captured: false,
+            dumped: false,
+            next_capture: None,
             occluded: false,
         });
     }
@@ -794,15 +819,41 @@ impl ApplicationHandler for App {
                     run.window.request_redraw();
                 }
             }
+            // `--capture-frames` draws on its own clock, in `about_to_wait`.
+            WindowEvent::RedrawRequested if self.options.capture_frames.is_some() => {}
             WindowEvent::RedrawRequested => self.frame(event_loop, true),
             _ => {}
         }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let Some(run) = self.running.as_ref() else {
+        let Some(run) = self.running.as_mut() else {
             return;
         };
+        // `--capture-frames`: a frame every 1/60 s, whatever the window is
+        // doing, so the video's frames are evenly spaced.
+        if self.options.capture_frames.is_some() {
+            let now = std::time::Instant::now();
+            let next = *run.next_capture.get_or_insert(now);
+            if now >= next {
+                let step = std::time::Duration::from_secs_f64(1.0 / CAPTURE_FPS);
+                // Fallen more than a frame behind: start counting again from now
+                // rather than draw a burst to catch up.
+                run.next_capture = Some(if now - next > step {
+                    now + step
+                } else {
+                    next + step
+                });
+                self.frame(event_loop, true);
+            }
+            if let Some(run) = self.running.as_ref()
+                && let Some(next) = run.next_capture
+            {
+                event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+            }
+            return;
+        }
+        let run = &*run;
         if run.occluded {
             // Keep the simulation and connection alive, at a modest rate.
             self.frame(event_loop, false);
@@ -1251,6 +1302,7 @@ impl App {
             match Sandbox::new_online(&mut run.renderer, &self.dir, conn.net, run.scale, audio) {
                 Ok(mut s) => {
                     s.aim_bot = self.options.autopilot;
+                    s.no_hud = self.options.no_hud;
                     s.scripted = self.options.send.clone();
                     s.open_screen(self.options.open_screen);
                     // `--lvz` applies online too, so a zone's own file can be tried
@@ -1386,6 +1438,30 @@ impl App {
         if screenshot_due && !run.captured && run.renderer.capture.is_none() {
             run.renderer.capture = self.options.screenshot.clone();
             run.captured = true;
+        }
+        if let Some(cap) = self.options.capture_frames.as_ref() {
+            let t = run.started.elapsed().as_secs_f32();
+            if t >= cap.from && run.renderer.frame_dump.is_none() && !run.dumped {
+                match crate::gfx::capture::FrameDump::create(&cap.dir) {
+                    Ok(d) => {
+                        log::info!("--capture-frames: recording into {}", cap.dir.display());
+                        run.renderer.frame_dump = Some(d);
+                    }
+                    Err(e) => return self.fail(event_loop, format!("--capture-frames: {e}")),
+                }
+                run.dumped = true;
+            }
+            if t >= cap.from + cap.length
+                && let Some(d) = run.renderer.frame_dump.take()
+            {
+                match d.finish() {
+                    Ok(n) => log::info!("--capture-frames: {n} frames in {}", cap.dir.display()),
+                    Err(e) => log::warn!("--capture-frames: {e}"),
+                }
+                leave_zone(&mut run.screen);
+                event_loop.exit();
+                return;
+            }
         }
         if let Some(ui) = self.settings.as_mut() {
             draw_settings(ui, &run.screen, &mut run.renderer, run.scale, cursor);

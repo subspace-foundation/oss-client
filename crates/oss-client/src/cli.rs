@@ -108,6 +108,13 @@ Options:
                             user's settings folder)
   --screenshot <file.png>   Save a frame after 2 seconds, then exit (testing)
   --screenshot-at <secs>    When to take that screenshot
+  --capture-frames <dir>    Save every frame drawn, as numbered PNGs with the
+                            time each was drawn (frames.txt, frames.ffconcat
+                            for ffmpeg), then leave: for making videos
+  --capture-from <secs>     When the capture starts (default 5)
+  --capture-for <secs>      How long it runs (default 10)
+  --no-hud                  Draw the world and packs only: no gauges, radar,
+                            stat box or chat (for videos and screenshots)
   --quit-at <secs>          Leave after this many seconds (testing; with
                             OSS_PERF set, prints the frame-time distribution)
   --autopilot               Fly and shoot automatically (testing)
@@ -194,6 +201,10 @@ fn parse_args(
     let mut fullscreen = false;
     let mut screenshot = None;
     let mut screenshot_at = 2.0f32;
+    let mut capture_dir: Option<PathBuf> = None;
+    let mut capture_from = 5.0f32;
+    let mut capture_for = 10.0f32;
+    let mut no_hud = false;
     let mut quit_at: Option<f32> = None;
     let mut autopilot = false;
     let mut send: Vec<(f32, String)> = Vec::new();
@@ -273,6 +284,22 @@ fn parse_args(
                     .filter(|s| (0.0..=600.0).contains(s))
                     .ok_or("--screenshot-at must be 0-600 seconds")?
             }
+            "--capture-frames" => capture_dir = Some(PathBuf::from(value("--capture-frames")?)),
+            "--capture-from" => {
+                capture_from = value("--capture-from")?
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|s| (0.0..=3600.0).contains(s))
+                    .ok_or("--capture-from must be 0-3600 seconds")?
+            }
+            "--capture-for" => {
+                capture_for = value("--capture-for")?
+                    .parse::<f32>()
+                    .ok()
+                    .filter(|s| (0.1..=600.0).contains(s))
+                    .ok_or("--capture-for must be 0.1-600 seconds")?
+            }
+            "--no-hud" => no_hud = true,
             "--quit-at" => {
                 quit_at = Some(
                     value("--quit-at")?
@@ -444,6 +471,12 @@ fn parse_args(
             fullscreen,
             screenshot,
             screenshot_at,
+            capture_frames: capture_dir.clone().map(|dir| app::FrameCapture {
+                dir,
+                from: capture_from,
+                length: capture_for,
+            }),
+            no_hud,
             quit_at,
             autopilot,
             press: press.clone(),
@@ -538,6 +571,12 @@ fn parse_args(
         fullscreen,
         screenshot,
         screenshot_at,
+        capture_frames: capture_dir.map(|dir| app::FrameCapture {
+            dir,
+            from: capture_from,
+            length: capture_for,
+        }),
+        no_hud,
         quit_at,
         autopilot,
         press,

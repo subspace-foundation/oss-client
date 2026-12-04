@@ -251,6 +251,8 @@ pub struct Sandbox {
     /// Testing aid: steer toward the nearest enemy and shoot (overrides the keys
     /// whenever an enemy is alive).
     pub aim_bot: bool,
+    /// `--no-hud`: leave the gauges, radar, stat box and chat undrawn.
+    pub no_hud: bool,
     /// Testing aid (`--send`): lines to type at the given clock times, soonest last
     /// so they pop off the end. They go through [`Sandbox::send_chat_line`], the same
     /// path a typed line takes, so a scripted `?go` is a real `?go`.
@@ -530,6 +532,7 @@ impl Sandbox {
             spec_follow: None,
             spec_xradar: false,
             aim_bot: false,
+            no_hud: false,
             scripted: Vec::new(),
         };
         if s.me().is_alive() {
@@ -3009,12 +3012,16 @@ impl Sandbox {
         }
         c.draw_bars(r, &world);
         self.draw_packs(oss_sandbox::Layer::World, &c, &ui, r);
-        hud::draw(self, &ui, r);
+        if !self.no_hud {
+            hud::draw(self, &ui, r);
+        }
         self.draw_packs(oss_sandbox::Layer::Hud, &c, &ui, r);
         let (clock, refs) = (self.clock, self.screen_refs);
         self.lvz.draw(layer::AFTER_GAUGES, &c, &ui, r, clock, &refs);
-        self.draw_statbox(&ui, r);
-        self.draw_log(&ui, r);
+        if !self.no_hud {
+            self.draw_statbox(&ui, r);
+            self.draw_log(&ui, r);
+        }
         self.lvz.draw(layer::AFTER_CHAT, &c, &ui, r, clock, &refs);
         self.lvz.draw(layer::TOP_MOST, &c, &ui, r, clock, &refs);
         self.draw_arena_list(&ui, r);
