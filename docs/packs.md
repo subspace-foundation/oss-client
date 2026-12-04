@@ -118,6 +118,11 @@ oss-pack run my-menu --key 1:F3 --key 1.5:2 --ext 2:02020700
 
 It exits with status 1 if the script hit an error, so it can go in a script of your own.
 
+Offline, there is no game: `oss.me()` is `nil`, `oss.visible_players()` is empty and
+`oss.arena_name()` is `nil`. `on_tick` and timers run, but `on_draw_hud` and
+`on_draw_world` are not called, so a mistake in drawing code only shows in the client
+(oss-client#107).
+
 To see the pack on screen, load the folder in the client. It is checked the same way, and
 works offline or in a zone:
 
@@ -126,6 +131,19 @@ cargo run --release -p oss-client -- --sandbox --pack my-pack --pack-watch
 ```
 
 `--pack-watch` reloads the pack whenever a file in it changes.
+
+In the client, what the script prints and every error it raises (with its line number) appear
+in a console at the top of the screen for a few seconds, and in the log as
+`oss_client::game::packs` lines (`RUST_LOG=info`).
+
+To try your pack in a local zone with other ships, `scripts/playtest.sh` starts one, with two
+bots flying in it. Pass your folder to its client after `--`:
+
+```bash
+scripts/playtest.sh -- --pack my-pack --pack-watch
+```
+
+(`--pack-dev` loads a copy of the Voice Menu instead, for trying the reload.)
 
 ## 4. Try it in a local zone
 
