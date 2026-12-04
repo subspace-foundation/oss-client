@@ -34,8 +34,7 @@ impl Sandbox {
         let id = &pack.manifest.pack_id;
         self.pack_host
             .set_muted(id, self.pack_list.prefs.muted.contains(id));
-        let zone = self.zone_address().map(String::from);
-        self.pack_host.set_zone(zone.as_deref());
+        self.sync_pack_zone();
         let started = self
             .pack_host
             .start(pack, pack_idx, self.pack_reserved.clone());
@@ -43,7 +42,15 @@ impl Sandbox {
     }
 
     /// The menu's P: puts the list up, with the cache counted afresh.
+    /// Points packs' saved data at this game's zone (its address and port,
+    /// or offline), before anything reads or changes it.
+    fn sync_pack_zone(&mut self) {
+        let zone = self.zone_address().map(String::from);
+        self.pack_host.set_zone(zone.as_deref());
+    }
+
     pub(super) fn open_packs(&mut self) {
+        self.sync_pack_zone();
         self.pack_list.open = true;
         self.pack_list.clear_armed = false;
         self.pack_list.clear_data_armed = false;
@@ -108,6 +115,7 @@ impl Sandbox {
             }
             Choice::Mute { pack_id, muted } => self.pack_host.set_muted(&pack_id, muted),
             Choice::ClearData { pack_id } => {
+                self.sync_pack_zone();
                 self.pack_host.clear_saved(&pack_id);
                 self.message(
                     format!("Cleared pack {pack_id}'s saved data for this zone."),

@@ -312,7 +312,15 @@ impl Packs {
             }];
         };
         // A pack started again (reconnect, or the same one twice) replaces the old.
-        self.list.retain(|p| p.pack_id != pack.manifest.pack_id);
+        // What the old one saved is written first, so the new one reads it.
+        if let Some(i) = self
+            .list
+            .iter()
+            .position(|p| p.pack_id == pack.manifest.pack_id)
+        {
+            let mut old = self.list.remove(i);
+            self.write_saved(&mut old, true);
+        }
         let api = ClientApi::new(ClientState {
             pack_idx,
             sounds: sounds(&pack.files),
@@ -414,10 +422,12 @@ impl Packs {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b));
         let root = self.data_root.as_ref().filter(|_| ok)?;
-        Some(
-            root.join(oss_session::map::safe_server(&self.zone))
-                .join(format!("{pack_id}.dat")),
-        )
+        let zone = match oss_session::map::safe_server(&self.zone) {
+            z if z.is_empty() || z.chars().all(|c| c == '.') => "_".to_string(),
+            z => z,
+        };
+        // `pack-` keeps names like `con` clear of Windows' device names.
+        Some(root.join(zone).join(format!("pack-{pack_id}.dat")))
     }
 
     /// A pack's saved data for the current zone: the running pack's, else
@@ -446,7 +456,7 @@ impl Packs {
     /// the cap counts them.
     pub fn saved_size(&mut self, pack_id: &str) -> usize {
         if let Some(p) = self.list.iter().find(|p| p.pack_id == pack_id) {
-            return p.api.store().size();
+            return p.api.store_size();
         }
         if let Some(&n) = self.sizes.get(pack_id) {
             return n;
@@ -1670,7 +1680,7 @@ mod tests {
         packs.ext(3, &vec![b'x'; 16384]);
         assert!(last(&packs).ends_with("ok false"), "{:?}", last(&packs));
         packs.stop("test.saver");
-        let file = root.join("zone.test_5000").join("test.saver.dat");
+        let file = root.join("zone.test_5000").join("pack-test.saver.dat");
         assert!(file.exists(), "written on stop");
         assert_eq!(packs.saved_size("test.saver"), 4 + 8);
 
@@ -1695,6 +1705,43 @@ mod tests {
         packs.clear_saved("test.saver");
         assert_eq!(packs.saved_size("test.saver"), 0);
         assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Starting a running pack again (a reconnect) keeps what it saved a
+    /// moment ago, with or without a data folder; the menu's size follows
+    /// the zone.
+    #[test]
+    fn a_restarted_pack_keeps_its_latest_saves() {
+        let root = std::env::temp_dir().join(format!("oss-pack-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src = "function on_load() print('n ' .. tostring(oss.load('n'))) oss.save('n', (oss.load('n') or 0) + 1) end";
+        for folder in [Some(root.clone()), None] {
+            let mut packs = Packs::default();
+            packs.set_data_root(folder);
+            packs.set_zone(Some("zone.test:5000"));
+            packs.start(&script_pack(src), 3, reserved());
+            // Started again at once: well inside the time between writes.
+            packs.start(&script_pack(src), 3, reserved());
+            packs.start(&script_pack(src), 3, reserved());
+            let got = packs.console_text();
+            assert!(got.last().unwrap().ends_with("n 2"), "{got:?}");
+            assert_eq!(packs.saved_size("test.script"), 1 + 8);
+            packs.set_zone(Some("other.test:5000"));
+            assert_eq!(
+                packs.saved_size("test.script"),
+                1 + 8,
+                "running: its own zone's"
+            );
+            packs.unload_all();
+            assert_eq!(
+                packs.saved_size("test.script"),
+                0,
+                "the other zone has none"
+            );
+            packs.set_zone(Some("zone.test:5000"));
+            assert_eq!(packs.saved_size("test.script"), 1 + 8);
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -288,7 +288,7 @@ keeps it. All of a pack's keys and values together are at most 16 KiB, counting 
 string's bytes and 8 per number. A save that would go over returns `false` and changes
 nothing.
 
-The client writes the store beside its settings file, in `pack-data/<zone>/<pack id>.dat`,
+The client writes the store beside its settings file, in `pack-data/<zone>/pack-<pack id>.dat`,
 within two seconds of a change and when the pack stops. The Packs menu shows each pack's
 saved size, and D (pressed twice) deletes it for the current zone. Offline, the zone is
 `offline`. In oss-bot and `oss-pack run` the store lasts only the run. The zone never sees

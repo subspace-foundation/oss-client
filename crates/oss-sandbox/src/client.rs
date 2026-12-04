@@ -395,6 +395,11 @@ impl ClientApi {
         self.0.borrow().commands_read
     }
 
+    /// How many bytes the pack's saved data counts toward the cap.
+    pub fn store_size(&self) -> usize {
+        self.0.borrow().state.store.size()
+    }
+
     /// The pack's saved data as it is now.
     pub fn store(&self) -> Store {
         self.0.borrow().state.store.clone()
