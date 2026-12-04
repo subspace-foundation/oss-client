@@ -1,0 +1,896 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "ship-visual",
+  "spec_version": "0.1.0",
+  "description": "Which [[ship_sheet]] tables a client can use.",
+  "cases": [
+    {
+      "id": "sheets-explicit-frames",
+      "description": "frame_width and frame_height given, matching the image.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 7,
+            "asset": "assets/graphics/hull.png",
+            "frame_width": 96,
+            "frame_height": 96
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [
+            {
+              "id": 7,
+              "frame_width": 96,
+              "frame_height": 96
+            }
+          ],
+          "invalid": []
+        }
+      }
+    },
+    {
+      "id": "sheets-derived-frames",
+      "description": "Without frame sizes, they come from the image: 360 x 144 gives 36 x 36.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 1,
+            "asset": "assets/graphics/stock.png"
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [
+            {
+              "id": 1,
+              "frame_width": 36,
+              "frame_height": 36
+            }
+          ],
+          "invalid": []
+        }
+      }
+    },
+    {
+      "id": "sheets-non-square",
+      "description": "Frames need not be square.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 2,
+            "asset": "assets/graphics/wide.png",
+            "frame_width": 128,
+            "frame_height": 64
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [
+            {
+              "id": 2,
+              "frame_width": 128,
+              "frame_height": 64
+            }
+          ],
+          "invalid": []
+        }
+      }
+    },
+    {
+      "id": "sheets-size-mismatch",
+      "description": "Frame sizes that do not match the image make the sheet invalid.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 7,
+            "asset": "assets/graphics/hull.png",
+            "frame_width": 90,
+            "frame_height": 96
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-not-divisible",
+      "description": "An image width not divisible by 10 without frame sizes.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 3,
+            "asset": "assets/graphics/odd.png"
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-one-size-only",
+      "description": "frame_width without frame_height.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 7,
+            "asset": "assets/graphics/hull.png",
+            "frame_width": 96
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-too-small",
+      "description": "Frames of 7 x 7 are below the minimum.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 4,
+            "asset": "assets/graphics/tiny.png"
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-too-large",
+      "description": "Frames of 1025 x 1025 are above the maximum.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 5,
+            "asset": "assets/graphics/huge.png"
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-id-zero",
+      "description": "Id 0 is out of range.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 0,
+            "asset": "assets/graphics/stock.png"
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-id-too-large",
+      "description": "Id 65536 is out of range.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 65536,
+            "asset": "assets/graphics/stock.png"
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-missing-asset",
+      "description": "An asset the pack does not hold.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 1,
+            "asset": "assets/graphics/none.png"
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-not-png",
+      "description": "An asset not ending .png.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 1,
+            "asset": "assets/graphics/hull.bmp"
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.bmp": {
+            "width": 960,
+            "height": 384
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-outside-assets",
+      "description": "An asset outside assets/.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 1,
+            "asset": "sounds/hull.png"
+          }
+        ],
+        "images": {
+          "sounds/hull.png": {
+            "width": 360,
+            "height": 144
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-duplicate-ids",
+      "description": "Two sheets sharing an id are both invalid; others still load.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 1,
+            "asset": "assets/graphics/stock.png"
+          },
+          {
+            "id": 7,
+            "asset": "assets/graphics/hull.png"
+          },
+          {
+            "id": 1,
+            "asset": "assets/graphics/hull.png"
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [
+            {
+              "id": 7,
+              "frame_width": 96,
+              "frame_height": 96
+            }
+          ],
+          "invalid": [
+            0,
+            2
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-duplicate-with-invalid",
+      "description": "A sheet sharing its id with an invalid sheet is invalid too.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 1,
+            "asset": "assets/graphics/stock.png"
+          },
+          {
+            "id": 1,
+            "asset": "assets/graphics/odd.png"
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0,
+            1
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-empty",
+      "description": "No sheets.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": []
+        }
+      }
+    },
+    {
+      "id": "sheets-explicit-too-small",
+      "description": "Explicit frames of 7 x 7 are below the minimum.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 4,
+            "asset": "assets/graphics/tiny.png",
+            "frame_width": 7,
+            "frame_height": 7
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-explicit-too-large",
+      "description": "Explicit frames of 1025 x 1025 are above the maximum.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 5,
+            "asset": "assets/graphics/huge.png",
+            "frame_width": 1025,
+            "frame_height": 1025
+          }
+        ],
+        "images": {
+          "assets/graphics/hull.png": {
+            "width": 960,
+            "height": 384
+          },
+          "assets/graphics/wide.png": {
+            "width": 1280,
+            "height": 256
+          },
+          "assets/graphics/stock.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/graphics/odd.png": {
+            "width": 365,
+            "height": 144
+          },
+          "assets/graphics/tiny.png": {
+            "width": 70,
+            "height": 28
+          },
+          "assets/graphics/huge.png": {
+            "width": 10250,
+            "height": 4100
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-uppercase-extension",
+      "description": "An asset ending .PNG is not a valid pack path.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 1,
+            "asset": "assets/graphics/HULL.PNG"
+          }
+        ],
+        "images": {
+          "assets/graphics/HULL.PNG": {
+            "width": 360,
+            "height": 144
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    }
+  ]
+}

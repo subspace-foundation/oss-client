@@ -20,6 +20,7 @@ pub mod security;
 pub mod sim;
 pub mod test_zone;
 pub mod udp;
+pub mod visual;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -301,6 +302,7 @@ impl Default for SessionConfig {
                 positions_ext: true,
                 position_rate: Some(POSITION_RATE_OFFER),
                 max_datagram: Some(MAX_DATAGRAM_OFFER),
+                ship_visual: true,
                 ..ext::Capabilities::default()
             }),
         }
@@ -841,6 +843,8 @@ pub struct Session {
     /// The last few weapons raised per player, by stamp, so a duplicated
     /// update fires its weapon at most once (see [`Session::weapon_is_new`]).
     weapons_seen: BTreeMap<i16, VecDeque<(u32, WeaponInfo)>>,
+    /// Each player's `SHIP_VISUAL`, kept beside `players`.
+    visuals: visual::ShipVisuals,
     buf: Vec<u8>,
     /// Records the session to a replay file.
     recorder: Option<replay::Recorder>,
@@ -960,6 +964,7 @@ impl Session {
             last_now_ms: now_ms,
             position_trace: None,
             weapons_seen: BTreeMap::new(),
+            visuals: visual::ShipVisuals::default(),
             buf: Vec::with_capacity(512),
             recorder: None,
             playback: false,
@@ -1082,6 +1087,14 @@ impl Session {
 
     pub fn player(&self, pid: i16) -> Option<&Player> {
         self.players.get(&pid)
+    }
+
+    /// The `SHIP_VISUAL` that applies to `pid` now (spec page `ship-visual`):
+    /// the last one received for it, while it flies the ship that one names.
+    /// `None` gives the stock ship. Only zones that granted `ship_visual`
+    /// send them.
+    pub fn ship_visual(&self, pid: i16) -> Option<ext::ShipVisual> {
+        self.visuals.visual(pid as u16)
     }
 
     pub fn settings(&self) -> Option<&ClientSettings> {
@@ -1544,6 +1557,7 @@ impl Session {
                 self.players.clear();
                 self.jitter.clear();
                 self.weapons_seen.clear();
+                self.visuals.clear();
                 self.entering_done = false;
                 self.last_position_ticks = None;
                 self.events
@@ -1571,12 +1585,14 @@ impl Session {
                         position: None,
                     };
                     let pid = p.pid;
+                    self.visuals.enter(pid as u16, p.ship);
                     self.players.insert(pid, p);
                     self.events.push_back(SessionEvent::PlayerEntered(pid));
                 }
             }
             S2CPacket::PlayerLeaving(p) => {
                 self.players.remove(&p.pid);
+                self.visuals.leave(p.pid as u16);
                 self.jitter.forget(p.pid);
                 self.weapons_seen.remove(&p.pid);
                 self.events.push_back(SessionEvent::PlayerLeft(p.pid));
@@ -1800,6 +1816,7 @@ impl Session {
                     p.freq = c.freq;
                     p.position = None;
                 }
+                self.visuals.ship_change(c.pid as u16, ship);
                 self.events.push_back(SessionEvent::ShipChanged {
                     pid: c.pid,
                     ship,
@@ -2022,6 +2039,10 @@ impl Session {
                 SessionEvent::TileLayer(bytes)
             }
             ext::Message::ShipVisual(v) if granted.grant.caps.ship_visual => {
+                if !self.visuals.apply(v) {
+                    log::debug!("SHIP_VISUAL for player {} not in the arena ignored", v.pid);
+                    return;
+                }
                 SessionEvent::ShipVisual(v)
             }
             other => {
@@ -4724,6 +4745,65 @@ mod tests {
         s.events.drain(..).collect()
     }
 
+    fn enter_player(s: &mut Session, pid: i16, ship: i8) {
+        let mut buf = Vec::new();
+        oss_proto::s2c::PlayerEntering {
+            players: vec![oss_proto::common::PlayerData {
+                pid,
+                name: oss_proto::wire::FixedStr::new(b"Invented"),
+                ship,
+                attached_to: -1,
+                ..Default::default()
+            }],
+        }
+        .encode(&mut buf);
+        s.handle_packet(0, &buf);
+    }
+
+    fn change_ship(s: &mut Session, pid: i16, ship: i8) {
+        let mut buf = Vec::new();
+        oss_proto::s2c::ShipChange { ship, pid, freq: 0 }.encode(&mut buf);
+        s.handle_packet(0, &buf);
+    }
+
+    /// The session keeps each player's SHIP_VISUAL while it flies that ship
+    /// (spec page `ship-visual`, client rules), and offers `ship_visual`.
+    #[test]
+    fn ship_visuals_are_kept_until_a_ship_change() {
+        assert!(
+            SessionConfig::default()
+                .extensions
+                .is_some_and(|c| c.ship_visual),
+            "ship_visual is offered"
+        );
+        let mut s = granted(ext::Capabilities {
+            ship_visual: true,
+            ..Default::default()
+        });
+        enter_player(&mut s, 7, 1);
+        // pid 7, 40 px, ship 1, sheet 1 of pack_idx 0
+        let sprite = "40011200ffff0a0007002800010101000000";
+        s.handle_packet(0, &unhex(sprite));
+        let v = s.ship_visual(7).expect("kept");
+        assert_eq!((v.radius_px, v.ship_kind), (40, 1));
+        assert_eq!(
+            v.sprite.map(|sp| (sp.sprite_id, sp.sheet_pack_idx)),
+            Some((1, 0))
+        );
+
+        // Any ship change clears it, the same ship too.
+        change_ship(&mut s, 7, 1);
+        assert_eq!(s.ship_visual(7), None);
+        s.handle_packet(0, &unhex(sprite));
+        assert!(s.ship_visual(7).is_some());
+
+        // For a player not in the arena: ignored, and no event.
+        drained(&mut s);
+        s.handle_packet(0, &unhex("40011200ffff0600090028000100"));
+        assert_eq!(s.ship_visual(9), None);
+        assert!(drained(&mut s).is_empty());
+    }
+
     /// Spec vectors fed through the session after a grant of tile layers and
     /// ship visuals: each known message becomes its event.
     #[test]
@@ -4733,6 +4813,9 @@ mod tests {
             ship_visual: true,
             ..Default::default()
         });
+        // A SHIP_VISUAL is kept only for a player in the arena.
+        enter_player(&mut s, 42, 4);
+        drained(&mut s);
         // decode-data-voice-play-req
         s.handle_packet(0, &unhex("40011000000002000102"));
         // decode-tile-layer-opaque
@@ -4877,9 +4960,10 @@ mod tests {
                 positions_ext: true,
                 position_rate: Some(POSITION_RATE_OFFER),
                 max_datagram: Some(MAX_DATAGRAM_OFFER),
+                ship_visual: true,
                 ..Default::default()
             },
-            "the default offers positions_ext, position_rate and max_datagram, which the session implements"
+            "the default offers positions_ext, position_rate, max_datagram and ship_visual, which the session implements"
         );
         assert!(offer.packs.is_empty());
         s.offer_extensions();
