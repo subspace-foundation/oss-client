@@ -1342,7 +1342,7 @@ impl Session {
         self.buf = data;
     }
 
-    /// A reliable packet that is drawn on arrival and rare (the death report):
+    /// A reliable packet that is drawn on arrival (the death report, a weapon):
     /// `oss-net` repeats it once shortly after the first send unless it is
     /// acked, so one lost datagram does not cost a whole retransmission timeout.
     fn send_urgent_bytes(&mut self, data: &[u8]) {
@@ -3247,8 +3247,19 @@ impl Session {
             weapon: pos.weapon,
             extra: None,
         };
-        // Weapon packets matter more than plain movement: send those reliably.
-        self.send(&packet, pos.weapon.kind() != 0);
+        // Weapon packets matter more than plain movement: send those reliably,
+        // and urgent, since a weapon is drawn the moment it arrives. A lost
+        // datagram is then repeated after 20 ms instead of waiting a whole
+        // retransmission timeout (oss-client#119).
+        if pos.weapon.kind() != 0 {
+            self.buf.clear();
+            packet.encode(&mut self.buf);
+            let data = std::mem::take(&mut self.buf);
+            self.send_urgent_bytes(&data);
+            self.buf = data;
+        } else {
+            self.send(&packet, false);
+        }
         self.net.positions_out.add(C2SPosition::LEN);
         self.flush(now_ms);
     }
