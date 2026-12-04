@@ -1,3 +1,3 @@
-a07194ab59b894a90a88ff778de46d060879307a
+84e4052f1bc853fe170a4e9b709791467b5ba8c9
 # The oss-server commit the playtest-smoke CI job builds (first line; see "oss-server" in .github/workflows/ci.yml).
 # It must build against the oss-core commit in oss-core.rev: bump the two together, by pull request.
