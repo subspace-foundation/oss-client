@@ -241,6 +241,76 @@ now moves by fractions of a tick, `latency-report.py`'s `Clock` tracks each
 bot's tick start over the run when one fixed phase does not fit its lines
 (`--test-clock` covers both kinds of clock).
 
+## Final re-run, all fixes in
+
+The full audit was run once more on 2026-12-04, with the same harness, the same 12 cells and the same settings (75 s per cell, a shot every 50 ticks). The code was this repository at dfcfe27, oss-core at 3735682 and oss-server at 770281a. Fixes since the re-run above:
+
+- oss-core#41, oss-server#57, oss-client#111: the death report and the kill message are urgent reliables, repeated once after 20 ms unless acked;
+- oss-core#43, oss-client#112: the clock offset kept in ms and slewed, not stepped;
+- oss-client#116: a steering change waits at most 2 ticks, not 3.
+
+Each "before" is the re-run above (its kept traces, read with the current `latency-report.py`); each "after" is this run. Times are ms, p50/p95/p99, and aim error is pixels at a moving target.
+
+**`latency-report.py` change.** The script now finds the packet that carries a steering change by trace order: the first packet the bot wrote after the input line. It used to accept a packet stamped up to 1 ms before the change. Since oss-core#43 the session clock that stamps the change is slewed and can sit several ms off the wall clock that stamps the packet. In this run the window then skipped the packet of the same step and counted the next one, about 46 ms later. That happened to 2–12% of the steering changes in the `position_rate` cells and one in the other cells, and gave a false p95 of 46 ms at 0 ms. On the kept traces of the re-run above, whose clock only stepped, the two ways agree except in one cell: 180 ms with `position_rate`, p95 21 → 29 ms. That cell is quoted as read now.
+
+### Per profile, before → after
+
+| profile | measure | original 0x28 | POS_EXT | POS_EXT + position_rate |
+|---|---|---|---|---|
+| 0 ms | steering change → packet sent | 0/22/23 → 0/11/18 | 0/21/22 → 0/18/20 | 0/25/26 → 0/17/18 |
+| 0 ms | sent → drawn | 15/24/25 → 11/17/18 | 18/26/26 → 15/26/29 | 18/25/29 → 16/26/29 |
+| 0 ms | age short of real age | 7/15/16 → 3/10/13 | 9/17/18 → 0/9/11 | 9/15/19 → 3/10/11 |
+| 0 ms | aim error (px) | 3/5/9 → 3/5/7 | 3/6/8 → 3/5/7 | 2/7/9 → 1/3/6 |
+| 0 ms | weapon fired → drawn | 15/16/17 → 11/18/18 | 24/26/27 → 16/26/28 | 14/30/31 → 18/25/28 |
+| 40 ms ±5 | steering change → packet sent | 0/27/29 → 0/16/19 | 0/28/28 → 0/18/18 | 0/24/24 → 0/19/20 |
+| 40 ms ±5 | sent → drawn | 53/69/70 → 59/69/73 | 64/80/82 → 63/77/84 | 62/71/77 → 61/72/78 |
+| 40 ms ±5 | age short of real age | 3/13/19 → 1/12/16 | 12/25/27 → 4/9/14 | 1/16/21 → 7/12/18 |
+| 40 ms ±5 | aim error (px) | 5/7/9 → 5/7/7 | 5/9/11 → 5/8/11 | 2/5/7 → 2/6/6 |
+| 40 ms ±5 | weapon fired → drawn | 62/67/68 → 57/69/73 | 63/79/82 → 62/76/81 | 55/70/72 → 61/73/77 |
+| 40 ms ±5 | death reported → others see kill | 48/60/60 → 46/50/50 | 48/59/59 → 44/50/50 | 46/51/51 → 47/51/51 |
+| 100 ms ±20, 1% | steering change → packet sent | 0/23/28 → 0/13/16 | 0/22/26 → 0/12/15 | 0/28/29 → 0/15/19 |
+| 100 ms ±20, 1% | sent → drawn | 120/137/141 → 118/133/139 | 122/139/149 → 122/140/147 | 117/135/141 → 117/136/145 |
+| 100 ms ±20, 1% | age short of real age | 3/14/21 → 6/14/15 | 8/21/25 → 9/15/17 | 3/15/20 → 5/17/20 |
+| 100 ms ±20, 1% | aim error (px) | 7/10/11 → 8/11/19 | 8/11/14 → 8/10/14 | 3/7/9 → 3/7/10 |
+| 100 ms ±20, 1% | weapon fired → drawn | 121/138/238 → 118/136/143 | 123/140/151 → 125/142/242 | 122/138/221 → 119/139/152 |
+| 100 ms ±20, 1% | death reported → others see kill | 107/125/125 → 114/126/126 | 111/121/121 → 111/122/122 | 107/119/119 → 110/139/139 |
+| 180 ms ±40, 3% | steering change → packet sent | 0/26/26 → 0/11/16 | 0/23/23 → 0/16/19 | 0/29/29 → 0/19/20 |
+| 180 ms ±40, 3% | sent → drawn | 199/229/394 → 201/229/412 | 203/235/246 → 205/233/245 | 202/226/237 → 202/228/239 |
+| 180 ms ±40, 3% | age short of real age | 6/19/26 → 5/17/20 | 2/19/25 → 1/9/11 | 6/16/22 → 4/25/29 |
+| 180 ms ±40, 3% | aim error (px) | 11/19/30 → 11/20/23 | 11/19/27 → 11/20/59 | 6/10/16 → 6/11/18 |
+| 180 ms ±40, 3% | weapon fired → drawn | 196/229/446 → 202/234/442 | 203/235/461 → 206/241/452 | 206/233/483 → 207/232/455 |
+| 180 ms ±40, 3% | death reported → others see kill | 194/460/460 → 190/223/223 | 187/221/221 → 190/219/219 | 192/218/218 → 189/218/218 |
+
+The kill row at 0 ms is 3/3/3 → 3–4 ms in every cell, and is left out above. Each cell has 16 kills, so a kill's p95 is its slowest sample or close to it.
+
+Other measures, after:
+- **Clock steps** (whole-tick moves of a bot's clock, per bot): 0–2 per 75 s run in every cell (none in either bot in 6 of the 12). Before oss-core#43 the POS_EXT cells measured 0–11.
+- **Weapons lost** (superseded in a frame): 0 in every cell. 5 late weapons were fired at 180 ms with `position_rate`.
+- **Bytes/s per bot, up / down:** classic 313–321 / 372–392, POS_EXT 301–331 / 455–481, `position_rate` 939–955 / 1204–1259. Before: 304–314 / 358–385, 300–323 / 446–465, 920–980 / 1190–1293. The difference is within a few percent, and both directions move together, which looks like run-to-run variation rather than any one fix.
+
+### What changed
+
+- **A steering change waits at most 2 ticks:** steering change → packet sent p95 went from 21–29 to 11–19 ms (read the same way on both runs), and p99 from 22–29 to 15–20 ms (oss-client#116).
+- **A lost kill no longer costs a timeout:** at 180 ms with classic packets, the slowest kills went from 460 to 223 ms (oss-core#41). The other kill rows are unchanged within their 16 samples.
+- **The clocks hold still:** 0–2 tick steps per run instead of up to 11 (oss-core#43). The two bots' clocks agree within a few ms, as measured under oss-core#43 above.
+- **Age short and aim error:** mostly unchanged, within noise. POS_EXT age short improved the most (p95 17–25 → 9–15 ms). `position_rate` at 180 ms is worse at p95 (16 → 25 ms), but its aim error stayed at 6/11/18 px. That cell also had 55 of 2701 updates superseded in one frame, against 3–5 in the classic and POS_EXT cells at 180 ms.
+- **Weapon fired → drawn:** the same as before. The tails at the lossy profiles (p99 143–242 ms at 100 ms, 442–455 at 180 ms) are weapons lost on the way to the zone and resent after a timeout. See oss-client#119.
+
+### What is left, ranked by how much it delays reading another player (100 ms profile)
+
+| # | delay | size | status |
+|---|---|---|---|
+| 1 | a weapon lost on the uplink waits one timeout: the client sends weapon positions reliably | +100 ms on 1% of weapons at 100 ms, +250 ms on 3% at 180 ms | **oss-client#119** (send them urgent, as the death report) |
+| 2 | the network path itself, sent → zone → receiver | 51–54 + 51–54 ms each way at 100 ms | not ours |
+| 3 | the receiver reads the network once a frame | decoded → frame picks up 8/16 ms | the 60 Hz frame |
+| 4 | jitter buffer margin on lossy, jittery paths | 0/17/33 ms at 100 and 180 ms | the buffer's purpose |
+| 5 | POS_EXT records wait for the zone's tick | zone receives → sends 3–6/12–14 ms | kept by design (oss-server#53) |
+| 6 | steering-change rate cap | 0/11–19 ms | kept by design (oss-client#116: two ticks, the rate offered to the zone) |
+| 7 | age short | 1–9/9–17 ms (p95 25 ms at 180 ms with `position_rate`) | mostly the frame's time past its tick; nothing over a frame left |
+| 8 | input → packet sent on classic zones | 82/185 ms | none needed: ticks with no steering change wait for the schedule, and the receiver extrapolates the same path |
+
+Apart from oss-client#119, everything left is the network, the display frame or a deliberate rate limit. The movement and combat latency audit is done once #119 is fixed.
+
 ## Method
 
 `scripts/latency-audit.sh` runs everything; it takes about 16 minutes:

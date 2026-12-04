@@ -88,6 +88,8 @@ class Trace:
         self.me = None
         self.selfs = []  # (us, x, y, xs, ys, phase)
         self.ins = []  # (us, bits)
+        # per input line: index into tx of the first packet written after it
+        self.ins_tx = []
         self.warps = []
         self.tx = []  # (us, x, y, xs, ys, rot, time, weapon)
         self.rx = []  # (us, pid, x, y, xs, ys, rot, stamp, weapon, now[, uplink])
@@ -103,6 +105,7 @@ class Trace:
                 self.selfs.append((v[0], v[2], v[3], v[4], v[5], v[8]))
             elif k == "in":
                 self.ins.append((int(f[1]), int(f[2])))
+                self.ins_tx.append(len(self.tx))
             elif k == "warp":
                 self.warps.append(int(f[1]))
             elif k == "tx":
@@ -502,13 +505,16 @@ def analyse_run(run):
             if k < len(s.tx_t):
                 st["input → packet sent"].append((s.tx_t[k] - us) / 1000)
         # a change of the steering controls (thrust, reverse, left, right)
-        # -> the next packet. The change is stamped at its tick's start on
-        # the session's millisecond clock, up to 1 ms late against the wall
-        # clock, so a packet stamped up to 1 ms earlier can carry it.
+        # -> the next packet. The bot writes a step's input line before the
+        # packet that step sends, so the first packet after it in the trace is
+        # the one that carries the change. The change is stamped at its tick's
+        # start on the session's clock, which since oss-core#43 is slewed and
+        # can sit a few ms off the wall clock that stamps the packet: matching
+        # by time instead would skip a packet of the same step and count the
+        # next one, a whole send interval later (oss-client#118).
         prev = 0
-        for us, bits in s.ins:
+        for (us, bits), k in zip(s.ins, s.ins_tx):
             if (bits ^ prev) & 0xF:
-                k = bisect.bisect_left(s.tx_t, us - 1000)
                 if k < len(s.tx_t):
                     st["steering change → packet sent"].append(max(0, s.tx_t[k] - us) / 1000)
             prev = bits
