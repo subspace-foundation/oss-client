@@ -304,7 +304,6 @@ impl PackList {
         }
     }
 
-    /// A running pack's script stopped by itself (it overran, or failed).
     /// The pack that lights the zone (spec page `lighting`): of the packs
     /// loaded and enabled, the first in the zone's order with a `[lighting]`
     /// table. A pack whose script stopped is still loaded and enabled.
@@ -322,6 +321,7 @@ impl PackList {
             .map(|(_, pack)| pack)
     }
 
+    /// A running pack's script stopped by itself (it overran, or failed).
     pub fn stopped(&mut self, pack_id: &str, why: String) {
         if let Some(row) = self.row_mut(pack_id)
             && row.state == State::On
