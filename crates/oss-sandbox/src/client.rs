@@ -43,6 +43,26 @@ pub struct Player {
     pub y: Option<f64>,
 }
 
+/// What `oss.commands()` returns for one of the zone's commands
+/// ([command discovery](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/commands.md)).
+/// The text is the zone's, as plain text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Command {
+    /// The name, as typed after `?` or `*`, in lower case.
+    pub name: String,
+    /// The arguments: `<name>` required, `[queue]` optional.
+    pub args: String,
+    /// One line saying what it does.
+    pub summary: String,
+    /// A label to group it by, or empty.
+    pub category: String,
+    /// The full help, lines separated by `\n`, or empty.
+    pub help: String,
+    /// How it may be sent: `"none"` (public), `"player"`, `"team"`,
+    /// `"arena"`, in that order.
+    pub targets: Vec<String>,
+}
+
 /// The size of the screen a drawing context covers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Screen {
@@ -153,6 +173,8 @@ pub struct ClientState {
     pub visible_players: Vec<Player>,
     /// The arena name, inside an arena.
     pub arena_name: Option<String>,
+    /// The zone's commands this player may use, sorted by name.
+    pub commands: Vec<Command>,
     /// The pack's sound paths.
     pub sounds: BTreeSet<String>,
     /// Keys `oss.bind_key` refuses: firing, steering, thrust, chat, menus.
@@ -167,6 +189,8 @@ struct Inner {
     sounds: (u64, u32),
     draw: Option<(u64, u32)>,
     generation: u64,
+    /// The script has called `oss.commands()`.
+    commands_read: bool,
 }
 
 /// The client profile. Cloning shares the state, so a host can keep a handle
@@ -201,6 +225,12 @@ impl ClientApi {
     /// Whether the pack has bound `key`.
     pub fn is_bound(&self, key: &str) -> bool {
         self.0.borrow().bound_keys.contains(key)
+    }
+
+    /// Whether the script has read the command list (`oss.commands()`), so
+    /// the host should keep it current.
+    pub fn commands_read(&self) -> bool {
+        self.0.borrow().commands_read
     }
 
     /// The keys the pack has bound.
@@ -368,6 +398,34 @@ impl Api for ClientApi {
                 let t = lua.create_table_with_capacity(players.len(), 0)?;
                 for (n, p) in players.iter().enumerate() {
                     t.raw_set(n + 1, player_table(lua, p)?)?;
+                }
+                Ok(t)
+            })?,
+        )?;
+
+        let inner = self.0.clone();
+        oss.raw_set(
+            "commands",
+            lua.create_function(move |lua, ()| {
+                let commands = {
+                    let mut i = inner.borrow_mut();
+                    i.commands_read = true;
+                    i.state.commands.clone()
+                };
+                let t = lua.create_table_with_capacity(commands.len(), 0)?;
+                for (n, c) in commands.iter().enumerate() {
+                    let e = lua.create_table()?;
+                    e.raw_set("name", c.name.as_str())?;
+                    e.raw_set("args", c.args.as_str())?;
+                    e.raw_set("summary", c.summary.as_str())?;
+                    e.raw_set("category", c.category.as_str())?;
+                    e.raw_set("help", c.help.as_str())?;
+                    let targets = lua.create_table_with_capacity(c.targets.len(), 0)?;
+                    for (i, w) in c.targets.iter().enumerate() {
+                        targets.raw_set(i + 1, w.as_str())?;
+                    }
+                    e.raw_set("targets", targets)?;
+                    t.raw_set(n + 1, e)?;
                 }
                 Ok(t)
             })?,
@@ -599,6 +657,12 @@ impl Script<ClientApi> {
             }
             Ok(MultiValue::from_vec(vec![LuaValue::Table(t)]))
         })
+    }
+
+    /// Calls `on_commands()`: what `oss.commands()` returns has changed.
+    /// The host changes the state first.
+    pub fn commands_changed(&mut self, now_ms: u64) -> Outcome {
+        self.call("on_commands", &[], now_ms)
     }
 
     /// Calls `on_tick(dt)`, `dt` in seconds.

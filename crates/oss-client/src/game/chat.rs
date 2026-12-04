@@ -44,12 +44,24 @@
 //! with none goes where the tab says (Team adds `'`, Private `::`, Channel `;`),
 //! so a player never has to learn a second way to address anyone.
 //!
+//! # Zone commands (ours)
+//!
+//! When the zone sends its command list ([command discovery]), Tab on a line
+//! that starts with `?` or `*` completes the command name from it, cycling
+//! on repeats, and one line above the chat line, in blue, shows the matching
+//! command's arguments and summary as you type ([`command_hint`]). Nothing
+//! else changes: a line is still sent only by Enter, and a zone without the
+//! list behaves as before.
+//!
+//! [command discovery]: https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/commands.md
+//!
 //! `https://` addresses in the log can be clicked ([`links`]). A click never
 //! opens anything by itself: it asks first, showing the whole address, and only
 //! a Y (or Enter) opens it ([`open_link`]). Nothing else in a chat line, and no
 //! other scheme, is ever handed to the system.
 
 use oss_session::chat_type;
+use oss_session::commands::CommandEntry;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatPlayer {
@@ -212,6 +224,77 @@ pub fn complete(line: &str, names: &[&str], cycle: usize) -> Option<String> {
     matches.dedup();
     let pick = matches.get(cycle % matches.len().max(1))?;
     Some(format!(":{pick}:"))
+}
+
+/// Tab completion of the command name in `?partial` or `*partial`: the
+/// `cycle`-th match, alphabetically, after the same `?` or `*`. `None` once
+/// the name is followed by arguments, or when nothing matches.
+pub fn complete_command(line: &str, names: &[&str], cycle: usize) -> Option<String> {
+    let lead = line.chars().next().filter(|c| matches!(c, '?' | '*'))?;
+    let partial = &line[1..];
+    if partial.contains([' ', '=']) {
+        return None;
+    }
+    let lower = partial.to_ascii_lowercase();
+    let mut matches: Vec<&str> = names
+        .iter()
+        .copied()
+        .filter(|n| n.starts_with(&lower))
+        .collect();
+    matches.sort_unstable();
+    matches.dedup();
+    let pick = matches.get(cycle % matches.len().max(1))?;
+    Some(format!("{lead}{pick}"))
+}
+
+/// The line shown above a chat line that starts a zone command: the
+/// command's name, arguments and summary, for the command named so far, or
+/// for the first that starts with what has been typed (saying how many more
+/// Tab reaches). A bare `?` says how many commands there are. `None` for any
+/// other line, and when no command matches.
+pub fn command_hint(line: &str, commands: &[CommandEntry]) -> Option<String> {
+    let lead = line.chars().next().filter(|c| matches!(c, '?' | '*'))?;
+    let rest = &line[1..];
+    let typed = rest.split([' ', '=']).next().unwrap_or("");
+    if commands.is_empty() {
+        return None;
+    }
+    if typed.is_empty() {
+        return (!rest.starts_with(' ')).then(|| {
+            format!(
+                "{} zone commands: type a name, Tab completes it",
+                commands.len()
+            )
+        });
+    }
+    let lower = typed.to_ascii_lowercase();
+    let describe = |c: &CommandEntry| {
+        let mut s = format!("{lead}{}", c.name);
+        if !c.args.is_empty() {
+            s.push(' ');
+            s.push_str(&c.args);
+        }
+        if !c.summary.is_empty() {
+            s.push_str(" - ");
+            s.push_str(&c.summary);
+        }
+        s
+    };
+    if let Some(c) = commands.iter().find(|c| c.name == lower) {
+        return Some(describe(c));
+    }
+    if typed.len() < rest.len() {
+        // Arguments follow a name the zone did not list.
+        return None;
+    }
+    let mut matches = commands.iter().filter(|c| c.name.starts_with(&lower));
+    let first = matches.next()?;
+    let more = matches.count();
+    let mut s = describe(first);
+    if more > 0 {
+        s.push_str(&format!(" (+{more} more, Tab)"));
+    }
+    Some(s)
 }
 
 /// Longest line the chat box takes. nullspace: Continuum's own box holds 256 but
@@ -857,14 +940,20 @@ impl ChatLog {
         self.outgoing(line.trim())
     }
 
-    /// Tab: completes `:partial` to a player name, cycling on repeats.
-    pub fn complete_name(&mut self, names: &[&str]) {
+    /// Tab: completes `:partial` to a player name, or `?partial` and
+    /// `*partial` to one of the zone's `commands`, cycling on repeats.
+    pub fn complete_name(&mut self, names: &[&str], commands: &[&str]) {
         let line = self.input.clone();
         let (base, n) = match self.completing.take() {
             Some((base, n)) => (base, n + 1),
             None => (line, 0),
         };
-        if let Some(done) = complete(&base, names, n) {
+        let done = if base.starts_with(['?', '*']) {
+            complete_command(&base, commands, n)
+        } else {
+            complete(&base, names, n)
+        };
+        if let Some(done) = done {
             self.input = done;
             self.completing = Some((base, n));
         }
@@ -1441,5 +1530,89 @@ mod tests {
         // Refused before anything is started.
         assert!(open_link("javascript:alert(1)").is_err());
         assert!(open_link("https://example.org/a b").is_err());
+    }
+
+    fn zone_commands() -> Vec<CommandEntry> {
+        [
+            ("find", "<name>", "Where a player is."),
+            ("next", "[queue]", "Join the next match."),
+            ("nextq", "", "Show the queue."),
+        ]
+        .into_iter()
+        .map(|(name, args, summary)| CommandEntry {
+            name: name.into(),
+            targets: 1,
+            args: args.into(),
+            summary: summary.into(),
+            ..Default::default()
+        })
+        .collect()
+    }
+
+    /// oss-client#110: Tab completes `?` and `*` commands from the zone's
+    /// list, keeping the lead character, and stops once arguments start.
+    #[test]
+    fn tab_completes_zone_commands() {
+        let names = ["next", "find", "nextq"];
+        assert_eq!(complete_command("?ne", &names, 0).as_deref(), Some("?next"));
+        assert_eq!(
+            complete_command("?ne", &names, 1).as_deref(),
+            Some("?nextq")
+        );
+        assert_eq!(complete_command("?ne", &names, 2).as_deref(), Some("?next"));
+        assert_eq!(complete_command("*F", &names, 0).as_deref(), Some("*find"));
+        assert_eq!(complete_command("?", &names, 0).as_deref(), Some("?find"));
+        assert_eq!(complete_command("?next 2", &names, 0), None);
+        assert_eq!(complete_command("?zz", &names, 0), None);
+        assert_eq!(complete_command("next", &names, 0), None);
+
+        let mut log = ChatLog::default();
+        for c in "?ne".chars() {
+            log.type_char(c);
+        }
+        log.complete_name(&["Nemo"], &names);
+        assert_eq!(log.input, "?next");
+        log.complete_name(&["Nemo"], &names);
+        assert_eq!(log.input, "?nextq", "repeats cycle");
+        log.backspace(true);
+        for c in ":ne".chars() {
+            log.type_char(c);
+        }
+        log.complete_name(&["Nemo"], &names);
+        assert_eq!(log.input, ":Nemo:", "names still complete as before");
+    }
+
+    /// The line above the chat line: the command named, else the first that
+    /// matches and how many more, else nothing.
+    #[test]
+    fn a_command_being_typed_shows_its_summary() {
+        let list = zone_commands();
+        let hint = |line: &str| command_hint(line, &list);
+        assert_eq!(
+            hint("?next").as_deref(),
+            Some("?next [queue] - Join the next match.")
+        );
+        assert_eq!(
+            hint("?next blue").as_deref(),
+            Some("?next [queue] - Join the next match."),
+            "still shown while typing the arguments"
+        );
+        assert_eq!(
+            hint("*NE").as_deref(),
+            Some("*next [queue] - Join the next match. (+1 more, Tab)")
+        );
+        assert_eq!(hint("?nextq").as_deref(), Some("?nextq - Show the queue."));
+        assert_eq!(
+            hint("?").as_deref(),
+            Some("3 zone commands: type a name, Tab completes it")
+        );
+        assert_eq!(hint("?zz"), None, "not a zone command");
+        assert_eq!(hint("?zz next"), None);
+        assert_eq!(
+            hint("hello ?next"),
+            None,
+            "only a line that starts a command"
+        );
+        assert_eq!(command_hint("?next", &[]), None, "no list: nothing new");
     }
 }

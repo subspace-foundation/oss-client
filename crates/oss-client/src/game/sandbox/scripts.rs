@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use oss_sandbox::Layer;
-use oss_sandbox::client::{ChatKind, GameEvent, Player, Screen};
+use oss_sandbox::client::{ChatKind, Command, GameEvent, Player, Screen};
 use oss_session::chat_type;
 use oss_sim::toggle;
 
@@ -340,6 +340,15 @@ impl Sandbox {
         });
     }
 
+    /// The zone's command list changed (or arrived from the cache): the
+    /// packs see the new one, and `on_commands` runs.
+    pub(super) fn pack_commands(&mut self) {
+        let Some(net) = self.net.as_ref() else { return };
+        let list = net.session.commands().iter().map(pack_command).collect();
+        let out = self.pack_host.set_commands(list);
+        self.pack_requests(out);
+    }
+
     /// Feeds the packs this frame's state, then runs their ticks and timers.
     pub(super) fn tick_packs(&mut self, dt: f32) {
         if !self.pack_host.any() {
@@ -363,6 +372,13 @@ impl Sandbox {
             })
             .map(|i| self.pack_player(i))
             .collect();
+        // A pack that reads the command list keeps it current.
+        if self.pack_host.wants_commands()
+            && let Some(net) = self.net.as_mut()
+            && net.session.want_commands()
+        {
+            net.flush();
+        }
         let arena = self.pack_arena_name();
         let out = self.pack_host.tick(
             dt as f64,
@@ -419,6 +435,28 @@ fn chat_kind(kind: u8) -> ChatKind {
         chat_type::CHANNEL => ChatKind::Channel,
         chat_type::WARNING | chat_type::SERVER_ERROR => ChatKind::Moderator,
         _ => ChatKind::Private,
+    }
+}
+
+/// A zone command as `oss.commands()` gives it.
+fn pack_command(c: &oss_session::commands::CommandEntry) -> Command {
+    use oss_session::commands::targets;
+    Command {
+        name: c.name.clone(),
+        args: c.args.clone(),
+        summary: c.summary.clone(),
+        category: c.category.clone(),
+        help: c.help.clone(),
+        targets: [
+            (targets::NONE, "none"),
+            (targets::PLAYER, "player"),
+            (targets::TEAM, "team"),
+            (targets::ARENA, "arena"),
+        ]
+        .into_iter()
+        .filter(|(bit, _)| c.targets & bit != 0)
+        .map(|(_, w)| w.to_string())
+        .collect(),
     }
 }
 

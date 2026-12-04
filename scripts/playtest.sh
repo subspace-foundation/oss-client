@@ -153,7 +153,7 @@ cp -R "$server_src/zone" "$zone"
 mkdir -p "$zone/packs"
 # The other example packs, at the version their folder says: each is copied
 # into the zone's packs/ under the name the zone looks for.
-others=(arena-clock chimes kill-streak)
+others=(arena-clock chimes kill-streak zone-commands)
 offered="example.voice-menu $pack_version"
 for p in "${others[@]}"; do
 	id=$(sed -n 's/^pack_id = "\(.*\)"$/\1/p' "$repo/examples/$p/manifest.toml")
@@ -241,7 +241,7 @@ if [ -n "$no_client" ]; then
 			fail "Bot-$b never reached the arena (see $work/bot-$b.log)"
 		grep -q "pack example.voice-menu $pack_version ready" "$work/bot-$b.log" ||
 			fail "Bot-$b has no Voice Menu pack (see $work/bot-$b.log)"
-		for id in example.arena-clock example.chimes example.kill-streak; do
+		for id in example.arena-clock example.chimes example.kill-streak example.zone-commands; do
 			grep -q "pack $id [0-9.]* ready" "$work/bot-$b.log" ||
 				fail "Bot-$b has no $id pack (see $work/bot-$b.log)"
 		done
@@ -301,8 +301,11 @@ $([ -n "$classic" ] && echo "Classic run: the client offers no extensions, so it
                in the settings (Esc, then O).
   Kill Streak  a banner and a tone from your second kill without dying;
                type !streak in chat to see who is on a streak.
+  Zone Commands the zone's commands on a key (F10, or the first free of
+               F10-F8), if the zone sends its list. In chat, ? then Tab
+               completes a command name.
   Packs menu   Esc, then P: every pack, what it is doing, and a switch to
-               turn each one off (all four are optional here) or mute it.
+               turn each one off (all five are optional here) or mute it.
   Net graph    F12 three times: ping, jitter, loss, traffic, and the
                packets carrying positions by encoding. With extensions they
                arrive as POS_EXT; with --classic as the original packets.

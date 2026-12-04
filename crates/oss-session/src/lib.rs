@@ -10,6 +10,7 @@
 //! mervbot clients.
 
 pub mod client;
+pub mod commands;
 pub mod directory;
 pub mod machine;
 pub mod map;
@@ -303,6 +304,7 @@ impl Default for SessionConfig {
                 position_rate: Some(POSITION_RATE_OFFER),
                 max_datagram: Some(MAX_DATAGRAM_OFFER),
                 ship_visual: true,
+                commands: true,
                 ..ext::Capabilities::default()
             }),
         }
@@ -730,6 +732,9 @@ pub enum SessionEvent {
         listing: ext::AckPack,
         reason: String,
     },
+    /// The zone's command list arrived or went stale: read it with
+    /// [`Session::commands`] and [`Session::commands_current`].
+    Commands,
     /// Opaque data for the granted pack at `pack_idx` (`DATA`).
     ExtData {
         pack_idx: u16,
@@ -869,6 +874,11 @@ pub struct Session {
     ext_offer: Option<ext::Caps>,
     /// What the server granted, once a valid `CAPS_ACK` arrived.
     ext_grant: Option<ExtGrant>,
+    /// What the session sent, for tests.
+    #[cfg(test)]
+    sent_log: Vec<Vec<u8>>,
+    /// The zone's command list ([`commands`]).
+    commands: commands::Held,
     /// Where downloaded packs are kept ([`Session::set_pack_cache`]).
     pack_cache: Option<pack::PackCache>,
     /// Hashes asked for with `PACK_WANT` and not yet answered.
@@ -976,6 +986,9 @@ impl Session {
             mechanism: None,
             ext_offer: None,
             ext_grant: None,
+            #[cfg(test)]
+            sent_log: Vec::new(),
+            commands: Default::default(),
             pack_cache: None,
             packs_wanted: Default::default(),
             packs_failed: Default::default(),
@@ -1359,6 +1372,8 @@ impl Session {
             r.client_packet(self.last_now_ms, data);
         }
         self.net.packet_out(data.len(), reliable);
+        #[cfg(test)]
+        self.sent_log.push(data.to_vec());
         self.conn.send(data, reliable);
     }
 
@@ -2035,6 +2050,14 @@ impl Session {
                     payload,
                 }
             }
+            ext::Message::CmdList(body) if granted.grant.caps.commands => {
+                self.on_cmd_list(&body);
+                return;
+            }
+            ext::Message::CmdListChanged(body) if granted.grant.caps.commands => {
+                self.on_cmd_list_changed(&body);
+                return;
+            }
             ext::Message::TileLayer(bytes) if granted.grant.caps.tile_layer => {
                 SessionEvent::TileLayer(bytes)
             }
@@ -2131,6 +2154,118 @@ impl Session {
                 self.fetch_packs();
             }
             Err(e) => log::warn!("ignored a CAPS_ACK ({e}); staying classic"),
+        }
+    }
+
+    /// Where this zone's command list is kept between visits. A list saved
+    /// there is shown ([`Session::commands`]) until the zone's own arrives,
+    /// and each list the zone sends replaces it.
+    pub fn set_command_cache(&mut self, cache: Option<commands::CommandCache>) {
+        if self.commands.revision == 0
+            && let Some(list) = cache.as_ref().and_then(commands::CommandCache::load)
+        {
+            self.commands.list = sorted(list);
+        }
+        self.commands.cache = cache;
+    }
+
+    /// The zone's commands this player may use, sorted by name: the list
+    /// this session holds, else the one saved from an earlier visit, else
+    /// none. Text in it is the zone's: show it as plain text.
+    pub fn commands(&self) -> &[commands::CommandEntry] {
+        &self.commands.list
+    }
+
+    /// Whether [`Session::commands`] is the zone's list as it is now, rather
+    /// than a saved one or one the zone has since changed.
+    pub fn commands_current(&self) -> bool {
+        self.commands.current()
+    }
+
+    /// Asks the zone for its command list when the one held is not current,
+    /// the zone granted `commands`, and no request is unanswered. Call it when
+    /// the list is needed (the player starts a command, a pack asks), not every
+    /// frame regardless. True if a request was sent.
+    pub fn want_commands(&mut self) -> bool {
+        let granted = self
+            .ext_grant
+            .as_ref()
+            .is_some_and(|g| g.grant.caps.commands);
+        let c = &self.commands;
+        if !granted || self.playback || c.asked || c.refused || c.current() {
+            return false;
+        }
+        let held = c.revision;
+        match ext::Frame::control(ext::Message::CmdListReq(ext::commands::encode_req(held)))
+            .encode(ext::Via::DATAGRAM)
+        {
+            Ok(bytes) => {
+                self.commands.asked = true;
+                self.send_bytes(&bytes, true);
+                true
+            }
+            Err(e) => {
+                log::warn!("could not ask for the command list: {e}");
+                false
+            }
+        }
+    }
+
+    /// `CMD_LIST`: the zone's answer. One that does not decode is dropped
+    /// whole, and the session does not ask again until the list changes.
+    fn on_cmd_list(&mut self, body: &[u8]) {
+        let c = &mut self.commands;
+        c.asked = false;
+        let list = match ext::commands::CmdList::decode(body) {
+            Ok(l) => l,
+            Err(e) => {
+                log::debug!("dropped a CMD_LIST: {e}");
+                c.refused = true;
+                return;
+            }
+        };
+        // Messages from the zone arrive in order, so a change it announced
+        // before this answer has already been seen: the answer is current.
+        if list.unchanged {
+            if list.revision != c.revision || c.revision == 0 {
+                log::debug!(
+                    "dropped an unchanged CMD_LIST for revision {}: held {}",
+                    list.revision,
+                    c.revision
+                );
+                c.refused = true;
+                return;
+            }
+            c.latest = c.revision;
+        } else {
+            c.list = sorted(list.commands);
+            c.revision = list.revision;
+            c.latest = list.revision;
+            if let Some(cache) = c.cache.as_ref()
+                && let Err(e) = cache.save(&c.list)
+            {
+                log::debug!("could not save {}: {e}", cache.path().display());
+            }
+        }
+        c.refused = false;
+        log::debug!("{} command(s) at revision {}", c.list.len(), c.revision);
+        self.events.push_back(SessionEvent::Commands);
+    }
+
+    /// `CMD_LIST_CHANGED`: the list held is no longer current.
+    fn on_cmd_list_changed(&mut self, body: &[u8]) {
+        let revision = match ext::commands::decode_changed(body) {
+            Ok(r) => r,
+            Err(e) => {
+                log::debug!("dropped a CMD_LIST_CHANGED: {e}");
+                return;
+            }
+        };
+        let c = &mut self.commands;
+        c.latest = revision;
+        if revision != c.revision {
+            c.refused = false;
+            self.events.push_back(SessionEvent::Commands);
         }
     }
 
@@ -3476,6 +3611,12 @@ fn login_message(code: u8) -> &'static str {
     }
 }
 
+/// A command list by name, as [`Session::commands`] keeps it.
+fn sorted(mut list: Vec<commands::CommandEntry>) -> Vec<commands::CommandEntry> {
+    list.sort_by(|a, b| a.name.cmp(&b.name));
+    list
+}
+
 #[cfg(test)]
 mod redaction_tests {
     use super::SessionConfig;
@@ -4706,6 +4847,247 @@ mod tests {
             .collect()
     }
 
+    /// Every packet the session has sent since the last call.
+    fn sent(s: &mut Session) -> Vec<Vec<u8>> {
+        std::mem::take(&mut s.sent_log)
+    }
+
+    /// Whether `frame`'s bytes are in one of `datagrams`.
+    fn carries(datagrams: &[Vec<u8>], frame: &[u8]) -> bool {
+        datagrams
+            .iter()
+            .any(|d| d.windows(frame.len()).any(|w| w == frame))
+    }
+
+    fn commands_session() -> Session {
+        granted(ext::Capabilities {
+            commands: true,
+            ..Default::default()
+        })
+    }
+
+    fn cmd_list(body: &str) -> Vec<u8> {
+        let body = unhex(body);
+        let mut f = vec![0x40, 0x01, 0x15, 0x00, 0xff, 0xff];
+        f.extend((body.len() as u16).to_le_bytes());
+        f.extend(body);
+        f
+    }
+
+    /// oss-client#110: asked for once, when wanted; kept sorted and current;
+    /// stale after `CMD_LIST_CHANGED`, and asked for again with the held
+    /// revision.
+    #[test]
+    fn the_command_list_is_asked_for_kept_and_refreshed() {
+        let mut plain = granted(ext::Capabilities::default());
+        assert!(!plain.want_commands(), "not granted: never asked");
+
+        let mut s = commands_session();
+        sent(&mut s);
+        assert!(s.commands().is_empty() && !s.commands_current());
+        assert!(s.want_commands());
+        assert!(carries(&sent(&mut s), &unhex("40011400ffff040000000000")));
+        assert!(!s.want_commands(), "one request at a time");
+
+        let example = &example_list();
+        s.handle_packet(0, &cmd_list(example));
+        assert_eq!(drained(&mut s), [SessionEvent::Commands]);
+        let names: Vec<_> = s.commands().iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["find", "next"], "sorted by name");
+        assert!(s.commands_current());
+        assert!(!s.want_commands(), "current: nothing to ask");
+
+        s.handle_packet(0, &unhex("40011600ffff040008000000"));
+        assert_eq!(drained(&mut s), [SessionEvent::Commands]);
+        assert!(!s.commands_current());
+        assert_eq!(s.commands().len(), 2, "kept, but stale");
+        assert!(s.want_commands());
+        assert!(carries(&sent(&mut s), &unhex("40011400ffff040007000000")));
+        // An unchanged answer for a revision not held is dropped, and not
+        // asked again until the list changes.
+        s.handle_packet(0, &cmd_list("05000000010000"));
+        assert!(drained(&mut s).is_empty());
+        assert!(!s.commands_current());
+        assert!(!s.want_commands());
+        // The new list.
+        s.handle_packet(0, &cmd_list("08000000000000"));
+        assert_eq!(drained(&mut s), [SessionEvent::Commands]);
+        assert!(s.commands_current() && s.commands().is_empty());
+        // Unchanged for the revision held keeps it.
+        assert!(!s.want_commands());
+        s.handle_packet(0, &cmd_list("08000000010000"));
+        assert!(s.commands_current());
+    }
+
+    /// A list that does not decode is dropped whole, and not asked for again
+    /// until the zone says the list changed.
+    #[test]
+    fn a_bad_command_list_is_dropped_and_not_asked_for_again() {
+        let mut s = commands_session();
+        s.handle_packet(0, &cmd_list(&example_list()));
+        drained(&mut s);
+        s.handle_packet(0, &unhex("40011600ffff040008000000"));
+        drained(&mut s);
+        assert!(s.want_commands());
+        sent(&mut s);
+        // decode-duplicate-name
+        s.handle_packet(
+            0,
+            &cmd_list("03000000000200046e657874010000000000046e657874010000000000"),
+        );
+        assert!(drained(&mut s).is_empty());
+        assert_eq!(s.commands().len(), 2, "the old list is kept");
+        assert!(
+            !s.want_commands(),
+            "the zone sent a bad list: wait for a change"
+        );
+        s.handle_packet(0, &unhex("40011600ffff040009000000"));
+        assert!(s.want_commands());
+    }
+
+    /// Without the grant, the messages are dropped.
+    #[test]
+    fn command_messages_need_the_grant() {
+        let mut s = granted(ext::Capabilities::default());
+        s.handle_packet(0, &cmd_list(&example_list()));
+        s.handle_packet(0, &unhex("40011600ffff040008000000"));
+        assert!(drained(&mut s).is_empty());
+        assert!(s.commands().is_empty());
+    }
+
+    /// The saved list shows until the zone's arrives, and the zone's is
+    /// saved; a session never holds a revision from it.
+    #[test]
+    fn the_command_list_is_cached_per_zone() {
+        let dir = std::env::temp_dir().join(format!("oss-cmdlist-{}", std::process::id()));
+        let cache = commands::CommandCache::new(dir.join("zone.cmdlist"));
+        let mut s = commands_session();
+        s.set_command_cache(Some(cache.clone()));
+        assert!(s.commands().is_empty());
+        s.handle_packet(0, &cmd_list(&example_list()));
+        assert_eq!(cache.load().map(|l| l.len()), Some(2), "saved");
+
+        let mut later = commands_session();
+        later.set_command_cache(Some(cache));
+        assert_eq!(later.commands().len(), 2, "shown from the cache");
+        assert!(!later.commands_current());
+        assert!(later.want_commands());
+        assert!(
+            carries(&sent(&mut later), &unhex("40011400ffff040000000000")),
+            "asks holding no revision"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every `cmd_list` and `cmd_list_changed` decode case in the page's
+    /// vectors, fed to a granted session: a valid list is held as the case
+    /// says, and an invalid one changes nothing.
+    #[test]
+    fn the_command_vectors_pass_through_the_session() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/vectors/commands/messages.json");
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let mut ran = 0;
+        for case in doc["cases"].as_array().unwrap() {
+            let input = &case["input"];
+            let msg = input["msg"].as_str().unwrap();
+            let body = input["body_hex"].as_str().unwrap();
+            let id = case["id"].as_str().unwrap();
+            let mut s = commands_session();
+            let frame = match msg {
+                "cmd_list" => {
+                    let body = unhex(body);
+                    // An unchanged answer means something only for the
+                    // revision held: hold it first.
+                    if body.len() >= 4 && body.get(4) == Some(&1) {
+                        let mut held = body[..4].to_vec();
+                        held.extend([0, 0, 0]);
+                        s.handle_packet(0, &cmd_list(&hex(&held)));
+                        drained(&mut s);
+                    }
+                    // An oversize body cannot be framed at all (the frame
+                    // codec refuses it first), so it goes to the handler.
+                    if body.len() > 0xffff {
+                        s.on_cmd_list(&body);
+                        assert!(drained(&mut s).is_empty(), "{id}");
+                        assert!(s.commands().is_empty(), "{id}");
+                        ran += 1;
+                        continue;
+                    }
+                    cmd_list(&hex(&body))
+                }
+                "cmd_list_changed" => {
+                    // Held revision 1 first, so a valid change is news.
+                    s.handle_packet(0, &cmd_list("01000000000000"));
+                    drained(&mut s);
+                    let mut f = unhex("40011600ffff0400");
+                    f.extend(unhex(body));
+                    let n = (f.len() - 8) as u16;
+                    f[6..8].copy_from_slice(&n.to_le_bytes());
+                    f
+                }
+                _ => continue,
+            };
+            s.handle_packet(0, &frame);
+            let events = drained(&mut s);
+            match (msg, case["expect"].get("ok")) {
+                ("cmd_list", Some(ok)) => {
+                    assert_eq!(events, [SessionEvent::Commands], "{id}");
+                    if ok["unchanged"].as_bool().unwrap() {
+                        continue;
+                    }
+                    let mut want: Vec<&str> = ok["commands"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|c| c["name"].as_str().unwrap())
+                        .collect();
+                    want.sort();
+                    let got: Vec<&str> = s.commands().iter().map(|c| c.name.as_str()).collect();
+                    assert_eq!(got, want, "{id}");
+                    assert!(s.commands_current(), "{id}");
+                }
+                ("cmd_list_changed", Some(_)) => {
+                    assert_eq!(events, [SessionEvent::Commands], "{id}");
+                    assert!(!s.commands_current(), "{id}");
+                }
+                (_, None) => {
+                    assert!(events.is_empty(), "{id}: dropped");
+                    if msg == "cmd_list" {
+                        assert!(s.commands().is_empty(), "{id}");
+                    } else {
+                        assert!(s.commands_current(), "{id}");
+                    }
+                }
+                _ => unreachable!(),
+            }
+            ran += 1;
+        }
+        assert!(ran >= 30, "ran {ran} cases");
+    }
+
+    fn hex(b: &[u8]) -> String {
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+
+    /// The worked example's body from the vectors.
+    fn example_list() -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/vectors/commands/messages.json");
+        let doc: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        doc["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "decode-list-worked-example")
+            .unwrap()["input"]["body_hex"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
     /// A session that has offered `caps` and been granted them, with one
     /// pack on `pack_idx` 0.
     fn granted(caps: ext::Capabilities) -> Session {
@@ -4961,9 +5343,10 @@ mod tests {
                 position_rate: Some(POSITION_RATE_OFFER),
                 max_datagram: Some(MAX_DATAGRAM_OFFER),
                 ship_visual: true,
+                commands: true,
                 ..Default::default()
             },
-            "the default offers positions_ext, position_rate, max_datagram and ship_visual, which the session implements"
+            "the default offers positions_ext, position_rate, max_datagram, ship_visual and commands, which the session implements"
         );
         assert!(offer.packs.is_empty());
         s.offer_extensions();

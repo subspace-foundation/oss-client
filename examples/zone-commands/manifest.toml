@@ -1,0 +1,10 @@
+pack_id = "example.zone-commands"
+version = "1.0.0"
+api_version = 1
+name = "Zone Commands"
+description = "The zone's commands in a panel on a key: browse them by category and read each one's help. Needs a zone that supports command discovery."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[files]
+"scripts/main.lua" = "7b9110efb48679af10ff9311c0654cb00b5973e972159cf495f455091c379334"

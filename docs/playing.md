@@ -85,10 +85,17 @@ The prefixes are Continuum's:
 | `#text` | Your squad, wherever its members are in the zone (refused, not sent, if you are in none) |
 | `;text` or `;N;text` | Chat channel (the current one, or channel *N*) |
 | `=N` | Change team |
-| `?command` | To the server |
+| `?command` | To the server (Tab completes it, when the zone lists its commands) |
 
 Remote players and `:#squad:name` go through the biller. Typing `::` on an empty line fills
 in the last person who messaged you, and `::` again walks back through the five before them.
+
+A zone that supports command discovery tells the client which commands you may use. Then
+Tab completes a `?` or `*` command name, cycling on repeats, and a line above the chat line
+shows the command's arguments and what it does as you type. Nothing is sent until you press
+Enter, and a zone without the list works as before. The client keeps each zone's list
+between visits, so it is there before the zone answers. A pack can show the whole list:
+the example Zone Commands pack does.
 
 ### Tabs and links
 

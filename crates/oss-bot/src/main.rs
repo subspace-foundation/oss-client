@@ -56,6 +56,8 @@ Options:
   --ship <1-8|spec>      Ship to fly (default spec)
   --count <n>            Run n bots (default 1)
   --fly                  Fly around (needs a ship): thrust, turn and shoot at random
+  --commands             Ask the zone for its command list once in the arena, and
+                         print it each time it arrives
   --chat <text>          Say this in public chat once in the arena; :name:text
                          sends it privately to that player once they're here
   --new-user             Create the name when the zone offers to (it does not
@@ -125,6 +127,7 @@ struct Options {
     ship: u8,
     count: usize,
     fly: bool,
+    commands: bool,
     chat: Option<String>,
     duration: Option<Duration>,
     map_cache: Option<PathBuf>,
@@ -160,6 +163,7 @@ fn parse_args(
         ship: SPECTATOR,
         count: 1,
         fly: false,
+        commands: false,
         chat: None,
         duration: None,
         map_cache: None,
@@ -212,6 +216,7 @@ fn parse_args(
                     .ok_or("--count must be 1-1000")?
             }
             "--fly" => o.fly = true,
+            "--commands" => o.commands = true,
             "--security" => {
                 let word = value("--security")?;
                 o.security = SecurityMode::parse(&word, mechanisms).map_err(|_| {
@@ -499,6 +504,11 @@ impl Bot {
                     let arena = self.session.config().arena.clone().unwrap_or_default();
                     let out = self.packs.arena(Some(&arena));
                     self.carry(out);
+                    if opts.commands && !self.session.want_commands() {
+                        self.log(format_args!(
+                            "the zone did not grant command discovery: no list to print"
+                        ));
+                    }
                     // Servers start you as a spectator; ask for the ship.
                     let current = self.session.me().map(|p| p.ship).unwrap_or(SPECTATOR);
                     if opts.ship != SPECTATOR && current != opts.ship {
@@ -544,6 +554,19 @@ impl Bot {
                 // A dead player's next position means they are back.
                 SessionEvent::PlayerMoved { pid, .. } => {
                     self.dead.remove(&pid);
+                }
+                SessionEvent::Commands => {
+                    let list = self.session.commands().iter().map(pack_command).collect();
+                    let out = self.packs.set_commands(list);
+                    self.carry(out);
+                    if opts.commands {
+                        if self.session.commands_current() {
+                            self.print_commands();
+                        } else {
+                            self.log(format_args!("the command list changed"));
+                            self.session.want_commands();
+                        }
+                    }
                 }
                 SessionEvent::ShipReset => {
                     if let Some(w) = self.world.as_mut()
@@ -644,6 +667,41 @@ impl Bot {
         })
     }
 
+    /// The zone's command list, one line each: `?name args  (targets) summary`.
+    fn print_commands(&self) {
+        let list = self.session.commands();
+        self.log(format_args!("{} command(s):", list.len()));
+        for c in list {
+            let args = if c.args.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", c.args)
+            };
+            let mut how = Vec::new();
+            for (bit, word) in [
+                (oss_session::commands::targets::NONE, "public"),
+                (oss_session::commands::targets::PLAYER, "player"),
+                (oss_session::commands::targets::TEAM, "team"),
+                (oss_session::commands::targets::ARENA, "arena"),
+            ] {
+                if c.targets & bit != 0 {
+                    how.push(word);
+                }
+            }
+            let category = if c.category.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", c.category)
+            };
+            self.log(format_args!(
+                "  ?{}{args}  ({}){category} {}",
+                c.name,
+                how.join(","),
+                c.summary
+            ));
+        }
+    }
+
     /// The players a pack sees in view ([`oss_bot::packs::visible_players`]).
     fn pack_visible(&self) -> Vec<PackPlayer> {
         oss_bot::packs::visible_players(self.pack_me(), self.session.players(), &self.dead)
@@ -651,6 +709,10 @@ impl Bot {
 
     /// Presses the `--key` keys that are due and runs the packs' ticks.
     fn run_packs(&mut self, keys: &[(f32, String)]) {
+        // A pack that reads the command list keeps it current.
+        if self.packs.wants_commands() {
+            self.session.want_commands();
+        }
         if let Some(since) = self.playing_since {
             let t = since.elapsed().as_secs_f32();
             while let Some((at, key)) = keys.get(self.keys_done) {
@@ -1065,6 +1127,28 @@ fn bot_machine_id(i: usize) -> u32 {
 fn private_chat(text: &str) -> Option<(&str, &str)> {
     let (to, msg) = text.strip_prefix(':')?.split_once(':')?;
     (!to.is_empty()).then_some((to, msg))
+}
+
+/// A zone command as `oss.commands()` gives it.
+fn pack_command(c: &oss_session::commands::CommandEntry) -> oss_sandbox::client::Command {
+    use oss_session::commands::targets;
+    oss_sandbox::client::Command {
+        name: c.name.clone(),
+        args: c.args.clone(),
+        summary: c.summary.clone(),
+        category: c.category.clone(),
+        help: c.help.clone(),
+        targets: [
+            (targets::NONE, "none"),
+            (targets::PLAYER, "player"),
+            (targets::TEAM, "team"),
+            (targets::ARENA, "arena"),
+        ]
+        .into_iter()
+        .filter(|(bit, _)| c.targets & bit != 0)
+        .map(|(_, w)| w.to_string())
+        .collect(),
+    }
 }
 
 #[cfg(test)]

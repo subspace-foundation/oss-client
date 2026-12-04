@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Instant;
 
 use oss_sandbox::client::{
-    ClientApi, ClientState, GameEvent, Pack as Script, Player, Screen, UiEvent,
+    ClientApi, ClientState, Command, GameEvent, Pack as Script, Player, Screen, UiEvent,
 };
 use oss_sandbox::{DrawOp, Effect, ErrorClass, Layer, Limits, Outcome};
 use oss_session::pack::Pack;
@@ -213,6 +213,8 @@ pub(super) struct Packs {
     muted: BTreeSet<String>,
     /// Frame time not yet given to the packs' `on_tick` (see [`TICK_SECS`]).
     tick_due: f64,
+    /// The zone's command list, as `oss.commands()` returns it.
+    commands: Vec<Command>,
 }
 
 impl Default for Packs {
@@ -225,6 +227,7 @@ impl Default for Packs {
             console: Console::default(),
             muted: BTreeSet::new(),
             tick_due: 0.0,
+            commands: Vec::new(),
         }
     }
 }
@@ -264,6 +267,7 @@ impl Packs {
             pack_idx,
             sounds: sounds(&pack.files),
             reserved_keys,
+            commands: self.commands.clone(),
             ..Default::default()
         });
         let now = self.now();
@@ -575,6 +579,33 @@ impl Packs {
             }
         }
         out
+    }
+
+    /// The zone's command list is now `commands`. When that changes what
+    /// `oss.commands()` returns, each running pack's `on_commands` runs.
+    pub fn set_commands(&mut self, commands: Vec<Command>) -> Vec<Request> {
+        if commands == self.commands {
+            return Vec::new();
+        }
+        self.commands = commands;
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            p.api.update(|s| s.commands.clone_from(&self.commands));
+            if p.script.is_running() {
+                let o = p.script.commands_changed(now);
+                p.take(&o, now, &mut out, &mut self.console);
+            }
+        }
+        out
+    }
+
+    /// Whether a running pack has read the command list, so it should be
+    /// kept current.
+    pub fn wants_commands(&self) -> bool {
+        self.list
+            .iter()
+            .any(|p| p.script.is_running() && p.api.commands_read())
     }
 
     /// The player entered (`Some(name)`) or left (`None`) an arena.

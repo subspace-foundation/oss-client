@@ -14,7 +14,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use oss_sandbox::client::{ClientApi, ClientState, Pack as Script, Player, Screen, UiEvent};
+use oss_sandbox::client::{
+    ClientApi, ClientState, Command, Pack as Script, Player, Screen, UiEvent,
+};
 use oss_sandbox::{DrawOp, Effect, ErrorClass, Layer, Limits, Outcome};
 use oss_session::pack::Pack;
 
@@ -68,6 +70,7 @@ pub struct BotPacks {
     me: Option<Player>,
     visible: Vec<Player>,
     arena: Option<String>,
+    commands: Vec<Command>,
 }
 
 impl Default for BotPacks {
@@ -78,6 +81,7 @@ impl Default for BotPacks {
             me: None,
             visible: Vec::new(),
             arena: None,
+            commands: Vec::new(),
         }
     }
 }
@@ -120,6 +124,7 @@ impl BotPacks {
             me: self.me.clone(),
             visible_players: self.visible.clone(),
             arena_name: self.arena.clone(),
+            commands: self.commands.clone(),
             ..Default::default()
         });
         let now = self.now();
@@ -146,6 +151,32 @@ impl BotPacks {
         }
         self.list.push(running);
         out
+    }
+
+    /// The zone's command list is now `commands`: when that changes what
+    /// `oss.commands()` returns, each running pack's `on_commands` runs.
+    pub fn set_commands(&mut self, commands: Vec<Command>) -> Vec<Out> {
+        if commands == self.commands {
+            return Vec::new();
+        }
+        self.commands = commands;
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            p.api.update(|s| s.commands.clone_from(&self.commands));
+            if p.script.is_running() {
+                let o = p.script.commands_changed(now);
+                p.take(&o, &mut out);
+            }
+        }
+        out
+    }
+
+    /// Whether a running pack has read the command list.
+    pub fn wants_commands(&self) -> bool {
+        self.list
+            .iter()
+            .any(|p| p.script.is_running() && p.api.commands_read())
     }
 
     /// What the packs see of the game: the player (`oss.me()`) and the
@@ -550,5 +581,95 @@ mod tests {
             [4, 5, 9],
             "without `me` the bot is listed as anyone"
         );
+    }
+
+    fn command(name: &str, args: &str, category: &str, help: &str) -> oss_sandbox::client::Command {
+        oss_sandbox::client::Command {
+            name: name.into(),
+            args: args.into(),
+            summary: format!("Does {name}."),
+            category: category.into(),
+            help: help.into(),
+            targets: vec!["none".into()],
+        }
+    }
+
+    /// oss-client#110: the example Zone Commands pack opens on its key,
+    /// lists categories, a category's commands and one command's help, and
+    /// follows a new list.
+    #[test]
+    fn the_zone_commands_example_browses_the_list() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/zone-commands");
+        let pack = oss_session::pack::load_local(&dir).expect("the example loads");
+        let mut packs = BotPacks::default();
+        assert_eq!(
+            printed(&packs.start(&pack, 1)),
+            ["Zone Commands: press F10"]
+        );
+        let drawn = |packs: &mut BotPacks| -> String {
+            let ops: Vec<String> = packs
+                .draw()
+                .iter()
+                .filter_map(|o| match o {
+                    Out::Drew { ops, .. } => Some(format!("{ops:?}")),
+                    _ => None,
+                })
+                .collect();
+            ops.join("\n")
+        };
+        assert!(drawn(&mut packs).is_empty(), "closed: draws nothing");
+        assert!(
+            packs
+                .set_commands(vec![
+                    command("find", "<name>", "", ""),
+                    command(
+                        "next",
+                        "[queue]",
+                        "Matches",
+                        "Joins the queue.\nWith no queue, the arena's own."
+                    ),
+                    command("sheep", "", "", ""),
+                ])
+                .is_empty()
+        );
+        packs.key("F10");
+        let menu = drawn(&mut packs);
+        for want in [
+            "Zone Commands (3)",
+            "1  All (3)",
+            "2  Other (2)",
+            "3  Matches (1)",
+        ] {
+            assert!(menu.contains(want), "{want} in {menu}");
+        }
+        packs.key("3");
+        let list = drawn(&mut packs);
+        assert!(list.contains("?next [queue]  Does next."), "{list}");
+        assert!(!list.contains("?find"), "only the category: {list}");
+        packs.key("1");
+        let help = drawn(&mut packs);
+        assert!(help.contains("With no queue, the arena's own."), "{help}");
+        assert!(help.contains("Sent: public"), "{help}");
+        packs.key("9");
+        packs.key("9");
+        assert!(
+            drawn(&mut packs).contains("1  All (3)"),
+            "back to the categories"
+        );
+        // Long text in more than one byte per character wraps and is cut on
+        // character boundaries.
+        let wide = "é".repeat(70);
+        packs.set_commands(vec![command("find", "<name>", "", &format!("ab {wide}"))]);
+        packs.key("1");
+        packs.key("1");
+        let help = drawn(&mut packs);
+        assert!(help.contains(&"é".repeat(52)), "{help}");
+        assert!(help.contains(&"é".repeat(18)), "{help}");
+        packs.key("9");
+        packs.key("9");
+        // A new list redraws the menu with it.
+        packs.set_commands(vec![command("find", "<name>", "", "")]);
+        assert!(drawn(&mut packs).contains("Zone Commands (1)"));
     }
 }

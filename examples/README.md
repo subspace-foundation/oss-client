@@ -11,6 +11,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Chimes](chimes) | `example.chimes` | 1.0.0 | `e19145ece77f17f40b266deade950190cfecb2e2a51a2e848207900a73650c8c` |
 | [Kill Streak](kill-streak) | `example.kill-streak` | 1.0.0 | `1de9a4d6f7a768d216b737a61fc520c9581c984effe1296f85ff3f9038393a7e` |
 | [Big Ship](big-ship) | `example.big-ship` | 1.0.0 | `ca081921b7af909b87b43a91469e163faa42cd0a34620bb50eb1bb5af5d0e52d` |
+| [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.0 | `751b8331799e15a58bdfe7c5fdad43eb130b77aee668be02d79c1bd2650f1d84` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -27,6 +28,12 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   `!streak` in public or team chat shows the arena's current streaks for a few seconds
   (`on_chat`).
 
+- **Zone Commands**: the zone's commands in a panel on a key (the first free of F10, F9
+  and F8), from `oss.commands()`. Digits or clicks pick a category, then a command, to read
+  its full help; 9 goes back and 0 turns the page. It only shows commands: the player still
+  types one in chat, where Tab completes the name. A pack cannot read typed letters, so the
+  list is browsed, not searched; searching by name is the chat line's (`?` then Tab).
+  It needs a zone that supports command discovery, and shows an empty list otherwise.
 - **Big Ship**: no script, one ship sheet (`[[ship_sheet]]` id 1): a larger hull in 56-pixel
   frames, for a zone that gives a ship a 28-pixel radius with `SHIP_VISUAL` (spec page
   `ship-visual`). oss-server's `shipvisual` module does that from an arena's `[ShipVisual]`
@@ -34,10 +41,11 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   draw that ship with this sheet; others draw the stock ship. The sheet is drawn from polygons
   by [scripts/example-ship.py](../scripts/example-ship.py); nothing is copied.
 
-All five are GPL-2.0-or-later, like the rest of this repository. The first four need nothing
-from a zone but to be offered, and `scripts/playtest.sh` offers them to its local zone as
-optional packs, so the Packs menu (Esc, then P) can turn each one off. oss-server's test zone
-kit offers Big Ship with `prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
+All six are GPL-2.0-or-later, like the rest of this repository. All but Big Ship need
+nothing from a zone but to be offered (Zone Commands shows an empty list without command
+discovery), and `scripts/playtest.sh` offers those five to its local zone as optional
+packs, so the Packs menu (Esc, then P) can turn each one off. oss-server's test zone kit
+offers Big Ship with `prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
 
 A zone names a pack by the SHA-256 of its zip, so the hashes above are what a zone that
 serves these zips pins. A test (`crates/oss-pack`, `the_examples_list_matches_the_zips`)
