@@ -153,13 +153,74 @@ Each "before" figure is from the first run's tables under Results; each "after" 
 
 | delay (100 ms profile, p50/p95) | what | issue |
 |---|---|---|
-| age short of real age 3–8/14–21 ms (12/25 at 40 ms, POS_EXT) | POS_EXT records without a latency field add no uplink; plus about a tick of bias | oss-client#99 |
+| age short of real age 3–8/14–21 ms (12/25 at 40 ms, POS_EXT) | mostly the frame's time past its sim tick and the replay's clock (measurement); the rest is the clients' clock sync stepping by whole ticks (see below) | oss-core#42 (was oss-client#99) |
 | steering change → packet sent 0/22–28 ms | rate limit of one such send per 3 ticks | oss-client#100 |
 | a lost weapon or kill: +115 ms at 100 ms RTT, +250 ms at 180 ms | one RTO per loss | oss-core#40 |
 | POS_EXT zone residence 5–6/11–13 ms | records wait for the zone's 10 ms tick | kept by design (oss-server#53) |
 | decoded → frame picks up 8–9/16 ms | the client reads the network once a frame (60 Hz) | not ours to fix: the frame |
 | frame → jitter buffer releases 0/17 ms (lossy profiles 0/17/33) | margin for measured jitter | the buffer's purpose |
 | input → packet sent 82/183 ms on classic zones | ticks with no steering change wait for the send interval; nothing new is lost, as the receiver extrapolates the same path | none needed |
+
+### Age short: where the rest comes from (oss-client#99)
+
+"Age short of real age" was still 1–12 ms at p50 and 13–26 ms at p95 after
+the fixes. Taken apart on the re-audit's traces:
+
+- **Not the suspect named in #99.** POS_EXT records do carry the latency:
+  an uplink of 0 is seen only at 0 ms, where it is right, and in about 1%
+  of updates elsewhere.
+- **About 5 ms of every p50 (0–10 ms) is the frame, not an error.** The row
+  measures to the frame that draws the report. The client's simulation runs
+  on the server's clock in whole ticks, and a report is carried forward to
+  the current tick (`age` is the ticks since its stamp). The frame comes
+  0–10 ms after that tick, and your own ship and every shot sit on the same
+  tick grid, drawn interpolated. Rounding the age up would put remote ships
+  a tick ahead of everything else half the time.
+- **The replay's clock adds up to a tick each way.** It takes the receiver's
+  first update as falling on a tick and never follows a resync. The bots'
+  real tick phase is up to 10 ms from that.
+- **What is left is the clients' clock sync,** in whole ticks.
+  `oss-net` takes each client's server-clock offset from a single time sync
+  every 5 s, in whole ticks, from `rtt*3/5`. With jitter, each resync moves
+  the clock by a tick or more. The re-audit's runs had 1–3 such steps per
+  pair of clients at 0–40 ms, and 13–14 at 180 ms. While the sender's and
+  the receiver's clocks differ, a remote ship is placed whole ticks early or
+  late. At warbird speed that is 3–4 px a tick.
+
+The new row "age short, on the clients' ticks" measures this alone. It runs
+from the sender's tick the report was made at to the receiver's tick it is
+placed at, against the ticks it is carried forward by, on each bot's own
+clock as it ran. On the re-audit's traces (p50/p95/p99 ms):
+
+| profile | measure | original 0x28 | POS_EXT | POS_EXT + position_rate |
+|---|---|---|---|---|
+| 0 ms | age short of real age | 8/18/20 | 11/16/18 | 11/16/17 |
+| 0 ms | on the clients' ticks | 0/0/0 | 0/0/10 | −1/1/12 |
+| 40 ms ±5 | age short of real age | 2/12/20 | 12/26/29 | 4/16/21 |
+| 40 ms ±5 | on the clients' ticks | 0/10/10 | 0/10/10 | 0/10/10 |
+| 100 ms ±20, 1% | age short of real age | 4/15/20 | 8/22/27 | 2/15/20 |
+| 100 ms ±20, 1% | on the clients' ticks | 0/10/10 | 0/10/11 | 0/10/10 |
+| 180 ms ±40, 3% | age short of real age | 6/18/26 | 3/19/25 | 6/16/21 |
+| 180 ms ±40, 3% | on the clients' ticks | 0/20/40 | 0/20/30 | 0/20/20 |
+
+A tick or more off, either way:
+
+| profile | updates |
+|---|---|
+| 0 ms | 25–44% (1–3 clock steps in the run) |
+| 40 ms | 10–20% |
+| 100 ms | 33–50% |
+| 180 ms | 64–82% |
+
+The fix is in `oss-net`, not the client: keep the offset in milliseconds,
+filter the samples, and do not step at each resync (oss-core#42).
+Nothing in the client is changed for #99.
+
+The harness runs every process on one machine, so the two bots' tick
+phases happen to agree. Between machines, each client's clock would also
+be 0–10 ms off the zone's (oss-core#42 covers that too). The `rtt*3/5`
+rule puts every clock about RTT/10 ahead of the zone (+4, +9, +17 ms at 40,
+100, 180 ms), which cancels between players of equal ping.
 
 ## Method
 
@@ -274,7 +335,11 @@ OSS_SERVER_DIR=../oss-server scripts/latency-audit.sh /tmp/latency-work
 ## Results
 
 Milliseconds, p50/p95/p99. "age short of real age" is how much less the
-client extrapolates a report by than its real age when released.
+client extrapolates a report by than its real age when released, at the
+frame that draws it (so it includes the frame's 0–10 ms past its sim tick).
+Since oss-client#99 the report also gives "age short, on the clients'
+ticks": the same on each bot's own tick grid, which leaves the frame out
+(see "Age short: where the rest comes from").
 "superseded" counts updates (and weapons) replaced by a newer one from the
 same player in one frame, so never drawn.
 
