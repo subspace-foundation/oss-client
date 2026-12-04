@@ -936,6 +936,13 @@ pub fn load_dir(dir: &Path, api: u8, ext: u8) -> Result<Pack, PackError> {
     while let Some(d) = stack.pop() {
         for entry in std::fs::read_dir(&d).map_err(|e| io(&d, e))? {
             let entry = entry.map_err(|e| io(&d, e))?;
+            // Hidden files and folders (`.git`, `.DS_Store`, the editor's
+            // `.luarc.json` and `.luals/`) are skipped, as `oss-pack pack`
+            // leaves them out of the archive, so a folder loads with the same
+            // content hash as the zip made from it.
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
             let path = entry.path();
             let rel = path
                 .strip_prefix(dir)
