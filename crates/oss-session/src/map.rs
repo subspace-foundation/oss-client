@@ -167,7 +167,18 @@ pub fn cache_root() -> PathBuf {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
             .map(|d| d.join("open-subspace"))
     };
-    base.unwrap_or_else(std::env::temp_dir)
+    base.unwrap_or_else(temp_dir)
+}
+
+/// The temporary folder. A browser has none (std panics asking), and no
+/// files either: there the cache is a path every read and write fails on,
+/// which the cache treats as a miss.
+fn temp_dir() -> PathBuf {
+    if cfg!(target_arch = "wasm32") {
+        PathBuf::from("open-subspace-cache")
+    } else {
+        std::env::temp_dir()
+    }
 }
 
 #[cfg(test)]
