@@ -163,6 +163,14 @@ pub struct Sandbox {
     /// Client-only effects from the settings (trails, engine pitch, the radar's
     /// view box). They change nothing sent to the zone.
     pub cosmetics: crate::config::Cosmetics,
+    /// The player's caps on a zone's lighting.
+    pub lighting_caps: crate::config::LightingCaps,
+    /// The lighting pack whose look and masks the atlas was last built with:
+    /// its id and content hash. `None` is no lighting.
+    lit_by: Option<(String, [u8; 32])>,
+    /// The lighting pack the last atlas rebuild was asked for, whether or not
+    /// the rebuild worked: a failed rebuild is not retried every frame.
+    lit_wanted: Option<(String, [u8; 32])>,
     /// The world's view in game pixels as last drawn, after the view cap: what
     /// the radar's view box outlines.
     pub(super) world_view: (f32, f32),
@@ -483,6 +491,9 @@ impl Sandbox {
             ui_scale_extra: 0,
             view_cap_local: (0, 0),
             cosmetics: Default::default(),
+            lighting_caps: Default::default(),
+            lit_by: None,
+            lit_wanted: None,
             world_view: (0.0, 0.0),
             crowned: Default::default(),
             crown_deadline: None,
@@ -2097,11 +2108,56 @@ impl Sandbox {
                 // `self.atlas` after this runs.
                 r.free_texture(self.atlas);
                 self.atlas = r.create_texture(size, size, &pixels);
+                self.apply_lighting(r, &art, size, &pixels);
                 self.art = art;
                 self.map_revision += 1;
             }
             Err(e) => log::warn!("couldn't apply LVZ graphics: {e}"),
         }
+    }
+
+    /// The pack that lights this zone; see [`super::pack_list::PackList::lighting_pack`].
+    fn lighting_pack(&self) -> Option<&oss_session::pack::Pack> {
+        self.pack_list.lighting_pack(&self.packs)
+    }
+
+    /// Hands the renderer's lighting the new atlas, with the lighting pack's
+    /// look and masks; with no lighting pack, the atlas alone (nothing is lit).
+    fn apply_lighting(&mut self, r: &mut Renderer, art: &art::Art, size: u32, pixels: &[u8]) {
+        let built = super::lighting::Atlas {
+            texture: self.atlas,
+            art,
+            size,
+            pixels,
+        };
+        let mut masks = std::collections::HashMap::new();
+        let mut look = crate::gfx::lighting::Look::default();
+        self.lit_by = None;
+        if let Some(pack) = self.lighting_pack() {
+            let sizes = super::lighting::sheet_sizes(art);
+            let usage = pack.lighting(|name| sizes.get(name).copied());
+            if let Some(text) = usage.look.as_ref().and_then(|p| pack.files.get(p)) {
+                let (parsed, warnings) =
+                    crate::gfx::lighting::Look::parse(&String::from_utf8_lossy(text));
+                for w in warnings {
+                    log::warn!("pack {}: look file: {w}", pack.manifest.pack_id);
+                }
+                look = parsed;
+            }
+            for (sheet, path) in &usage.emissive {
+                match pack.files.get(path).map(|d| oss_assets::decode_image(d)) {
+                    Some(Ok(mut img)) => {
+                        img.key_black_transparent();
+                        masks.insert(sheet.clone(), img);
+                    }
+                    Some(Err(e)) => log::warn!("pack {}: {path}: {e}", pack.manifest.pack_id),
+                    None => {}
+                }
+            }
+            log::info!("pack {} lights this zone", pack.manifest.pack_id);
+            self.lit_by = Some((pack.manifest.pack_id.clone(), pack.content_hash));
+        }
+        super::lighting::apply(r, built, &masks, look);
     }
 
     fn player_name(&self, pid: i16) -> String {
@@ -2900,6 +2956,15 @@ impl Sandbox {
         // Before the canvases below take a copy of `self.atlas`, or they spend the
         // frame drawing the old atlas with the new art's regions.
         self.lvz.upload(r);
+        // A lighting pack turned on or off (or replaced) rebuilds the atlas,
+        // which is where its look and masks are applied.
+        let lit_by = self
+            .lighting_pack()
+            .map(|p| (p.manifest.pack_id.clone(), p.content_hash));
+        if lit_by != self.lit_wanted {
+            self.lit_wanted = lit_by;
+            self.pack_sheets_changed = true;
+        }
         if self.lvz.art_changed || self.pack_sheets_changed {
             self.lvz.art_changed = false;
             self.pack_sheets_changed = false;
@@ -2932,7 +2997,16 @@ impl Sandbox {
             self.spectating,
             &self.radar_line,
         );
+        // Lighting only where a zone's pack turns it on, and the player hasn't
+        // turned it off; otherwise the world is drawn as it always was.
+        let lit = self.lit_by.is_some() && self.lighting_caps.any();
+        if lit {
+            r.begin_world(self.lighting_caps.shares());
+        }
         view::draw_world(self, &c, &ui, r, alpha);
+        if lit {
+            r.end_world();
+        }
         c.draw_bars(r, &world);
         self.draw_packs(oss_sandbox::Layer::World, &c, &ui, r);
         hud::draw(self, &ui, r);

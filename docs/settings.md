@@ -77,6 +77,12 @@ default, apply when saved, and are kept in the file's `[effects]` section.
 | Radar view box | `radar_view` | The radar outlines the part of the map on screen. It outlines only what is already on screen, after the view cap |
 | Engine pitch | `engine_pitch` | The engine sound rises with your speed, up to 1.3 times its recorded pitch at your ship's top speed |
 
+### Lighting
+
+In a zone whose pack adds lighting, the `[lighting]` section caps it: `light`, `bloom` and
+`flash`, each 0-100, a share of what the zone asks for (100 by default). All three
+at 0 turn it off. [lighting.md](lighting.md) says what each one scales.
+
 ## Sound levels
 
 `[audio] volume` (0-100) scales everything. Under it, each kind of sound has its own level,

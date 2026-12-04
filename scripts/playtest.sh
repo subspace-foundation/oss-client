@@ -153,7 +153,7 @@ cp -R "$server_src/zone" "$zone"
 mkdir -p "$zone/packs"
 # The other example packs, at the version their folder says: each is copied
 # into the zone's packs/ under the name the zone looks for.
-others=(arena-clock chimes kill-streak zone-commands)
+others=(arena-clock chimes kill-streak zone-commands lighting)
 offered="example.voice-menu $pack_version"
 for p in "${others[@]}"; do
 	id=$(sed -n 's/^pack_id = "\(.*\)"$/\1/p' "$repo/examples/$p/manifest.toml")

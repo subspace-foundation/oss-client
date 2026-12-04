@@ -508,6 +508,10 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
         }
     }
 
+    // Everything above is a surface that light falls on; shots, ships and
+    // explosions below are drawn over the light, so they never glow themselves.
+    r.end_surfaces();
+
     // --- Portal (yours) ----------------------------------------------------------------
     if let Some((p, _)) = me.portal {
         let (x, y) = p.to_f32();

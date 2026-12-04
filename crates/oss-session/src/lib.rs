@@ -12,6 +12,7 @@
 pub mod client;
 pub mod commands;
 pub mod directory;
+pub mod lighting;
 pub mod machine;
 pub mod map;
 pub mod netstats;

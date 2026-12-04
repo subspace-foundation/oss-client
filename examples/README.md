@@ -12,6 +12,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Kill Streak](kill-streak) | `example.kill-streak` | 1.0.0 | `1de9a4d6f7a768d216b737a61fc520c9581c984effe1296f85ff3f9038393a7e` |
 | [Big Ship](big-ship) | `example.big-ship` | 1.0.0 | `ca081921b7af909b87b43a91469e163faa42cd0a34620bb50eb1bb5af5d0e52d` |
 | [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.0 | `751b8331799e15a58bdfe7c5fdad43eb130b77aee668be02d79c1bd2650f1d84` |
+| [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -40,10 +41,15 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   section (`JavelinRadius = 28`, `JavelinSheet = example.big-ship:1`). Clients holding the pack
   draw that ship with this sheet; others draw the stock ship. The sheet is drawn from polygons
   by [scripts/example-ship.py](../scripts/example-ship.py); nothing is copied.
+- **Lighting**: no script, a `[lighting]` table and one look file. Holding it turns on the
+  client's lighting: shots, mines, explosions, thrust, portals and ships light the walls,
+  bricks and map objects round them; the sources and the HUD are drawn as always. The look
+  file writes out the client's own levels, so a zone can copy it and change what it likes.
+  [docs/lighting.md](../docs/lighting.md) says what each line does.
 
-All six are GPL-2.0-or-later, like the rest of this repository. All but Big Ship need
+All seven are GPL-2.0-or-later, like the rest of this repository. All but Big Ship need
 nothing from a zone but to be offered (Zone Commands shows an empty list without command
-discovery), and `scripts/playtest.sh` offers those five to its local zone as optional
+discovery), and `scripts/playtest.sh` offers those six to its local zone as optional
 packs, so the Packs menu (Esc, then P) can turn each one off. oss-server's test zone kit
 offers Big Ship with `prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
 

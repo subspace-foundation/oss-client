@@ -1,0 +1,40 @@
+; The look this pack asks for. These are the client's own defaults, written out
+; so a zone can copy the file and change what it likes. Each player's caps
+; ([lighting] in the settings file) scale it down, never up.
+
+intensity = 60        ; light on surfaces, percent 0-100
+bloom = 40            ; glow of emissive masks, percent 0-100
+background = 100      ; starfield brightness, percent 0-100
+
+; Per kind: radius in game pixels (0-256), strength in percent (0-100),
+; color as RRGGBB, or "sprite" for the sprite's own colour.
+bullets.radius = 26
+bullets.strength = 45
+shrapnel.radius = 16
+shrapnel.strength = 30
+bombs.radius = 68
+bombs.strength = 85
+mines.radius = 50
+mines.strength = 55
+explode0.radius = 40
+explode0.strength = 70
+explode1.radius = 112
+explode1.strength = 100
+explode2.radius = 98
+explode2.strength = 100
+empburst.radius = 98
+empburst.strength = 80
+warp.radius = 76
+warp.strength = 80
+exhaust.radius = 20
+exhaust.strength = 22
+rocket.radius = 30
+rocket.strength = 40
+ships.radius = 30
+ships.strength = 12
+warppnt.radius = 20
+warppnt.strength = 35
+repel.radius = 62
+repel.strength = 60
+powerb.radius = 20
+powerb.strength = 35

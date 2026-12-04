@@ -1,0 +1,536 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lighting",
+  "spec_version": "0.1.0",
+  "description": "Which parts of a pack's [lighting] table a client uses.",
+  "cases": [
+    {
+      "id": "table-full",
+      "description": "A look and two masks, all valid.",
+      "section": "the-lighting-table",
+      "op": "load_lighting",
+      "input": {
+        "lighting": {
+          "look": "assets/lighting.txt",
+          "emissive": {
+            "tiles": "assets/tiles.glow.png",
+            "over4": "assets/station.glow.png"
+          }
+        },
+        "files": {
+          "assets/lighting.txt": {},
+          "assets/tiles.glow.png": {
+            "width": 304,
+            "height": 160
+          },
+          "assets/station.glow.png": {
+            "width": 96,
+            "height": 96
+          }
+        },
+        "sheets": {
+          "tiles": {
+            "width": 304,
+            "height": 160
+          },
+          "over4": {
+            "width": 96,
+            "height": 96
+          },
+          "bombs": {
+            "width": 160,
+            "height": 80
+          },
+          "ships": {
+            "width": 360,
+            "height": 1152
+          },
+          "colors": {
+            "width": 16,
+            "height": 16
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "on": true,
+          "look": "assets/lighting.txt",
+          "emissive": {
+            "tiles": "assets/tiles.glow.png",
+            "over4": "assets/station.glow.png"
+          }
+        }
+      }
+    },
+    {
+      "id": "table-empty",
+      "description": "An empty table turns lighting on in the client's own look.",
+      "section": "the-lighting-table",
+      "op": "load_lighting",
+      "input": {
+        "lighting": {},
+        "files": {},
+        "sheets": {
+          "tiles": {
+            "width": 304,
+            "height": 160
+          },
+          "over4": {
+            "width": 96,
+            "height": 96
+          },
+          "bombs": {
+            "width": 160,
+            "height": 80
+          },
+          "ships": {
+            "width": 360,
+            "height": 1152
+          },
+          "colors": {
+            "width": 16,
+            "height": 16
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "on": true,
+          "look": null,
+          "emissive": {}
+        }
+      }
+    },
+    {
+      "id": "no-table",
+      "description": "A pack without the table leaves lighting off.",
+      "section": "the-lighting-table",
+      "op": "load_lighting",
+      "input": {
+        "lighting": null,
+        "files": {
+          "assets/lighting.txt": {},
+          "assets/tiles.glow.png": {
+            "width": 304,
+            "height": 160
+          },
+          "assets/station.glow.png": {
+            "width": 96,
+            "height": 96
+          }
+        },
+        "sheets": {
+          "tiles": {
+            "width": 304,
+            "height": 160
+          },
+          "over4": {
+            "width": 96,
+            "height": 96
+          },
+          "bombs": {
+            "width": 160,
+            "height": 80
+          },
+          "ships": {
+            "width": 360,
+            "height": 1152
+          },
+          "colors": {
+            "width": 16,
+            "height": 16
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "on": false,
+          "look": null,
+          "emissive": {}
+        }
+      }
+    },
+    {
+      "id": "look-bad-paths",
+      "description": "A look outside assets/, not .txt, or not in [files] is ignored; lighting is still on.",
+      "section": "the-lighting-table",
+      "op": "load_lighting",
+      "tags": [
+        "negative"
+      ],
+      "input": {
+        "lighting": {
+          "look": "scripts/lighting.txt"
+        },
+        "files": {
+          "scripts/lighting.txt": {}
+        },
+        "sheets": {
+          "tiles": {
+            "width": 304,
+            "height": 160
+          },
+          "over4": {
+            "width": 96,
+            "height": 96
+          },
+          "bombs": {
+            "width": 160,
+            "height": 80
+          },
+          "ships": {
+            "width": 360,
+            "height": 1152
+          },
+          "colors": {
+            "width": 16,
+            "height": 16
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "on": true,
+          "look": null,
+          "emissive": {}
+        }
+      }
+    },
+    {
+      "id": "look-not-listed",
+      "description": "A look path that isn't in the pack's files is ignored.",
+      "section": "the-lighting-table",
+      "op": "load_lighting",
+      "tags": [
+        "negative"
+      ],
+      "input": {
+        "lighting": {
+          "look": "assets/missing.txt"
+        },
+        "files": {
+          "assets/lighting.txt": {},
+          "assets/tiles.glow.png": {
+            "width": 304,
+            "height": 160
+          },
+          "assets/station.glow.png": {
+            "width": 96,
+            "height": 96
+          }
+        },
+        "sheets": {
+          "tiles": {
+            "width": 304,
+            "height": 160
+          },
+          "over4": {
+            "width": 96,
+            "height": 96
+          },
+          "bombs": {
+            "width": 160,
+            "height": 80
+          },
+          "ships": {
+            "width": 360,
+            "height": 1152
+          },
+          "colors": {
+            "width": 16,
+            "height": 16
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "on": true,
+          "look": null,
+          "emissive": {}
+        }
+      }
+    },
+    {
+      "id": "look-wrong-type",
+      "description": "A look that isn't .txt, or isn't a string, is ignored.",
+      "section": "the-lighting-table",
+      "op": "load_lighting",
+      "tags": [
+        "negative"
+      ],
+      "input": {
+        "lighting": {
+          "look": "assets/station.glow.png"
+        },
+        "files": {
+          "assets/lighting.txt": {},
+          "assets/tiles.glow.png": {
+            "width": 304,
+            "height": 160
+          },
+          "assets/station.glow.png": {
+            "width": 96,
+            "height": 96
+          }
+        },
+        "sheets": {
+          "tiles": {
+            "width": 304,
+            "height": 160
+          },
+          "over4": {
+            "width": 96,
+            "height": 96
+          },
+          "bombs": {
+            "width": 160,
+            "height": 80
+          },
+          "ships": {
+            "width": 360,
+            "height": 1152
+          },
+          "colors": {
+            "width": 16,
+            "height": 16
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "on": true,
+          "look": null,
+          "emissive": {}
+        }
+      }
+    },
+    {
+      "id": "mask-wrong-size",
+      "description": "A mask not the size of its sheet is ignored on its own; the other mask stays.",
+      "section": "the-lighting-table",
+      "op": "load_lighting",
+      "tags": [
+        "negative"
+      ],
+      "input": {
+        "lighting": {
+          "emissive": {
+            "tiles": "assets/station.glow.png",
+            "over4": "assets/station.glow.png"
+          }
+        },
+        "files": {
+          "assets/lighting.txt": {},
+          "assets/tiles.glow.png": {
+            "width": 304,
+            "height": 160
+          },
+          "assets/station.glow.png": {
+            "width": 96,
+            "height": 96
+          }
+        },
+        "sheets": {
+          "tiles": {
+            "width": 304,
+            "height": 160
+          },
+          "over4": {
+            "width": 96,
+            "height": 96
+          },
+          "bombs": {
+            "width": 160,
+            "height": 80
+          },
+          "ships": {
+            "width": 360,
+            "height": 1152
+          },
+          "colors": {
+            "width": 16,
+            "height": 16
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "on": true,
+          "look": null,
+          "emissive": {
+            "over4": "assets/station.glow.png"
+          }
+        }
+      }
+    },
+    {
+      "id": "mask-unknown-or-hud-sheet",
+      "description": "A mask for a sheet the client doesn't draw in the world, or a HUD sheet, is ignored.",
+      "section": "the-lighting-table",
+      "op": "load_lighting",
+      "tags": [
+        "negative"
+      ],
+      "input": {
+        "lighting": {
+          "emissive": {
+            "lasers": "assets/tiles.glow.png",
+            "colors": "assets/tiles.glow.png",
+            "tiles": "assets/tiles.glow.png"
+          }
+        },
+        "files": {
+          "assets/lighting.txt": {},
+          "assets/tiles.glow.png": {
+            "width": 304,
+            "height": 160
+          },
+          "assets/station.glow.png": {
+            "width": 96,
+            "height": 96
+          }
+        },
+        "sheets": {
+          "tiles": {
+            "width": 304,
+            "height": 160
+          },
+          "over4": {
+            "width": 96,
+            "height": 96
+          },
+          "bombs": {
+            "width": 160,
+            "height": 80
+          },
+          "ships": {
+            "width": 360,
+            "height": 1152
+          },
+          "colors": {
+            "width": 16,
+            "height": 16
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "on": true,
+          "look": null,
+          "emissive": {
+            "tiles": "assets/tiles.glow.png"
+          }
+        }
+      }
+    },
+    {
+      "id": "mask-not-png",
+      "description": "A mask that isn't a .png under assets/, or isn't listed, is ignored.",
+      "section": "the-lighting-table",
+      "op": "load_lighting",
+      "tags": [
+        "negative"
+      ],
+      "input": {
+        "lighting": {
+          "emissive": {
+            "tiles": "assets/lighting.txt",
+            "over4": "assets/nope.png"
+          }
+        },
+        "files": {
+          "assets/lighting.txt": {},
+          "assets/tiles.glow.png": {
+            "width": 304,
+            "height": 160
+          },
+          "assets/station.glow.png": {
+            "width": 96,
+            "height": 96
+          }
+        },
+        "sheets": {
+          "tiles": {
+            "width": 304,
+            "height": 160
+          },
+          "over4": {
+            "width": 96,
+            "height": 96
+          },
+          "bombs": {
+            "width": 160,
+            "height": 80
+          },
+          "ships": {
+            "width": 360,
+            "height": 1152
+          },
+          "colors": {
+            "width": 16,
+            "height": 16
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "on": true,
+          "look": null,
+          "emissive": {}
+        }
+      }
+    },
+    {
+      "id": "unknown-fields",
+      "description": "Fields the page doesn't define are ignored.",
+      "section": "the-lighting-table",
+      "op": "load_lighting",
+      "input": {
+        "lighting": {
+          "look": "assets/lighting.txt",
+          "shadows": true
+        },
+        "files": {
+          "assets/lighting.txt": {},
+          "assets/tiles.glow.png": {
+            "width": 304,
+            "height": 160
+          },
+          "assets/station.glow.png": {
+            "width": 96,
+            "height": 96
+          }
+        },
+        "sheets": {
+          "tiles": {
+            "width": 304,
+            "height": 160
+          },
+          "over4": {
+            "width": 96,
+            "height": 96
+          },
+          "bombs": {
+            "width": 160,
+            "height": 80
+          },
+          "ships": {
+            "width": 360,
+            "height": 1152
+          },
+          "colors": {
+            "width": 16,
+            "height": 16
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "on": true,
+          "look": "assets/lighting.txt",
+          "emissive": {}
+        }
+      }
+    }
+  ]
+}
