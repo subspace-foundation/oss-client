@@ -319,11 +319,12 @@ pub const POSITION_RATE_OFFER: u8 = 2;
 ///
 /// It is the gap the session offers the zone ([`POSITION_RATE_OFFER`]), so even
 /// a player who changes course every frame sends no more than the 50 a second
-/// the offer allows. Measured in the latency harness at 100 ms with 1% loss,
-/// steering change → packet sent went from 0/1/29 ms (p50/p95/p99) at 3 ticks
-/// to 0/14/19 at 2 ticks, at the same upstream rate (about 7.5 packets and
-/// 330 bytes a second per weaving ship). 1 tick gave 0/5/7, but a player who
-/// changes course every frame could then send 100 a second, twice the offer.
+/// the offer allows. In the latency harness (all 12 cells), steering change →
+/// packet sent went from p95 21–28 / p99 24–29 ms at 3 ticks to p95 13–18 /
+/// p99 16–20 ms at 2 ticks, with the upstream rate unchanged (about 7.5
+/// packets and 320 bytes a second per weaving ship with the classic encoding).
+/// 1 tick gave about 5/7 ms in a quick cell, but a player who changes course
+/// every frame could then send 100 a second, twice the offer.
 pub const STEER_SEND_TICKS: u32 = POSITION_RATE_OFFER as u32;
 
 /// The `max_datagram` the session offers by default, in bytes: the size that
