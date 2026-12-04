@@ -316,7 +316,15 @@ pub const POSITION_RATE_OFFER: u8 = 2;
 /// The shortest gap, in ticks, between position packets sent because the
 /// steering controls changed ([`Session::set_steering`]). A change waits at
 /// most this long instead of up to a whole send interval.
-pub const STEER_SEND_TICKS: u32 = 3;
+///
+/// It is the gap the session offers the zone ([`POSITION_RATE_OFFER`]), so even
+/// a player who changes course every frame sends no more than the 50 a second
+/// the offer allows. Measured in the latency harness at 100 ms with 1% loss,
+/// steering change → packet sent went from 0/1/29 ms (p50/p95/p99) at 3 ticks
+/// to 0/14/19 at 2 ticks, at the same upstream rate (about 7.5 packets and
+/// 330 bytes a second per weaving ship). 1 tick gave 0/5/7, but a player who
+/// changes course every frame could then send 100 a second, twice the offer.
+pub const STEER_SEND_TICKS: u32 = POSITION_RATE_OFFER as u32;
 
 /// The `max_datagram` the session offers by default, in bytes: the size that
 /// avoids IP fragmentation on almost every network. A front end on a path that
