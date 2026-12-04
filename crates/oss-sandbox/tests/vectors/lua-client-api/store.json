@@ -1,0 +1,457 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.5.0",
+  "description": "Saved data: oss.save and oss.load, types, size cap, persistence.",
+  "cases": [
+    {
+      "id": "save-and-load",
+      "description": "Strings and numbers come back with their type; a key never saved loads nil.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "oss.save('best', 42.5)\noss.save('name', 'Lap')\nreturn oss.load('best'), type(oss.load('best')), oss.load('name'), oss.load('missing')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              42.5,
+              "number",
+              "Lap",
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "saved-at-start",
+      "description": "Data saved in an earlier session is there at start.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "store": {
+            "best": 38.25,
+            "tips": "seen"
+          }
+        },
+        "source": "return oss.load('best'), oss.load('tips')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              38.25,
+              "seen"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "save-nil-deletes",
+      "description": "Saving nil deletes the key.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "store": {
+            "best": 38.25
+          }
+        },
+        "source": "local ok = oss.save('best', nil)\nreturn ok, oss.load('best')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "survives-reload",
+      "description": "Saved data survives a reload.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "oss.save('best', 40)",
+        "steps": [
+          {
+            "reload": "return oss.load('best')"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                40
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "size-cap",
+      "description": "Keys and values are at most 16384 bytes together; a save that would go over returns false and changes nothing, and replacing a value counts only the new one.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "local a = oss.save('a', string.rep('x', 16383))\nlocal b = oss.save('b', '')\nlocal c = oss.save('a', string.rep('y', 16383))\nlocal d = oss.save('a', string.rep('z', 16384))\nreturn a, b, c, d, oss.load('b'), string.sub(oss.load('a'), 1, 1)"
+      },
+      "tags": [
+        "negative",
+        "security"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              false,
+              true,
+              false,
+              null,
+              "y"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "number-counts-eight",
+      "description": "A number counts 8 bytes toward the cap.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "oss.save('a', string.rep('x', 16374))\nlocal ok = oss.save('n', 1)\nlocal over = oss.save('m', 2)\nreturn ok, over"
+      },
+      "tags": [
+        "negative"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "bad-key",
+      "description": "Keys must be strings of 1 to 64 bytes.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "local r = {}\nfor _, k in ipairs({ '', string.rep('k', 65), 7 }) do r[#r + 1] = pcall(oss.save, k, 'v') end\nreturn r[1], r[2], r[3], oss.save(string.rep('k', 64), 'v')"
+      },
+      "tags": [
+        "negative"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              false,
+              false,
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "bad-value",
+      "description": "Values must be strings or numbers.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "oss.save('t', { 1, 2 })"
+      },
+      "tags": [
+        "negative"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "key-is-a-name",
+      "description": "A key is a name, not a path: it loads back as itself.",
+      "section": "saved-data",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "oss.save('../other-pack/best', 'x')\nreturn oss.load('../other-pack/best')"
+      },
+      "tags": [
+        "security"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "x"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    }
+  ]
+}

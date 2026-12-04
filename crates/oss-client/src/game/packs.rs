@@ -14,11 +14,13 @@
 //! load, the old one keeps running.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use oss_sandbox::client::{
     ClientApi, ClientState, Command, GameEvent, Pack as Script, Player, Screen, UiEvent, Walls,
 };
+use oss_sandbox::store::Store;
 use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome};
 use oss_session::pack::Pack;
 
@@ -195,6 +197,9 @@ struct Running {
     told_disabled: bool,
     /// The player muted it in the Packs menu: its sounds are not played.
     muted: bool,
+    /// Saved data not yet written to disk, and when it was last written.
+    unsaved: Option<Store>,
+    written: Option<Instant>,
 }
 
 /// A pack image uploaded to the GPU, with its width and height.
@@ -225,7 +230,19 @@ pub(super) struct Packs {
     /// The map's walls as they are now, for `oss.is_wall`; `None` before
     /// the client has a map.
     walls: Option<Walls>,
+    /// Where packs' saved data is kept (`<root>/<zone>/<pack_id>.dat`);
+    /// `None` keeps it for this run only.
+    data_root: Option<PathBuf>,
+    /// The zone packs save for: its address and port, or `offline`.
+    zone: String,
+    /// Saved data kept for this run only (no `data_root`), by zone and pack.
+    memory: HashMap<(String, String), Store>,
+    /// Saved sizes of packs not running, read from disk once for the menu.
+    sizes: HashMap<String, usize>,
 }
+
+/// How often a pack's saved data is written while it keeps changing.
+const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Tiles whose state changes during play (doors, bricks): whether each
 /// stops a ship now.
@@ -257,6 +274,10 @@ impl Default for Packs {
             view: None,
             base_walls: None,
             walls: None,
+            data_root: None,
+            zone: "offline".to_string(),
+            memory: HashMap::new(),
+            sizes: HashMap::new(),
         }
     }
 }
@@ -299,6 +320,7 @@ impl Packs {
             commands: self.commands.clone(),
             arena_name: self.arena.clone(),
             walls: self.walls.clone(),
+            store: self.read_store(&pack.manifest.pack_id),
             ..Default::default()
         });
         let now = self.now();
@@ -322,6 +344,8 @@ impl Packs {
             redraw: [true; 2],
             told_disabled: false,
             muted: self.muted.contains(&pack.manifest.pack_id),
+            unsaved: None,
+            written: None,
         };
         let mut out = Vec::new();
         if running.script.is_running() {
@@ -358,8 +382,137 @@ impl Packs {
             p.told_disabled = true;
             let o = p.script.unload(now);
             p.take(&o, now, &mut out, &mut self.console);
+            self.write_saved(&mut p, true);
         }
         out
+    }
+
+    /// Where packs keep saved data from now on (`None`: this run only).
+    pub fn set_data_root(&mut self, root: Option<PathBuf>) {
+        self.flush_saved();
+        self.sizes.clear();
+        self.data_root = root;
+    }
+
+    /// The zone packs save for from now on: its address and port, or
+    /// `None` offline. Data saved for the old one is written first.
+    pub fn set_zone(&mut self, zone: Option<&str>) {
+        let zone = zone.unwrap_or("offline");
+        if zone != self.zone {
+            self.flush_saved();
+            self.sizes.clear();
+            self.zone = zone.to_string();
+        }
+    }
+
+    fn data_path(&self, pack_id: &str) -> Option<PathBuf> {
+        // A pack id is `a`-`z`, digits, `.`, `_` and `-` (pack format page);
+        // anything else never reaches the disk.
+        let ok = !pack_id.is_empty()
+            && !pack_id.starts_with('.')
+            && pack_id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b));
+        let root = self.data_root.as_ref().filter(|_| ok)?;
+        Some(
+            root.join(oss_session::map::safe_server(&self.zone))
+                .join(format!("{pack_id}.dat")),
+        )
+    }
+
+    /// A pack's saved data for the current zone: the running pack's, else
+    /// what was last written.
+    fn read_store(&self, pack_id: &str) -> Store {
+        if let Some(p) = self.list.iter().find(|p| p.pack_id == pack_id) {
+            return p.api.store();
+        }
+        match self.data_path(pack_id) {
+            Some(path) => match std::fs::read(&path) {
+                Ok(data) => Store::from_bytes(&data).unwrap_or_else(|| {
+                    log::warn!("{}: not saved pack data; ignored", path.display());
+                    Store::default()
+                }),
+                Err(_) => Store::default(),
+            },
+            None => self
+                .memory
+                .get(&(self.zone.clone(), pack_id.to_string()))
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+
+    /// How many bytes of saved data a pack has for the current zone, as
+    /// the cap counts them.
+    pub fn saved_size(&mut self, pack_id: &str) -> usize {
+        if let Some(p) = self.list.iter().find(|p| p.pack_id == pack_id) {
+            return p.api.store().size();
+        }
+        if let Some(&n) = self.sizes.get(pack_id) {
+            return n;
+        }
+        let n = self.read_store(pack_id).size();
+        self.sizes.insert(pack_id.to_string(), n);
+        n
+    }
+
+    /// Clears a pack's saved data for the current zone (the Packs menu).
+    pub fn clear_saved(&mut self, pack_id: &str) {
+        self.sizes.remove(pack_id);
+        if let Some(p) = self.list.iter_mut().find(|p| p.pack_id == pack_id) {
+            p.api.update(|s| s.store = Store::default());
+            p.unsaved = None;
+        }
+        match self.data_path(pack_id) {
+            Some(path) => {
+                if let Err(e) = std::fs::remove_file(&path)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    log::warn!("{}: {e}", path.display());
+                }
+            }
+            None => {
+                self.memory
+                    .remove(&(self.zone.clone(), pack_id.to_string()));
+            }
+        }
+    }
+
+    /// Writes every pack's changed saved data now.
+    pub fn flush_saved(&mut self) {
+        let mut list = std::mem::take(&mut self.list);
+        for p in &mut list {
+            self.write_saved(p, true);
+        }
+        self.list = list;
+    }
+
+    /// Writes a pack's saved data if `oss.save` changed it, at most every
+    /// [`SAVE_EVERY`] unless `now`.
+    fn write_saved(&mut self, p: &mut Running, now: bool) {
+        if let Some(store) = p.api.take_saved() {
+            p.unsaved = Some(store);
+        }
+        if !now && p.written.is_some_and(|t| t.elapsed() < SAVE_EVERY) {
+            return;
+        }
+        let Some(store) = p.unsaved.take() else {
+            return;
+        };
+        p.written = Some(Instant::now());
+        self.sizes.remove(&p.pack_id);
+        let Some(path) = self.data_path(&p.pack_id) else {
+            self.memory
+                .insert((self.zone.clone(), p.pack_id.clone()), store);
+            return;
+        };
+        if let Err(e) = write_atomic(&path, &store) {
+            log::warn!(
+                "pack {}: saving its data to {}: {e}",
+                p.pack_id,
+                path.display()
+            );
+        }
     }
 
     /// Plays or silences one pack's sounds, now and after it is started again.
@@ -517,6 +670,11 @@ impl Packs {
             let o = p.script.advance_to(now);
             p.take(&o, now, &mut out, &mut self.console);
         }
+        let mut list = std::mem::take(&mut self.list);
+        for p in &mut list {
+            self.write_saved(p, false);
+        }
+        self.list = list;
         out
     }
 
@@ -691,6 +849,7 @@ impl Packs {
             p.take(&o, now, &mut out, &mut self.console);
             p.told_disabled = true;
         }
+        self.flush_saved();
         self.list.clear();
         out
     }
@@ -888,6 +1047,30 @@ impl Packs {
                 }
             }
         }
+    }
+}
+
+/// Writes `store` to `path` through a temporary file, so a crash leaves the
+/// old file or the new one; an empty store removes the file.
+fn write_atomic(path: &Path, store: &Store) -> std::io::Result<()> {
+    if store.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("dat.tmp");
+    std::fs::write(&tmp, store.to_bytes())?;
+    std::fs::rename(&tmp, path)
+}
+
+impl Drop for Packs {
+    /// The client is closing: what packs saved is written.
+    fn drop(&mut self) {
+        self.flush_saved();
     }
 }
 
@@ -1453,6 +1636,80 @@ mod tests {
         assert!(
             got.last().unwrap().ends_with("12.5 10 1500 true nil nil"),
             "{got:?}"
+        );
+    }
+
+    /// A pack's saved data survives stopping, starting and a client
+    /// restart; it is per zone and per pack, so another zone or pack sees
+    /// none of it; a save past the cap changes nothing; the menu clears it.
+    #[test]
+    fn saved_data_is_kept_per_zone_and_pack() {
+        let root = std::env::temp_dir().join(format!("oss-pack-data-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let named = |id: &str, src: &str| {
+            let mut p = script_pack(src);
+            p.manifest.pack_id = id.into();
+            p
+        };
+        let saver = "function on_load() print('best ' .. tostring(oss.load('best'))) end\n\
+                     function on_ext(d) print('ok ' .. tostring(oss.save('best', tonumber(d) or d))) end";
+        let last = |packs: &Packs| packs.console_text().last().cloned().unwrap_or_default();
+        let fresh = || {
+            let mut packs = Packs::default();
+            packs.set_data_root(Some(root.clone()));
+            packs.set_zone(Some("zone.test:5000"));
+            packs
+        };
+
+        let mut packs = fresh();
+        packs.start(&named("test.saver", saver), 3, reserved());
+        assert!(last(&packs).ends_with("best nil"));
+        packs.ext(3, b"38.25");
+        assert!(last(&packs).ends_with("ok true"));
+        // Past the cap: false, and the old value stays.
+        packs.ext(3, &vec![b'x'; 16384]);
+        assert!(last(&packs).ends_with("ok false"), "{:?}", last(&packs));
+        packs.stop("test.saver");
+        let file = root.join("zone.test_5000").join("test.saver.dat");
+        assert!(file.exists(), "written on stop");
+        assert_eq!(packs.saved_size("test.saver"), 4 + 8);
+
+        // A restart of the client reads it back.
+        drop(packs);
+        let mut packs = fresh();
+        packs.start(&named("test.saver", saver), 3, reserved());
+        assert!(last(&packs).ends_with("best 38.25"), "{:?}", last(&packs));
+
+        // Another pack in the same zone, and the same pack in another zone,
+        // see nothing.
+        packs.start(&named("test.other", saver), 4, reserved());
+        assert!(last(&packs).ends_with("best nil"));
+        packs.set_zone(Some("elsewhere.test:5000"));
+        packs.start(&named("test.saver", saver), 3, reserved());
+        assert!(last(&packs).ends_with("best nil"));
+
+        // Clearing from the menu empties it, running or not.
+        packs.set_zone(Some("zone.test:5000"));
+        packs.unload_all();
+        assert_eq!(packs.saved_size("test.saver"), 12);
+        packs.clear_saved("test.saver");
+        assert_eq!(packs.saved_size("test.saver"), 0);
+        assert!(!file.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// With no data folder (no settings file), saved data lasts the run.
+    #[test]
+    fn saved_data_without_a_folder_lasts_the_run() {
+        let src = "function on_load() print(tostring(oss.load('n'))) oss.save('n', (oss.load('n') or 0) + 1) end";
+        let mut packs = Packs::default();
+        packs.start(&script_pack(src), 3, reserved());
+        packs.stop("test.script");
+        packs.start(&script_pack(src), 3, reserved());
+        assert!(
+            packs.console_text().last().unwrap().ends_with('1'),
+            "{:?}",
+            packs.console_text()
         );
     }
 

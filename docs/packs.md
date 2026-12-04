@@ -275,6 +275,25 @@ player's ship now, as the client's own collision sees it: walls, doors while clo
 other teams' bricks. Outside the map, and for a coordinate that is not a finite number, it
 is `true`; before the client has the arena's map it is `nil`.
 
+## Saved data
+
+`oss.save(key, value)` keeps a string or a number on the player's machine, and
+`oss.load(key)` gives it back, with its type, or `nil`. Saving `nil` deletes. Keys are
+strings of 1 to 64 bytes. It lasts through reloads, leaving the zone and restarting the
+client: a best time or a "tips seen" flag belongs here.
+
+Each pack has its own store per zone (the address and port the client connects to), so
+another pack, or the same pack in another zone, sees none of it. A new version of the pack
+keeps it. All of a pack's keys and values together are at most 16 KiB, counting each key and
+string's bytes and 8 per number. A save that would go over returns `false` and changes
+nothing.
+
+The client writes the store beside its settings file, in `pack-data/<zone>/<pack id>.dat`,
+within two seconds of a change and when the pack stops. The Packs menu shows each pack's
+saved size, and D (pressed twice) deletes it for the current zone. Offline, the zone is
+`offline`. In oss-bot and `oss-pack run` the store lasts only the run. The zone never sees
+it unless the pack sends it.
+
 ## Drawing and keys
 
 `on_draw_hud(ui)` draws in HUD units: the window's pixels divided by the player's UI scale,

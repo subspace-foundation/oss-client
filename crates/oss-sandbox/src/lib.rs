@@ -20,6 +20,7 @@
 
 pub mod client;
 mod guards;
+pub mod store;
 mod value;
 
 use std::cell::{Cell, RefCell};

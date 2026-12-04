@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use mlua::{Lua, MultiValue, Table, Value as LuaValue};
 
+use crate::store::{Saved, Store};
 use crate::{Align, Api, Color, DrawOp, Effect, Host, Layer, Outcome, Script, Value, limit};
 
 /// The largest `oss.send` payload: the default frame limit minus the header.
@@ -336,6 +337,8 @@ pub struct ClientState {
     pub sounds: BTreeSet<String>,
     /// Keys `oss.bind_key` refuses: firing, steering, thrust, chat, menus.
     pub reserved_keys: BTreeSet<String>,
+    /// The pack's saved data (`oss.save`, `oss.load`), for this zone.
+    pub store: Store,
 }
 
 #[derive(Default)]
@@ -348,6 +351,8 @@ struct Inner {
     generation: u64,
     /// The script has called `oss.commands()`.
     commands_read: bool,
+    /// `oss.save` changed the store since the host last took it.
+    saved: bool,
 }
 
 /// The client profile. Cloning shares the state, so a host can keep a handle
@@ -388,6 +393,18 @@ impl ClientApi {
     /// the host should keep it current.
     pub fn commands_read(&self) -> bool {
         self.0.borrow().commands_read
+    }
+
+    /// The pack's saved data as it is now.
+    pub fn store(&self) -> Store {
+        self.0.borrow().state.store.clone()
+    }
+
+    /// The pack's saved data, if `oss.save` changed it since the last call:
+    /// the host writes it to disk.
+    pub fn take_saved(&self) -> Option<Store> {
+        let mut i = self.0.borrow_mut();
+        std::mem::take(&mut i.saved).then(|| i.state.store.clone())
     }
 
     /// The keys the pack has bound.
@@ -655,6 +672,54 @@ impl Api for ClientApi {
                     t.raw_set(n + 1, e)?;
                 }
                 Ok(t)
+            })?,
+        )?;
+
+        let inner = self.0.clone();
+        oss.raw_set(
+            "save",
+            lua.create_function(move |_, (key, value): (LuaValue, LuaValue)| {
+                let key = match &key {
+                    LuaValue::String(k) if Store::valid_key(&k.as_bytes()) => k.as_bytes().to_vec(),
+                    _ => {
+                        return Err(mlua::Error::runtime(
+                            "oss.save: the key must be a string of 1 to 64 bytes",
+                        ));
+                    }
+                };
+                let value = match value {
+                    LuaValue::Nil => None,
+                    LuaValue::String(s) => Some(Saved::Text(s.as_bytes().to_vec())),
+                    LuaValue::Integer(n) => Some(Saved::Number(n as f64)),
+                    LuaValue::Number(n) => Some(Saved::Number(n)),
+                    _ => {
+                        return Err(mlua::Error::runtime(
+                            "oss.save: the value must be a string, a number or nil",
+                        ));
+                    }
+                };
+                let mut i = inner.borrow_mut();
+                let had = i.state.store.get(&key).cloned();
+                let ok = i.state.store.set(&key, value);
+                if ok && i.state.store.get(&key) != had.as_ref() {
+                    i.saved = true;
+                }
+                Ok(ok)
+            })?,
+        )?;
+
+        let inner = self.0.clone();
+        oss.raw_set(
+            "load",
+            lua.create_function(move |lua, key: LuaValue| {
+                let LuaValue::String(key) = key else {
+                    return Err(mlua::Error::runtime("oss.load: the key must be a string"));
+                };
+                Ok(match inner.borrow().state.store.get(&key.as_bytes()) {
+                    None => LuaValue::Nil,
+                    Some(Saved::Text(t)) => LuaValue::String(lua.create_string(t)?),
+                    Some(Saved::Number(n)) => LuaValue::Number(*n),
+                })
             })?,
         )?;
 

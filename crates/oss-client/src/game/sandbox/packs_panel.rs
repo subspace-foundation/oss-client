@@ -19,6 +19,12 @@ impl Sandbox {
     /// Where the Packs menu keeps the player's choices (`packs.txt` beside
     /// the settings file), read now. `None` keeps them for this run only.
     pub fn set_pack_prefs(&mut self, path: Option<PathBuf>) {
+        // Packs' saved data goes beside it: it is the player's, not cache.
+        let data = path
+            .as_deref()
+            .and_then(std::path::Path::parent)
+            .map(|d| d.join("pack-data"));
+        self.pack_host.set_data_root(data);
         self.pack_list.use_prefs(path);
     }
 
@@ -28,6 +34,8 @@ impl Sandbox {
         let id = &pack.manifest.pack_id;
         self.pack_host
             .set_muted(id, self.pack_list.prefs.muted.contains(id));
+        let zone = self.zone_address().map(String::from);
+        self.pack_host.set_zone(zone.as_deref());
         let started = self
             .pack_host
             .start(pack, pack_idx, self.pack_reserved.clone());
@@ -38,6 +46,7 @@ impl Sandbox {
     pub(super) fn open_packs(&mut self) {
         self.pack_list.open = true;
         self.pack_list.clear_armed = false;
+        self.pack_list.clear_data_armed = false;
         self.pack_list.cache = PackCache::new(default_pack_dir()).usage();
     }
 
@@ -65,6 +74,7 @@ impl Sandbox {
                     }
                     Some(KeyCode::KeyM) => self.pack_list.mute_selected(),
                     Some(KeyCode::KeyC) => self.pack_list.clear_cache(),
+                    Some(KeyCode::KeyD) => self.pack_list.clear_data(),
                     _ => None,
                 },
             };
@@ -97,6 +107,13 @@ impl Sandbox {
                 self.message(format!("Pack {pack_id} is on."), color::GREEN);
             }
             Choice::Mute { pack_id, muted } => self.pack_host.set_muted(&pack_id, muted),
+            Choice::ClearData { pack_id } => {
+                self.pack_host.clear_saved(&pack_id);
+                self.message(
+                    format!("Cleared pack {pack_id}'s saved data for this zone."),
+                    color::YELLOW,
+                );
+            }
             Choice::ClearCache => {
                 let cache = PackCache::new(default_pack_dir());
                 let removed = cache.clear();
@@ -149,7 +166,11 @@ impl Sandbox {
                 break;
             }
             let chosen = i == self.pack_list.selected;
-            let (head, detail) = row_lines(row, chosen);
+            let saved = self.pack_host.saved_size(&row.pack_id) as u64;
+            let (head, mut detail) = row_lines(row, chosen);
+            if saved > 0 {
+                detail.push_str(&format!(", saved data {}", size_text(saved)));
+            }
             line(
                 r,
                 &mut y,
@@ -161,7 +182,13 @@ impl Sandbox {
         }
 
         let (n, bytes) = self.pack_list.cache;
-        let cache = if self.pack_list.clear_armed {
+        let selected = self.pack_list.rows.get(self.pack_list.selected);
+        let cache = if let Some(row) = selected.filter(|_| self.pack_list.clear_data_armed) {
+            format!(
+                "Press D again to delete {}'s saved data for this zone.",
+                row.name
+            )
+        } else if self.pack_list.clear_armed {
             format!(
                 "Press C again to remove {n} cached pack(s) ({}). Packs in use keep running.",
                 size_text(bytes)
@@ -178,7 +205,7 @@ impl Sandbox {
             y,
             color::WHITE,
             &truncate(
-                "Up/Down = pick  Enter = on/off  M = mute  C = clear cache",
+                "Up/Down = pick  Enter = on/off  M = mute  D = clear saved data  C = clear cache",
                 width,
             ),
         );
