@@ -220,7 +220,7 @@ pub(super) struct Packs {
     arena: Option<String>,
     /// Where the game was last drawn, for what packs may see.
     view: Option<View>,
-    /// The map's fixed walls, for the map revision they were built from.
+    /// The map's fixed walls, for the map load they were built from.
     base_walls: Option<(u64, Walls)>,
     /// The map's walls as they are now, for `oss.is_wall`; `None` before
     /// the client has a map.
@@ -643,7 +643,7 @@ impl Packs {
         self.view = Some(view);
     }
 
-    /// Sets the walls packs see: map `revision`'s, with the tiles that
+    /// Sets the walls packs see: map load `revision`'s, with the tiles that
     /// change (doors, bricks) as they are now. `build` gives every tile's
     /// state and runs only when the revision changed. `None` is no map.
     pub fn set_walls(&mut self, map: Option<(u64, TileStates)>, build: impl FnOnce() -> Walls) {

@@ -304,7 +304,7 @@ impl Sandbox {
     /// Gives the packs the map's walls as the player's own collision sees
     /// them now, once the client has the arena's map.
     fn pack_walls(&mut self) {
-        let has_map = self.net.is_none() || self.map_revision > 0;
+        let has_map = self.net.is_none() || self.map_loads > 0;
         let freq = self
             .world
             .ship_index(self.me_id)
@@ -322,7 +322,7 @@ impl Sandbox {
                     Some((t, world.solid_for(x, y, freq)))
                 })
                 .collect();
-            (self.map_revision, now)
+            (self.map_loads, now)
         });
         let world = &self.world;
         self.pack_host.set_walls(changing, || {
@@ -432,7 +432,7 @@ impl Sandbox {
                 let per_second = |v: i32| v as f64 / VEL_SCALE as f64 / 10.0;
                 p.vx = Some(per_second(ship.vel.x));
                 p.vy = Some(per_second(ship.vel.y));
-                p.rotation = Some((ship.rotation / 1000 % 40) as i64);
+                p.rotation = Some(ship.direction() as i64);
                 p.energy = Some((ship.energy.max(0) / ENERGY_SCALE) as i64);
                 p.bounty = Some(ship.bounty as i64);
                 p.alive = Some(ship.is_alive());

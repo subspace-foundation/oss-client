@@ -113,7 +113,9 @@ fn radar_window(
         return None;
     }
     if big {
-        return Some((0.0, 0.0, 16384.0, 16384.0));
+        // A dot is drawn while it is inside the radar less its last pixel.
+        let end = 16384.0 * (dim - 1.0) / dim;
+        return Some((0.0, 0.0, end, end));
     }
     let min = |c: f32| {
         (c.trunc() * full / 16384.0 - dim / 2.0)
@@ -1271,9 +1273,11 @@ mod tests {
         assert_eq!((x1, y1), (x0 + 211.0 * 16.0, y0 + 211.0 * 16.0));
         let corner = super::radar_window(1024.0, view, false, (10.0, 10.0)).unwrap();
         assert_eq!((corner.0, corner.1), (0.0, 0.0));
+        // The whole map, 760 units across, less its last pixel.
+        let end = 16384.0 * 759.0 / 760.0;
         assert_eq!(
             super::radar_window(1024.0, view, true, (10.0, 10.0)),
-            Some((0.0, 0.0, 16384.0, 16384.0))
+            Some((0.0, 0.0, end, end))
         );
         assert_eq!(
             super::radar_window(1024.0, (40.0, 40.0), false, (0.0, 0.0)),
