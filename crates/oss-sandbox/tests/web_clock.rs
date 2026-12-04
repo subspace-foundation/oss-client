@@ -4,8 +4,8 @@
 
 use std::path::Path;
 
-/// Files allowed a std clock, with how many uses: native-only code.
-const ALLOWED: &[(&str, &str, usize)] = &[];
+/// Files allowed a std clock: native-only code.
+const ALLOWED: &[(&str, &str)] = &[];
 
 fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read src") {
@@ -16,6 +16,29 @@ fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
             out.push(path);
         }
     }
+}
+
+/// Uses of std's clocks in `text`, per pattern: written out in full, or
+/// imported (on their own or in a `std::time::{...}` group) and then called.
+fn count(text: &str, pattern: &str) -> usize {
+    let name = pattern.trim_start_matches("std::time::");
+    let ty = name.split("::").next().unwrap_or(name);
+    let mut n = text.matches(pattern).count();
+    let imported = text.contains(&format!("std::time::{ty};"))
+        || text.split("std::time::{").skip(1).any(|group| {
+            group
+                .split('}')
+                .next()
+                .unwrap_or("")
+                .split(',')
+                .any(|item| item.trim() == ty)
+        });
+    if imported {
+        let bare = text.matches(name).count();
+        let qualified = text.matches(&format!("::{name}")).count();
+        n += bare - qualified;
+    }
+    n
 }
 
 #[test]
@@ -32,15 +55,39 @@ fn no_std_clock_outside_native_only_code() {
             .to_string_lossy()
             .replace('\\', "/");
         for pattern in ["std::time::Instant", "std::time::SystemTime::now"] {
-            let n = text.matches(pattern).count();
-            let allowed = ALLOWED
-                .iter()
-                .find(|(f, p, _)| *f == name && *p == pattern)
-                .map_or(0, |a| a.2);
-            if n > allowed {
-                found.push(format!("{name}: {n} x {pattern} (allowed {allowed})"));
+            let n = count(&text, pattern);
+            if n > 0 && !ALLOWED.contains(&(name.as_str(), pattern)) {
+                found.push(format!("{name}: {n} x {pattern}"));
             }
         }
     }
     assert!(found.is_empty(), "use web_time instead: {found:#?}");
+}
+
+#[test]
+fn the_check_sees_every_way_of_writing_it() {
+    let i = "std::time::Instant";
+    let s = "std::time::SystemTime::now";
+    assert_eq!(count("let t = std::time::Instant::now();", i), 1);
+    assert_eq!(
+        count("use std::time::Instant;\nlet t = Instant::now();", i),
+        2
+    );
+    assert_eq!(
+        count("use std::time::{Duration, Instant};\nInstant::now()", i),
+        2
+    );
+    assert_eq!(count("use web_time::Instant;\nInstant::now()", i), 0);
+    assert_eq!(
+        count(
+            "use std::time::{SystemTime, Duration};\nSystemTime::now()",
+            s
+        ),
+        1
+    );
+    assert_eq!(
+        count("use std::time::SystemTime;\nlet m: SystemTime;", s),
+        0
+    );
+    assert_eq!(count("web_time::SystemTime::now()", s), 0);
 }
