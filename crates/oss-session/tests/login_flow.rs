@@ -1672,9 +1672,6 @@ fn a_death_report_or_weapon_is_repeated_when_unacknowledged_and_a_chat_is_not() 
     assert!(logged_in, "never logged in");
     // Before each send, let everything outstanding be acked; then cut the link
     // back to the client and count what it sends in the next 40 ms (inside the
-    // first 60 ms timeout).
-    // Before each send, let everything outstanding be acked; then cut the link
-    // back to the client and count what it sends in the next 40 ms (inside the
     // first 60 ms timeout). The session sometimes sends something of its own
     // in that window (a time sync), which only ever adds, so each count is the
     // fewest of three tries.
