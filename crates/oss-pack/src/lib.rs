@@ -7,6 +7,7 @@
 //! field inside `manifest.toml`), the templates, the archive writer and the
 //! offline run.
 
+pub mod luals;
 pub mod templates;
 pub mod zip;
 
@@ -167,8 +168,9 @@ fn new_manifest(manifest: &str, pack_id: &str) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
-/// `oss-pack new`: writes `template` into `dir` as pack `pack_id`, and
-/// returns the files written. `dir` must not exist yet, or be empty.
+/// `oss-pack new`: writes `template` into `dir` as pack `pack_id`, with the
+/// editor stubs ([`luals`]), and returns the files written. `dir` must not
+/// exist yet, or be empty.
 pub fn new_pack(template: &Template, dir: &Path, pack_id: &str) -> Result<Vec<PathBuf>, Problem> {
     let shown = dir.display().to_string();
     if dir.exists() && !dir.is_dir() {
@@ -217,6 +219,7 @@ pub fn new_pack(template: &Template, dir: &Path, pack_id: &str) -> Result<Vec<Pa
         })?;
         written.push(to);
     }
+    written.extend(luals::write(dir, luals::Kind::Client)?);
     Ok(written)
 }
 

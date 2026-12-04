@@ -96,11 +96,55 @@ fn pack_leaves_out_hidden_files() {
     std::fs::create_dir(dir.join(".git")).unwrap();
     std::fs::write(dir.join(".git/HEAD"), b"ref").unwrap();
     let packed = pack_dir(&dir).unwrap();
-    assert_eq!(packed.skipped, [".DS_Store", ".git"]);
+    assert_eq!(
+        packed.skipped,
+        [".DS_Store", ".git", ".luals", ".luarc.json"]
+    );
     assert_eq!(
         packed.pack.files.keys().collect::<Vec<_>>(),
         ["scripts/main.lua"]
     );
+}
+
+/// `new` writes the editor stubs: the client API and the sandbox's in
+/// `.luals/`, and `.luarc.json` pointing the language server at them, as the
+/// files in `luals/` (the ones CI's `luals` job checks).
+#[test]
+fn new_writes_the_editor_stubs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("x");
+    new_from("blank", &dir);
+    let read = |p: &str| std::fs::read_to_string(dir.join(p)).unwrap();
+    assert_eq!(read(".luals/sandbox.lua"), luals::SANDBOX);
+    assert_eq!(read(".luals/client.lua"), luals::CLIENT);
+    assert_eq!(read(".luarc.json"), luals::LUARC);
+    assert!(!dir.join(".luals/server.lua").exists());
+    assert!(luals::LUARC.contains("\"workspace.library\": [\".luals\"]"));
+}
+
+/// `stubs --server` swaps the client API for the server's, and keeps a
+/// `.luarc.json` the author already has; `stubs` puts the client API back.
+#[test]
+fn stubs_switch_the_api_and_keep_the_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    std::fs::write(dir.join(".luarc.json"), "{}").unwrap();
+    let written = luals::write(dir, luals::Kind::Client).unwrap();
+    assert_eq!(written.len(), 2, "the settings file is not rewritten");
+    luals::write(dir, luals::Kind::Server).unwrap();
+    assert!(!dir.join(".luals/client.lua").exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".luals/server.lua")).unwrap(),
+        luals::SERVER
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".luarc.json")).unwrap(),
+        "{}"
+    );
+    luals::write(dir, luals::Kind::Client).unwrap();
+    assert!(!dir.join(".luals/server.lua").exists());
+    assert!(dir.join(".luals/client.lua").exists());
+    assert!(luals::write(&dir.join("missing"), luals::Kind::Client).is_err());
 }
 
 /// Every refusal is one line: the file, then the client's sentence, which
