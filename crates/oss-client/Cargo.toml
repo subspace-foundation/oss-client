@@ -31,7 +31,6 @@ winit = "0.30"
 wgpu = "30"
 gilrs = "0.11"
 bytemuck = { version = "1", features = ["derive"] }
-pollster = "0.4"
 log = "0.4"
 png = "0.18"
 cpal = "0.18"
@@ -45,6 +44,20 @@ jiff = { version = "0.2", default-features = false, features = [
     "tzdb-concatenated",
     "tzdb-bundle-platform",
 ] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Waits for the GPU at start-up; a browser awaits it instead.
+pollster = "0.4"
+
+# The browser build (see src/web/ and web/ at the top of the repository).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "0.2.100"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+# WebGL2 where the browser has no WebGPU.
+wgpu = { version = "30", features = ["webgl"] }
+# The clock's time zone from the browser.
+jiff = { version = "0.2", default-features = false, features = ["js"] }
 
 [lints]
 workspace = true

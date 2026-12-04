@@ -6,12 +6,15 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use web_time::Instant;
 
+#[cfg(target_arch = "wasm32")]
+use crate::web::link::WebDriver as UdpDriver;
 use oss_session::map::{MapCache, default_cache_dir};
 use oss_session::replay::{Player as ReplayPlayer, Recorder};
 use oss_session::security::{
     Identities, KnownServers, MechanismRegistry, SecurityMode, client_handshake, context,
     fingerprint,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use oss_session::udp::UdpDriver;
 use oss_session::{Profile, RegistrationForm, Session, SessionConfig, SessionEvent, State};
 
@@ -271,8 +274,12 @@ impl Online {
         supplied: &Supplied,
         redirect_id: u32,
     ) -> Result<Self, String> {
+        #[cfg(not(target_arch = "wasm32"))]
         let driver =
             UdpDriver::connect(&opts.server).map_err(|e| format!("{}: {e}", opts.server))?;
+        #[cfg(target_arch = "wasm32")]
+        let driver =
+            crate::web::open_driver(&opts.server).map_err(|e| format!("{}: {e}", opts.server))?;
         let cfg = SessionConfig {
             name: opts.name.clone(),
             password: opts.password.clone(),
