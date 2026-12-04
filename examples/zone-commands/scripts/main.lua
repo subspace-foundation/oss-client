@@ -27,9 +27,25 @@ function on_load()
   print('Zone Commands: ' .. (KEY and ('press ' .. KEY) or 'no free key to open it'))
 end
 
+-- The byte just past the first n characters of s, or nil if s is no longer
+-- than that. The zone's text is UTF-8: a character starts at every byte that
+-- is not a continuation byte (0x80-0xBF).
+local function past(s, n)
+  local chars = 0
+  for i = 1, #s do
+    local b = s:byte(i)
+    if b < 0x80 or b >= 0xC0 then
+      chars = chars + 1
+      if chars == n + 1 then return i end
+    end
+  end
+  return nil
+end
+
 local function cut(s)
-  if #s > WIDTH then
-    return s:sub(1, WIDTH - 3) .. '...'
+  local at = past(s, WIDTH - 3)
+  if at and past(s, WIDTH) then
+    return s:sub(1, at - 1) .. '...'
   end
   return s
 end
@@ -147,10 +163,12 @@ end
 local function wrap(text)
   local rows = {}
   for line in (text .. '\n'):gmatch('(.-)\n') do
-    while #line > WIDTH do
-      local at = line:sub(1, WIDTH):match('.*() ') or (WIDTH + 1)
+    local limit = past(line, WIDTH)
+    while limit do
+      local at = line:sub(1, limit - 1):match('.*() ') or limit
       table.insert(rows, line:sub(1, at - 1))
       line = line:sub(at):gsub('^ ', '')
+      limit = past(line, WIDTH)
     end
     table.insert(rows, line)
   end

@@ -2203,18 +2203,23 @@ impl Session {
                 return;
             }
         };
+        // Messages from the zone arrive in order, so a change it announced
+        // before this answer has already been seen: the answer is current.
         if list.unchanged {
             if list.revision != c.revision || c.revision == 0 {
                 log::debug!(
-                    "ignored an unchanged CMD_LIST for revision {}: held {}",
+                    "dropped an unchanged CMD_LIST for revision {}: held {}",
                     list.revision,
                     c.revision
                 );
+                c.refused = true;
                 return;
             }
+            c.latest = c.revision;
         } else {
             c.list = sorted(list.commands);
             c.revision = list.revision;
+            c.latest = list.revision;
             if let Some(cache) = c.cache.as_ref()
                 && let Err(e) = cache.save(&c.list)
             {
@@ -4821,8 +4826,6 @@ mod tests {
             .collect()
     }
 
-    /// A session that has offered `caps` and been granted them, with one
-    /// pack on `pack_idx` 0.
     /// Every packet the session has sent since the last call.
     fn sent(s: &mut Session) -> Vec<Vec<u8>> {
         std::mem::take(&mut s.sent_log)
@@ -4879,10 +4882,12 @@ mod tests {
         assert_eq!(s.commands().len(), 2, "kept, but stale");
         assert!(s.want_commands());
         assert!(carries(&sent(&mut s), &unhex("40011400ffff040007000000")));
-        // An unchanged answer for the old revision leaves it stale.
-        s.handle_packet(0, &cmd_list("07000000010000"));
-        assert!(drained(&mut s).is_empty() || !s.commands_current());
+        // An unchanged answer for a revision not held is dropped, and not
+        // asked again until the list changes.
+        s.handle_packet(0, &cmd_list("05000000010000"));
+        assert!(drained(&mut s).is_empty());
         assert!(!s.commands_current());
+        assert!(!s.want_commands());
         // The new list.
         s.handle_packet(0, &cmd_list("08000000000000"));
         assert_eq!(drained(&mut s), [SessionEvent::Commands]);
@@ -5062,6 +5067,8 @@ mod tests {
             .to_string()
     }
 
+    /// A session that has offered `caps` and been granted them, with one
+    /// pack on `pack_idx` 0.
     fn granted(caps: ext::Capabilities) -> Session {
         let mut s = Session::new(
             SessionConfig {

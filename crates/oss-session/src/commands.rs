@@ -88,7 +88,8 @@ pub(crate) struct Held {
     /// The revision of `list` in this session; 0 for none (empty, or from the
     /// cache).
     pub revision: u32,
-    /// The newest revision a `CMD_LIST_CHANGED` named, or 0.
+    /// The newest revision the zone has named, in a `CMD_LIST_CHANGED` or a
+    /// `CMD_LIST`, or 0.
     pub latest: u32,
     /// A `CMD_LIST_REQ` is unanswered.
     pub asked: bool,
@@ -100,7 +101,7 @@ pub(crate) struct Held {
 impl Held {
     /// `list` is the zone's list as it is now.
     pub fn current(&self) -> bool {
-        self.revision != 0 && (self.latest == 0 || self.latest == self.revision)
+        self.revision != 0 && self.latest == self.revision
     }
 }
 

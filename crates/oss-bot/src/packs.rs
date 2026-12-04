@@ -153,8 +153,6 @@ impl BotPacks {
         out
     }
 
-    /// What the packs see of the game: the player (`oss.me()`) and the
-    /// players in view (`oss.visible_players()`), from now on.
     /// The zone's command list is now `commands`: when that changes what
     /// `oss.commands()` returns, each running pack's `on_commands` runs.
     pub fn set_commands(&mut self, commands: Vec<Command>) -> Vec<Out> {
@@ -181,6 +179,8 @@ impl BotPacks {
             .any(|p| p.script.is_running() && p.api.commands_read())
     }
 
+    /// What the packs see of the game: the player (`oss.me()`) and the
+    /// players in view (`oss.visible_players()`), from now on.
     pub fn set_view(&mut self, me: Option<Player>, visible: Vec<Player>) {
         for p in &self.list {
             p.api.update(|s| {
@@ -657,6 +657,17 @@ mod tests {
             drawn(&mut packs).contains("1  All (3)"),
             "back to the categories"
         );
+        // Long text in more than one byte per character wraps and is cut on
+        // character boundaries.
+        let wide = "é".repeat(70);
+        packs.set_commands(vec![command("find", "<name>", "", &format!("ab {wide}"))]);
+        packs.key("1");
+        packs.key("1");
+        let help = drawn(&mut packs);
+        assert!(help.contains(&"é".repeat(52)), "{help}");
+        assert!(help.contains(&"é".repeat(18)), "{help}");
+        packs.key("9");
+        packs.key("9");
         // A new list redraws the menu with it.
         packs.set_commands(vec![command("find", "<name>", "", "")]);
         assert!(drawn(&mut packs).contains("Zone Commands (1)"));

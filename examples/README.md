@@ -10,7 +10,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Arena Clock](arena-clock) | `example.arena-clock` | 1.0.0 | `a4fbd9fdc2dbc44022ebaeadb3025a58b7555eb7b52d79760505b1e41c4a21ba` |
 | [Chimes](chimes) | `example.chimes` | 1.0.0 | `e19145ece77f17f40b266deade950190cfecb2e2a51a2e848207900a73650c8c` |
 | [Kill Streak](kill-streak) | `example.kill-streak` | 1.0.0 | `1de9a4d6f7a768d216b737a61fc520c9581c984effe1296f85ff3f9038393a7e` |
-| [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.0 | `1d1433260397a267d3114c73fe5b1f81dbcd9de4ff9a1c6cd2a45fb5c00d1e06` |
+| [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.0 | `751b8331799e15a58bdfe7c5fdad43eb130b77aee668be02d79c1bd2650f1d84` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -35,8 +35,8 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   It needs a zone that supports command discovery, and shows an empty list otherwise.
 
 All five are GPL-2.0-or-later, like the rest of this repository, and need nothing from a
-zone but to be offered, apart from the zone support noted above. `scripts/playtest.sh` offers all five to its local zone as optional
-packs, so the Packs menu (Esc, then P) can turn each one off.
+zone but to be offered, apart from the zone support noted above. `scripts/playtest.sh`
+offers all five to its local zone as optional packs, so the Packs menu (Esc, then P) can turn each one off.
 
 A zone names a pack by the SHA-256 of its zip, so the hashes above are what a zone that
 serves these zips pins. A test (`crates/oss-pack`, `the_examples_list_matches_the_zips`)

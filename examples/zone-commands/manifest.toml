@@ -7,4 +7,4 @@ authors = ["Open SubSpace contributors"]
 license = "GPL-2.0-or-later"
 
 [files]
-"scripts/main.lua" = "fdce0bd83f50e1f015daa1549dea193fd84e1126f10e4359d784be5071cce4b1"
+"scripts/main.lua" = "7b9110efb48679af10ff9311c0654cb00b5973e972159cf495f455091c379334"
