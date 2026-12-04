@@ -56,6 +56,9 @@ struct Running {
     told_stopped: bool,
     /// What each layer drew last: world, then HUD.
     drawn: [Vec<DrawOp>; 2],
+    /// The error each layer's draw hook last reported, so one that repeats
+    /// on every draw is reported once.
+    draw_error: [Option<String>; 2],
 }
 
 /// The packs a bot runs.
@@ -128,6 +131,7 @@ impl BotPacks {
             script,
             told_stopped: false,
             drawn: Default::default(),
+            draw_error: Default::default(),
         };
         let mut out = Vec::new();
         running.take(&outcome, &mut out);
@@ -199,7 +203,18 @@ impl BotPacks {
                         _ => None,
                     })
                     .collect();
-                p.take(&o, &mut out);
+                let mut taken = Vec::new();
+                p.take(&o, &mut taken);
+                let error = o
+                    .result
+                    .as_ref()
+                    .err()
+                    .map(|f| format!("{}: {}", f.class, f.message));
+                if error.is_some() && error == p.draw_error[slot] {
+                    taken.retain(|t| !matches!(t, Out::Error { message, .. } if Some(message) == error.as_ref()));
+                }
+                p.draw_error[slot] = error;
+                out.append(&mut taken);
                 if ops != p.drawn[slot] {
                     out.push(Out::Drew {
                         pack: p.pack_id.clone(),
@@ -265,6 +280,39 @@ impl BotPacks {
     }
 }
 
+/// Who a pack in a bot sees in view, as `oss.visible_players()`: the bot
+/// itself (`me`), then every other player in a ship whose position the bot
+/// knows. A bot has no screen to limit this, but it leaves out who the
+/// client would not show: cloaked players and players who died (`dead`)
+/// and have not moved since.
+pub fn visible_players<'a>(
+    me: Option<Player>,
+    players: impl IntoIterator<Item = &'a oss_session::Player>,
+    dead: &BTreeSet<i16>,
+) -> Vec<Player> {
+    let me_pid = me.as_ref().and_then(|m| m.pid);
+    let mut list: Vec<Player> = me.into_iter().collect();
+    for p in players {
+        let Some(pos) = p.position else { continue };
+        if Some(p.pid as i64) == me_pid
+            || p.ship == oss_session::SPECTATOR
+            || pos.status & oss_proto::position::status::CLOAK != 0
+            || dead.contains(&p.pid)
+        {
+            continue;
+        }
+        list.push(Player {
+            pid: Some(p.pid as i64),
+            name: Some(p.name.clone()),
+            ship: Some(p.ship as i64),
+            freq: Some(p.freq as i64),
+            x: Some(pos.x as f64),
+            y: Some(pos.y as f64),
+        });
+    }
+    list
+}
+
 impl Running {
     fn take(&mut self, o: &Outcome, out: &mut Vec<Out>) {
         let hard = matches!(o.error(), Some(ErrorClass::Budget | ErrorClass::Memory));
@@ -305,7 +353,7 @@ impl Running {
 
 #[cfg(test)]
 mod tests {
-    use super::{BotPacks, Out};
+    use super::{BotPacks, Out, visible_players};
 
     fn example() -> oss_session::pack::Pack {
         let dir =
@@ -428,5 +476,79 @@ mod tests {
         packs.ext(1, b"x");
         let again = drew(&packs.draw());
         assert!(again.len() == 1 && again[0].contains("n1"), "{again:?}");
+    }
+
+    /// A draw hook that fails the same way on every draw is reported once,
+    /// and again after it has drawn without the error.
+    #[test]
+    fn a_repeating_draw_error_is_reported_once() {
+        let mut packs = BotPacks::default();
+        packs.start(
+            &script("BAD = true\nfunction on_draw_hud(ui) if BAD then error('boom') end end\nfunction on_ext() BAD = not BAD end"),
+            1,
+        );
+        let errors = |out: &[Out]| {
+            out.iter()
+                .filter(|o| matches!(o, Out::Error { .. }))
+                .count()
+        };
+        assert_eq!(errors(&packs.draw()), 1);
+        assert_eq!(errors(&packs.draw()), 0, "the same error again");
+        packs.ext(1, b"x");
+        assert_eq!(errors(&packs.draw()), 0, "drew fine");
+        packs.ext(1, b"x");
+        assert_eq!(errors(&packs.draw()), 1, "failing again is new");
+    }
+
+    /// A bot's view leaves out spectators, players with no position,
+    /// cloaked players and the dead, and lists the bot first, once.
+    #[test]
+    fn a_bots_view_leaves_out_whom_the_client_would_not_show() {
+        let at = |pid: i16, ship: u8, status: u8| oss_session::Player {
+            pid,
+            name: format!("p{pid}"),
+            squad: String::new(),
+            ship,
+            freq: 0,
+            kill_points: 0,
+            flag_points: 0,
+            wins: 0,
+            losses: 0,
+            flags: 0,
+            position: Some(oss_session::RemotePosition {
+                x: 100,
+                y: 200,
+                status,
+                ..Default::default()
+            }),
+        };
+        let cloak = oss_proto::position::status::CLOAK;
+        let mut unplaced = at(6, 1, 0);
+        unplaced.position = None;
+        let players = [
+            at(4, 1, 0),
+            at(5, 2, 0),
+            unplaced,
+            at(7, oss_session::SPECTATOR, 0),
+            at(8, 3, cloak),
+            at(9, 4, 0),
+        ];
+        let dead = std::collections::BTreeSet::from([9]);
+        let view = visible_players(Some(player(4, "Bot")), &players, &dead);
+        let pids: Vec<_> = view.iter().map(|p| p.pid.unwrap()).collect();
+        assert_eq!(pids, [4, 5]);
+        assert_eq!(
+            (view[1].x, view[1].y, view[1].ship),
+            (Some(100.0), Some(200.0), Some(2))
+        );
+        let unknown_me: Vec<_> = visible_players(None, &players, &Default::default())
+            .iter()
+            .map(|p| p.pid.unwrap())
+            .collect();
+        assert_eq!(
+            unknown_me,
+            [4, 5, 9],
+            "without `me` the bot is listed as anyone"
+        );
     }
 }

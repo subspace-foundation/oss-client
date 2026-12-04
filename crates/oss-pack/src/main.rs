@@ -120,7 +120,8 @@ and runs the pack there; its DATA reaches the zone when the zone offers a
 pack with the same pack_id (any version), on that pack's index. A pack the
 zone does not offer still runs, but its DATA goes nowhere. The pack sees the
 bot as oss.me() and, in view, every player in a ship whose position the bot
-knows. The bot runs until --duration or Ctrl+C:
+knows, except cloaked players and the dead. The bot runs until --duration or
+Ctrl+C:
 
   oss-pack run my-menu --server 127.0.0.1:5000 --key 3:F3 --key 3.5:2
 

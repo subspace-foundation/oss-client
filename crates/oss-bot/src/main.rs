@@ -332,6 +332,8 @@ struct Bot {
     last_pack_tick: Instant,
     /// When the packs last drew (they draw 10 times a second).
     last_pack_draw: Instant,
+    /// Players killed who have not moved since: packs don't see them.
+    dead: std::collections::BTreeSet<i16>,
     /// `--manoeuvre`'s state and `--trace`'s file.
     probe: Probe,
 }
@@ -515,7 +517,10 @@ impl Bot {
                         ));
                     }
                 }
-                SessionEvent::PlayerLeft(pid) => self.log(format_args!("pid {pid} left")),
+                SessionEvent::PlayerLeft(pid) => {
+                    self.dead.remove(&pid);
+                    self.log(format_args!("pid {pid} left"))
+                }
                 SessionEvent::ShipChanged { pid, ship, freq }
                     if Some(pid) == self.session.pid() =>
                 {
@@ -531,9 +536,14 @@ impl Bot {
                     self.log(format_args!("chat({kind}) {who}> {text}"));
                 }
                 SessionEvent::Kill { killer, killed, .. } => {
+                    self.dead.insert(killed);
                     self.probe
                         .line(format_args!("kill,{},{killer},{killed}", probe::wall_us()));
                     self.log(format_args!("{killer} killed {killed}"))
+                }
+                // A dead player's next position means they are back.
+                SessionEvent::PlayerMoved { pid, .. } => {
+                    self.dead.remove(&pid);
                 }
                 SessionEvent::ShipReset => {
                     if let Some(w) = self.world.as_mut()
@@ -634,27 +644,9 @@ impl Bot {
         })
     }
 
-    /// The players a pack sees in view: the bot has no screen, so every
-    /// player in a ship whose position it knows, and the bot itself.
+    /// The players a pack sees in view ([`oss_bot::packs::visible_players`]).
     fn pack_visible(&self) -> Vec<PackPlayer> {
-        let me = self.session.pid();
-        let mut list: Vec<PackPlayer> = self.pack_me().into_iter().collect();
-        for p in self.session.players() {
-            if Some(p.pid) == me || p.ship == SPECTATOR {
-                continue;
-            }
-            if let Some(pos) = p.position {
-                list.push(PackPlayer {
-                    pid: Some(p.pid as i64),
-                    name: Some(p.name.clone()),
-                    ship: Some(p.ship as i64),
-                    freq: Some(p.freq as i64),
-                    x: Some(pos.x as f64),
-                    y: Some(pos.y as f64),
-                });
-            }
-        }
-        list
+        oss_bot::packs::visible_players(self.pack_me(), self.session.players(), &self.dead)
     }
 
     /// Presses the `--key` keys that are due and runs the packs' ticks.
@@ -983,6 +975,7 @@ fn main() {
             keys_done: 0,
             last_pack_tick: Instant::now(),
             last_pack_draw: Instant::now(),
+            dead: Default::default(),
             probe,
         });
     }

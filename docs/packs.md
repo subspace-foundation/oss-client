@@ -175,9 +175,11 @@ oss-pack run my-menu --server 127.0.0.1:5000 --key 3:F3 --key 3.5:2
 A pack's data only reaches the zone if the zone offers a pack with the same `pack_id` (any
 version): the bot then runs your folder in place of the zone's copy, on that pack's index.
 In the bot, `oss.me()` is the bot. `oss.visible_players()` lists the bot and every player in
-a ship whose position it knows (a bot has no screen to limit it). A pack that starts once
-the bot is in the arena still gets `on_arena_enter`. The draw hooks run as offline, and
-their errors are printed; set `RUST_LOG=debug` to also see how much they draw.
+a ship whose position it knows (a bot has no screen to limit it), except players who are
+cloaked or dead (killed and not seen moving since). A pack that starts once the bot is in
+the arena still gets `on_arena_enter`. The draw hooks run as offline, and their errors are
+printed, once until the error changes or the hook draws without it; set `RUST_LOG=debug`
+to also see how much they draw.
 A pack the zone does not offer still runs, but the data it sends goes nowhere, and the bot
 says so. The bot runs until `--duration <secs>` or Ctrl+C. `--name` sets its login name
 (default `oss-pack`; the bot creates the name if the zone does not know it). Anything
