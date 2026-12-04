@@ -255,6 +255,7 @@ fn an_offline_run_drives_the_voice_menu() {
         keys: vec![(0.0, "F3".into()), (0.05, "2".into())],
         ext: vec![(0.1, vec![0x02, 0x02, 0x07, 0x00])],
         duration: Some(0.2),
+        ..Default::default()
     };
     let mut lines = Vec::new();
     assert!(run_offline(&pack, &script, |_, l| lines.push(l)));
@@ -296,6 +297,96 @@ fn an_offline_run_reports_a_failing_script() {
             .any(|l| l.starts_with("error:") && l.contains("boom")),
         "{lines:?}"
     );
+}
+
+fn script_pack(source: &str) -> Pack {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("x");
+    new_from("blank", &dir);
+    std::fs::write(dir.join("scripts/main.lua"), source).unwrap();
+    validate(&dir).unwrap()
+}
+
+/// oss-client#107: an offline run can give the pack a player, players in
+/// view and an arena, and runs the draw hooks, saying what they draw.
+#[test]
+fn an_offline_run_has_game_state_and_drawing() {
+    let pack = validate(&examples().join("arena-clock")).unwrap();
+    let me = |pid, name: &str, x, y| Player {
+        pid: Some(pid),
+        name: Some(name.into()),
+        ship: Some(1),
+        freq: Some(0),
+        x: Some(x),
+        y: Some(y),
+    };
+    let script = Script {
+        me: Some(me(0, "Tester", 8192.0, 8192.0)),
+        players: vec![
+            me(1, "Rival", 8300.0, 8150.0),
+            me(2, "Other", 8000.0, 8000.0),
+        ],
+        arena: Some("Arena One".into()),
+        duration: Some(0.2),
+        ..Default::default()
+    };
+    let mut lines = Vec::new();
+    assert!(run_offline(&pack, &script, |_, l| lines.push(l)));
+    for want in [
+        "enters arena Arena One",
+        "on_draw_hud draws panel(437, 36, 150, 52, \"Arena One\"), \
+         text(445, 52, \"Here 0:00\"), text(445, 68, \"2 in view\")",
+    ] {
+        assert!(lines.iter().any(|l| l == want), "{want:?} in {lines:?}");
+    }
+    // A drawing is said once, not every time it is drawn.
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| l.starts_with("on_draw_hud"))
+            .count(),
+        1,
+        "{lines:?}"
+    );
+}
+
+/// A mistake in drawing code shows up offline, and fails the run.
+#[test]
+fn an_offline_run_catches_a_drawing_error() {
+    let pack = script_pack("function on_draw_world(g) g.circle(1, 2, 3) end");
+    let script = Script {
+        duration: Some(0.05),
+        ..Default::default()
+    };
+    let mut lines = Vec::new();
+    assert!(!run_offline(&pack, &script, |_, l| lines.push(l)));
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("error:") && l.contains("on_draw_world")),
+        "{lines:?}"
+    );
+}
+
+/// Without a player or an arena, an offline run is as before: nobody, no
+/// arena, and no arena hook.
+#[test]
+fn an_offline_run_without_a_game_has_no_player() {
+    let pack = script_pack(
+        "function on_load() print(tostring(oss.me()), #oss.visible_players(), tostring(oss.arena_name())) end\n\
+         function on_arena_enter() print('entered') end",
+    );
+    let script = Script {
+        duration: Some(0.05),
+        ..Default::default()
+    };
+    let mut lines = Vec::new();
+    assert!(run_offline(&pack, &script, |_, l| lines.push(l)));
+    assert!(
+        lines.iter().any(|l| l == "prints: nil\t0\tnil"),
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|l| l.contains("entered")), "{lines:?}");
 }
 
 /// `examples/README.md` lists every example zip with its id, version and

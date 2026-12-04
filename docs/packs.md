@@ -120,10 +120,26 @@ oss-pack run my-menu --key 1:F3 --key 1.5:2 --ext 2:02020700
 
 It exits with status 1 if the script hit an error, so it can go in a script of your own.
 
-Offline, there is no game: `oss.me()` is `nil`, `oss.visible_players()` is empty and
-`oss.arena_name()` is `nil`. `on_tick` and timers run, but `on_draw_hud` and
-`on_draw_world` are not called, so a mistake in drawing code only shows in the client
-(oss-client#107).
+Offline, there is no game unless you give one. By default `oss.me()` is `nil`,
+`oss.visible_players()` is empty and `oss.arena_name()` is `nil`. To give one:
+- `--me x,y,ship,freq` is the player (pid 0, with the `--name` name).
+- `--player name,x,y,ship,freq` is another player in view (repeat it).
+- `--arena <name>` starts the run in an arena, so `on_arena_enter` runs.
+
+The draw hooks run 10 times a second on a 1024 by 768 screen. What each one draws is
+printed when it changes, as the drawing calls it made, and an error in drawing code
+fails the run:
+
+```bash
+oss-pack run my-hud --me 8192,8192,1,0 --player Rival,8300,8150,3,1 --arena 0
+```
+
+```
+[  0.00s] starts scripts/main.lua
+[  0.00s] enters arena 0
+[  0.00s] on_draw_hud draws panel(437, 36, 150, 52, "0"), text(445, 52, "Here 0:00"), text(445, 68, "1 in view")
+[  1.09s] on_draw_hud draws panel(437, 36, 150, 52, "0"), text(445, 52, "Here 0:01"), text(445, 68, "1 in view")
+```
 
 To see the pack on screen, load the folder in the client. It is checked the same way, and
 works offline or in a zone:
@@ -158,6 +174,12 @@ oss-pack run my-menu --server 127.0.0.1:5000 --key 3:F3 --key 3.5:2
 
 A pack's data only reaches the zone if the zone offers a pack with the same `pack_id` (any
 version): the bot then runs your folder in place of the zone's copy, on that pack's index.
+In the bot, `oss.me()` is the bot. `oss.visible_players()` lists the bot and every player in
+a ship whose position it knows (a bot has no screen to limit it), except players who are
+cloaked or dead (killed and not seen moving since). A pack that starts once the bot is in
+the arena still gets `on_arena_enter`. The draw hooks run as offline, and their errors are
+printed, once until the error changes or the hook draws without it; set `RUST_LOG=debug`
+to also see how much they draw.
 A pack the zone does not offer still runs, but the data it sends goes nowhere, and the bot
 says so. The bot runs until `--duration <secs>` or Ctrl+C. `--name` sets its login name
 (default `oss-pack`; the bot creates the name if the zone does not know it). Anything

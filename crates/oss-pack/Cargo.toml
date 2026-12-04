@@ -11,6 +11,7 @@ repository.workspace = true
 oss-session.workspace = true
 oss-proto.workspace = true
 oss-bot = { path = "../oss-bot" }
+oss-sandbox.workspace = true
 flate2 = "1"
 crc32fast = "1"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }

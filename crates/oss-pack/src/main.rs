@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use oss_pack::{Problem, Script, templates};
+use oss_sandbox::client::Player;
 
 const HELP: &str = "\
 Make, check, zip and try out Open SubSpace client packs.
@@ -13,7 +14,8 @@ Usage:
   oss-pack new <template> <dir> [--id <pack_id>]
   oss-pack validate <dir|zip>
   oss-pack pack <dir> [-o <file.zip>]
-  oss-pack run <dir|zip> [--key <secs>:<key>]... [--ext <secs>:<hex>]... [--duration <secs>]
+  oss-pack run <dir|zip> [--key <secs>:<key>]... [--ext <secs>:<hex>]... [--me <x,y,ship,freq>]
+                [--player <name,x,y,ship,freq>]... [--arena <name>] [--duration <secs>]
   oss-pack run <dir|zip> --server <host:port> [--key <secs>:<key>]... [--duration <secs>]
                          [--name <name>] [-- <oss-bot options>]
   oss-pack help [<command>]
@@ -98,19 +100,28 @@ Usage: oss-pack run <dir|zip> [options]
 Runs the pack's entry script in the client's sandbox, headless, after
 checking the pack as `validate` does. Everything the script does is printed
 as a line: what it prints, the DATA it sends the zone, the sounds it plays
-and the errors it hits. Nothing is drawn: use the client
-(oss-client --pack <dir>) to see the pack on screen.
+and the errors it hits. Its draw hooks run 10 times a second on a 1024x768
+screen, and what each draws is printed when it changes, but nothing is shown:
+use the client (oss-client --pack <dir>) to see the pack on screen.
 
 Without --server it runs offline for a few seconds. Keys are pressed at the
 times given, and --ext hands the script DATA as if the zone had sent it:
 
   oss-pack run my-menu --key 1:F3 --key 1.5:2 --ext 2:02020700
 
+Offline there is no game unless you give one: --me is the player
+(oss.me(), pid 0, named by --name), each --player another player in view
+(pids 1, 2, ...), and --arena the arena it starts in (on_arena_enter):
+
+  oss-pack run my-hud --me 8192,8192,1,0 --player Rival,8300,8150,3,1 --arena 0
+
 With --server it starts oss-bot, which logs in to the zone, enters an arena
 and runs the pack there; its DATA reaches the zone when the zone offers a
 pack with the same pack_id (any version), on that pack's index. A pack the
-zone does not offer still runs, but its DATA goes nowhere. The bot runs
-until --duration or Ctrl+C:
+zone does not offer still runs, but its DATA goes nowhere. The pack sees the
+bot as oss.me() and, in view, every player in a ship whose position the bot
+knows, except cloaked players and the dead. The bot runs until --duration or
+Ctrl+C:
 
   oss-pack run my-menu --server 127.0.0.1:5000 --key 3:F3 --key 3.5:2
 
@@ -120,11 +131,17 @@ Options:
                        bound them with oss.bind_key.
   --ext <secs>:<hex>   Offline only: DATA from the zone at that time, in hex,
                        e.g. 2:02020700 (repeatable)
+  --me <x,y,ship,freq> Offline only: the player, in world pixels, ship 0-7
+                       (8 spectates) and frequency
+  --player <name,x,y,ship,freq>
+                       Offline only: another player in view (repeatable)
+  --arena <name>       Offline only: start in this arena
   --duration <secs>    How long to run (offline default: 2 seconds after the
                        last --key or --ext, at least 3)
   --server <host:port> Connect to this zone (a local oss-server, say) in a bot
   --name <name>        The bot's login name (default oss-pack); it creates
-                       the name if the zone does not know it
+                       the name if the zone does not know it. Offline, the
+                       name --me has
   -- <options>         Everything after -- goes to oss-bot as it is, e.g.
                        -- --arena 2 --password secret
 
@@ -380,6 +397,43 @@ fn seconds(flag: &str, v: &str) -> Result<f32, Usage> {
         .ok_or_else(|| Usage(format!("{flag} must be seconds, not {v}"), HELP_RUN))
 }
 
+/// `x,y,ship,freq`, or with `named` `name,x,y,ship,freq`: a player for an
+/// offline run.
+fn game_player(flag: &str, v: &str, named: bool) -> Result<Player, Usage> {
+    let want = if named {
+        "<name,x,y,ship,freq>, e.g. Rival,8300,8150,3,1"
+    } else {
+        "<x,y,ship,freq>, e.g. 8192,8192,1,0"
+    };
+    let bad = || Usage(format!("{flag} must be {want}"), HELP_RUN);
+    let mut parts: Vec<&str> = v.split(',').map(str::trim).collect();
+    let name = if named {
+        if parts.len() != 5 || parts[0].is_empty() {
+            return Err(bad());
+        }
+        Some(parts.remove(0).to_string())
+    } else {
+        None
+    };
+    let [x, y, ship, freq] = parts.as_slice() else {
+        return Err(bad());
+    };
+    let coord = |s: &str| s.parse::<f64>().ok().filter(|v| v.is_finite());
+    let int = |s: &str| s.parse::<i64>().ok();
+    Ok(Player {
+        pid: None,
+        name,
+        x: Some(coord(x).ok_or_else(bad)?),
+        y: Some(coord(y).ok_or_else(bad)?),
+        ship: Some(int(ship).filter(|s| (0..=8).contains(s)).ok_or_else(bad)?),
+        freq: Some(
+            int(freq)
+                .filter(|f| (0..10000).contains(f))
+                .ok_or_else(bad)?,
+        ),
+    })
+}
+
 /// `<secs>:<rest>`.
 fn timed<'a>(flag: &str, v: &'a str, example: &str) -> Result<(f32, &'a str), Usage> {
     v.split_once(':')
@@ -396,7 +450,16 @@ fn run(args: &[String]) -> Result<ExitCode, Usage> {
     };
     let (plain, flags) = split(
         ours,
-        &["--key", "--ext", "--duration", "--server", "--name"],
+        &[
+            "--key",
+            "--ext",
+            "--duration",
+            "--server",
+            "--name",
+            "--me",
+            "--player",
+            "--arena",
+        ],
         HELP_RUN,
     )?;
     let [path] = plain.as_slice() else {
@@ -406,6 +469,7 @@ fn run(args: &[String]) -> Result<ExitCode, Usage> {
     let mut script = Script::default();
     let mut server = None;
     let mut name = "oss-pack".to_string();
+    let mut me = None;
     for (flag, v) in &flags {
         match flag.as_str() {
             "--key" => {
@@ -420,9 +484,21 @@ fn run(args: &[String]) -> Result<ExitCode, Usage> {
             }
             "--duration" => script.duration = Some(seconds(flag, v)?),
             "--server" => server = Some(v.clone()),
+            "--me" => me = Some(game_player(flag, v, false)?),
+            "--player" => {
+                let mut p = game_player(flag, v, true)?;
+                p.pid = Some(script.players.len() as i64 + 1);
+                script.players.push(p);
+            }
+            "--arena" => script.arena = Some(v.clone()),
             _ => name = v.clone(),
         }
     }
+    script.me = me.map(|mut p: Player| {
+        p.pid = Some(0);
+        p.name = Some(name.clone());
+        p
+    });
     let pack = match oss_pack::validate(&path) {
         Ok(p) => p,
         Err(p) => return Ok(fail(&p)),
@@ -445,6 +521,13 @@ fn run(args: &[String]) -> Result<ExitCode, Usage> {
     if !script.ext.is_empty() {
         return Err(Usage(
             "--ext is for offline runs; with --server the zone sends the DATA".into(),
+            HELP_RUN,
+        ));
+    }
+    if script.me.is_some() || !script.players.is_empty() || script.arena.is_some() {
+        return Err(Usage(
+            "--me, --player and --arena are for offline runs; with --server the zone is the game"
+                .into(),
             HELP_RUN,
         ));
     }
