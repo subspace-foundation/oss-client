@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use oss_sandbox::Layer;
-use oss_sandbox::client::{Player, Screen};
+use oss_sandbox::client::{ChatKind, GameEvent, Player, Screen};
+use oss_session::chat_type;
 use oss_sim::toggle;
 
 use super::{HEARING_RANGE, Sandbox};
@@ -285,6 +286,60 @@ impl Sandbox {
         }
     }
 
+    /// A player as a game event names them: who, from the session's list.
+    /// The sandbox leaves out the position.
+    fn event_player(&self, pid: i16) -> Option<Player> {
+        let p = self.net.as_ref()?.session.player(pid)?;
+        Some(Player {
+            pid: Some(p.pid as i64),
+            name: Some(p.name.clone()),
+            ship: Some(p.ship as i64),
+            freq: Some(p.freq as i64),
+            x: None,
+            y: None,
+        })
+    }
+
+    fn pack_game(&mut self, ev: GameEvent) {
+        if self.pack_host.any() {
+            let out = self.pack_host.game(&ev);
+            self.pack_requests(out);
+        }
+    }
+
+    /// A kill the zone told us of, for the packs' `on_kill`.
+    pub(super) fn pack_kill(&mut self, killer: i16, killed: i16, bounty: i16, flags: i16) {
+        let unknown = |pid: i16| Player {
+            pid: Some(pid as i64),
+            ..Player::default()
+        };
+        let killer = self.event_player(killer).unwrap_or_else(|| unknown(killer));
+        let killed = self.event_player(killed).unwrap_or_else(|| unknown(killed));
+        self.pack_game(GameEvent::Kill {
+            killer,
+            killed,
+            bounty: bounty as i64,
+            flags: flags as i64,
+        });
+    }
+
+    /// A chat message received or sent (`pid` the sender), for the packs'
+    /// `on_chat`. The sandbox keeps from them everything but the arena's
+    /// open chat.
+    pub(super) fn pack_chat(&mut self, kind: u8, pid: i16, text: &str) {
+        let kind = chat_kind(kind);
+        let from = if kind == ChatKind::Arena {
+            None
+        } else {
+            self.event_player(pid)
+        };
+        self.pack_game(GameEvent::Chat {
+            kind,
+            from,
+            text: text.to_string(),
+        });
+    }
+
     /// Feeds the packs this frame's state, then runs their ticks and timers.
     pub(super) fn tick_packs(&mut self, dt: f32) {
         if !self.pack_host.any() {
@@ -352,6 +407,21 @@ impl Sandbox {
     }
 }
 
+/// A chat type as a pack's chat kind. A type the client does not know is
+/// treated as private, so it never reaches a pack.
+fn chat_kind(kind: u8) -> ChatKind {
+    match kind {
+        chat_type::ARENA => ChatKind::Arena,
+        chat_type::PUBLIC | chat_type::PUBLIC_MACRO => ChatKind::Public,
+        chat_type::FREQ => ChatKind::Team,
+        chat_type::ENEMY_FREQ => ChatKind::Freq,
+        chat_type::REMOTE_PRIVATE => ChatKind::Remote,
+        chat_type::CHANNEL => ChatKind::Channel,
+        chat_type::WARNING | chat_type::SERVER_ERROR => ChatKind::Moderator,
+        _ => ChatKind::Private,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::{Duration, Instant};
@@ -401,5 +471,48 @@ mod tests {
         packs.reload(&second);
         assert!(packs.any());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every chat type maps to a kind, and only the arena's open chat is a
+    /// kind a pack hears: never private, other-zone, channel or moderator
+    /// messages, nor a type this client does not know.
+    #[test]
+    fn chat_types_map_to_pack_kinds() {
+        use oss_sandbox::client::{ChatKind, GameEvent};
+        use oss_session::chat_type;
+
+        use super::chat_kind;
+        let reaches = |t: u8| {
+            GameEvent::Chat {
+                kind: chat_kind(t),
+                from: None,
+                text: "hi".into(),
+            }
+            .reaches_packs(Some(1))
+        };
+        assert_eq!(chat_kind(chat_type::ARENA), ChatKind::Arena);
+        assert_eq!(chat_kind(chat_type::PUBLIC), ChatKind::Public);
+        assert_eq!(chat_kind(chat_type::PUBLIC_MACRO), ChatKind::Public);
+        assert_eq!(chat_kind(chat_type::FREQ), ChatKind::Team);
+        assert_eq!(chat_kind(chat_type::ENEMY_FREQ), ChatKind::Freq);
+        for t in [
+            chat_type::ARENA,
+            chat_type::PUBLIC,
+            chat_type::PUBLIC_MACRO,
+            chat_type::FREQ,
+            chat_type::ENEMY_FREQ,
+        ] {
+            assert!(reaches(t), "type {t}");
+        }
+        for t in [
+            chat_type::PRIVATE,
+            chat_type::WARNING,
+            chat_type::REMOTE_PRIVATE,
+            chat_type::SERVER_ERROR,
+            chat_type::CHANNEL,
+            42,
+        ] {
+            assert!(!reaches(t), "type {t}");
+        }
     }
 }

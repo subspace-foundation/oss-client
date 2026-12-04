@@ -1,16 +1,15 @@
 #!/usr/bin/env python3
-"""Writes the tones of the example.chimes pack (examples/chimes/sounds/).
+"""Writes the tones of the example packs (examples/<pack>/sounds/).
 
 Every sound is made here from sine waves: nothing is recorded or copied,
 and running this again writes the same bytes. The format is the one the
 Voice Menu example uses: 8-bit unsigned mono PCM at 22050 Hz.
 
-Usage: scripts/example-tones.py [out_dir]   (default examples/chimes/sounds)
-Then run `oss-pack pack examples/chimes` to refresh [files] and the zip.
+Usage: scripts/example-tones.py
+Then run `oss-pack pack examples/<pack>` to refresh [files] and the zip.
 """
 import math
 import os
-import sys
 import wave
 
 RATE = 22050
@@ -43,7 +42,7 @@ def write(path, samples):
         w.writeframes(data)
 
 
-TONES = {
+CHIMES = {
     # Entering an arena: three rising notes, C E G.
     "arena.wav": join(note(523.25, 0.12), note(659.25, 0.12), note(783.99, 0.30)),
     # Your own ship changes: two notes up a fifth, G then D.
@@ -52,14 +51,28 @@ TONES = {
     "contact.wav": note(1760.0, 0.08, volume=0.3, decay=30),
 }
 
+KILL_STREAK = {
+    # Two kills in a row: two quick notes, A then D.
+    "streak2.wav": join(note(440.00, 0.08, decay=12), note(587.33, 0.20, decay=8)),
+    # Three: three notes rising, A D F#.
+    "streak3.wav": join(note(440.00, 0.07, decay=12), note(587.33, 0.07, decay=12),
+                        note(739.99, 0.24, decay=7)),
+    # Four or more: four notes up to the octave, A D F# A.
+    "streak4.wav": join(note(440.00, 0.06, decay=14), note(587.33, 0.06, decay=14),
+                        note(739.99, 0.06, decay=14), note(880.00, 0.30, decay=6)),
+}
+
+PACKS = {"chimes": CHIMES, "kill-streak": KILL_STREAK}
+
 
 def main():
-    out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
-        os.path.dirname(__file__), "..", "examples", "chimes", "sounds")
-    os.makedirs(out, exist_ok=True)
-    for name, samples in TONES.items():
-        write(os.path.join(out, name), samples)
-        print(f"wrote {os.path.join(out, name)} ({len(samples)} samples)")
+    examples = os.path.join(os.path.dirname(__file__), "..", "examples")
+    for pack, tones in PACKS.items():
+        out = os.path.join(examples, pack, "sounds")
+        os.makedirs(out, exist_ok=True)
+        for name, samples in tones.items():
+            write(os.path.join(out, name), samples)
+            print(f"wrote {os.path.join(out, name)} ({len(samples)} samples)")
 
 
 if __name__ == "__main__":

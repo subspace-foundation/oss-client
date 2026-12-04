@@ -626,6 +626,8 @@ pub enum SessionEvent {
         killed: i16,
         bounty: i16,
         green: u8,
+        /// Flags that passed to the killer.
+        flags: i16,
     },
     Chat {
         kind: u8,
@@ -1823,6 +1825,7 @@ impl Session {
                     killed: k.killed,
                     bounty: k.bounty,
                     green: k.green,
+                    flags: k.flags,
                 })
             }
             S2CPacket::ScoreUpdate(u) => {
