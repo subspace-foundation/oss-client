@@ -1,15 +1,17 @@
 # Lua conformance vectors (vendored)
 
 Copied unchanged from the Open SubSpace extension spec repository,
-`subspace-foundation/subspace-extensions`, at commit `9f4c656` (the Lua pages
-at 0.2.0, with the kill and chat events):
+`subspace-foundation/subspace-extensions`. The `lua-client-api` files are from commit
+`5e84df8` (the client API page at 0.3.0: drawing options, `rect`, `line`,
+`text_width`, `from_world`, key names and `on_arena_enter` on start); the rest are
+unchanged since `9f4c656` (the Lua pages at 0.2.0):
 
 - `lua-sandbox/*.json` from `conformance/vectors/lua-sandbox/`
 - `lua-client-api/*.json` from `conformance/vectors/lua-client-api/`
 - `fixtures/lua-sandbox/*.lua` from `conformance/fixtures/lua-sandbox/`
 
-`lua-client-api/commands.json` (`oss.commands()` and `on_commands`, API page 0.3.0) was
-written here first and goes to the spec repository with that page's change
+`lua-client-api/commands.json` (`oss.commands()` and `on_commands`, for a later version
+of the API page) was written here first and goes to the spec repository with that page's change
 (subspace-extensions#40); refresh it from there once it has landed.
 
 `source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.

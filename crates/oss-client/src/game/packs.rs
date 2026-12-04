@@ -19,7 +19,7 @@ use std::time::Instant;
 use oss_sandbox::client::{
     ClientApi, ClientState, Command, GameEvent, Pack as Script, Player, Screen, UiEvent,
 };
-use oss_sandbox::{DrawOp, Effect, ErrorClass, Layer, Limits, Outcome};
+use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome};
 use oss_session::pack::Pack;
 
 use super::start_spots::Rect;
@@ -215,6 +215,9 @@ pub(super) struct Packs {
     tick_due: f64,
     /// The zone's command list, as `oss.commands()` returns it.
     commands: Vec<Command>,
+    /// The arena the player is in, if any: a pack started there is told it
+    /// entered it.
+    arena: Option<String>,
 }
 
 impl Default for Packs {
@@ -228,6 +231,7 @@ impl Default for Packs {
             muted: BTreeSet::new(),
             tick_due: 0.0,
             commands: Vec::new(),
+            arena: None,
         }
     }
 }
@@ -268,6 +272,7 @@ impl Packs {
             sounds: sounds(&pack.files),
             reserved_keys,
             commands: self.commands.clone(),
+            arena_name: self.arena.clone(),
             ..Default::default()
         });
         let now = self.now();
@@ -610,6 +615,7 @@ impl Packs {
 
     /// The player entered (`Some(name)`) or left (`None`) an arena.
     pub fn arena(&mut self, entered: Option<&str>) -> Vec<Request> {
+        self.arena = entered.map(String::from);
         let now = self.now();
         let mut out = Vec::new();
         for p in &mut self.list {
@@ -715,9 +721,61 @@ impl Packs {
                             ui.text(r, x + 4.0, y + 2.0, color::WHITE, t);
                         }
                     }
-                    DrawOp::Text { x, y, text } => {
+                    DrawOp::Text {
+                        x,
+                        y,
+                        text,
+                        color,
+                        align,
+                    } => {
                         let (x, y) = at(*x, *y);
-                        ui.text(r, x, y, color::WHITE, text);
+                        let w = text.chars().count() as f32 * GLYPH_WIDTH;
+                        let x = match align.unwrap_or(Align::Left) {
+                            Align::Left => x,
+                            Align::Center => (x - w / 2.0).floor(),
+                            Align::Right => x - w,
+                        };
+                        ui.text(r, x, y, font_row(*color), text);
+                    }
+                    DrawOp::Rect {
+                        x,
+                        y,
+                        w,
+                        h,
+                        color,
+                        fill,
+                    } => {
+                        // Both corners are placed, so a world rect covers
+                        // the world pixels it names.
+                        let (x1, y1) = at(*x, *y);
+                        let (x2, y2) = at(x + w, y + h);
+                        let (x, y) = (x1.min(x2), y1.min(y2));
+                        let (w, h) = ((x2 - x1).abs(), (y2 - y1).abs());
+                        let rgba = rgba(ui, *color);
+                        if fill.unwrap_or(false) {
+                            ui.rect(r, x, y, w, h, rgba);
+                        } else {
+                            let (t, s) = (h.min(1.0), w.min(1.0));
+                            ui.rect(r, x, y, w, t, rgba);
+                            ui.rect(r, x, y + h - t, w, t, rgba);
+                            ui.rect(r, x, y, s, h, rgba);
+                            ui.rect(r, x + w - s, y, s, h, rgba);
+                        }
+                    }
+                    DrawOp::Line {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        color,
+                    } => {
+                        let a = at(*x1, *y1);
+                        let b = at(*x2, *y2);
+                        let view = (ui.view_w, ui.view_h);
+                        let rgba = rgba(ui, *color);
+                        for (x, y, w, h) in line_runs(a, b, view) {
+                            ui.rect(r, x, y, w, h, rgba);
+                        }
                     }
                     DrawOp::Button {
                         x,
@@ -780,6 +838,100 @@ impl Packs {
             }
         }
     }
+}
+
+/// How wide each character of the HUD font is, in HUD units: what a pack's
+/// `ui.text_width` measures with.
+pub const GLYPH_WIDTH: f32 = 8.0;
+
+/// The font row a pack's colour name is drawn in.
+fn font_row(c: Option<Color>) -> u32 {
+    match c.unwrap_or(Color::White) {
+        Color::White => color::WHITE,
+        Color::Yellow => color::YELLOW,
+        Color::Green => color::GREEN,
+        Color::Blue => color::BLUE,
+        Color::Red => color::RED,
+    }
+}
+
+/// A pack's colour name for shapes: the player's text palette when one is
+/// set, otherwise colours close to the font's own rows.
+fn rgba(ui: &Canvas, c: Option<Color>) -> [f32; 4] {
+    if let Some(t) = ui.tints {
+        return t[(font_row(c) % 8) as usize];
+    }
+    match c.unwrap_or(Color::White) {
+        Color::White => [1.0, 1.0, 1.0, 1.0],
+        Color::Yellow => [1.0, 0.89, 0.3, 1.0],
+        Color::Green => [0.42, 0.9, 0.42, 1.0],
+        Color::Blue => [0.55, 0.72, 1.0, 1.0],
+        Color::Red => [1.0, 0.32, 0.32, 1.0],
+    }
+}
+
+/// A one-unit line from `a` to `b` as rectangles `(x, y, w, h)`: the part
+/// inside a `view` (width, height) with a unit of margin, stepped along its
+/// longer axis, with steps on the same row or column joined.
+fn line_runs(a: (f32, f32), b: (f32, f32), view: (f32, f32)) -> Vec<(f32, f32, f32, f32)> {
+    let finite = [a.0, a.1, b.0, b.1].iter().all(|v| v.is_finite());
+    if !finite {
+        return Vec::new();
+    }
+    // Liang-Barsky: the part of the segment inside the view, in f64 so a
+    // very long line is cut exactly.
+    let (a, b, view) = (
+        (a.0 as f64, a.1 as f64),
+        (b.0 as f64, b.1 as f64),
+        (view.0 as f64, view.1 as f64),
+    );
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0.0f64, 1.0f64);
+    for (p, q) in [
+        (-dx, a.0 + 1.0),
+        (dx, view.0 + 1.0 - a.0),
+        (-dy, a.1 + 1.0),
+        (dy, view.1 + 1.0 - a.1),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return Vec::new();
+            }
+        } else {
+            let t = q / p;
+            if p < 0.0 {
+                t0 = t0.max(t);
+            } else {
+                t1 = t1.min(t);
+            }
+        }
+    }
+    if t0 > t1 {
+        return Vec::new();
+    }
+    let (ax, ay) = (a.0 + dx * t0, a.1 + dy * t0);
+    let (bx, by) = (a.0 + dx * t1, a.1 + dy * t1);
+    let (dx, dy) = (bx - ax, by - ay);
+    let steps = dx.abs().max(dy.abs()).round().max(1.0) as usize;
+    let mut runs: Vec<(f32, f32, f32, f32)> = Vec::new();
+    let along_x = dx.abs() >= dy.abs();
+    for i in 0..=steps {
+        let t = i as f64 / steps as f64;
+        let (x, y) = ((ax + dx * t).floor() as f32, (ay + dy * t).floor() as f32);
+        match runs.last_mut() {
+            Some(r) if along_x && r.1 == y && (x == r.0 + r.2 || x + 1.0 == r.0) => {
+                r.0 = r.0.min(x);
+                r.2 += 1.0;
+            }
+            Some(r) if !along_x && r.0 == x && (y == r.1 + r.3 || y + 1.0 == r.1) => {
+                r.1 = r.1.min(y);
+                r.3 += 1.0;
+            }
+            Some(r) if r.0 == x && r.1 == y => {}
+            _ => runs.push((x, y, 1.0, 1.0)),
+        }
+    }
+    runs
 }
 
 impl Running {
@@ -854,11 +1006,7 @@ mod tests {
 
     use super::{Packs, Request, always_reserved};
 
-    const SCREEN: Screen = Screen {
-        width: 640.0,
-        height: 480.0,
-        scale: 1.0,
-    };
+    const SCREEN: Screen = Screen::new(640.0, 480.0, 1.0);
 
     /// The key table's default bindings that matter here: F3 fires rockets.
     fn reserved() -> BTreeSet<String> {
@@ -1168,6 +1316,61 @@ mod tests {
         );
         assert!(console.len() <= super::ERROR_LINES);
         assert!(packs.any());
+    }
+
+    /// A pack started or reloaded inside an arena hears `on_arena_enter`
+    /// once, right after `on_load`; one started outside an arena does not.
+    #[test]
+    fn a_pack_started_in_an_arena_is_told_it_entered() {
+        let src = "function on_load() print('load') end\nfunction on_arena_enter(n) print('enter ' .. n) end";
+        let lines = |packs: &Packs| {
+            packs
+                .console_text()
+                .into_iter()
+                .filter(|l| l.ends_with("] load") || l.contains("] enter"))
+                .collect::<Vec<_>>()
+        };
+        let mut packs = Packs::default();
+        packs.start(&script_pack(src), 3, reserved());
+        assert_eq!(lines(&packs).len(), 1, "{:?}", lines(&packs));
+        packs.arena(Some("Arena One"));
+        packs.arena(None);
+        let mut packs = Packs::default();
+        packs.arena(Some("Arena One"));
+        packs.start(&script_pack(src), 3, reserved());
+        let got = lines(&packs);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(
+            got[0].ends_with("load") && got[1].ends_with("enter Arena One"),
+            "{got:?}"
+        );
+        packs.reload(&script_pack(src));
+        let got = lines(&packs);
+        assert_eq!(got.len(), 4, "{got:?}");
+        assert!(got[3].ends_with("enter Arena One"), "{got:?}");
+    }
+
+    /// A line is cut to the view and drawn as joined runs of pixels.
+    #[test]
+    fn lines_are_clipped_and_joined() {
+        use super::line_runs;
+        let view = (100.0, 50.0);
+        assert_eq!(
+            line_runs((0.0, 10.0), (9.0, 10.0), view),
+            [(0.0, 10.0, 10.0, 1.0)]
+        );
+        assert_eq!(
+            line_runs((5.0, 9.0), (5.0, 0.0), view),
+            [(5.0, 0.0, 1.0, 10.0)]
+        );
+        let diag = line_runs((0.0, 0.0), (3.0, 3.0), view);
+        assert_eq!(diag.len(), 4, "{diag:?}");
+        // A line a billion units long draws only the part on screen.
+        let long = line_runs((-1e9, 20.0), (1e9, 20.0), view);
+        assert_eq!(long.len(), 1);
+        assert!(long[0].2 <= 103.0, "{long:?}");
+        assert!(line_runs((-50.0, -5.0), (-10.0, -40.0), view).is_empty());
+        assert!(line_runs((f32::NAN, 0.0), (1.0, 1.0), view).is_empty());
     }
 
     /// The Voice Menu's clips play in the voice category, reloaded or not;

@@ -152,7 +152,65 @@ pub enum Layer {
     World,
 }
 
-/// One drawing call.
+/// A colour a pack names: one of the game's text colours, drawn in the
+/// client's own palette.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Color {
+    /// Ordinary text.
+    White,
+    /// Your team.
+    Yellow,
+    /// Good news, arena messages.
+    Green,
+    /// Other teams.
+    Blue,
+    /// Warnings.
+    Red,
+}
+
+impl Color {
+    /// Every colour, by its name.
+    pub const NAMES: [(&'static str, Color); 5] = [
+        ("white", Color::White),
+        ("yellow", Color::Yellow),
+        ("green", Color::Green),
+        ("blue", Color::Blue),
+        ("red", Color::Red),
+    ];
+
+    /// The colour's name in the API.
+    pub fn name(self) -> &'static str {
+        Self::NAMES
+            .iter()
+            .find(|(_, c)| *c == self)
+            .map_or("white", |(n, _)| n)
+    }
+}
+
+/// Where `x` is on a line of text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    /// `x` is the left edge.
+    Left,
+    /// `x` is the centre.
+    Center,
+    /// `x` is the right edge.
+    Right,
+}
+
+impl Align {
+    /// The alignment's name in the API.
+    pub fn name(self) -> &'static str {
+        match self {
+            Align::Left => "left",
+            Align::Center => "center",
+            Align::Right => "right",
+        }
+    }
+}
+
+/// One drawing call. Options a pack did not give are `None`; the host
+/// applies the defaults (white, left, an outline).
 #[derive(Clone, Debug, PartialEq)]
 pub enum DrawOp {
     /// `ui.panel`.
@@ -164,7 +222,13 @@ pub enum DrawOp {
         title: Option<String>,
     },
     /// `ui.text`.
-    Text { x: f64, y: f64, text: String },
+    Text {
+        x: f64,
+        y: f64,
+        text: String,
+        color: Option<Color>,
+        align: Option<Align>,
+    },
     /// `ui.button`.
     Button {
         x: f64,
@@ -181,6 +245,23 @@ pub enum DrawOp {
         y: f64,
         w: Option<f64>,
         h: Option<f64>,
+    },
+    /// `ui.rect`: an outline one unit wide inside it, or filled.
+    Rect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        color: Option<Color>,
+        fill: Option<bool>,
+    },
+    /// `ui.line`: one unit wide.
+    Line {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        color: Option<Color>,
     },
 }
 
@@ -400,6 +481,13 @@ pub trait Api: 'static {
 
     /// Called when a reload has replaced the running version.
     fn reloaded(&self) {}
+
+    /// A hook called with these arguments after the load hook, on load and
+    /// on reload, if any: the client's `on_arena_enter` for a pack that
+    /// starts inside an arena.
+    fn after_load(&self) -> Option<(&'static str, Vec<Value>)> {
+        None
+    }
 }
 
 /// The `common` profile: the sandbox and nothing else.
@@ -854,7 +942,8 @@ impl<A: Api> Script<A> {
             Ok((state, outcome)) => {
                 script.state = Some(state);
                 let load = script.run_hook(script.api.load_hook(), now_ms);
-                merge(outcome, load)
+                let after = script.run_after_load(now_ms);
+                merge(merge(outcome, load), after)
             }
             Err(outcome) => {
                 script.disabled = outcome.result.clone().err();
@@ -957,6 +1046,13 @@ impl<A: Api> Script<A> {
             .map(|f| format!("disabled after {}: {}", f.class, f.message))
             .unwrap_or_else(|| "not loaded".into());
         Outcome::failed(ErrorClass::Disabled, why)
+    }
+
+    fn run_after_load(&mut self, now: u64) -> Outcome {
+        match self.api.after_load() {
+            Some((name, args)) if self.is_running() => self.call(name, &args, now),
+            _ => Outcome::values(Vec::new()),
+        }
     }
 
     fn run_hook(&mut self, hook: Option<&'static str>, now: u64) -> Outcome {
@@ -1130,7 +1226,8 @@ impl<A: Api> Script<A> {
         self.cpu = (0, Duration::ZERO, false);
         self.api.reloaded();
         let load = self.run_hook(self.api.load_hook(), now_ms);
-        Ok(merge(merge(outcome, unload), load))
+        let after = self.run_after_load(now_ms);
+        Ok(merge(merge(merge(outcome, unload), load), after))
     }
 
     /// Stops the script: runs its unload hook and disables it.

@@ -1,0 +1,683 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.3.0",
+  "description": "Client pack API clarifications: starting inside an arena, key names, unknown options.",
+  "cases": [
+    {
+      "id": "arena-enter-on-late-start",
+      "description": "A pack that starts while the player is in an arena gets on_arena_enter right after on_load.",
+      "section": "hooks",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "duel",
+          "sounds": [
+            "sounds/clip1.wav",
+            "sounds/clip2.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "1",
+            "Space"
+          ]
+        },
+        "source": "print('chunk')\nfunction on_load() print('load') end\nfunction on_arena_enter(n) print('enter ' .. n) end"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "chunk"
+              },
+              {
+                "print": "load"
+              },
+              {
+                "print": "enter duel"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "no-arena-no-enter",
+      "description": "Outside an arena, starting calls on_load only.",
+      "section": "hooks",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": null,
+          "sounds": [
+            "sounds/clip1.wav",
+            "sounds/clip2.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "1",
+            "Space"
+          ]
+        },
+        "source": "function on_load() print('load') end\nfunction on_arena_enter(n) print('enter ' .. n) end"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "load"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "arena-enter-without-on-load",
+      "description": "on_arena_enter is called on start even when the pack has no on_load.",
+      "section": "hooks",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav",
+            "sounds/clip2.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "1",
+            "Space"
+          ]
+        },
+        "source": "function on_arena_enter(n) print('enter ' .. n) end"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "enter 0"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "arena-enter-after-reload",
+      "description": "A reload inside an arena runs the new main chunk, the old on_unload, the new on_load, then on_arena_enter.",
+      "section": "hooks",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav",
+            "sounds/clip2.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "1",
+            "Space"
+          ]
+        },
+        "source": "function on_unload() print('old unload') end",
+        "steps": [
+          {
+            "reload": "print('new chunk')\nfunction on_load() print('new load') end\nfunction on_arena_enter(n) print('new enter ' .. n) end"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "new chunk"
+                },
+                {
+                  "print": "old unload"
+                },
+                {
+                  "print": "new load"
+                },
+                {
+                  "print": "new enter 0"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bind-key-names",
+      "description": "Key names are case-sensitive and from the page's table; any other name is refused.",
+      "section": "input",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav",
+            "sounds/clip2.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "1",
+            "Space"
+          ]
+        },
+        "source": "return oss.bind_key('F3'), oss.bind_key('f3'), oss.bind_key('F13'), oss.bind_key('PgDn'), oss.bind_key('Numpad Enter'), oss.bind_key('Escape'), oss.bind_key('')"
+      },
+      "tags": [
+        "negative"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              false,
+              false,
+              true,
+              true,
+              false,
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "bind-key-typing-keys",
+      "description": "Keys the host reserves for chat (here A, 1 and Space) are refused.",
+      "section": "input",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav",
+            "sounds/clip2.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "1",
+            "Space"
+          ]
+        },
+        "source": "return oss.bind_key('A'), oss.bind_key('1'), oss.bind_key('Space'), oss.bind_key('Home')"
+      },
+      "tags": [
+        "security"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              false,
+              false,
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "unknown-option-ignored",
+      "description": "An option the page does not define is ignored, beside one it does.",
+      "section": "hooks",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) ui.text(10, 20, 'hi', { size = 2, color = 'yellow' }) ui.panel(0, 0, 50, 50, { title = 'P', border = 3 }) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "text",
+                    "x": 10,
+                    "y": 20,
+                    "text": "hi",
+                    "color": "yellow",
+                    "align": null
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "panel",
+                    "x": 0,
+                    "y": 0,
+                    "w": 50,
+                    "h": 50,
+                    "title": "P"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bad-colour",
+      "description": "A colour name outside the list is a runtime error.",
+      "section": "colours",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) ui.text(10, 20, 'hi', { color = 'purple' }) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "tags": [
+        "negative"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bad-align",
+      "description": "An alignment outside the list is a runtime error.",
+      "section": "drawing",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) ui.text(10, 20, 'hi', { align = 'middle' }) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "tags": [
+        "negative"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "bad-option-type",
+      "description": "A defined option of the wrong type is a runtime error.",
+      "section": "drawing",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) ui.rect(0, 0, 10, 10, { fill = 'yes' }) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "tags": [
+        "negative"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "opts-not-a-table",
+      "description": "Options that are not a table are a runtime error.",
+      "section": "drawing",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) ui.text(0, 0, 'x', 'yellow') end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "tags": [
+        "negative"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

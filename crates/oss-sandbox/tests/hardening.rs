@@ -184,15 +184,7 @@ fn draw_text_is_capped() {
         limits(),
         0,
     );
-    let out = pack.draw(
-        Layer::Hud,
-        Screen {
-            width: 640.0,
-            height: 480.0,
-            scale: 1.0,
-        },
-        0,
-    );
+    let out = pack.draw(Layer::Hud, Screen::new(640.0, 480.0, 1.0), 0);
     match &out.effects[..] {
         [
             Effect::Draw {

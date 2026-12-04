@@ -26,11 +26,7 @@ use oss_session::pack::Pack;
 pub const LOCAL_PACK_IDX: u16 = 0xFFFE;
 
 /// The screen a bot's packs draw on: 1024 by 768 pixels at UI scale 1.
-pub const SCREEN: Screen = Screen {
-    width: 1024.0,
-    height: 768.0,
-    scale: 1.0,
-};
+pub const SCREEN: Screen = Screen::new(1024.0, 768.0, 1.0);
 
 /// Something a pack did that the bot carries out or reports.
 #[derive(Debug, Clone, PartialEq)]
@@ -139,16 +135,9 @@ impl BotPacks {
             draw_error: Default::default(),
         };
         let mut out = Vec::new();
+        // A pack started inside an arena was told it is in one: the sandbox
+        // calls `on_arena_enter` right after `on_load`.
         running.take(&outcome, &mut out);
-        // A pack started inside an arena is told it is in one.
-        if let Some(name) = &self.arena
-            && running.script.is_running()
-        {
-            let o = running
-                .script
-                .call("on_arena_enter", &[oss_sandbox::Value::str(name)], now);
-            running.take(&o, &mut out);
-        }
         self.list.push(running);
         out
     }

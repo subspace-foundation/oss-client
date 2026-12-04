@@ -417,6 +417,20 @@ fn num(v: f64) -> String {
     }
 }
 
+/// The options a drawing call was given, as `, {name = value, ...}`, or
+/// nothing when it was given none.
+fn opts(given: &[(&str, Option<String>)]) -> String {
+    let set: Vec<String> = given
+        .iter()
+        .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k} = {v}")))
+        .collect();
+    if set.is_empty() {
+        String::new()
+    } else {
+        format!(", {{{}}}", set.join(", "))
+    }
+}
+
 /// One drawing call, as the conformance `ui` effects name it.
 pub fn describe_draw(op: &DrawOp) -> String {
     let opt = |o: &Option<String>| o.as_ref().map(|t| format!(", {t:?}")).unwrap_or_default();
@@ -429,7 +443,53 @@ pub fn describe_draw(op: &DrawOp) -> String {
             num(*h),
             opt(title)
         ),
-        DrawOp::Text { x, y, text } => format!("text({}, {}, {text:?})", num(*x), num(*y)),
+        DrawOp::Text {
+            x,
+            y,
+            text,
+            color,
+            align,
+        } => format!(
+            "text({}, {}, {text:?}{})",
+            num(*x),
+            num(*y),
+            opts(&[
+                ("color", color.map(|c| format!("{:?}", c.name()))),
+                ("align", align.map(|a| format!("{:?}", a.name()))),
+            ])
+        ),
+        DrawOp::Rect {
+            x,
+            y,
+            w,
+            h,
+            color,
+            fill,
+        } => format!(
+            "rect({}, {}, {}, {}{})",
+            num(*x),
+            num(*y),
+            num(*w),
+            num(*h),
+            opts(&[
+                ("color", color.map(|c| format!("{:?}", c.name()))),
+                ("fill", fill.map(|f| f.to_string())),
+            ])
+        ),
+        DrawOp::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            color,
+        } => format!(
+            "line({}, {}, {}, {}{})",
+            num(*x1),
+            num(*y1),
+            num(*x2),
+            num(*y2),
+            opts(&[("color", color.map(|c| format!("{:?}", c.name())))])
+        ),
         DrawOp::Button {
             x,
             y,
