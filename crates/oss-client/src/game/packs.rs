@@ -33,6 +33,13 @@ const CONSOLE_LINE_BYTES: usize = 200;
 /// Lines of one error kept in the console: its message and the top of its
 /// traceback.
 const ERROR_LINES: usize = 8;
+/// Seconds of frame time between pack ticks: the game's logic rate (100 a
+/// second). `on_tick` runs at most this often, however fast the frames are,
+/// with the time since its last run; draw hooks run only when something
+/// could have changed (oss-client#106). Calling every hook on every frame
+/// let an uncapped frame rate push even an empty hook over the sandbox's
+/// CPU budget.
+const TICK_SECS: f64 = 0.01;
 
 /// A line of the console overlay.
 #[derive(Debug, Clone, PartialEq)]
@@ -179,6 +186,10 @@ struct Running {
     hud: Vec<DrawOp>,
     world: Vec<DrawOp>,
     buttons: Vec<(Rect, String)>,
+    /// Whether the world and HUD draw hooks are due: set by any other call
+    /// into the pack (a tick, input, `DATA`), cleared by the draw. Between
+    /// those the pack's last drawing is kept.
+    redraw: [bool; 2],
     told_disabled: bool,
     /// The player muted it in the Packs menu: its sounds are not played.
     muted: bool,
@@ -198,6 +209,8 @@ pub(super) struct Packs {
     /// Pack ids the player muted, so a pack started later is muted from its
     /// first call (`on_load` included).
     muted: BTreeSet<String>,
+    /// Frame time not yet given to the packs' `on_tick` (see [`TICK_SECS`]).
+    tick_due: f64,
 }
 
 impl Default for Packs {
@@ -209,6 +222,7 @@ impl Default for Packs {
             stale: Vec::new(),
             console: Console::default(),
             muted: BTreeSet::new(),
+            tick_due: 0.0,
         }
     }
 }
@@ -268,6 +282,7 @@ impl Packs {
             hud: Vec::new(),
             world: Vec::new(),
             buttons: Vec::new(),
+            redraw: [true; 2],
             told_disabled: false,
             muted: self.muted.contains(&pack.manifest.pack_id),
         };
@@ -432,7 +447,8 @@ impl Packs {
         self.console.lines().map(|l| l.text.clone()).collect()
     }
 
-    /// Updates what the packs see, calls `on_tick` and fires due timers.
+    /// Updates what the packs see, calls `on_tick` and fires due timers,
+    /// once [`TICK_SECS`] of frame time has built up since the last time.
     pub fn tick(
         &mut self,
         dt: f64,
@@ -441,6 +457,11 @@ impl Packs {
         arena: Option<&str>,
         reserved: &BTreeSet<String>,
     ) -> Vec<Request> {
+        self.tick_due += dt;
+        if self.tick_due < TICK_SECS {
+            return Vec::new();
+        }
+        let dt = std::mem::take(&mut self.tick_due);
         let now = self.now();
         let mut out = Vec::new();
         for p in &mut self.list {
@@ -570,14 +591,22 @@ impl Packs {
         out
     }
 
-    /// Calls each pack's draw hook for `layer` and keeps what it drew.
+    /// Calls each pack's draw hook for `layer`, if it is due, and keeps what
+    /// it drew.
     pub fn draw_hooks(&mut self, layer: Layer, screen: Screen) -> Vec<Request> {
         let now = self.now();
         let mut out = Vec::new();
+        let slot = match layer {
+            Layer::World => 0,
+            Layer::Hud => 1,
+        };
         for p in &mut self.list {
             if !p.script.is_running() {
                 p.hud.clear();
                 p.world.clear();
+                continue;
+            }
+            if !p.redraw[slot] {
                 continue;
             }
             let o = p.script.draw(layer, screen, now);
@@ -599,7 +628,11 @@ impl Packs {
                 Layer::Hud => p.hud = ops,
                 Layer::World => p.world = ops,
             }
+            // The draw itself does not make the other layer due.
+            let due = p.redraw;
             p.take(&o, now, &mut out, &mut self.console);
+            p.redraw = due;
+            p.redraw[slot] = false;
         }
         out
     }
@@ -716,6 +749,7 @@ impl Running {
     /// Turns a call's outcome into requests: sends, sounds, script log lines,
     /// errors and, once, why the pack stopped.
     fn take(&mut self, o: &Outcome, now: u64, out: &mut Vec<Request>, console: &mut Console) {
+        self.redraw = [true; 2];
         let failed_hard = matches!(o.error(), Some(ErrorClass::Budget | ErrorClass::Memory));
         for e in &o.effects {
             match e {
@@ -1225,5 +1259,97 @@ mod tests {
         assert_eq!(lines.last().unwrap(), "[P] line 29");
         assert!(c.visible(100 + super::CONSOLE_SHOW_MS - 1));
         assert!(!c.visible(100 + super::CONSOLE_SHOW_MS));
+    }
+
+    /// Runs the frame loop as fast as it goes (an uncapped frame rate) for
+    /// `secs` of real time, as the game does: ticks, then both draw layers.
+    /// Returns the frames run.
+    fn fly_uncapped(packs: &mut Packs, secs: f64) -> u64 {
+        let start = std::time::Instant::now();
+        let mut last = start;
+        let mut frames = 0;
+        while start.elapsed().as_secs_f64() < secs {
+            let dt = last.elapsed().as_secs_f64();
+            last = std::time::Instant::now();
+            packs.tick(
+                dt,
+                Some(player(1, 1)),
+                &[player(1, 1)],
+                Some("Arena One"),
+                &reserved(),
+            );
+            packs.draw_hooks(Layer::World, SCREEN);
+            packs.draw_hooks(Layer::Hud, SCREEN);
+            frames += 1;
+        }
+        frames
+    }
+
+    /// A pack whose id and name are `id`, running `source`.
+    fn named_pack(id: &str, source: &str) -> Pack {
+        let mut pack = script_pack(source);
+        pack.manifest.pack_id = id.into();
+        pack.manifest.name = id.into();
+        pack
+    }
+
+    /// oss-client#106: an uncapped frame rate must not push light per-frame
+    /// hooks (Arena Clock, empty hooks) over the CPU budget, while a pack that
+    /// really uses too much time is still stopped: one whose hooks each run a
+    /// long loop (the CPU budget), and one that never returns (the
+    /// instruction budget).
+    #[test]
+    fn an_uncapped_frame_rate_stops_only_packs_that_use_too_much_time() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("arena-clock"), 1, reserved());
+        packs.start(
+            &named_pack(
+                "test.empty",
+                "function on_tick(dt) end\nfunction on_draw_hud(ui) end\nfunction on_draw_world(g) end",
+            ),
+            2,
+            reserved(),
+        );
+        packs.start(
+            &named_pack(
+                "test.heavy",
+                "local function work() local n = 0 for i = 1, 50000 do n = n + i end return n end\n\
+                 function on_tick(dt) work() end\nfunction on_draw_hud(ui) work() end",
+            ),
+            3,
+            reserved(),
+        );
+        packs.start(
+            &named_pack(
+                "test.busy",
+                "function on_draw_hud(ui) while true do end end",
+            ),
+            4,
+            reserved(),
+        );
+        let frames = fly_uncapped(&mut packs, 4.0);
+        eprintln!("{frames} frames in 4 s");
+        let state = |id: &str| {
+            let p = packs.list.iter().find(|p| p.pack_id == id).unwrap();
+            (p.script.is_running(), p.script.disabled().cloned())
+        };
+        for id in ["example.arena-clock", "test.empty"] {
+            let (running, why) = state(id);
+            assert!(running, "{id} stopped after {frames} frames: {why:?}");
+        }
+        for id in ["test.heavy", "test.busy"] {
+            let (running, why) = state(id);
+            assert!(!running, "{id} still running after {frames} frames");
+            assert_eq!(
+                why.map(|f| f.class),
+                Some(oss_sandbox::ErrorClass::Budget),
+                "{id}"
+            );
+        }
+        let (_, heavy) = state("test.heavy");
+        assert!(
+            heavy.unwrap().message.contains("ms of CPU"),
+            "stopped by the CPU budget"
+        );
     }
 }

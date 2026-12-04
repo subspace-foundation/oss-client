@@ -22,9 +22,9 @@ the client. This page is what got in the way, ranked by how much it matters.
 
 Three things stop the interesting packs:
 
-1. **Packs that draw are stopped within seconds** in the test's client
-   (oss-client#106). Even an empty `on_tick`/`on_draw_hud`, and the example
-   Arena Clock, were stopped for "too much time" two seconds in.
+1. **Packs that draw were stopped within seconds** in the test's client
+   (oss-client#106, now fixed). Even an empty `on_tick`/`on_draw_hud`, and the
+   example Arena Clock, were stopped for "too much time" two seconds in.
 2. **The events most "cool" packs start from don't exist**: kills,
    deaths, chat (subspace-extensions#32). A kill-streak announcer can't
    be made, by a client pack or by a zone's Lua module.
@@ -52,14 +52,15 @@ Kill Streak only works with a practice key.
   size), but no pack's drawing was seen.
 - Every finding below comes from what the scripts printed, the client's log,
   and `oss-pack`.
-- This is also how #106 showed up. Whether a visible window hits it too is
-  part of that issue.
+- This is also how #106 showed up. The client then ran frames as fast as it
+  could and called every hook on every frame. It now calls them at the
+  game's logic rate (see "Limits" in packs.md).
 
 ## Gaps, ranked by impact
 
 | # | Gap | Impact | Where |
 |---|---|---|---|
-| 1 | **Packs with per-frame hooks are stopped for "too much time" within seconds**, even when the hooks are empty. Likely cause: the sandbox counts wall-clock time around each call against 20 ms a second, and the client calls `on_tick` and `on_draw_hud` every frame with no frame cap. | Every pack that draws or ticks. Includes the shipped Arena Clock. | oss-client#106 |
+| 1 | **Packs with per-frame hooks are stopped for "too much time" within seconds**, even when the hooks are empty. Likely cause: the sandbox counts wall-clock time around each call against 20 ms a second, and the client calls `on_tick` and `on_draw_hud` every frame with no frame cap. | Every pack that draws or ticks. Includes the shipped Arena Clock. | oss-client#106 (fixed: confirmed cause, hooks now run at the logic rate) |
 | 2 | **No kill, death or chat events**, in the client API or the server module API. | Kill streaks, kill feeds, scoreboards, bounty alerts, chat-driven games. | subspace-extensions#32 |
 | 3 | **`oss-pack run` can't test game state or drawing.** Offline: no player, no players, no arena, draw hooks never called. With `--server`: `oss.me()` nil and no players, even with three in the arena. A pack started in an arena never gets `on_arena_enter`. | Authors find drawing and logic bugs only in the client, by eye. | oss-client#107 |
 | 4 | **The drawing API is thin.** No text options listed (unknown ones are silently ignored), no text width, no rectangle or line, no mapping between world and screen, and HUD units undefined (they are UI-scaled: 1280×800 on a 2560×1600 window at scale 2). | HUDs look bolted on. Markers and arrows need guesswork or an image each. | subspace-extensions#33 |

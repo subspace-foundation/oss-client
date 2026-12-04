@@ -223,3 +223,14 @@ The checks enforce the spec's limits. A pack is at most 4 MiB zipped and 16 MiB 
 with at most 256 files and no script over 256 KiB. `api_version` must be one the client
 supports (1 today). The pack-format page of the extension spec has every field and rule;
 `validate` tells you which one a pack breaks.
+
+While it runs, a script gets the spec's sandbox budget: about 100 000 instructions per call
+and 20 ms of CPU per second. Three overruns within a minute stop the pack, and the client
+says so ("it used too much time"). The client calls the hooks at the game's logic rate,
+not once per frame, so a light pack stays well inside the budget at any frame rate:
+
+- `on_tick(dt)` runs at most 100 times a second. `dt` is the time since its last run.
+- Timers fire on those ticks.
+- `on_draw_world` and `on_draw_hud` run when something may have changed: after a tick, a
+  key, a click or zone `DATA`. Between runs, the client keeps drawing what the hook last
+  drew.
