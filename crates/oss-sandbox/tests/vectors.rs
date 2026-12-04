@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use oss_sandbox::client::{
     ChatKind, ClientApi, ClientState, Command, GameEvent, Player, Screen, Walls,
 };
+use oss_sandbox::store::{Saved, Store};
 use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
 use serde_json::{Value as Json, json};
 
@@ -123,6 +124,20 @@ fn player(j: &Json) -> Player {
     }
 }
 
+/// The host's `store`: the pack's saved data at start.
+fn store(j: &Json) -> Store {
+    let mut s = Store::default();
+    for (k, v) in j.as_object().into_iter().flatten() {
+        let value = match v {
+            Json::String(t) => Saved::Text(t.as_bytes().to_vec()),
+            Json::Number(n) => Saved::Number(n.as_f64().unwrap()),
+            _ => panic!("store value {v}"),
+        };
+        assert!(s.set(k.as_bytes(), Some(value)));
+    }
+    s
+}
+
 /// The host's `walls`: the listed tiles stop a ship, the rest of the map not.
 fn walls(j: &Json) -> Option<Walls> {
     let tiles: BTreeSet<(u16, u16)> = j
@@ -189,6 +204,7 @@ fn client_api(host: &Json) -> ClientApi {
             .unwrap_or_default(),
         arena_name: host["arena_name"].as_str().map(String::from),
         walls: walls(&host["walls"]),
+        store: store(&host["store"]),
         commands: commands(&host["commands"]),
         sounds: strings("sounds"),
         reserved_keys: strings("reserved_keys"),
@@ -267,10 +283,20 @@ impl Runner for Script<ClientApi> {
 
     fn game_step(&mut self, kind: &str, data: &Json, now: u64) -> Outcome {
         if kind == "commands" {
-            // The client's list changed: the host updates it, then tells
-            // the pack.
+            // The client's list arrived: when it differs from the one the
+            // pack sees, the host updates it, then tells the pack.
             let list = commands(&data["commands"]);
-            self.api().update(|s| s.commands = list);
+            let mut changed = false;
+            self.api().update(|s| {
+                changed = s.commands != list;
+                s.commands = list;
+            });
+            if !changed {
+                return Outcome {
+                    result: Ok(Vec::new()),
+                    effects: Vec::new(),
+                };
+            }
             return self.commands_changed(now);
         }
         self.game(&game_event(kind, data), now)
@@ -388,5 +414,6 @@ fn client_pack_api() {
         "lua-client-api/game-events.json",
         "lua-client-api/commands.json",
         "lua-client-api/state.json",
+        "lua-client-api/store.json",
     ]);
 }

@@ -190,6 +190,8 @@ pub enum Choice {
     Mute { pack_id: String, muted: bool },
     /// Empty the pack cache (asked twice).
     ClearCache,
+    /// Delete this pack's saved data for this zone (asked twice).
+    ClearData { pack_id: String },
 }
 
 /// The Packs menu: its rows, the selected one, the saved choices.
@@ -202,6 +204,8 @@ pub struct PackList {
     prefs_path: Option<PathBuf>,
     /// C was pressed once: the next C clears the cache.
     pub clear_armed: bool,
+    /// D was pressed once: the next D clears the selected pack's saved data.
+    pub clear_data_armed: bool,
     /// The pack cache's archives and their bytes, counted when the menu opens.
     pub cache: (usize, u64),
     /// The menu is on screen.
@@ -330,12 +334,14 @@ impl PackList {
         let last = self.rows.len().saturating_sub(1) as isize;
         self.selected = (self.selected as isize + step).clamp(0, last) as usize;
         self.clear_armed = false;
+        self.clear_data_armed = false;
     }
 
     /// On or off for the selected pack, if it may be switched. The choice
     /// is saved, so it holds after a reconnect.
     pub fn toggle_selected(&mut self) -> Option<Choice> {
         self.clear_armed = false;
+        self.clear_data_armed = false;
         let row = self.rows.get_mut(self.selected)?;
         if !row.switchable() {
             return None;
@@ -361,6 +367,7 @@ impl PackList {
     /// Mutes or unmutes the selected pack's sounds, and saves the choice.
     pub fn mute_selected(&mut self) -> Option<Choice> {
         self.clear_armed = false;
+        self.clear_data_armed = false;
         let row = self.rows.get_mut(self.selected)?;
         row.muted = !row.muted;
         if row.muted {
@@ -376,8 +383,22 @@ impl PackList {
         Some(choice)
     }
 
+    /// D: the first press asks, the second clears the selected pack's saved
+    /// data.
+    pub fn clear_data(&mut self) -> Option<Choice> {
+        self.clear_armed = false;
+        let pack_id = self.rows.get(self.selected)?.pack_id.clone();
+        if std::mem::take(&mut self.clear_data_armed) {
+            Some(Choice::ClearData { pack_id })
+        } else {
+            self.clear_data_armed = true;
+            None
+        }
+    }
+
     /// C: the first press asks, the second clears.
     pub fn clear_cache(&mut self) -> Option<Choice> {
+        self.clear_data_armed = false;
         if self.clear_armed {
             self.clear_armed = false;
             Some(Choice::ClearCache)
@@ -597,6 +618,31 @@ mod tests {
         assert_eq!(list.selected, 1);
         list.select(-9);
         assert_eq!(list.selected, 0);
+    }
+
+    #[test]
+    fn clearing_saved_data_asks_first_for_the_selected_pack() {
+        let mut list = PackList::default();
+        assert_eq!(list.clear_data(), None, "no pack, nothing to clear");
+        list.listed(&[
+            listing("example.a", false, 1),
+            listing("example.b", false, 2),
+        ]);
+        list.select(1);
+        assert_eq!(list.clear_data(), None);
+        assert!(list.clear_data_armed);
+        assert_eq!(
+            list.clear_data(),
+            Some(Choice::ClearData {
+                pack_id: list.rows[1].pack_id.clone()
+            })
+        );
+        assert_eq!(list.clear_data(), None);
+        list.select(-1);
+        assert!(!list.clear_data_armed, "moving disarms");
+        assert_eq!(list.clear_data(), None);
+        assert_eq!(list.clear_cache(), None);
+        assert!(!list.clear_data_armed, "another key disarms");
     }
 
     #[test]

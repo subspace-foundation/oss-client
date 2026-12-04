@@ -141,7 +141,7 @@ pub fn default_cache_dir(server: &str) -> PathBuf {
 
 /// `server` ("host:port") as a file name: letters, digits and dots kept,
 /// anything else `_`.
-pub(crate) fn safe_server(server: &str) -> String {
+pub fn safe_server(server: &str) -> String {
     server
         .chars()
         .map(|c| {

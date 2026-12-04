@@ -1,13 +1,13 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "lua-client-api",
-  "spec_version": "0.3.0",
+  "spec_version": "0.6.0",
   "description": "oss.commands() and on_commands: the zone's command list as a pack reads it, through the commands game step.",
   "cases": [
     {
       "id": "commands-list",
       "description": "oss.commands() returns the client's list, one table per command, with targets as words in bit order.",
-      "section": "game-state",
+      "section": "commands",
       "op": "run",
       "input": {
         "profile": "client",
@@ -32,7 +32,7 @@
             "Ctrl",
             "Tab",
             "Enter",
-            "Escape"
+            "Esc"
           ],
           "commands": [
             {
@@ -84,7 +84,7 @@
     {
       "id": "commands-help-text",
       "description": "help keeps its line breaks.",
-      "section": "game-state",
+      "section": "commands",
       "op": "run",
       "input": {
         "profile": "client",
@@ -109,7 +109,7 @@
             "Ctrl",
             "Tab",
             "Enter",
-            "Escape"
+            "Esc"
           ],
           "commands": [
             {
@@ -144,8 +144,11 @@
     {
       "id": "commands-none",
       "description": "With no list, oss.commands() returns an empty list, not nil.",
-      "section": "game-state",
+      "section": "commands",
       "op": "run",
+      "tags": [
+        "negative"
+      ],
       "input": {
         "profile": "client",
         "host": {
@@ -169,7 +172,7 @@
             "Ctrl",
             "Tab",
             "Enter",
-            "Escape"
+            "Esc"
           ],
           "commands": []
         },
@@ -193,8 +196,11 @@
     {
       "id": "commands-are-copies",
       "description": "Changing a returned table changes nothing in the client.",
-      "section": "game-state",
+      "section": "commands",
       "op": "run",
+      "tags": [
+        "security"
+      ],
       "input": {
         "profile": "client",
         "host": {
@@ -218,7 +224,7 @@
             "Ctrl",
             "Tab",
             "Enter",
-            "Escape"
+            "Esc"
           ],
           "commands": [
             {
@@ -254,7 +260,7 @@
     {
       "id": "on-commands",
       "description": "When the list changes, on_commands runs, and oss.commands() returns the new list.",
-      "section": "hooks",
+      "section": "commands",
       "op": "run",
       "input": {
         "profile": "client",
@@ -279,7 +285,7 @@
             "Ctrl",
             "Tab",
             "Enter",
-            "Escape"
+            "Esc"
           ],
           "commands": [
             {
@@ -359,7 +365,7 @@
     {
       "id": "on-commands-emptied",
       "description": "A list that becomes empty is a change too.",
-      "section": "hooks",
+      "section": "commands",
       "op": "run",
       "input": {
         "profile": "client",
@@ -384,7 +390,7 @@
             "Ctrl",
             "Tab",
             "Enter",
-            "Escape"
+            "Esc"
           ],
           "commands": [
             {
@@ -432,7 +438,7 @@
     {
       "id": "on-commands-not-defined",
       "description": "Without on_commands the change is silent, and the new list is still there.",
-      "section": "hooks",
+      "section": "commands",
       "op": "run",
       "input": {
         "profile": "client",
@@ -457,7 +463,7 @@
             "Ctrl",
             "Tab",
             "Enter",
-            "Escape"
+            "Esc"
           ],
           "commands": []
         },
@@ -512,6 +518,90 @@
               "values": [
                 2
               ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "on-commands-same-list",
+      "description": "A list equal to the one the client holds is not a change: on_commands does not run.",
+      "section": "commands",
+      "op": "run",
+      "tags": [
+        "negative"
+      ],
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "commands": [
+            {
+              "name": "find",
+              "args": "<name>",
+              "summary": "Where a player is.",
+              "category": "",
+              "help": "",
+              "targets": [
+                "none",
+                "player"
+              ]
+            }
+          ]
+        },
+        "source": "function on_commands() print('changed') end",
+        "steps": [
+          {
+            "game": "commands",
+            "data": {
+              "commands": [
+                {
+                  "name": "find",
+                  "args": "<name>",
+                  "summary": "Where a player is.",
+                  "category": "",
+                  "help": "",
+                  "targets": [
+                    "none",
+                    "player"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
               "effects": []
             }
           ]
