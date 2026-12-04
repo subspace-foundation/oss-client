@@ -1,0 +1,1248 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.7.0",
+  "description": "oss.chat_input: fills the chat line, only during the pack's own key or click input, at most 250 bytes, no control characters.",
+  "cases": [
+    {
+      "id": "chat-input-on-click",
+      "description": "On the pack's own click, chat_input fills the chat line and returns true.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(tostring(oss.chat_input(':Pilot Seven:')))\nend",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "click",
+                "id": "pm"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "chat_input": {
+                    "text": ":Pilot Seven:"
+                  }
+                },
+                {
+                  "print": "true"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-on-key",
+      "description": "On the pack's own key, chat_input fills the chat line.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(tostring(oss.chat_input('?card off')))\nend",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "key",
+                "key": "F8",
+                "down": true
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "chat_input": {
+                    "text": "?card off"
+                  }
+                },
+                {
+                  "print": "true"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-250-bytes",
+      "description": "Exactly 250 bytes is allowed.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(tostring(oss.chat_input(string.rep('a', 250))))\nend",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "click",
+                "id": "pm"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "chat_input": {
+                    "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                },
+                {
+                  "print": "true"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-251-bytes",
+      "description": "251 bytes is a limit error.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(tostring(oss.chat_input(string.rep('a', 251))))\nend",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "click",
+                "id": "pm"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "limit"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-counts-bytes",
+      "description": "The cap is in bytes: 125 two-byte characters fit, 126 do not.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  if ev.id == 'a' then oss.chat_input(string.rep('\\195\\169', 125)) else oss.chat_input(string.rep('\\195\\169', 126)) end\nend",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "click",
+                "id": "a"
+              }
+            ]
+          },
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "click",
+                "id": "b"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "chat_input": {
+                    "text": "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+                  }
+                }
+              ]
+            },
+            {
+              "error": "limit"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-limit-is-catchable",
+      "description": "The limit error is an ordinary Lua error: pcall catches it.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(tostring((pcall(oss.chat_input, string.rep('a', 251)))))\nend",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "click",
+                "id": "pm"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "false"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-newline",
+      "description": "A newline is a control character: runtime error.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(tostring(oss.chat_input('hi\\nthere')))\nend",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "click",
+                "id": "pm"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-tab",
+      "description": "A tab is a control character: runtime error.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(tostring(oss.chat_input('a\\tb')))\nend",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "click",
+                "id": "pm"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-delete",
+      "description": "0x7F is a control character: runtime error.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(tostring(oss.chat_input('a\\127b')))\nend",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "click",
+                "id": "pm"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-not-a-string",
+      "description": "A missing text is a wrong argument type: runtime error.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(tostring(oss.chat_input()))\nend",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "click",
+                "id": "pm"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-in-a-tick",
+      "description": "Outside the pack's own key or click, chat_input is a runtime error.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_tick(dt) oss.chat_input('hi') end",
+        "steps": [
+          {
+            "call": "on_tick",
+            "args": [
+              0.01
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-in-on-load",
+      "description": "In on_load, chat_input is a runtime error (reported; the pack keeps running).",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_load() oss.chat_input('hi') end",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "chat-input-when-the-script-calls-on-ui-event",
+      "description": "A click event the script makes up and passes to on_ui_event itself is not the player's input.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(tostring(oss.chat_input('hi')))\nend\nfunction on_tick(dt) on_ui_event({ kind = 'click', id = 'pm' }) end",
+        "steps": [
+          {
+            "call": "on_tick",
+            "args": [
+              0.01
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-on-select",
+      "description": "The select event is not the pack's own key or click: chat_input is a runtime error.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(tostring(oss.chat_input('hi')))\nend",
+        "steps": [
+          {
+            "game": "select",
+            "data": {
+              "pid": 7
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-on-ext",
+      "description": "Data from the zone is not the player's input.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ext(p) oss.chat_input(p) end",
+        "steps": [
+          {
+            "call": "on_ext",
+            "args": [
+              "hi"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "chat-input-twice",
+      "description": "Each call is one effect; the chat line holds the last.",
+      "section": "the-chat-line",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  oss.chat_input('one')\n  oss.chat_input('two')\nend",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "click",
+                "id": "pm"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "chat_input": {
+                    "text": "one"
+                  }
+                },
+                {
+                  "chat_input": {
+                    "text": "two"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

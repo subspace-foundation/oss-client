@@ -101,6 +101,26 @@ pub(super) fn radar_area(
     radar_window(full, view, s.big_radar, cam)
 }
 
+/// Where the radar sits on the HUD and what it shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct RadarSpot {
+    /// Its top-left corner, in HUD units.
+    pub x: f32,
+    pub y: f32,
+    /// Its side, in HUD units.
+    pub dim: f32,
+    /// The world pixels it shows, as [`radar_area`] gives them.
+    pub area: (f32, f32, f32, f32),
+}
+
+/// The radar's place on a HUD `view` units large and the world it shows,
+/// with the camera at `cam`; `None` while there is no radar.
+pub(super) fn radar_spot(s: &Sandbox, cam: (f32, f32), view: (f32, f32)) -> Option<RadarSpot> {
+    let area = radar_area(s, cam, view)?;
+    let (dim, x, y) = radar_place(view.0, view.1, s.big_radar);
+    Some(RadarSpot { x, y, dim, area })
+}
+
 /// [`radar_area`] for a radar image `full` texels across.
 fn radar_window(
     full: f32,

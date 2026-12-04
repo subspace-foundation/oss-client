@@ -114,6 +114,8 @@ pub(super) enum Request {
     },
     /// A line for the chat log.
     Message { text: String, color: u32 },
+    /// `oss.chat_input`: put this text in the chat line, unsent.
+    ChatInput(String),
 }
 
 /// The audio cache key a pack's sound plays under. `generation` counts the
@@ -225,6 +227,8 @@ pub(super) struct Packs {
     arena: Option<String>,
     /// Where the game was last drawn, for what packs may see.
     view: Option<View>,
+    /// The player the client has selected (`oss.selected()`), by pid.
+    selected: Option<i64>,
     /// The map's fixed walls, for the map load they were built from.
     base_walls: Option<(u64, Walls)>,
     /// The map's walls as they are now, for `oss.is_wall`; `None` before
@@ -257,6 +261,8 @@ pub struct View {
     pub world: (f32, f32),
     /// The HUD's size in HUD units.
     pub hud: (f32, f32),
+    /// HUD units per world pixel.
+    pub zoom: f32,
 }
 
 impl Default for Packs {
@@ -272,6 +278,7 @@ impl Default for Packs {
             commands: Vec::new(),
             arena: None,
             view: None,
+            selected: None,
             base_walls: None,
             walls: None,
             data_root: None,
@@ -329,6 +336,7 @@ impl Packs {
             arena_name: self.arena.clone(),
             walls: self.walls.clone(),
             store: self.read_store(&pack.manifest.pack_id),
+            selected: self.selected,
             ..Default::default()
         });
         let now = self.now();
@@ -781,6 +789,31 @@ impl Packs {
         out
     }
 
+    /// The player selected `pid` (a click on a ship, or the statbox), or
+    /// cleared the selection. `visible` is what the game shows now, so a
+    /// ship that just came into view can be selected. Each running pack
+    /// whose `oss.selected()` changes hears of it in `on_ui_event`.
+    pub fn select(&mut self, pid: Option<i64>, visible: &[Player]) -> Vec<Request> {
+        self.selected = pid;
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            p.api.update(|s| s.visible_players = visible.to_vec());
+            if p.script.is_running() {
+                let o = p.script.select(pid, now);
+                p.take(&o, now, &mut out, &mut self.console);
+            } else {
+                p.api.update(|s| s.selected = pid);
+            }
+        }
+        out
+    }
+
+    /// The player the client has selected, as last given to [`Self::select`].
+    pub fn selected(&self) -> Option<i64> {
+        self.selected
+    }
+
     /// The zone's command list is now `commands`. When that changes what
     /// `oss.commands()` returns, each running pack's `on_commands` runs.
     pub fn set_commands(&mut self, commands: Vec<Command>) -> Vec<Request> {
@@ -1214,6 +1247,9 @@ impl Running {
                         at: pos.map(|(x, y)| (x as f32, y as f32)),
                     })
                 }
+                Effect::ChatInput(text) if !failed_hard => {
+                    out.push(Request::ChatInput(text.clone()));
+                }
                 _ => {}
             }
         }
@@ -1646,6 +1682,47 @@ mod tests {
         assert!(
             got.last().unwrap().ends_with("12.5 10 1500 true nil nil"),
             "{got:?}"
+        );
+    }
+
+    /// The selection reaches every pack as a `select` event, only for a
+    /// player the game shows; `oss.chat_input` in the pack's own key event
+    /// becomes a request to fill the chat line.
+    #[test]
+    fn packs_hear_the_selection_and_fill_the_chat_line() {
+        let src = "function on_load() oss.bind_key('F8') end\nfunction on_ui_event(ev)\n  if ev.kind == 'select' then print('select ' .. tostring(ev.pid))\n  elseif ev.kind == 'key' and ev.down then oss.chat_input(':Pilot' .. tostring(oss.selected()) .. ':') end\nend";
+        let mut packs = Packs::default();
+        packs.start(&script_pack(src), 3, reserved());
+        let shown = [player(1, 1), player(2, 3)];
+        packs.select(Some(2), &shown);
+        assert_eq!(
+            packs.console_text().last().map(String::as_str),
+            Some("[Test] select 2")
+        );
+        let (taken, out) = packs.key("F8", true);
+        assert!(taken);
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, Request::ChatInput(t) if t == ":Pilot2:")),
+            "the chat line is filled"
+        );
+        // A player the game does not show clears the selection.
+        packs.select(Some(9), &shown);
+        assert_eq!(
+            packs.console_text().last().map(String::as_str),
+            Some("[Test] select nil")
+        );
+        // chat_input outside the player's own key or click is an error.
+        let src = "function on_tick() oss.chat_input('hi') end";
+        let mut packs = Packs::default();
+        packs.start(&script_pack(src), 3, reserved());
+        let out = packs.tick(0.05, None, &[], None, &reserved());
+        assert!(!out.iter().any(|r| matches!(r, Request::ChatInput(_))));
+        assert!(
+            packs
+                .console_text()
+                .iter()
+                .any(|l| l.contains("chat_input"))
         );
     }
 
