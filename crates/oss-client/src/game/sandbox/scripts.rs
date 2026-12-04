@@ -401,10 +401,14 @@ impl Sandbox {
         r: &mut Renderer,
     ) {
         if self.pack_host.any() {
+            // The world canvas's camera, and HUD units per world pixel,
+            // for `ui.from_world`; the same placing as `world_to`.
             let screen = Screen {
-                width: ui.view_w as f64,
-                height: ui.view_h as f64,
-                scale: ui.scale as f64,
+                glyph_width: packs::GLYPH_WIDTH as f64,
+                camera_x: world.cam.0 as f64,
+                camera_y: world.cam.1 as f64,
+                zoom: (world.scale / ui.scale) as f64,
+                ..Screen::new(ui.view_w as f64, ui.view_h as f64, ui.scale as f64)
             };
             let out = self.pack_host.draw_hooks(layer, screen);
             self.pack_requests(out);

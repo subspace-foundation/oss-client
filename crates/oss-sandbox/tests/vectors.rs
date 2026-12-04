@@ -71,7 +71,9 @@ fn effect_json(e: &Effect) -> Json {
         }
         Effect::Draw { op, .. } => json!({ "ui": match op {
             DrawOp::Panel { x, y, w, h, title } => json!({ "op": "panel", "x": x, "y": y, "w": w, "h": h, "title": title }),
-            DrawOp::Text { x, y, text } => json!({ "op": "text", "x": x, "y": y, "text": text }),
+            DrawOp::Text { x, y, text, color, align } => json!({ "op": "text", "x": x, "y": y, "text": text, "color": color.map(|c| c.name()), "align": align.map(|a| a.name()) }),
+            DrawOp::Rect { x, y, w, h, color, fill } => json!({ "op": "rect", "x": x, "y": y, "w": w, "h": h, "color": color.map(|c| c.name()), "fill": fill }),
+            DrawOp::Line { x1, y1, x2, y2, color } => json!({ "op": "line", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "color": color.map(|c| c.name()) }),
             DrawOp::Button { x, y, w, h, label, id } => json!({ "op": "button", "x": x, "y": y, "w": w, "h": h, "label": label, "id": id }),
             DrawOp::Image { asset, x, y, w, h } => json!({ "op": "image", "asset": asset, "x": x, "y": y, "w": w, "h": h }),
         }}),
@@ -139,7 +141,13 @@ fn commands(j: &Json) -> Vec<Command> {
         .unwrap_or_default()
 }
 
+thread_local! {
+    /// The host's `glyph_width` for the case being run.
+    static GLYPH_WIDTH: std::cell::Cell<f64> = const { std::cell::Cell::new(8.0) };
+}
+
 fn client_api(host: &Json) -> ClientApi {
+    GLYPH_WIDTH.set(host["glyph_width"].as_f64().unwrap_or(8.0));
     let strings = |k: &str| {
         host[k]
             .as_array()
@@ -216,10 +224,17 @@ fn game_event(kind: &str, d: &Json) -> GameEvent {
 impl Runner for Script<ClientApi> {
     fn call_step(&mut self, name: &str, args: &[Json], now: u64) -> Outcome {
         if let Some(ui) = args.first().and_then(|a| a.get("ui")) {
+            let or = |k: &str, d: f64| ui[k].as_f64().unwrap_or(d);
             let screen = Screen {
-                width: ui["width"].as_f64().unwrap(),
-                height: ui["height"].as_f64().unwrap(),
-                scale: ui["scale"].as_f64().unwrap(),
+                glyph_width: GLYPH_WIDTH.get(),
+                camera_x: or("camera_x", 0.0),
+                camera_y: or("camera_y", 0.0),
+                zoom: or("zoom", 1.0),
+                ..Screen::new(
+                    ui["width"].as_f64().unwrap(),
+                    ui["height"].as_f64().unwrap(),
+                    ui["scale"].as_f64().unwrap(),
+                )
             };
             let layer = if name == "on_draw_world" {
                 Layer::World
@@ -348,6 +363,8 @@ fn sandbox_require() {
 fn client_pack_api() {
     check(&[
         "lua-client-api/api.json",
+        "lua-client-api/clarifications.json",
+        "lua-client-api/drawing.json",
         "lua-client-api/example.json",
         "lua-client-api/game-events.json",
         "lua-client-api/commands.json",

@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use mlua::{Lua, MultiValue, Table, Value as LuaValue};
 
-use crate::{Api, DrawOp, Effect, Host, Layer, Outcome, Script, limit};
+use crate::{Align, Api, Color, DrawOp, Effect, Host, Layer, Outcome, Script, Value, limit};
 
 /// The largest `oss.send` payload: the default frame limit minus the header.
 pub const MAX_SEND: usize = 472;
@@ -63,15 +63,90 @@ pub struct Command {
     pub targets: Vec<String>,
 }
 
-/// The size of the screen a drawing context covers.
+/// The screen a drawing context covers: the HUD's size in HUD units (window
+/// pixels over the UI scale), the font, and the camera.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Screen {
-    /// Width in pixels.
+    /// Width in HUD units.
     pub width: f64,
-    /// Height in pixels.
+    /// Height in HUD units.
     pub height: f64,
     /// The player's UI scale.
     pub scale: f64,
+    /// How wide each character of the client's font is, in HUD units, for
+    /// `text_width`.
+    pub glyph_width: f64,
+    /// The world pixel at the centre of the screen.
+    pub camera_x: f64,
+    /// The world pixel at the centre of the screen.
+    pub camera_y: f64,
+    /// HUD units per world pixel.
+    pub zoom: f64,
+}
+
+impl Screen {
+    /// A screen of this size in HUD units, with an 8-unit font and the
+    /// camera at the world's origin at a zoom of 1.
+    pub const fn new(width: f64, height: f64, scale: f64) -> Self {
+        Self {
+            width,
+            height,
+            scale,
+            glyph_width: 8.0,
+            camera_x: 0.0,
+            camera_y: 0.0,
+            zoom: 1.0,
+        }
+    }
+}
+
+/// The key names `oss.bind_key` accepts (the page's table), case-sensitive.
+pub fn is_key_name(name: &str) -> bool {
+    const OTHERS: [&str; 23] = [
+        "Insert",
+        "Delete",
+        "Home",
+        "End",
+        "PgUp",
+        "PgDn",
+        "Up",
+        "Down",
+        "Left",
+        "Right",
+        "Numpad +",
+        "Numpad -",
+        "Numpad *",
+        "Numpad /",
+        "Numpad Enter",
+        "Space",
+        "Enter",
+        "Tab",
+        "Backspace",
+        "Esc",
+        "Shift",
+        "Ctrl",
+        "Alt",
+    ];
+    if name.is_empty() {
+        return false;
+    }
+    if OTHERS.contains(&name) {
+        return true;
+    }
+    let one = |s: &str, lo: u8, hi: u8| s.len() == 1 && (lo..=hi).contains(&s.as_bytes()[0]);
+    if one(name, b'A', b'Z') || one(name, b'0', b'9') {
+        return true;
+    }
+    if let Some(d) = name.strip_prefix("Numpad ") {
+        return one(d, b'0', b'9');
+    }
+    if let Some(n) = name.strip_prefix('F') {
+        return matches!(
+            n,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11" | "12"
+        );
+    }
+    false
 }
 
 /// An input event for a pack.
@@ -270,14 +345,56 @@ fn text(v: &LuaValue, what: &str) -> mlua::Result<String> {
     Ok(crate::truncate(s, MAX_DRAW_TEXT))
 }
 
-fn opt_field(opts: &LuaValue, key: &str) -> mlua::Result<Option<String>> {
+/// One option from `opts` (a table or nil), or nil. Options the page does
+/// not define are never read, so they are ignored.
+fn option(opts: &LuaValue, key: &str) -> mlua::Result<LuaValue> {
     match opts {
-        LuaValue::Nil => Ok(None),
-        LuaValue::Table(t) => match t.get::<LuaValue>(key)? {
-            LuaValue::Nil => Ok(None),
-            v => text(&v, key).map(Some),
-        },
+        LuaValue::Nil => Ok(LuaValue::Nil),
+        LuaValue::Table(t) => t.raw_get::<LuaValue>(key),
         _ => Err(mlua::Error::runtime("opts must be a table")),
+    }
+}
+
+/// A string option.
+fn opt_field(opts: &LuaValue, key: &str) -> mlua::Result<Option<String>> {
+    match option(opts, key)? {
+        LuaValue::Nil => Ok(None),
+        v @ LuaValue::String(_) => text(&v, key).map(Some),
+        _ => Err(mlua::Error::runtime(format!("opts.{key} must be a string"))),
+    }
+}
+
+/// A colour option: one of the colour names.
+fn opt_color(opts: &LuaValue) -> mlua::Result<Option<Color>> {
+    let Some(name) = opt_field(opts, "color")? else {
+        return Ok(None);
+    };
+    Color::NAMES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, c)| Some(*c))
+        .ok_or_else(|| mlua::Error::runtime("opts.color must be white, yellow, green, blue or red"))
+}
+
+fn opt_align(opts: &LuaValue) -> mlua::Result<Option<Align>> {
+    match opt_field(opts, "align")?.as_deref() {
+        None => Ok(None),
+        Some("left") => Ok(Some(Align::Left)),
+        Some("center") => Ok(Some(Align::Center)),
+        Some("right") => Ok(Some(Align::Right)),
+        Some(_) => Err(mlua::Error::runtime(
+            "opts.align must be left, center or right",
+        )),
+    }
+}
+
+fn opt_bool(opts: &LuaValue, key: &str) -> mlua::Result<Option<bool>> {
+    match option(opts, key)? {
+        LuaValue::Nil => Ok(None),
+        LuaValue::Boolean(b) => Ok(Some(b)),
+        _ => Err(mlua::Error::runtime(format!(
+            "opts.{key} must be true or false"
+        ))),
     }
 }
 
@@ -448,7 +565,7 @@ impl Api for ClientApi {
                 };
                 let key = key.to_string_lossy();
                 let mut i = inner.borrow_mut();
-                if key.is_empty() || i.state.reserved_keys.contains(&key) {
+                if !is_key_name(&key) || i.state.reserved_keys.contains(&key) {
                     return Ok(false);
                 }
                 i.bound_keys.insert(key);
@@ -471,6 +588,12 @@ impl Api for ClientApi {
     fn reloaded(&self) {
         self.0.borrow_mut().bound_keys.clear();
     }
+
+    /// A pack that starts or reloads inside an arena is told it entered.
+    fn after_load(&self) -> Option<(&'static str, Vec<Value>)> {
+        let arena = self.0.borrow().state.arena_name.clone()?;
+        Some(("on_arena_enter", vec![Value::str(&arena)]))
+    }
 }
 
 /// Builds a drawing context valid until [`end_draw`] runs for its generation.
@@ -492,7 +615,7 @@ fn draw_context(
     ctx.raw_set("height", screen.height)?;
     ctx.raw_set("scale", screen.scale)?;
     type Build = fn(&MultiValue) -> mlua::Result<DrawOp>;
-    let ops: [(&str, Build); 4] = [
+    let ops: [(&str, Build); 6] = [
         ("panel", |a| {
             Ok(DrawOp::Panel {
                 x: number(&arg(a, 0), "ui.panel: x")?,
@@ -503,10 +626,13 @@ fn draw_context(
             })
         }),
         ("text", |a| {
+            let opts = arg(a, 3);
             Ok(DrawOp::Text {
                 x: number(&arg(a, 0), "ui.text: x")?,
                 y: number(&arg(a, 1), "ui.text: y")?,
                 text: text(&arg(a, 2), "ui.text: text")?,
+                color: opt_color(&opts)?,
+                align: opt_align(&opts)?,
             })
         }),
         ("button", |a| {
@@ -526,6 +652,26 @@ fn draw_context(
                 y: number(&arg(a, 2), "ui.image: y")?,
                 w: opt_number(&arg(a, 3), "ui.image: w")?,
                 h: opt_number(&arg(a, 4), "ui.image: h")?,
+            })
+        }),
+        ("rect", |a| {
+            let opts = arg(a, 4);
+            Ok(DrawOp::Rect {
+                x: number(&arg(a, 0), "ui.rect: x")?,
+                y: number(&arg(a, 1), "ui.rect: y")?,
+                w: number(&arg(a, 2), "ui.rect: w")?,
+                h: number(&arg(a, 3), "ui.rect: h")?,
+                color: opt_color(&opts)?,
+                fill: opt_bool(&opts, "fill")?,
+            })
+        }),
+        ("line", |a| {
+            Ok(DrawOp::Line {
+                x1: number(&arg(a, 0), "ui.line: x1")?,
+                y1: number(&arg(a, 1), "ui.line: y1")?,
+                x2: number(&arg(a, 2), "ui.line: x2")?,
+                y2: number(&arg(a, 3), "ui.line: y2")?,
+                color: opt_color(&arg(a, 4))?,
             })
         }),
     ];
@@ -560,6 +706,52 @@ fn draw_context(
             })?,
         )?;
     }
+    // Measures: they draw nothing and are not counted, but are valid only
+    // during the hook too.
+    let live = {
+        let inner = inner.clone();
+        move || -> mlua::Result<()> {
+            match inner.borrow().draw {
+                Some((g, _)) if g == generation => Ok(()),
+                _ => Err(mlua::Error::runtime(
+                    "a drawing context is valid only during its hook",
+                )),
+            }
+        }
+    };
+    // World pixels per HUD unit, on the world context.
+    let per_unit = match layer {
+        Layer::Hud => 1.0,
+        Layer::World if screen.zoom > 0.0 => 1.0 / screen.zoom,
+        Layer::World => 1.0,
+    };
+    let check = live.clone();
+    ctx.raw_set(
+        "text_width",
+        lua.create_function(move |_, s: LuaValue| {
+            check()?;
+            let LuaValue::String(s) = s else {
+                return Err(mlua::Error::runtime("ui.text_width: text must be a string"));
+            };
+            let chars = String::from_utf8_lossy(&s.as_bytes()).chars().count();
+            Ok(chars as f64 * screen.glyph_width * per_unit)
+        })?,
+    )?;
+    ctx.raw_set(
+        "from_world",
+        lua.create_function(move |_, (x, y): (LuaValue, LuaValue)| {
+            live()?;
+            let x = number(&x, "ui.from_world: x")?;
+            let y = number(&y, "ui.from_world: y")?;
+            Ok(match layer {
+                Layer::World => (x, y),
+                Layer::Hud => (
+                    (x - screen.camera_x) * screen.zoom + screen.width / 2.0,
+                    (y - screen.camera_y) * screen.zoom + screen.height / 2.0,
+                ),
+            })
+        })?,
+    )?;
     Ok(ctx)
 }
 
@@ -668,5 +860,52 @@ impl Script<ClientApi> {
     /// Calls `on_tick(dt)`, `dt` in seconds.
     pub fn tick(&mut self, dt: f64, now_ms: u64) -> Outcome {
         self.call("on_tick", &[crate::Value::Number(dt)], now_ms)
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::is_key_name;
+
+    #[test]
+    fn key_names_are_exactly_the_table() {
+        for k in [
+            "F1",
+            "F12",
+            "A",
+            "Z",
+            "0",
+            "9",
+            "Numpad 0",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad Enter",
+            "PgDn",
+            "Space",
+            "Esc",
+            "Alt",
+        ] {
+            assert!(is_key_name(k), "{k}");
+        }
+        for k in [
+            "",
+            "F0",
+            "F13",
+            "F05",
+            "F+5",
+            "F 1",
+            "f1",
+            "a",
+            "AB",
+            "10",
+            "Numpad 10",
+            "Numpad +5",
+            "space",
+            "Escape",
+            "Numpad",
+            "Numpad ",
+        ] {
+            assert!(!is_key_name(k), "{k}");
+        }
     }
 }

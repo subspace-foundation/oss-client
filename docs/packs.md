@@ -257,6 +257,32 @@ messages, messages from other zones, chat channels, moderator messages, or the c
 the player types (`?` or `*`). A pack can send what it reads to its zone, so it only ever
 reads what everyone in the arena could.
 
+## Drawing and keys
+
+`on_draw_hud(ui)` draws in HUD units: the window's pixels divided by the player's UI scale,
+so `ui.width` by `ui.height`, the same look at every scale. `on_draw_world(g)` draws in the
+map's pixels. Besides `panel`, `text`, `button` and `image`, both contexts have:
+
+- `ui.rect(x, y, w, h, {color = "red", fill = true})`, an outline one unit wide unless
+  `fill` is true, and `ui.line(x1, y1, x2, y2, {color = "green"})`, one unit wide.
+- `ui.text(x, y, text, {color = "yellow", align = "center"})`. Colours are the game's
+  text colours by name: `"white"` (the default), `"yellow"`, `"green"`, `"blue"` and
+  `"red"`, drawn in the player's palette. `align` is `"left"`, `"center"` or `"right"`.
+- `ui.text_width(text)`, the width the client's font gives the text: centre or size things
+  with it rather than assuming 8 units a character.
+- `ui.from_world(x, y)`, where a world pixel is on the HUD this frame (off screen too), to
+  draw a HUD marker or an edge arrow toward something in the world.
+
+An option the API does not have is ignored; one with a wrong value is an error. `text_width`
+and `from_world` do not count toward the 1000 drawing calls per hook.
+
+`oss.bind_key` takes the key names the API lists (`F1` to `F12`, `A` to `Z`, `0` to `9`,
+`Numpad 0` to `Numpad 9` and the keypad's operators and Enter, the arrows, `Insert`,
+`Delete`, `Home`, `End`, `PgUp`, `PgDn`, `Space`, `Enter`, `Tab`, `Backspace`, `Esc`,
+`Shift`, `Ctrl`, `Alt`), spelled exactly, and refuses the keys chat typing uses. A pack
+that starts or is reloaded while the player is in an arena gets `on_arena_enter(name)`
+right after `on_load`, so it needs no separate start-up path.
+
 ## Zone commands
 
 A zone that supports command discovery sends the client the commands the player may use.
