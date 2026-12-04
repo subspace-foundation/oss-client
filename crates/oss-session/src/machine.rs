@@ -110,7 +110,7 @@ fn kept(path: &Path, make: impl FnOnce() -> u32) -> u32 {
 }
 
 /// A random id in [`RANDOM_RANGE`], from the standard library's per-process
-/// random hash keys and the clock.
+/// random hash keys, the clock and (outside a browser) the process id.
 fn random_id() -> u32 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -119,6 +119,9 @@ fn random_id() -> u32 {
             .duration_since(web_time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos()),
     );
+    // A browser has no process ids (std panics there); the clock and the
+    // hash keys are enough.
+    #[cfg(not(target_arch = "wasm32"))]
     h.write_u32(std::process::id());
     let span = RANDOM_RANGE.end() - RANDOM_RANGE.start() + 1;
     RANDOM_RANGE.start() + (h.finish() % u64::from(span)) as u32
