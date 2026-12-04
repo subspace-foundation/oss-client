@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Instant;
 
 use oss_sandbox::client::{
-    ClientApi, ClientState, Command, GameEvent, Pack as Script, Player, Screen, UiEvent,
+    ClientApi, ClientState, Command, GameEvent, Pack as Script, Player, Screen, UiEvent, Walls,
 };
 use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome};
 use oss_session::pack::Pack;
@@ -218,6 +218,28 @@ pub(super) struct Packs {
     /// The arena the player is in, if any: a pack started there is told it
     /// entered it.
     arena: Option<String>,
+    /// Where the game was last drawn, for what packs may see.
+    view: Option<View>,
+    /// The map's fixed walls, for the map load they were built from.
+    base_walls: Option<(u64, Walls)>,
+    /// The map's walls as they are now, for `oss.is_wall`; `None` before
+    /// the client has a map.
+    walls: Option<Walls>,
+}
+
+/// Tiles whose state changes during play (doors, bricks): whether each
+/// stops a ship now.
+pub type TileStates = BTreeMap<(u16, u16), bool>;
+
+/// Where the game was last drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// The world pixel at the centre of the screen.
+    pub cam: (f32, f32),
+    /// The screen's size in world pixels.
+    pub world: (f32, f32),
+    /// The HUD's size in HUD units.
+    pub hud: (f32, f32),
 }
 
 impl Default for Packs {
@@ -232,6 +254,9 @@ impl Default for Packs {
             tick_due: 0.0,
             commands: Vec::new(),
             arena: None,
+            view: None,
+            base_walls: None,
+            walls: None,
         }
     }
 }
@@ -273,6 +298,7 @@ impl Packs {
             reserved_keys,
             commands: self.commands.clone(),
             arena_name: self.arena.clone(),
+            walls: self.walls.clone(),
             ..Default::default()
         });
         let now = self.now();
@@ -484,6 +510,7 @@ impl Packs {
                 s.visible_players = visible.to_vec();
                 s.arena_name = arena.map(String::from);
                 s.reserved_keys.clone_from(reserved);
+                s.walls.clone_from(&self.walls);
             });
             let o = p.script.tick(dt, now);
             p.take(&o, now, &mut out, &mut self.console);
@@ -607,6 +634,30 @@ impl Packs {
 
     /// Whether a running pack has read the command list, so it should be
     /// kept current.
+    /// Where the game was last drawn (see [`View`]), if it was.
+    pub fn view(&self) -> Option<View> {
+        self.view
+    }
+
+    pub fn set_view(&mut self, view: View) {
+        self.view = Some(view);
+    }
+
+    /// Sets the walls packs see: map load `revision`'s, with the tiles that
+    /// change (doors, bricks) as they are now. `build` gives every tile's
+    /// state and runs only when the revision changed. `None` is no map.
+    pub fn set_walls(&mut self, map: Option<(u64, TileStates)>, build: impl FnOnce() -> Walls) {
+        let Some((revision, now)) = map else {
+            self.walls = None;
+            return;
+        };
+        let base = match &self.base_walls {
+            Some((r, w)) if *r == revision => w,
+            _ => &self.base_walls.insert((revision, build())).1,
+        };
+        self.walls = Some(base.with_changes(now));
+    }
+
     pub fn wants_commands(&self) -> bool {
         self.list
             .iter()
@@ -1350,6 +1401,61 @@ mod tests {
         assert!(got[3].ends_with("enter Arena One"), "{got:?}");
     }
 
+    /// `oss.is_wall` is nil until the client has a map, then reads the
+    /// map's walls with the doors as they are now; the map's own walls are
+    /// built once per map.
+    #[test]
+    fn packs_read_the_walls_as_they_are_now() {
+        use oss_sandbox::client::Walls;
+        let src = "function on_tick() print(tostring(oss.is_wall(16, 16)) .. ' ' .. tostring(oss.is_wall(48, 16))) end";
+        let mut packs = Packs::default();
+        packs.start(&script_pack(src), 3, reserved());
+        let tick = |packs: &mut Packs| {
+            packs.tick(0.05, None, &[], None, &reserved());
+            packs.console_text().last().cloned().unwrap_or_default()
+        };
+        assert!(tick(&mut packs).ends_with("nil nil"));
+        let built = std::cell::Cell::new(0);
+        let build = || {
+            built.set(built.get() + 1);
+            Walls::from_fn(|x, y| (x, y) == (1, 1))
+        };
+        packs.set_walls(Some((1, BTreeMap::from([((3, 1), true)]))), build);
+        assert!(tick(&mut packs).ends_with("true true"));
+        packs.set_walls(Some((1, BTreeMap::from([((3, 1), false)]))), build);
+        assert!(tick(&mut packs).ends_with("true false"));
+        assert_eq!(built.get(), 1, "the same map is not built again");
+        packs.set_walls(None, build);
+        assert!(tick(&mut packs).ends_with("nil nil"));
+    }
+
+    /// The player's own state reaches `oss.me()`; other players never carry
+    /// velocity, energy or bounty, whatever the host passes.
+    #[test]
+    fn me_has_own_state_and_others_do_not() {
+        let src = "function on_tick()\n  local m = oss.me()\n  local o = oss.visible_players()[1]\n  print(m.vx .. ' ' .. m.rotation .. ' ' .. m.energy .. ' ' .. tostring(m.alive) .. ' ' .. tostring(o.vx) .. ' ' .. tostring(o.energy))\nend";
+        let mut packs = Packs::default();
+        packs.start(&script_pack(src), 3, reserved());
+        let me = oss_sandbox::client::Player {
+            vx: Some(12.5),
+            rotation: Some(10),
+            energy: Some(1500),
+            alive: Some(true),
+            ..player(1, 1)
+        };
+        let other = oss_sandbox::client::Player {
+            vx: Some(3.0),
+            energy: Some(900),
+            ..player(2, 1)
+        };
+        packs.tick(0.05, Some(me), &[other], None, &reserved());
+        let got = packs.console_text();
+        assert!(
+            got.last().unwrap().ends_with("12.5 10 1500 true nil nil"),
+            "{got:?}"
+        );
+    }
+
     /// A line is cut to the view and drawn as joined runs of pixels.
     #[test]
     fn lines_are_clipped_and_joined() {
@@ -1401,6 +1507,7 @@ mod tests {
             freq: Some(0),
             x: Some(512.0),
             y: Some(512.0),
+            ..oss_sandbox::client::Player::default()
         }
     }
 

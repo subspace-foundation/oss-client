@@ -664,6 +664,7 @@ impl Bot {
             freq: Some(me.freq as i64),
             x: pos.map(|p| p.0),
             y: pos.map(|p| p.1),
+            ..PackPlayer::default()
         })
     }
 

@@ -89,6 +89,50 @@ fn radar_place(view_w: f32, view_h: f32, big: bool) -> (f32, f32, f32) {
     )
 }
 
+/// The world pixels the radar shows now, as `(x0, y0, x1, y1)`, with the
+/// camera at `cam` on a HUD `view` units large: the same window
+/// [`draw_radar`] draws. `None` while there is no radar.
+pub(super) fn radar_area(
+    s: &Sandbox,
+    cam: (f32, f32),
+    view: (f32, f32),
+) -> Option<(f32, f32, f32, f32)> {
+    let full = s.radar.as_ref()?.full_dim as f32;
+    radar_window(full, view, s.big_radar, cam)
+}
+
+/// [`radar_area`] for a radar image `full` texels across.
+fn radar_window(
+    full: f32,
+    view: (f32, f32),
+    big: bool,
+    cam: (f32, f32),
+) -> Option<(f32, f32, f32, f32)> {
+    let (dim, _, _) = radar_place(view.0, view.1, big);
+    if dim < 8.0 {
+        return None;
+    }
+    if big {
+        // A dot is drawn while it is inside the radar less its last pixel.
+        let end = 16384.0 * (dim - 1.0) / dim;
+        return Some((0.0, 0.0, end, end));
+    }
+    let min = |c: f32| {
+        (c.trunc() * full / 16384.0 - dim / 2.0)
+            .floor()
+            .clamp(0.0, (full - dim).max(0.0))
+    };
+    let (mx, my) = (min(cam.0), min(cam.1));
+    // A dot is drawn while it is inside the radar less its last pixel.
+    let world = |r: f32| r * 16384.0 / full;
+    Some((
+        world(mx),
+        world(my),
+        world(mx + dim - 1.0),
+        world(my + dim - 1.0),
+    ))
+}
+
 /// The map square a pixel position falls in, as Continuum names it: the map is 20
 /// by 20 squares, columns A onwards and rows 1 onwards (nullspace
 /// `Radar::RenderTime`, which divides the 1024-tile map by `1024 / 20`).
@@ -1217,6 +1261,30 @@ mod tests {
     /// The radar view box is the world view scaled onto the radar, centred on
     /// the camera, and clipped at the radar's edge. A view capped by the zone
     /// gives a box no bigger than the cap.
+    /// The small radar shows the part of the map around the camera, stopping
+    /// at the map's edges; the big one the whole map.
+    #[test]
+    fn the_radar_window_follows_the_camera() {
+        // 1280 wide: a 212-unit radar; a 1024-texel image is 16 px a texel.
+        let view = (1280.0, 800.0);
+        assert_eq!(super::small_radar_dim(1280.0), 212.0);
+        let (x0, y0, x1, y1) = super::radar_window(1024.0, view, false, (8192.0, 8192.0)).unwrap();
+        assert_eq!((x0, y0), (8192.0 - 106.0 * 16.0, 8192.0 - 106.0 * 16.0));
+        assert_eq!((x1, y1), (x0 + 211.0 * 16.0, y0 + 211.0 * 16.0));
+        let corner = super::radar_window(1024.0, view, false, (10.0, 10.0)).unwrap();
+        assert_eq!((corner.0, corner.1), (0.0, 0.0));
+        // The whole map, 760 units across, less its last pixel.
+        let end = 16384.0 * 759.0 / 760.0;
+        assert_eq!(
+            super::radar_window(1024.0, view, true, (10.0, 10.0)),
+            Some((0.0, 0.0, end, end))
+        );
+        assert_eq!(
+            super::radar_window(1024.0, (40.0, 40.0), false, (0.0, 0.0)),
+            None
+        );
+    }
+
     #[test]
     fn the_radar_view_box_outlines_the_screen() {
         use super::radar_view_box;

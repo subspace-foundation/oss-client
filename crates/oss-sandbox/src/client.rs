@@ -6,8 +6,9 @@
 //! and keys bound to flying, firing or chat are refused.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use mlua::{Lua, MultiValue, Table, Value as LuaValue};
 
@@ -41,6 +42,85 @@ pub struct Player {
     pub x: Option<f64>,
     /// Position in world pixels.
     pub y: Option<f64>,
+    /// Velocity in world pixels per second. `oss.me()` only.
+    pub vx: Option<f64>,
+    /// Velocity in world pixels per second. `oss.me()` only.
+    pub vy: Option<f64>,
+    /// 0-39: 0 points up, each step 9 degrees clockwise. `oss.me()` only.
+    pub rotation: Option<i64>,
+    /// Energy as the HUD shows it. `oss.me()` only.
+    pub energy: Option<i64>,
+    /// Bounty as the HUD shows it. `oss.me()` only.
+    pub bounty: Option<i64>,
+    /// `false` from the player's death until they respawn. `oss.me()` only.
+    pub alive: Option<bool>,
+}
+
+/// Tiles across and down the arena's map.
+pub const MAP_TILES: i64 = 1024;
+
+/// What `oss.is_wall` reads: which of the map's tiles stop a ship now, as
+/// the client's own collision sees them.
+#[derive(Clone, Debug, Default)]
+pub struct Walls {
+    /// One bit per tile, row by row: the map's tiles as they were when it
+    /// was built (see [`Walls::from_fn`]).
+    base: Arc<Vec<u64>>,
+    /// Tiles whose state changes during play (doors, bricks), as they are
+    /// now; these win over `base`.
+    now: BTreeMap<(u16, u16), bool>,
+}
+
+impl Walls {
+    /// Walls from `solid(tx, ty)`, asked once for every tile of the map.
+    pub fn from_fn(mut solid: impl FnMut(u16, u16) -> bool) -> Self {
+        let n = (MAP_TILES * MAP_TILES) as usize;
+        let mut bits = vec![0u64; n.div_ceil(64)];
+        for ty in 0..MAP_TILES as u16 {
+            for tx in 0..MAP_TILES as u16 {
+                if solid(tx, ty) {
+                    let i = ty as usize * MAP_TILES as usize + tx as usize;
+                    bits[i / 64] |= 1 << (i % 64);
+                }
+            }
+        }
+        Self {
+            base: Arc::new(bits),
+            now: BTreeMap::new(),
+        }
+    }
+
+    /// The same map with the changing tiles set to how they are now.
+    pub fn with_changes(&self, now: BTreeMap<(u16, u16), bool>) -> Self {
+        Self {
+            base: self.base.clone(),
+            now,
+        }
+    }
+
+    /// Whether tile (`tx`, `ty`) stops a ship. Outside the map is a wall.
+    pub fn tile(&self, tx: i64, ty: i64) -> bool {
+        if !(0..MAP_TILES).contains(&tx) || !(0..MAP_TILES).contains(&ty) {
+            return true;
+        }
+        if let Some(&w) = self.now.get(&(tx as u16, ty as u16)) {
+            return w;
+        }
+        let i = (ty * MAP_TILES + tx) as usize;
+        self.base
+            .get(i / 64)
+            .is_some_and(|b| b & (1 << (i % 64)) != 0)
+    }
+
+    /// Whether world pixel (`x`, `y`) is on a tile that stops a ship. A
+    /// coordinate that is not finite is a wall.
+    pub fn at(&self, x: f64, y: f64) -> bool {
+        if !x.is_finite() || !y.is_finite() {
+            return true;
+        }
+        let tile = |v: f64| (v / 16.0).floor().clamp(-1.0, MAP_TILES as f64) as i64;
+        self.tile(tile(x), tile(y))
+    }
 }
 
 /// What `oss.commands()` returns for one of the zone's commands
@@ -248,6 +328,8 @@ pub struct ClientState {
     pub visible_players: Vec<Player>,
     /// The arena name, inside an arena.
     pub arena_name: Option<String>,
+    /// The arena's map, once the client has it.
+    pub walls: Option<Walls>,
     /// The zone's commands this player may use, sorted by name.
     pub commands: Vec<Command>,
     /// The pack's sound paths.
@@ -412,6 +494,8 @@ fn event_player(lua: &Lua, p: &Player) -> mlua::Result<Table> {
     Ok(t)
 }
 
+/// A player as `oss.visible_players()` gives them: who and where, never
+/// their velocity, energy or bounty.
 fn player_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     t.raw_set("pid", p.pid)?;
@@ -420,6 +504,18 @@ fn player_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
     t.raw_set("freq", p.freq)?;
     t.raw_set("x", p.x)?;
     t.raw_set("y", p.y)?;
+    Ok(t)
+}
+
+/// The player's own state, as `oss.me()` gives it.
+fn me_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
+    let t = player_table(lua, p)?;
+    t.raw_set("vx", p.vx)?;
+    t.raw_set("vy", p.vy)?;
+    t.raw_set("rotation", p.rotation)?;
+    t.raw_set("energy", p.energy)?;
+    t.raw_set("bounty", p.bounty)?;
+    t.raw_set("alive", p.alive)?;
     Ok(t)
 }
 
@@ -503,7 +599,21 @@ impl Api for ClientApi {
             "me",
             lua.create_function(move |lua, ()| {
                 let me = inner.borrow().state.me.clone();
-                me.map(|p| player_table(lua, &p)).transpose()
+                me.map(|p| me_table(lua, &p)).transpose()
+            })?,
+        )?;
+
+        let inner = self.0.clone();
+        oss.raw_set(
+            "is_wall",
+            lua.create_function(move |_, (x, y): (LuaValue, LuaValue)| {
+                let coord = |v: &LuaValue| match v {
+                    LuaValue::Integer(n) => Ok(*n as f64),
+                    LuaValue::Number(n) => Ok(*n),
+                    _ => Err(mlua::Error::runtime("oss.is_wall: x and y must be numbers")),
+                };
+                let (x, y) = (coord(&x)?, coord(&y)?);
+                Ok(inner.borrow().state.walls.as_ref().map(|w| w.at(x, y)))
             })?,
         )?;
 
@@ -906,6 +1016,34 @@ mod key_tests {
             "Numpad ",
         ] {
             assert!(!is_key_name(k), "{k}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod wall_tests {
+    use std::collections::BTreeMap;
+
+    use super::Walls;
+
+    /// The changing tiles win over the map they were built from, and the map
+    /// is shared, not copied.
+    #[test]
+    fn changes_override_the_map() {
+        let base = Walls::from_fn(|x, y| (x, y) == (3, 4));
+        assert!(base.at(3.0 * 16.0, 4.0 * 16.0 + 15.9));
+        assert!(!base.at(5.0 * 16.0, 4.0 * 16.0));
+        let open = base.with_changes(BTreeMap::from([((3, 4), false), ((5, 4), true)]));
+        assert!(!open.at(48.0, 64.0));
+        assert!(open.at(80.0, 64.0));
+        assert!(std::sync::Arc::ptr_eq(&base.base, &open.base));
+        for (x, y) in [
+            (-0.1, 0.0),
+            (0.0, 16384.0),
+            (f64::NAN, 0.0),
+            (0.0, f64::INFINITY),
+        ] {
+            assert!(open.at(x, y), "({x}, {y})");
         }
     }
 }

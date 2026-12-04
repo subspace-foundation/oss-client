@@ -1,10 +1,12 @@
 //! Runs the vendored `lua-sandbox` and `lua-client-api` conformance vectors
 //! (see `tests/vectors/README.md`) against the sandbox.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use oss_sandbox::client::{ChatKind, ClientApi, ClientState, Command, GameEvent, Player, Screen};
+use oss_sandbox::client::{
+    ChatKind, ClientApi, ClientState, Command, GameEvent, Player, Screen, Walls,
+};
 use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
 use serde_json::{Value as Json, json};
 
@@ -112,7 +114,23 @@ fn player(j: &Json) -> Player {
         freq: j["freq"].as_i64(),
         x: j["x"].as_f64(),
         y: j["y"].as_f64(),
+        vx: j["vx"].as_f64(),
+        vy: j["vy"].as_f64(),
+        rotation: j["rotation"].as_i64(),
+        energy: j["energy"].as_i64(),
+        bounty: j["bounty"].as_i64(),
+        alive: j["alive"].as_bool(),
     }
+}
+
+/// The host's `walls`: the listed tiles stop a ship, the rest of the map not.
+fn walls(j: &Json) -> Option<Walls> {
+    let tiles: BTreeSet<(u16, u16)> = j
+        .as_array()?
+        .iter()
+        .map(|t| (t[0].as_u64().unwrap() as u16, t[1].as_u64().unwrap() as u16))
+        .collect();
+    Some(Walls::from_fn(|x, y| tiles.contains(&(x, y))))
 }
 
 /// A `commands` list, in the shape `oss.commands()` returns.
@@ -170,6 +188,7 @@ fn client_api(host: &Json) -> ClientApi {
             .map(|a| a.iter().map(player).collect())
             .unwrap_or_default(),
         arena_name: host["arena_name"].as_str().map(String::from),
+        walls: walls(&host["walls"]),
         commands: commands(&host["commands"]),
         sounds: strings("sounds"),
         reserved_keys: strings("reserved_keys"),
@@ -368,5 +387,6 @@ fn client_pack_api() {
         "lua-client-api/example.json",
         "lua-client-api/game-events.json",
         "lua-client-api/commands.json",
+        "lua-client-api/state.json",
     ]);
 }

@@ -319,6 +319,7 @@ fn an_offline_run_has_game_state_and_drawing() {
         freq: Some(0),
         x: Some(x),
         y: Some(y),
+        ..Player::default()
     };
     let script = Script {
         me: Some(me(0, "Tester", 8192.0, 8192.0)),

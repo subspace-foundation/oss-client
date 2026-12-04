@@ -434,6 +434,7 @@ fn game_player(flag: &str, v: &str, named: bool) -> Result<Player, Usage> {
                 .filter(|f| (0..10000).contains(f))
                 .ok_or_else(bad)?,
         ),
+        ..Player::default()
     })
 }
 

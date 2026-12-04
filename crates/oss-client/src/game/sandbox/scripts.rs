@@ -6,13 +6,16 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use oss_sandbox::Layer;
-use oss_sandbox::client::{ChatKind, Command, GameEvent, Player, Screen};
+use oss_sandbox::client::{ChatKind, Command, GameEvent, Player, Screen, Walls};
 use oss_session::chat_type;
+use oss_sim::fixed::{ENERGY_SCALE, VEL_SCALE};
+use oss_sim::map::{is_solid_id, tile};
 use oss_sim::toggle;
 
 use super::{HEARING_RANGE, Sandbox};
+use crate::game::hud;
 use crate::game::input::{Action, InputState, Stroke, key_name};
-use crate::game::packs::{self, Request};
+use crate::game::packs::{self, Request, View};
 use crate::game::view::Canvas;
 use crate::gfx::Renderer;
 
@@ -267,6 +270,70 @@ impl Sandbox {
         kept
     }
 
+    /// The players the game shows now, on screen or on the radar: the
+    /// player while in a ship, and others alive and not hidden from that
+    /// view (cloak on screen, stealth on the radar) unless X-radar shows them.
+    fn pack_visible(&self, me_index: Option<usize>) -> Vec<Player> {
+        let xradar = self.xradar();
+        let view = self.pack_host.view();
+        let radar = view.and_then(|v| hud::radar_area(self, v.cam, v.hud));
+        (0..self.world.ships.len())
+            .filter(|&i| {
+                let s = &self.world.ships[i];
+                if !s.is_alive() {
+                    return false;
+                }
+                if Some(i) == me_index {
+                    return !self.spectating;
+                }
+                let pos = s.pos.to_f32();
+                let Some(v) = view else {
+                    // Not drawn yet: every ship the screen would show.
+                    return xradar || !s.is_on(toggle::CLOAK);
+                };
+                let hidden = (
+                    !xradar && s.is_on(toggle::CLOAK),
+                    !xradar && s.is_on(toggle::STEALTH),
+                );
+                shown(pos, v, radar, hidden)
+            })
+            .map(|i| self.pack_player(i))
+            .collect()
+    }
+
+    /// Gives the packs the map's walls as the player's own collision sees
+    /// them now, once the client has the arena's map.
+    fn pack_walls(&mut self) {
+        let has_map = self.net.is_none() || self.map_loads > 0;
+        let freq = self
+            .world
+            .ship_index(self.me_id)
+            .map_or(0, |i| self.world.ships[i].freq);
+        let changing = has_map.then(|| {
+            let world = &self.world;
+            let tiles = world
+                .doors()
+                .iter()
+                .map(|&(x, y, _)| (x, y))
+                .chain(world.bricks().map(|(&t, _)| t));
+            let now = tiles
+                .filter_map(|(x, y)| {
+                    let t = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
+                    Some((t, world.solid_for(x, y, freq)))
+                })
+                .collect();
+            (self.map_loads, now)
+        });
+        let world = &self.world;
+        self.pack_host.set_walls(changing, || {
+            Walls::from_fn(|x, y| {
+                let id = world.map.get(x as i32, y as i32);
+                // Doors and bricks change; they are given as they are now.
+                !matches!(id, 162..=169 | tile::FLAG | tile::BRICK) && is_solid_id(id)
+            })
+        });
+    }
+
     /// What packs may see of a ship: what the game draws of it anyway.
     fn pack_player(&self, i: usize) -> Player {
         let ship = &self.world.ships[i];
@@ -283,6 +350,7 @@ impl Sandbox {
             freq: Some(ship.freq as i64),
             x: Some(x as f64),
             y: Some(y as f64),
+            ..Player::default()
         }
     }
 
@@ -295,8 +363,7 @@ impl Sandbox {
             name: Some(p.name.clone()),
             ship: Some(p.ship as i64),
             freq: Some(p.freq as i64),
-            x: None,
-            y: None,
+            ..Player::default()
         })
     }
 
@@ -359,19 +426,21 @@ impl Sandbox {
             let mut p = self.pack_player(i);
             if self.spectating {
                 p.ship = Some(oss_session::SPECTATOR as i64);
+            } else {
+                // What the player's own screen shows of their ship.
+                let ship = &self.world.ships[i];
+                let per_second = |v: i32| v as f64 / VEL_SCALE as f64 / 10.0;
+                p.vx = Some(per_second(ship.vel.x));
+                p.vy = Some(per_second(ship.vel.y));
+                p.rotation = Some(ship.direction() as i64);
+                p.energy = Some((ship.energy.max(0) / ENERGY_SCALE) as i64);
+                p.bounty = Some(ship.bounty as i64);
+                p.alive = Some(ship.is_alive());
             }
             p
         });
-        let xradar = self.xradar();
-        // The ships the game would draw: alive, and not cloaked unless it is
-        // you or X-radar shows it.
-        let visible: Vec<Player> = (0..self.world.ships.len())
-            .filter(|&i| {
-                let s = &self.world.ships[i];
-                s.is_alive() && (Some(i) == me_index || xradar || !s.is_on(toggle::CLOAK))
-            })
-            .map(|i| self.pack_player(i))
-            .collect();
+        let visible = self.pack_visible(me_index);
+        self.pack_walls();
         // A pack that reads the command list keeps it current.
         if self.pack_host.wants_commands()
             && let Some(net) = self.net.as_mut()
@@ -401,6 +470,11 @@ impl Sandbox {
         r: &mut Renderer,
     ) {
         if self.pack_host.any() {
+            self.pack_host.set_view(View {
+                cam: world.cam,
+                world: (world.view_w, world.view_h),
+                hud: (ui.view_w, ui.view_h),
+            });
             // The world canvas's camera, and HUD units per world pixel,
             // for `ui.from_world`; the same placing as `world_to`.
             let screen = Screen {
@@ -425,6 +499,27 @@ impl Sandbox {
         self.pack_requests(out);
         taken
     }
+}
+
+/// Whether a ship at world pixel `pos` is shown: on the screen `view` unless
+/// `hidden.0` (cloaked), or inside `radar` unless `hidden.1` (stealthy).
+fn shown(
+    pos: (f32, f32),
+    view: View,
+    radar: Option<(f32, f32, f32, f32)>,
+    hidden: (bool, bool),
+) -> bool {
+    let inside = |(x0, y0, x1, y1): (f32, f32, f32, f32)| {
+        pos.0 >= x0 && pos.0 < x1 && pos.1 >= y0 && pos.1 < y1
+    };
+    let (hw, hh) = (view.world.0 / 2.0, view.world.1 / 2.0);
+    let screen = (
+        view.cam.0 - hw,
+        view.cam.1 - hh,
+        view.cam.0 + hw,
+        view.cam.1 + hh,
+    );
+    (!hidden.0 && inside(screen)) || (!hidden.1 && radar.is_some_and(inside))
 }
 
 /// A chat type as a pack's chat kind. A type the client does not know is
@@ -468,7 +563,37 @@ fn pack_command(c: &oss_session::commands::CommandEntry) -> Command {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{PackWatch, WATCH_EVERY};
+    use super::{PackWatch, WATCH_EVERY, shown};
+    use crate::game::packs::View;
+
+    /// A ship shows to packs where the game draws it: on screen unless
+    /// cloaked, on the radar unless stealthy, nowhere else.
+    #[test]
+    fn players_are_shown_on_screen_or_radar() {
+        let view = View {
+            cam: (8192.0, 8192.0),
+            world: (640.0, 400.0),
+            hud: (640.0, 400.0),
+        };
+        let radar = Some((7000.0, 7000.0, 9400.0, 9400.0));
+        let near = (8300.0, 8100.0);
+        let radar_only = (9000.0, 9000.0);
+        let far = (12000.0, 12000.0);
+        assert!(shown(near, view, radar, (false, false)));
+        assert!(
+            shown(near, view, radar, (true, false)),
+            "cloaked but on the radar"
+        );
+        assert!(
+            shown(near, view, radar, (false, true)),
+            "stealthy but on screen"
+        );
+        assert!(!shown(near, view, radar, (true, true)));
+        assert!(shown(radar_only, view, radar, (true, false)));
+        assert!(!shown(radar_only, view, radar, (false, true)));
+        assert!(!shown(radar_only, view, None, (false, false)), "no radar");
+        assert!(!shown(far, view, radar, (false, false)));
+    }
     use crate::game::packs::Packs;
 
     const MANIFEST: &str = "pack_id = \"test.watch\"\nname = \"Watch\"\ndescription = \"A test pack.\"\nversion = \"1.0.0\"\napi_version = 1\nlicense = \"MIT\"\nauthors = [\"Test\"]\n";
