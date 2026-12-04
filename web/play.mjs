@@ -75,7 +75,9 @@ globalThis.openGateway = () => {
       bridge.serverIp = link.serverIp;
       bridge.boundPort = link.boundPort;
     })
-    .catch((error) => failed(new Error(`Couldn't reach the zone's gateway (${error?.message ?? error}).`)));
+    .catch((error) => failed(new Error(
+      `Couldn't reach the zone's gateway (${error?.message ?? error}). It may be down or full, ` +
+      "or not set up to accept this page's address.")));
   return bridge;
 };
 

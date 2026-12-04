@@ -11,6 +11,7 @@ export async function connectZone(endpoint, onDatagram, onDisconnect, { certHash
   const options = { requireUnreliable: true };
   if (certHash) {
     const hex = String(certHash).replace(/[^0-9a-f]/gi, "");
+    if (hex.length !== 64) throw new Error("certHash must be 64 hex digits (a SHA-256)");
     const value = new Uint8Array(hex.match(/../g).map((byte) => parseInt(byte, 16)));
     options.serverCertificateHashes = [{ algorithm: "sha-256", value }];
   }

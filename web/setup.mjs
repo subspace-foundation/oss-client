@@ -14,7 +14,7 @@ export function setupProblem(config) {
   let url = null;
   try { url = new URL(gateway); } catch {}
   if (!gateway) {
-    problems.push('"gateway" (your gateway\'s address, e.g. https://zone.example.org:4443/play/transport)');
+    problems.push('"gateway" (your gateway\'s address, e.g. https://zone.example.org:4543/play/transport)');
   } else if (!url || url.protocol !== "https:") {
     problems.push(`"gateway" must be an https:// address, not "${gateway}"`);
   }
