@@ -3,7 +3,9 @@
 Copied unchanged from the Open SubSpace extension spec repository,
 `subspace-foundation/subspace-extensions`. The `lua-client-api` files are from commit
 `5e84df8` (the client API page at 0.3.0: drawing options, `rect`, `line`,
-`text_width`, `from_world`, key names and `on_arena_enter` on start); the rest are
+`text_width`, `from_world`, key names and `on_arena_enter` on start), except
+`lua-client-api/state.json` from commit `ee69224` (own ship state, `visible_players` on screen
+or radar, `oss.is_wall`; API page 0.4.0, with 0.5.0's not-finite `is_wall` case); the rest are
 unchanged since `9f4c656` (the Lua pages at 0.2.0):
 
 - `lua-sandbox/*.json` from `conformance/vectors/lua-sandbox/`

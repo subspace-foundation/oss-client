@@ -1,0 +1,660 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.5.0",
+  "description": "The player's own state, other players' privacy, and map walls.",
+  "cases": [
+    {
+      "id": "me-full-state",
+      "description": "oss.me carries velocity, rotation, energy, bounty and alive.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192,
+            "vx": 120,
+            "vy": -45,
+            "rotation": 10,
+            "energy": 1500,
+            "bounty": 20,
+            "alive": true
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "local m = oss.me()\nreturn m.vx, m.vy, m.rotation, m.energy, m.bounty, m.alive"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              120,
+              -45,
+              10,
+              1500,
+              20,
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "me-dead",
+      "description": "alive is false between the player's death and respawn.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192,
+            "vx": 0,
+            "vy": 0,
+            "rotation": 10,
+            "energy": 1500,
+            "bounty": 20,
+            "alive": false
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "return oss.me().alive"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "me-unknown-fields",
+      "description": "Fields the client does not know are nil, as for a spectator. A spectator is not in visible_players.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 8,
+            "freq": 8025,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "local m = oss.me()\nreturn m.ship, m.vx, m.vy, m.rotation, m.energy, m.bounty, m.alive"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              8,
+              null,
+              null,
+              null,
+              null,
+              null,
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "others-no-private-state",
+      "description": "visible_players gives other players no velocity, energy or bounty, even when the host knows them.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192,
+            "vx": 120,
+            "vy": -45,
+            "rotation": 10,
+            "energy": 1500,
+            "bounty": 20,
+            "alive": true
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "vx": 120,
+              "vy": -45,
+              "rotation": 10,
+              "energy": 1500,
+              "bounty": 20,
+              "alive": true
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400,
+              "vx": 10,
+              "vy": 10,
+              "energy": 900,
+              "bounty": 5,
+              "alive": true
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "for _, p in ipairs(oss.visible_players()) do\n  if p.pid == 9 then return p.x, p.vx, p.energy, p.bounty end\nend"
+      },
+      "tags": [
+        "security"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              8000,
+              null,
+              null,
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "is-wall",
+      "description": "is_wall looks up the tile at a world pixel; tile (512, 511) is a wall.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "walls": [
+            [
+              512,
+              511
+            ],
+            [
+              0,
+              0
+            ]
+          ]
+        },
+        "source": "return oss.is_wall(8192, 8176), oss.is_wall(8207.5, 8191), oss.is_wall(8192, 8192), oss.is_wall(0, 0), oss.is_wall(16, 0)"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true,
+              false,
+              true,
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "is-wall-outside-map",
+      "description": "Points outside the 1024 x 1024 tile map are walls.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "walls": []
+        },
+        "source": "return oss.is_wall(-1, 100), oss.is_wall(100, -0.5), oss.is_wall(16384, 100), oss.is_wall(100, 16384), oss.is_wall(16383, 16383)"
+      },
+      "tags": [
+        "negative"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true,
+              true,
+              true,
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "is-wall-no-map",
+      "description": "Before the client has the map, is_wall returns nil.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "return oss.is_wall(8192, 8192) == nil"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "is-wall-bad-argument",
+      "description": "is_wall needs two numbers.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "walls": [
+            [
+              512,
+              511
+            ],
+            [
+              0,
+              0
+            ]
+          ]
+        },
+        "source": "return oss.is_wall('512', 511)"
+      },
+      "tags": [
+        "negative"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "is-wall-not-finite",
+      "description": "A coordinate that is NaN or infinite is a wall.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 9,
+              "name": "Pilot Nine",
+              "ship": 7,
+              "freq": 1,
+              "x": 8000,
+              "y": 8400
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [
+            "sounds/clip1.wav"
+          ],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "walls": []
+        },
+        "source": "return oss.is_wall(0/0, 100), oss.is_wall(100, math.huge), oss.is_wall(-math.huge, 100)"
+      },
+      "tags": [
+        "negative"
+      ],
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true,
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    }
+  ]
+}

@@ -328,6 +328,7 @@ pub fn visible_players<'a>(
             freq: Some(p.freq as i64),
             x: Some(pos.x as f64),
             y: Some(pos.y as f64),
+            ..Player::default()
         });
     }
     list
@@ -444,6 +445,7 @@ mod tests {
             freq: Some(0),
             x: Some(512.0),
             y: Some(512.0),
+            ..oss_sandbox::client::Player::default()
         }
     }
 

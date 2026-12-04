@@ -176,7 +176,8 @@ oss-pack run my-menu --server 127.0.0.1:5000 --key 3:F3 --key 3.5:2
 
 A pack's data only reaches the zone if the zone offers a pack with the same `pack_id` (any
 version): the bot then runs your folder in place of the zone's copy, on that pack's index.
-In the bot, `oss.me()` is the bot. `oss.visible_players()` lists the bot and every player in
+In the bot, `oss.me()` is the bot, with who and where only (no velocity, rotation, energy,
+bounty or `alive`), and `oss.is_wall` is `nil`. `oss.visible_players()` lists the bot and every player in
 a ship whose position it knows (a bot has no screen to limit it), except players who are
 cloaked or dead (killed and not seen moving since). A pack that starts once the bot is in
 the arena still gets `on_arena_enter`. The draw hooks run as offline, and their errors are
@@ -256,6 +257,23 @@ no position; use `oss.visible_players()` for where they are. Packs never see pri
 messages, messages from other zones, chat channels, moderator messages, or the commands
 the player types (`?` or `*`). A pack can send what it reads to its zone, so it only ever
 reads what everyone in the arena could.
+
+## Your ship and the map
+
+`oss.me()` gives the player's own state as their screen shows it: `pid`, `name`, `ship`,
+`freq`, `x`, `y`, and while in a ship `vx` and `vy` (world pixels a second), `rotation`
+(0 to 39, 0 pointing up, 9 degrees clockwise a step), `energy`, `bounty` and `alive`
+(`false` from a death until the respawn). A spectator has none of the last six.
+
+`oss.visible_players()` lists the players the client shows right now, on screen or on the
+radar, where it shows them: the player while in a ship, and others unless they are cloaked
+(on screen) or stealthy (on the radar) and X-radar is off. Others never carry velocity,
+energy or bounty.
+
+`oss.is_wall(x, y)` says whether the map tile under world pixel (`x`, `y`) stops the
+player's ship now, as the client's own collision sees it: walls, doors while closed, and
+other teams' bricks. Outside the map, and for a coordinate that is not a finite number, it
+is `true`; before the client has the arena's map it is `nil`.
 
 ## Drawing and keys
 
