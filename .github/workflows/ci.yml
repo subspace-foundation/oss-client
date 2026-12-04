@@ -263,6 +263,29 @@ jobs:
         env:
           RUSTDOCFLAGS: -D warnings
 
+  # The editor stubs (crates/oss-pack/luals/), checked by the Lua language
+  # server itself: every template and example pack, and two files that call
+  # the whole client and server API, must have no undefined names or
+  # mismatched calls. The stubs' match with the spec is a test in the test
+  # job (crates/oss-pack/tests/luals.rs); this is the editor's view of them.
+  # The release is pinned by version and SHA-256.
+  luals:
+    runs-on: ubuntu-latest
+    env:
+      LUALS_VERSION: "3.19.2"
+      LUALS_SHA256: "93ad326b10f6c00911dd8c450fa098332dbd8f9f45d1052f5636a2d54479b947"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lua language server
+        run: |
+          f="lua-language-server-${LUALS_VERSION}-linux-x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$f" \
+            "https://github.com/LuaLS/lua-language-server/releases/download/${LUALS_VERSION}/$f"
+          echo "${LUALS_SHA256}  $RUNNER_TEMP/$f" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/luals"
+          tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/luals"
+      - run: scripts/luals-check.sh "$RUNNER_TEMP/luals/bin/lua-language-server"
+
   deny:
     runs-on: ubuntu-latest
     steps:

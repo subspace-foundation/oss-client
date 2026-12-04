@@ -7,6 +7,7 @@
 //! field inside `manifest.toml`), the templates, the archive writer and the
 //! offline run.
 
+pub mod luals;
 pub mod templates;
 pub mod zip;
 
