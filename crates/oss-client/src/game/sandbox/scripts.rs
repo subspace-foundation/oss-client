@@ -217,6 +217,7 @@ impl Sandbox {
                     }
                 }
                 Request::Message { text, color } => self.message(text, color),
+                Request::ChatInput(text) => self.chat.fill(&text),
             }
         }
     }
@@ -440,6 +441,16 @@ impl Sandbox {
             p
         });
         let visible = self.pack_visible(me_index);
+        // The statbox's selection, when the player moved it, is the packs'
+        // too; a selected player no longer shown is no longer selected.
+        if let Some(pick) = self.statbox_pick.take() {
+            self.select_for_packs(pick.map(i64::from), &visible);
+        }
+        if let Some(sel) = self.pack_host.selected()
+            && !visible.iter().any(|p| p.pid == Some(sel))
+        {
+            self.select_for_packs(None, &visible);
+        }
         self.pack_walls();
         // A pack that reads the command list keeps it current.
         if self.pack_host.wants_commands()
@@ -474,6 +485,7 @@ impl Sandbox {
                 cam: world.cam,
                 world: (world.view_w, world.view_h),
                 hud: (ui.view_w, ui.view_h),
+                zoom: world.scale / ui.scale,
             });
             // The world canvas's camera, and HUD units per world pixel,
             // for `ui.from_world`; the same placing as `world_to`.
@@ -499,6 +511,84 @@ impl Sandbox {
         self.pack_requests(out);
         taken
     }
+
+    /// A click no button took: it selects the ship drawn there, on screen
+    /// or on the radar, or clears the selection (`lua-client-api`
+    /// "Selecting a ship"). Only ships packs may see can be picked.
+    pub(super) fn click_ship(&mut self, x: f32, y: f32) {
+        if !self.pack_host.any() {
+            return;
+        }
+        let Some(view) = self.pack_host.view() else {
+            return;
+        };
+        let me_index = self.world.ship_index(self.me_id);
+        let visible = self.pack_visible(me_index);
+        let radar = hud::radar_spot(self, view.cam, view.hud);
+        let pid = ship_at((x, y), view, radar, &visible);
+        self.select_for_packs(pid, &visible);
+    }
+
+    /// Gives the packs the client's selection, if it changed. `visible` is
+    /// what the game shows now.
+    pub(super) fn select_for_packs(&mut self, pid: Option<i64>, visible: &[Player]) {
+        if pid == self.pack_host.selected() {
+            return;
+        }
+        let out = self.pack_host.select(pid, visible);
+        self.pack_requests(out);
+    }
+}
+
+/// How close a click must land to a ship's centre on screen, in world
+/// pixels: about a ship's half-width.
+const PICK_WORLD: f32 = 16.0;
+/// How close a click must land to a radar dot, in HUD units.
+const PICK_RADAR: f32 = 4.0;
+
+/// The ship a click at HUD position `at` lands on: on the radar while the
+/// click is inside it, else on screen; the nearest within reach of its
+/// centre. `players` are the ships packs may see, so nothing hidden can be
+/// picked.
+fn ship_at(
+    at: (f32, f32),
+    view: View,
+    radar: Option<hud::RadarSpot>,
+    players: &[Player],
+) -> Option<i64> {
+    let inside_radar =
+        radar.filter(|r| at.0 >= r.x && at.0 < r.x + r.dim && at.1 >= r.y && at.1 < r.y + r.dim);
+    let place = |x: f32, y: f32| -> Option<(f32, f32)> {
+        match inside_radar {
+            Some(r) => {
+                let (x0, y0, x1, y1) = r.area;
+                if x < x0 || x >= x1 || y < y0 || y >= y1 {
+                    return None;
+                }
+                let per = (x1 - x0) / (r.dim - 1.0).max(1.0);
+                Some((r.x + (x - x0) / per, r.y + (y - y0) / per))
+            }
+            None => Some((
+                (x - view.cam.0) * view.zoom + view.hud.0 / 2.0,
+                (y - view.cam.1) * view.zoom + view.hud.1 / 2.0,
+            )),
+        }
+    };
+    let reach = if inside_radar.is_some() {
+        PICK_RADAR
+    } else {
+        (PICK_WORLD * view.zoom).max(PICK_RADAR)
+    };
+    players
+        .iter()
+        .filter_map(|p| {
+            let (pid, x, y) = (p.pid?, p.x? as f32, p.y? as f32);
+            let (hx, hy) = place(x, y)?;
+            let d = (hx - at.0).hypot(hy - at.1);
+            (d <= reach).then_some((d, pid))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, pid)| pid)
 }
 
 /// Whether a ship at world pixel `pos` is shown: on the screen `view` unless
@@ -563,8 +653,66 @@ fn pack_command(c: &oss_session::commands::CommandEntry) -> Command {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use super::{PackWatch, WATCH_EVERY, shown};
+    use oss_sandbox::client::Player;
+
+    use super::{PackWatch, WATCH_EVERY, ship_at, shown};
+    use crate::game::hud::RadarSpot;
     use crate::game::packs::View;
+
+    fn at(pid: i64, x: f64, y: f64) -> Player {
+        Player {
+            pid: Some(pid),
+            x: Some(x),
+            y: Some(y),
+            ..Default::default()
+        }
+    }
+
+    /// A click picks the nearest shown ship within reach, on screen or on
+    /// the radar, and a miss picks nothing.
+    #[test]
+    fn a_click_picks_the_ship_drawn_there() {
+        // Twice as many HUD units as world pixels, camera at the centre.
+        let view = View {
+            cam: (8192.0, 8192.0),
+            world: (320.0, 200.0),
+            hud: (640.0, 400.0),
+            zoom: 2.0,
+        };
+        let players = [
+            at(5, 8192.0, 8192.0),
+            at(7, 8242.0, 8192.0),
+            at(9, 8800.0, 8800.0),
+        ];
+        // Screen centre is (320, 200); pid 7 is 50 world px right: 100 units.
+        assert_eq!(ship_at((320.0, 200.0), view, None, &players), Some(5));
+        assert_eq!(ship_at((415.0, 205.0), view, None, &players), Some(7));
+        assert_eq!(
+            ship_at((380.0, 200.0), view, None, &players),
+            None,
+            "between them"
+        );
+        assert_eq!(ship_at((10.0, 10.0), view, None, &[]), None);
+        // A radar 101 units across at (500, 260) showing world 8000..8400.
+        let radar = RadarSpot {
+            x: 500.0,
+            y: 260.0,
+            dim: 101.0,
+            area: (8000.0, 8000.0, 8400.0, 8400.0),
+        };
+        // pid 5 at 8192: (8192 - 8000) / 4 = 48 units in.
+        assert_eq!(
+            ship_at((548.0, 308.0), view, Some(radar), &players),
+            Some(5)
+        );
+        // pid 9 is outside what the radar shows, so a click there is a miss.
+        assert_eq!(ship_at((599.0, 359.0), view, Some(radar), &players), None);
+        // A click outside the radar square goes to the screen.
+        assert_eq!(
+            ship_at((320.0, 200.0), view, Some(radar), &players),
+            Some(5)
+        );
+    }
 
     /// A ship shows to packs where the game draws it: on screen unless
     /// cloaked, on the radar unless stealthy, nowhere else.
@@ -574,6 +722,7 @@ mod tests {
             cam: (8192.0, 8192.0),
             world: (640.0, 400.0),
             hud: (640.0, 400.0),
+            zoom: 1.0,
         };
         let radar = Some((7000.0, 7000.0, 9400.0, 9400.0));
         let near = (8300.0, 8100.0);

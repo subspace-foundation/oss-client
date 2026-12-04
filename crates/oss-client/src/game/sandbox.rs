@@ -108,6 +108,12 @@ pub struct Sandbox {
     /// Online: the server moved us to another arena and its map hasn't arrived yet.
     arena_change: bool,
     statbox: StatBox,
+    /// The player moved the statbox's selection; the next layout gives it
+    /// to the packs as theirs.
+    statbox_moved: bool,
+    /// The statbox's selection after the player moved it, for the packs at
+    /// their next tick.
+    statbox_pick: Option<Option<i16>>,
     /// Bottom-right of the stat box as last drawn (an LVZ anchor, and where the
     /// F12 frame-rate line starts looking for clear space). `(0.0, 0.0)` while the
     /// player list is hidden.
@@ -459,6 +465,8 @@ impl Sandbox {
             map_loads: 0,
             arena_change: false,
             statbox: StatBox::default(),
+            statbox_moved: false,
+            statbox_pick: None,
             statbox_corner: (0.0, 0.0),
             lvz: Lvz::default(),
             packs: Vec::new(),
@@ -1272,8 +1280,14 @@ impl Sandbox {
                         net.flush();
                     }
                 }
-                Action::StatBoxUp => self.statbox.move_selection(false),
-                Action::StatBoxDown => self.statbox.move_selection(true),
+                Action::StatBoxUp => {
+                    self.statbox.move_selection(false);
+                    self.statbox_moved = true;
+                }
+                Action::StatBoxDown => {
+                    self.statbox.move_selection(true);
+                    self.statbox_moved = true;
+                }
                 Action::ZoomIn => self.scale = (self.scale + 1).min(8),
                 Action::ZoomOut => self.scale = self.scale.saturating_sub(1).max(1),
                 _ => {}
@@ -3102,7 +3116,11 @@ impl Sandbox {
 
     fn draw_statbox(&mut self, c: &Canvas, r: &mut Renderer) {
         let entries = self.statbox_entries();
-        let Some(l) = self.statbox.layout(self.viewer_pid(), &entries) else {
+        let layout = self.statbox.layout(self.viewer_pid(), &entries);
+        if std::mem::take(&mut self.statbox_moved) {
+            self.statbox_pick = Some(self.statbox.selected());
+        }
+        let Some(l) = layout else {
             // Measured: with the player list closed Continuum puts reference 3 at the
             // screen origin, on top of reference 0, rather than leaving it where the
             // box last was.

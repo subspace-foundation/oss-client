@@ -320,6 +320,24 @@ and `from_world` do not count toward the 1000 drawing calls per hook.
 that starts or is reloaded while the player is in an arena gets `on_arena_enter(name)`
 right after `on_load`, so it needs no separate start-up path.
 
+## The selected ship and the chat line
+
+A click on a ship the game shows, on screen or on the radar, selects it; a click on
+nothing clears it. Clicks go to the arena list, links and pack buttons first. Moving the
+selection in the player list (Page Up and Page Down) selects that player too. Only a ship
+the game shows can be selected, so a cloaked or far-off ship cannot be found this way;
+when the selected player is no longer shown, the selection clears.
+
+`oss.selected()` returns the selected player's `pid`, or `nil`. When it changes, every
+pack's `on_ui_event` gets `{ kind = "select", pid = pid }` (`pid` is `nil` when cleared).
+The selection belongs to the client: a pack reads it but cannot set it.
+
+`oss.chat_input(text)` puts `text` in the player's chat line, replacing it, and never
+sends it: the player presses Enter, edits it or deletes it. A pack may call it only while
+it handles the player's own key or click in `on_ui_event`, so it can start a private
+message (`:name:`) or a command the player then sends. Anywhere else it is an error, and
+so is text over 250 bytes or with a control character.
+
 ## Zone commands
 
 A zone that supports command discovery sends the client the commands the player may use.

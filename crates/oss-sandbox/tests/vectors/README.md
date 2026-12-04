@@ -1,8 +1,9 @@
 # Lua conformance vectors (vendored)
 
 Copied unchanged from the Open SubSpace extension spec repository,
-`subspace-foundation/subspace-extensions`, at commit `ee69224` (the client API page
-at 0.6.0: drawing, own ship state and `oss.is_wall`, saved data, and command discovery):
+`subspace-foundation/subspace-extensions`, at commit `a3e163b` (the client API page
+at 0.7.0: drawing, own ship state and `oss.is_wall`, saved data, command discovery,
+ship selection and `oss.chat_input`):
 
 - `lua-sandbox/*.json` from `conformance/vectors/lua-sandbox/`
 - `lua-client-api/*.json` from `conformance/vectors/lua-client-api/`

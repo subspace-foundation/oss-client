@@ -1,0 +1,836 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.7.0",
+  "description": "Ship selection: oss.selected(), the select event and the select game step.",
+  "cases": [
+    {
+      "id": "select-a-shown-ship",
+      "description": "Selecting a shown player calls on_ui_event with the select event; oss.selected() already returns the pid.",
+      "section": "selecting-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(ev.kind .. ' ' .. tostring(ev.pid) .. ' ' .. tostring(oss.selected()))\nend\nfunction show() print(tostring(oss.selected())) end",
+        "steps": [
+          {
+            "game": "select",
+            "data": {
+              "pid": 7
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "select 7 7"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "select-own-ship",
+      "description": "The player may select their own ship.",
+      "section": "selecting-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(ev.kind .. ' ' .. tostring(ev.pid) .. ' ' .. tostring(oss.selected()))\nend\nfunction show() print(tostring(oss.selected())) end",
+        "steps": [
+          {
+            "game": "select",
+            "data": {
+              "pid": 5
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "select 5 5"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "clear-the-selection",
+      "description": "Clearing the selection delivers select with no pid.",
+      "section": "selecting-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "selected": 7
+        },
+        "source": "function on_ui_event(ev)\n  print(ev.kind .. ' ' .. tostring(ev.pid) .. ' ' .. tostring(oss.selected()))\nend\nfunction show() print(tostring(oss.selected())) end",
+        "steps": [
+          {
+            "game": "select",
+            "data": {
+              "pid": null
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "select nil nil"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "selected-at-start",
+      "description": "oss.selected() in the main chunk returns the host's selected pid.",
+      "section": "selecting-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "selected": 7
+        },
+        "source": "print(tostring(oss.selected()))",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "7"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "nothing-selected-at-start",
+      "description": "With nothing selected, oss.selected() is nil.",
+      "section": "selecting-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "print(tostring(oss.selected()))",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "nil"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "selected-at-start-not-shown",
+      "description": "A selected pid the host does not show counts as nothing selected.",
+      "section": "selecting-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "selected": 9
+        },
+        "source": "print(tostring(oss.selected()))",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "nil"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "select-a-hidden-player-clears",
+      "description": "Selecting a pid not in visible_players clears the selection: a hidden ship cannot be selected.",
+      "section": "selecting-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "selected": 7
+        },
+        "source": "function on_ui_event(ev)\n  print(ev.kind .. ' ' .. tostring(ev.pid) .. ' ' .. tostring(oss.selected()))\nend\nfunction show() print(tostring(oss.selected())) end",
+        "steps": [
+          {
+            "game": "select",
+            "data": {
+              "pid": 9
+            }
+          },
+          {
+            "call": "show",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "select nil nil"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "nil"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "select-a-hidden-player-with-nothing-selected",
+      "description": "Selecting a hidden pid with nothing selected is no change: nothing is delivered.",
+      "section": "selecting-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_ui_event(ev)\n  print(ev.kind .. ' ' .. tostring(ev.pid) .. ' ' .. tostring(oss.selected()))\nend\nfunction show() print(tostring(oss.selected())) end",
+        "steps": [
+          {
+            "game": "select",
+            "data": {
+              "pid": 9
+            }
+          },
+          {
+            "call": "show",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "nil"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "select-the-same-player-again",
+      "description": "Selecting the player already selected is not a change.",
+      "section": "selecting-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "selected": 7
+        },
+        "source": "function on_ui_event(ev)\n  print(ev.kind .. ' ' .. tostring(ev.pid) .. ' ' .. tostring(oss.selected()))\nend\nfunction show() print(tostring(oss.selected())) end",
+        "steps": [
+          {
+            "game": "select",
+            "data": {
+              "pid": 7
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "select-without-a-handler",
+      "description": "A pack without on_ui_event still sees the selection through oss.selected().",
+      "section": "selecting-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function show() print(tostring(oss.selected())) end",
+        "steps": [
+          {
+            "game": "select",
+            "data": {
+              "pid": 7
+            }
+          },
+          {
+            "call": "show",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "7"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "a-pack-cannot-set-the-selection",
+      "description": "oss.selected() takes no arguments that change anything: extra arguments are ignored.",
+      "section": "selecting-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "oss.selected(7)\nprint(tostring(oss.selected()))",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "nil"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    }
+  ]
+}

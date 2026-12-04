@@ -26,6 +26,8 @@ pub const MAX_DRAWS: u32 = 1000;
 /// The longest text, label, title, id or asset path a drawing call keeps,
 /// in bytes; longer ones are cut.
 pub const MAX_DRAW_TEXT: usize = 256;
+/// The longest text `oss.chat_input` puts in the chat line, in bytes.
+pub const MAX_CHAT_INPUT: usize = 250;
 
 /// What `oss.me()` and `oss.visible_players()` return for one player. A field
 /// is `None` when the client does not know it.
@@ -339,6 +341,17 @@ pub struct ClientState {
     pub reserved_keys: BTreeSet<String>,
     /// The pack's saved data (`oss.save`, `oss.load`), for this zone.
     pub store: Store,
+    /// The player the client has selected, by pid. `oss.selected()` gives it
+    /// only while the player is in `visible_players`.
+    pub selected: Option<i64>,
+}
+
+impl ClientState {
+    /// The selection as a pack sees it: only a player the client shows.
+    pub fn shown_selection(&self) -> Option<i64> {
+        self.selected
+            .filter(|pid| self.visible_players.iter().any(|p| p.pid == Some(*pid)))
+    }
 }
 
 #[derive(Default)]
@@ -353,6 +366,9 @@ struct Inner {
     commands_read: bool,
     /// `oss.save` changed the store since the host last took it.
     saved: bool,
+    /// The host is delivering the player's own key or click to
+    /// `on_ui_event`: `oss.chat_input` is allowed.
+    input_call: bool,
 }
 
 /// The client profile. Cloning shares the state, so a host can keep a handle
@@ -730,6 +746,44 @@ impl Api for ClientApi {
 
         let inner = self.0.clone();
         oss.raw_set(
+            "selected",
+            lua.create_function(move |_, ()| Ok(inner.borrow().state.shown_selection()))?,
+        )?;
+
+        let (inner, h) = (self.0.clone(), host.clone());
+        oss.raw_set(
+            "chat_input",
+            lua.create_function(move |_, text: LuaValue| {
+                let LuaValue::String(text) = text else {
+                    return Err(mlua::Error::runtime(
+                        "oss.chat_input: the text must be a string",
+                    ));
+                };
+                if !inner.borrow().input_call {
+                    return Err(mlua::Error::runtime(
+                        "oss.chat_input: only while the pack handles the player's own key or click",
+                    ));
+                }
+                let bytes = text.as_bytes();
+                if bytes.len() > MAX_CHAT_INPUT {
+                    return Err(limit(format!(
+                        "oss.chat_input: text over {MAX_CHAT_INPUT} bytes"
+                    )));
+                }
+                if bytes.iter().any(|&b| b < 0x20 || b == 0x7f) {
+                    return Err(mlua::Error::runtime(
+                        "oss.chat_input: the text has a control character",
+                    ));
+                }
+                h.effect(Effect::ChatInput(
+                    String::from_utf8_lossy(&bytes).into_owned(),
+                ));
+                Ok(true)
+            })?,
+        )?;
+
+        let inner = self.0.clone();
+        oss.raw_set(
             "arena_name",
             lua.create_function(move |_, ()| Ok(inner.borrow().state.arena_name.clone()))?,
         )?;
@@ -967,10 +1021,13 @@ impl Script<ClientApi> {
         out
     }
 
-    /// Calls `on_ui_event(ev)`.
+    /// Calls `on_ui_event(ev)` with the player's own key or click: during
+    /// it, `oss.chat_input` is allowed.
     pub fn ui_event(&mut self, ev: &UiEvent, now_ms: u64) -> Outcome {
         let ev = ev.clone();
-        self.call_with("on_ui_event", now_ms, move |lua| {
+        let inner = self.api().0.clone();
+        inner.borrow_mut().input_call = true;
+        let out = self.call_with("on_ui_event", now_ms, move |lua| {
             let t = lua.create_table()?;
             match ev {
                 UiEvent::Key { key, down } => {
@@ -983,6 +1040,33 @@ impl Script<ClientApi> {
                     t.raw_set("id", id)?;
                 }
             }
+            Ok(MultiValue::from_vec(vec![LuaValue::Table(t)]))
+        });
+        inner.borrow_mut().input_call = false;
+        out
+    }
+
+    /// The client's selection is now `pid` (`None`: cleared). A pid the
+    /// client does not show clears it. If what `oss.selected()` returns
+    /// changed, calls `on_ui_event({ kind = "select", pid })`; otherwise
+    /// nothing is delivered (empty values).
+    pub fn select(&mut self, pid: Option<i64>, now_ms: u64) -> Outcome {
+        let inner = self.api().0.clone();
+        let (before, after) = {
+            let mut i = inner.borrow_mut();
+            let before = i.state.shown_selection();
+            i.state.selected = pid;
+            let after = i.state.shown_selection();
+            i.state.selected = after;
+            (before, after)
+        };
+        if before == after {
+            return Outcome::values(Vec::new());
+        }
+        self.call_with("on_ui_event", now_ms, move |lua| {
+            let t = lua.create_table()?;
+            t.raw_set("kind", "select")?;
+            t.raw_set("pid", after)?;
             Ok(MultiValue::from_vec(vec![LuaValue::Table(t)]))
         })
     }

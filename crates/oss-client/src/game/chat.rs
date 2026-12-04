@@ -922,6 +922,18 @@ impl ChatLog {
         self.completing = None;
     }
 
+    /// Puts `text` in the line being typed, replacing it, unsent (a pack's
+    /// `oss.chat_input`). Control characters are dropped and the line is cut
+    /// to [`MAX_CHAT`] characters, as typing would.
+    pub fn fill(&mut self, text: &str) {
+        self.input = text
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_CHAT)
+            .collect();
+        self.completing = None;
+    }
+
     /// Backspace; with Ctrl the whole line goes (nullspace).
     pub fn backspace(&mut self, ctrl: bool) {
         if ctrl {
@@ -978,6 +990,20 @@ fn cycle_private(privates: &[String], current: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// A pack's `oss.chat_input` replaces the line, unsent, without control
+    /// characters and no longer than typing allows.
+    #[test]
+    fn a_pack_fills_the_line_without_sending_it() {
+        let mut log = super::ChatLog::default();
+        log.type_char('x');
+        log.fill(":Pilot Seven:");
+        assert_eq!(log.input, ":Pilot Seven:");
+        log.fill("a\u{7}b");
+        assert_eq!(log.input, "ab");
+        log.fill(&"y".repeat(300));
+        assert_eq!(log.input.chars().count(), super::MAX_CHAT);
+    }
+
     use super::*;
 
     fn players() -> Vec<ChatPlayer> {

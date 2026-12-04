@@ -111,7 +111,9 @@ impl Sandbox {
             return None;
         }
         if !self.menu {
-            self.click_pack(x, y);
+            if !self.click_pack(x, y) {
+                self.click_ship(x, y);
+            }
             return None;
         }
         self.menu_spots
