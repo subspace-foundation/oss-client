@@ -441,3 +441,24 @@ fn the_examples_list_matches_the_zips() {
     listed.sort();
     assert_eq!(listed, zips, "every example zip is listed once");
 }
+
+/// `validate` describes each ship sheet, and says when one is invalid
+/// without failing the pack.
+#[test]
+fn ship_sheets_are_described_and_a_bad_one_is_not_fatal() {
+    let pack = validate(&examples().join("big-ship")).expect("valid");
+    assert_eq!(
+        ship_sheet_notes(&pack),
+        ["ship sheet id 1: assets/big-ship.png, 40 frames of 56x56"]
+    );
+
+    let mut bad = pack.clone();
+    bad.manifest.ship_sheets.push(pack::SheetDecl {
+        id: Some(1),
+        asset: Some("assets/big-ship.png".into()),
+        ..Default::default()
+    });
+    let notes = ship_sheet_notes(&bad);
+    assert_eq!(notes.len(), 2);
+    assert!(notes.iter().all(|n| n.contains("is invalid")), "{notes:?}");
+}

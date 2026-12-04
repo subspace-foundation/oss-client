@@ -61,6 +61,18 @@ pub struct Art {
     /// Per-ship replacement sheets (`ship1`..`ship8` from LVZ files): region,
     /// and the width and height of its 40 frames, which need not be square.
     pub ship_sheets: [Option<(Region, u32, u32)>; 8],
+    /// Packs' ship sheets (spec page `ship-visual`), by the session's
+    /// `pack_idx` and the sheet id: region and frame width and height.
+    pub pack_ships: HashMap<(u16, u16), (Region, u32, u32)>,
+}
+
+/// A pack's ship sheet ready for the atlas: the image and its frame width and
+/// height (10 columns and 4 rows of them).
+#[derive(Debug, Clone)]
+pub struct PackSheet {
+    pub image: Image,
+    pub frame_width: u32,
+    pub frame_height: u32,
 }
 
 /// Sheets an LVZ file can replace, by file name without extension (lowercase),
@@ -94,6 +106,13 @@ impl Art {
         }
         self.ships
             .frame(36, 36, kind as u32 * 40 + direction as u32 % 40)
+    }
+
+    /// Frame `direction` (0..40) of a pack's ship sheet, if it is in the
+    /// atlas.
+    pub fn pack_ship(&self, pack_idx: u16, sprite_id: u16, direction: u8) -> Option<Region> {
+        let (sheet, fw, fh) = self.pack_ships.get(&(pack_idx, sprite_id))?;
+        Some(sheet.frame(*fw, *fh, direction as u32 % 40))
     }
 }
 
@@ -166,6 +185,17 @@ pub fn load_with(
     dir: &AssetDirs,
     level_tileset: Option<&[u8]>,
     overrides: &HashMap<String, Image>,
+) -> Result<(Art, u32, Vec<u8>), String> {
+    load_full(dir, level_tileset, overrides, &HashMap::new())
+}
+
+/// [`load_with`] plus packs' ship sheets, keyed by `pack_idx` and sheet id.
+/// A sheet the atlas has no room for is left out (its ships are drawn stock).
+pub fn load_full(
+    dir: &AssetDirs,
+    level_tileset: Option<&[u8]>,
+    overrides: &HashMap<String, Image>,
+    pack_sheets: &HashMap<(u16, u16), PackSheet>,
 ) -> Result<(Art, u32, Vec<u8>), String> {
     let mut atlas = AtlasBuilder::new(ATLAS_SIZE);
     let mut add = |img: &Image| {
@@ -255,6 +285,25 @@ pub fn load_with(
             *slot = Some((add(img)?, fw, fh));
         }
     }
+    drop(add);
+    // Biggest first, so one sheet that won't fit doesn't push out the rest.
+    let mut sheets: Vec<(&(u16, u16), &PackSheet)> = pack_sheets.iter().collect();
+    sheets.sort_by_key(|(k, s)| (std::cmp::Reverse(s.image.width * s.image.height), **k));
+    for (&key, sheet) in sheets {
+        match atlas.add(&sheet.image) {
+            Some(region) => {
+                art.pack_ships
+                    .insert(key, (region, sheet.frame_width, sheet.frame_height));
+            }
+            None => log::warn!(
+                "ship sheet {} of pack {} ({}x{}) doesn't fit the texture atlas; drawn stock",
+                key.1,
+                key.0,
+                sheet.image.width,
+                sheet.image.height
+            ),
+        }
+    }
 
     let size = atlas.size();
     Ok((art, size, atlas.into_pixels()))
@@ -273,5 +322,53 @@ mod tests {
         assert_eq!(lvz_ship_frame(1440, 36), Some((36, 36)));
         assert_eq!(lvz_ship_frame(4, 2), None);
         assert_eq!(lvz_ship_frame(0, 0), None);
+    }
+
+    /// The example Big Ship pack's sheet goes into the atlas under its
+    /// `pack_idx` and id, in 56-pixel frames; one too big for the atlas is
+    /// left out instead of failing the build.
+    #[test]
+    fn pack_ship_sheets_join_the_atlas() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dirs = AssetDirs::locate(&oss_assets::AssetSearch {
+            dev_dir: Some(root.join("assets/classic")),
+            ..Default::default()
+        })
+        .expect("the bundled assets");
+        let pack = oss_session::pack::load_local(&root.join("examples/big-ship"))
+            .expect("the example pack loads");
+        let sheets = pack.ship_sheets();
+        assert!(sheets.invalid.is_empty());
+        let sheet = &sheets.valid[0];
+        assert_eq!(
+            (sheet.id, sheet.frame_width, sheet.frame_height),
+            (1, 56, 56)
+        );
+        let image = decode_image(&pack.files[&sheet.asset]).expect("a PNG");
+
+        let mut packs = HashMap::new();
+        packs.insert(
+            (2, 1),
+            PackSheet {
+                image,
+                frame_width: 56,
+                frame_height: 56,
+            },
+        );
+        packs.insert(
+            (2, 9),
+            PackSheet {
+                image: Image::filled(ATLAS_SIZE + 10, 40, [1; 4]).expect("image"),
+                frame_width: (ATLAS_SIZE + 10) / 10,
+                frame_height: 10,
+            },
+        );
+        let (art, _, _) = load_full(&dirs, None, &HashMap::new(), &packs).expect("atlas");
+        let up = art.pack_ship(2, 1, 0).expect("in the atlas");
+        let right = art.pack_ship(2, 1, 10).expect("in the atlas");
+        assert_eq!((up.w, up.h), (56, 56));
+        assert_ne!((up.x, up.y), (right.x, right.y));
+        assert_eq!(art.pack_ship(2, 9, 0), None, "too big: drawn stock");
+        assert_eq!(art.pack_ship(3, 1, 0), None, "another pack_idx");
     }
 }

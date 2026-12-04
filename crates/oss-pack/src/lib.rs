@@ -111,6 +111,32 @@ pub fn validate(path: &Path) -> Result<Pack, Problem> {
     pack::load_local(path).map_err(|e| locate(path, &e))
 }
 
+/// One line per `[[ship_sheet]]` (spec page `ship-visual`), in manifest
+/// order: what a usable sheet holds, or that a sheet breaks the page's rules.
+/// An invalid sheet doesn't make the pack invalid; the client draws the
+/// stock ship in its place.
+pub fn ship_sheet_notes(pack: &Pack) -> Vec<String> {
+    let sheets = pack.ship_sheets();
+    let mut valid = sheets.valid.iter();
+    (0..pack.manifest.ship_sheets.len())
+        .map(|i| {
+            if sheets.invalid.contains(&i) {
+                format!(
+                    "ship sheet {} is invalid and won't be drawn: it needs an id from 1 to 65535 used once, a PNG under assets/ listed in [files], and 10 x 4 frames of 8 to 1024 pixels",
+                    i + 1
+                )
+            } else {
+                valid.next().map_or_else(String::new, |v| {
+                    format!(
+                        "ship sheet id {}: {}, 40 frames of {}x{}",
+                        v.id, v.asset, v.frame_width, v.frame_height
+                    )
+                })
+            }
+        })
+        .collect()
+}
+
 /// A `pack_id` made from a folder's name: lower case, with anything a pack
 /// id may not contain turned into `-`. `None` if nothing is left.
 pub fn pack_id_for(dir: &Path) -> Option<String> {

@@ -323,6 +323,9 @@ fn validate(args: &[String]) -> Result<ExitCode, Usage> {
     match oss_pack::validate(&path) {
         Ok(pack) => {
             println!("{}", summary(&path, &pack));
+            for note in oss_pack::ship_sheet_notes(&pack) {
+                println!("  {note}");
+            }
             if let Some(sha) = pack.archive_sha256 {
                 println!(
                     "  identity (the zip's SHA-256): {}",
