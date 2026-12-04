@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
 use oss_bot::probe::{self, Manoeuvre, PHASE_TICKS, Trace};
+use oss_sandbox::client::Player as PackPlayer;
 use oss_session::map::{MapCache, default_cache_dir};
 use oss_session::pack::Pack;
 use oss_session::pack::PackCache;
@@ -329,6 +330,8 @@ struct Bot {
     /// How many `--key` presses are done.
     keys_done: usize,
     last_pack_tick: Instant,
+    /// When the packs last drew (they draw 10 times a second).
+    last_pack_draw: Instant,
     /// `--manoeuvre`'s state and `--trace`'s file.
     probe: Probe,
 }
@@ -490,6 +493,10 @@ impl Bot {
                     }
                     let n = self.session.players().count();
                     self.log(format_args!("in the arena with {n} player(s)"));
+                    self.packs.set_view(self.pack_me(), self.pack_visible());
+                    let arena = self.session.config().arena.clone().unwrap_or_default();
+                    let out = self.packs.arena(Some(&arena));
+                    self.carry(out);
                     // Servers start you as a spectator; ask for the ship.
                     let current = self.session.me().map(|p| p.ship).unwrap_or(SPECTATOR);
                     if opts.ship != SPECTATOR && current != opts.ship {
@@ -597,8 +604,57 @@ impl Bot {
                 Out::Error { pack, message } => {
                     log::warn!("[{}] pack {pack}: {message}", self.label)
                 }
+                // A bot has no screen; RUST_LOG=debug shows how much is drawn.
+                Out::Drew { pack, layer, ops } => log::debug!(
+                    "[{}] pack {pack} draws {} call(s) on the {layer:?} layer",
+                    self.label,
+                    ops.len()
+                ),
             }
         }
+    }
+
+    /// The bot as `oss.me()` shows it, placed where its ship is when it flies.
+    fn pack_me(&self) -> Option<PackPlayer> {
+        let me = self.session.me()?;
+        let pos = self
+            .world
+            .as_ref()
+            .and_then(|w| w.ships.first())
+            .map(|s| s.pos.pixels())
+            .map(|p| (p.x as f64, p.y as f64))
+            .or_else(|| me.position.map(|p| (p.x as f64, p.y as f64)));
+        Some(PackPlayer {
+            pid: Some(me.pid as i64),
+            name: Some(me.name.clone()),
+            ship: Some(me.ship as i64),
+            freq: Some(me.freq as i64),
+            x: pos.map(|p| p.0),
+            y: pos.map(|p| p.1),
+        })
+    }
+
+    /// The players a pack sees in view: the bot has no screen, so every
+    /// player in a ship whose position it knows, and the bot itself.
+    fn pack_visible(&self) -> Vec<PackPlayer> {
+        let me = self.session.pid();
+        let mut list: Vec<PackPlayer> = self.pack_me().into_iter().collect();
+        for p in self.session.players() {
+            if Some(p.pid) == me || p.ship == SPECTATOR {
+                continue;
+            }
+            if let Some(pos) = p.position {
+                list.push(PackPlayer {
+                    pid: Some(p.pid as i64),
+                    name: Some(p.name.clone()),
+                    ship: Some(p.ship as i64),
+                    freq: Some(p.freq as i64),
+                    x: Some(pos.x as f64),
+                    y: Some(pos.y as f64),
+                });
+            }
+        }
+        list
     }
 
     /// Presses the `--key` keys that are due and runs the packs' ticks.
@@ -618,8 +674,14 @@ impl Bot {
         let dt = self.last_pack_tick.elapsed().as_secs_f64();
         self.last_pack_tick = Instant::now();
         if self.packs.any() {
+            self.packs.set_view(self.pack_me(), self.pack_visible());
             let out = self.packs.tick(dt);
             self.carry(out);
+            if self.last_pack_draw.elapsed() >= Duration::from_millis(100) {
+                self.last_pack_draw = Instant::now();
+                let out = self.packs.draw();
+                self.carry(out);
+            }
         }
     }
 
@@ -920,6 +982,7 @@ fn main() {
             playing_since: None,
             keys_done: 0,
             last_pack_tick: Instant::now(),
+            last_pack_draw: Instant::now(),
             probe,
         });
     }

@@ -3,21 +3,32 @@
 //! A bot that asks for extensions gets the zone's packs like the graphical
 //! client does (downloaded, or from `--pack-cache`) and runs each pack's
 //! entry script in the same sandbox, with the client profile: `on_load`,
-//! `on_tick`, `on_ext` and `on_ui_event` for the keys `--key` presses. A bot
-//! has no screen, so nothing is drawn, and no sound card, so a sound is a log
-//! line naming it. Sends go out on the pack's own `pack_idx`.
+//! `on_arena_enter` and `on_arena_leave`, `on_tick`, `on_ext`, `on_ui_event`
+//! for the keys `--key` presses, and the draw hooks on a screen of
+//! [`SCREEN`]'s size. A bot has no screen, so what a pack draws is reported
+//! as [`Out::Drew`] when it changes, and no sound card, so a sound is a log
+//! line naming it. The pack sees the player and the players in view that the
+//! host gives it ([`BotPacks::set_view`]). Sends go out on the pack's own
+//! `pack_idx`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-use oss_sandbox::client::{ClientApi, ClientState, Pack as Script, UiEvent};
-use oss_sandbox::{Effect, ErrorClass, Limits, Outcome};
+use oss_sandbox::client::{ClientApi, ClientState, Pack as Script, Player, Screen, UiEvent};
+use oss_sandbox::{DrawOp, Effect, ErrorClass, Layer, Limits, Outcome};
 use oss_session::pack::Pack;
 
 /// The `pack_idx` a pack the zone does not list sends on. A zone never
 /// grants it, so its sends go nowhere; the graphical client uses the same one
 /// for its `--pack` packs.
 pub const LOCAL_PACK_IDX: u16 = 0xFFFE;
+
+/// The screen a bot's packs draw on: 1024 by 768 pixels at UI scale 1.
+pub const SCREEN: Screen = Screen {
+    width: 1024.0,
+    height: 768.0,
+    scale: 1.0,
+};
 
 /// Something a pack did that the bot carries out or reports.
 #[derive(Debug, Clone, PartialEq)]
@@ -30,6 +41,12 @@ pub enum Out {
     Print { pack: String, line: String },
     /// A call that failed, or the pack stopping.
     Error { pack: String, message: String },
+    /// What a draw hook drew, when it differs from the last time.
+    Drew {
+        pack: String,
+        layer: Layer,
+        ops: Vec<DrawOp>,
+    },
 }
 
 struct Running {
@@ -37,12 +54,17 @@ struct Running {
     api: ClientApi,
     script: Script,
     told_stopped: bool,
+    /// What each layer drew last: world, then HUD.
+    drawn: [Vec<DrawOp>; 2],
 }
 
 /// The packs a bot runs.
 pub struct BotPacks {
     started: Instant,
     list: Vec<Running>,
+    me: Option<Player>,
+    visible: Vec<Player>,
+    arena: Option<String>,
 }
 
 impl Default for BotPacks {
@@ -50,6 +72,9 @@ impl Default for BotPacks {
         Self {
             started: Instant::now(),
             list: Vec::new(),
+            me: None,
+            visible: Vec::new(),
+            arena: None,
         }
     }
 }
@@ -89,6 +114,9 @@ impl BotPacks {
         let api = ClientApi::new(ClientState {
             pack_idx,
             sounds,
+            me: self.me.clone(),
+            visible_players: self.visible.clone(),
+            arena_name: self.arena.clone(),
             ..Default::default()
         });
         let now = self.now();
@@ -99,10 +127,89 @@ impl BotPacks {
             api,
             script,
             told_stopped: false,
+            drawn: Default::default(),
         };
         let mut out = Vec::new();
         running.take(&outcome, &mut out);
+        // A pack started inside an arena is told it is in one.
+        if let Some(name) = &self.arena
+            && running.script.is_running()
+        {
+            let o = running
+                .script
+                .call("on_arena_enter", &[oss_sandbox::Value::str(name)], now);
+            running.take(&o, &mut out);
+        }
         self.list.push(running);
+        out
+    }
+
+    /// What the packs see of the game: the player (`oss.me()`) and the
+    /// players in view (`oss.visible_players()`), from now on.
+    pub fn set_view(&mut self, me: Option<Player>, visible: Vec<Player>) {
+        for p in &self.list {
+            p.api.update(|s| {
+                s.me.clone_from(&me);
+                s.visible_players.clone_from(&visible);
+            });
+        }
+        self.me = me;
+        self.visible = visible;
+    }
+
+    /// The player entered the arena `Some(name)` or left it (`None`): calls
+    /// `on_arena_enter(name)` or `on_arena_leave()`.
+    pub fn arena(&mut self, entered: Option<&str>) -> Vec<Out> {
+        let now = self.now();
+        self.arena = entered.map(String::from);
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            p.api.update(|s| s.arena_name = entered.map(String::from));
+            if !p.script.is_running() {
+                continue;
+            }
+            let o = match entered {
+                Some(name) => {
+                    p.script
+                        .call("on_arena_enter", &[oss_sandbox::Value::str(name)], now)
+                }
+                None => p.script.call("on_arena_leave", &[], now),
+            };
+            p.take(&o, &mut out);
+        }
+        out
+    }
+
+    /// Runs every pack's `on_draw_world` and `on_draw_hud` on [`SCREEN`].
+    /// What a layer drew is reported when it differs from the last time.
+    pub fn draw(&mut self) -> Vec<Out> {
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            for (slot, layer) in [Layer::World, Layer::Hud].into_iter().enumerate() {
+                if !p.script.is_running() {
+                    continue;
+                }
+                let o = p.script.draw(layer, SCREEN, now);
+                let ops: Vec<DrawOp> = o
+                    .effects
+                    .iter()
+                    .filter_map(|e| match e {
+                        Effect::Draw { op, .. } if o.result.is_ok() => Some(op.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                p.take(&o, &mut out);
+                if ops != p.drawn[slot] {
+                    out.push(Out::Drew {
+                        pack: p.pack_id.clone(),
+                        layer,
+                        ops: ops.clone(),
+                    });
+                    p.drawn[slot] = ops;
+                }
+            }
+        }
         out
     }
 
@@ -248,5 +355,78 @@ mod tests {
             }]
         );
         assert!(packs.ext(6, &[0x02, 0x02, 0x07, 0x00]).is_empty());
+    }
+
+    fn script(source: &str) -> oss_session::pack::Pack {
+        let mut pack = example();
+        pack.manifest.pack_id = "test.script".into();
+        pack.files = std::collections::BTreeMap::from([(
+            "scripts/main.lua".to_string(),
+            source.as_bytes().to_vec(),
+        )]);
+        pack.entry = Some("scripts/main.lua".into());
+        pack
+    }
+
+    fn player(pid: i64, name: &str) -> oss_sandbox::client::Player {
+        oss_sandbox::client::Player {
+            pid: Some(pid),
+            name: Some(name.into()),
+            ship: Some(1),
+            freq: Some(0),
+            x: Some(512.0),
+            y: Some(512.0),
+        }
+    }
+
+    fn printed(out: &[Out]) -> Vec<String> {
+        out.iter()
+            .filter_map(|o| match o {
+                Out::Print { line, .. } => Some(line.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// oss-client#107: a pack sees the player and players the host gives,
+    /// and one started inside an arena gets `on_arena_enter`.
+    #[test]
+    fn a_pack_sees_the_bot_and_a_late_one_enters_the_arena() {
+        let src = "function on_arena_enter(n) print('enter ' .. n .. ' ' .. oss.me().name .. ' ' .. #oss.visible_players()) end";
+        let mut packs = BotPacks::default();
+        packs.set_view(
+            Some(player(4, "Bot")),
+            vec![player(4, "Bot"), player(7, "Pilot")],
+        );
+        let early = packs.start(&script(src), 1);
+        assert!(printed(&early).is_empty(), "no arena yet");
+        assert_eq!(printed(&packs.arena(Some("0"))), ["enter 0 Bot 2"]);
+        // A pack that starts after the arena was entered is told too.
+        let mut late = script(src);
+        late.manifest.pack_id = "test.late".into();
+        assert_eq!(printed(&packs.start(&late, 2)), ["enter 0 Bot 2"]);
+    }
+
+    /// The draw hooks run, and what they draw is reported when it changes.
+    #[test]
+    fn a_bot_reports_a_drawing_when_it_changes() {
+        let mut packs = BotPacks::default();
+        packs.start(
+            &script("N = 0\nfunction on_draw_hud(ui) ui.text(1, 2, 'n' .. N) end\nfunction on_ext() N = N + 1 end"),
+            1,
+        );
+        let drew = |out: &[Out]| -> Vec<String> {
+            out.iter()
+                .filter_map(|o| match o {
+                    Out::Drew { ops, .. } => Some(format!("{ops:?}")),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(drew(&packs.draw()).len(), 1);
+        assert!(drew(&packs.draw()).is_empty(), "unchanged");
+        packs.ext(1, b"x");
+        let again = drew(&packs.draw());
+        assert!(again.len() == 1 && again[0].contains("n1"), "{again:?}");
     }
 }
