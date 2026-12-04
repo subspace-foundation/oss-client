@@ -2,6 +2,7 @@
 """Turns a latency-audit.sh work folder into the report (docs/latency-audit.md).
 
 Usage: latency-report.py WORKDIR
+       latency-report.py --test-clock   (checks Clock on synthetic clocks)
 
 WORKDIR holds <encoding>/<profile>/ runs, each with the two bots' traces
 (a.csv, b.csv), their jitter-buffer replays (a.replay.csv, b.replay.csv) and
@@ -235,6 +236,52 @@ class Display:
         return self.pos[k] if k < len(self.pos) else None
 
 
+class Clock:
+    """A bot's own server clock, as it ran: its tick n started at wall time
+    (n + offset) * 10 ms + phase. A time sync moves the clock by whole
+    ticks, so the phase (under 10 ms) is fixed for the run and only the
+    whole-tick offset changes. Each `rx` line records the tick (`now`) at a
+    wall time. The phase is the one that keeps every line's offset steadiest
+    (a wrong one makes it flicker between two values), and the offset is
+    then taken per line and smoothed over five."""
+
+    def __init__(self, trace):
+        s = [rx[0] - rx[9] * 10_000 for rx in trace.rx]
+        self.at = [rx[0] for rx in trace.rx]
+
+        def offsets(phase):
+            return [(v - phase) // 10_000 for v in s]
+
+        def changes(offs):
+            return sum(1 for x, y in zip(offs, offs[1:]) if x != y)
+
+        def smooth(offs):
+            out = []
+            for i in range(len(offs)):
+                w = sorted(offs[max(0, i - 2) : i + 3])
+                out.append(w[len(w) // 2])
+            return out
+
+        # to 0.1 ms, then exactly: the earliest any line was read in its tick
+        coarse = min(range(0, 10_000, 100), key=lambda ph: changes(offsets(ph)))
+        raw = offsets(coarse)
+        steady = [v - o * 10_000 for v, o, m in zip(s, raw, smooth(raw)) if o == m]
+        self.phase = min(steady) if steady else coarse
+        self.offs = smooth(offsets(self.phase))
+        self.steps = changes(self.offs)
+
+    def _off(self, us):
+        return self.offs[max(0, bisect.bisect_right(self.at, us) - 1)]
+
+    def tick(self, us):
+        """The bot's tick at wall time us."""
+        return (us - self.phase) // 10_000 - self._off(us)
+
+    def start(self, tick, us):
+        """When the bot's tick started, on its clock as it was at us."""
+        return (tick + self._off(us)) * 10_000 + self.phase
+
+
 def match_rx(sender, receiver):
     """Pairs each update the receiver decoded from the sender with the
     packet the sender sent: same content, sent before it arrived, the one
@@ -298,6 +345,7 @@ def analyse_run(run):
     counts = defaultdict(int)
     rng = random.Random(7)
     hits = defaultdict(lambda: defaultdict(int))
+    clocks = {a: Clock(a), b: Clock(b)}
     for (s, ps), (r, pr) in (((a, pa), (b, pb)), ((b, pb), (a, pa))):
         # input -> send: a player's input comes at no particular moment, so
         # every simulation tick counts as one: the wait from that tick until
@@ -383,6 +431,19 @@ def analyse_run(run):
             if pushed == i and release >= 0:
                 true_age_ms = (release - t[0]) / 1000
                 st["age short of real age"].append(true_age_ms - age * 10)
+                # the same on the two clients' own tick grids: from the
+                # sender's tick the report was made at to the receiver's
+                # tick it is placed at, against the ticks it is carried
+                # forward by on the receiver's clock. This leaves out the
+                # frame's time past its tick (0-10 ms, shared by everything
+                # drawn), so what remains is the clocks and the zone.
+                tick = clocks[r].tick(release)
+                carried = max(0, tick - rx[7]) + (rx[10] if len(rx) > 10 else 0)
+                made = clocks[s].start(t[6], t[0])
+                placed = clocks[r].start(tick, release)
+                st["age short, on the clients' ticks"].append(
+                    (placed - made) / 1000 - carried * 10
+                )
         counts["weapons fired"] += sum(1 for t in s.tx if t[7] != 0)
         # death report -> others see the kill
         for us, killer in s.deaths:
@@ -494,12 +555,46 @@ STAGES = [
     "frame → jitter buffer releases",
     "sent → drawn (end to end)",
     "age short of real age",
+    "age short, on the clients' ticks",
     "weapon: fired → drawn",
     "death reported → others see kill",
 ]
 
 
+def test_clock():
+    """Clock reads the right tick on synthetic clocks that step by whole
+    ticks either way (a time sync) or not at all, away from the step and
+    from tick edges."""
+
+    class Fake:
+        pass
+
+    base, at_step = 10**12, 10**12 + 7_500_000
+    for step in (1, -1, 2, 0):
+        for run in range(100):
+            rng = random.Random(run * 7 + step)
+            phase = rng.randrange(10_000)
+
+            def true_tick(us):
+                return (us - phase) // 10_000 + (step if us >= at_step else 0)
+
+            fake, at = Fake(), base
+            fake.rx = []
+            while at < base + 15_000_000:
+                at += rng.randrange(5_000, 60_000)
+                fake.rx.append((at,) + (0,) * 8 + (true_tick(at),))
+            clock = Clock(fake)
+            for us in range(base + 100_000, base + 15_000_000, 37_000):
+                if abs(us - at_step) < 200_000 or (us - phase) % 10_000 < 200:
+                    continue
+                assert clock.tick(us) == true_tick(us), (step, run, us - at_step)
+    print("Clock: ok")
+
+
 def main():
+    if sys.argv[1] == "--test-clock":
+        test_clock()
+        return
     work = sys.argv[1]
     results = {}
     for enc in ENCODINGS:
