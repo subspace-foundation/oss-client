@@ -531,7 +531,6 @@ impl Sandbox {
         &self.world.ships[self.me_index()]
     }
 
-    /// "name(bounty)" for another player's ship, online.
     /// Decodes a ready pack's usable ship sheets for the atlas (spec page
     /// `ship-visual`). An invalid sheet, or one whose image can't be read, is
     /// left out, and players drawn with it get the stock ship.
@@ -605,6 +604,7 @@ impl Sandbox {
             .unwrap_or_else(|| self.art.ship(kind, direction))
     }
 
+    /// "name(bounty)" for another player's ship, online.
     pub(super) fn player_label(&self, id: u16) -> Option<String> {
         let p = self.net.as_ref()?.session.player(id as i16)?;
         let bounty = self
