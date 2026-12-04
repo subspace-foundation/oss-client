@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Runs the Lua language server (LuaLS) over every pack script in this
-# repository with the editor stubs, laid out as `oss-pack new` lays them out:
-# the stubs in .luals/ and the settings in .luarc.json. A name the stubs do
-# not define (an undefined global or field), or a call that does not fit them,
-# fails the check. CI's `luals` job runs it; see crates/oss-pack/luals/.
+# repository with the editor stubs, laid out as `oss_pack::luals::write` lays
+# them out: the stubs in .luals/ and the settings in .luarc.json. A name the
+# stubs do not define (an undefined global or field), or a call that does not
+# fit them, fails the check. CI's `luals` job runs it; see crates/oss-pack/luals/.
 #
 #   template and example packs    client stubs
 #   crates/oss-pack/luals/check/client   client stubs (calls the whole API)
 #   crates/oss-pack/luals/check/server   server stubs (calls the whole API)
+#   crates/oss-pack/luals/check/bad      client stubs; must have 4 problems
 #
 # Usage: scripts/luals-check.sh <lua-language-server>
 set -euo pipefail
@@ -41,4 +42,22 @@ for d in "$repo"/crates/oss-pack/templates/*/ "$repo"/examples/*/; do
 done
 check check-client "$stubs/check/client" client
 check check-server "$stubs/check/server" server
-exit $failed
+
+# And one that must fail, so a check that sees nothing cannot pass.
+saved=$failed
+failed=0
+check check-bad "$stubs/check/bad" client >"$work/bad.txt"
+if [ "$failed" = 0 ]; then
+	printf 'FAIL  check-bad: the language server found nothing wrong with it\n'
+	saved=1
+else
+	# the language server colours its output
+	n=$(sed $'s/\033\\[[0-9;]*m//g' "$work/bad.txt" | grep -c -E '\[(Warning|Error)\]' || true)
+	printf 'ok    check-bad (fails as it must: %s problems)\n' "$n"
+	if [ "$n" -lt 4 ]; then
+		printf 'FAIL  check-bad: expected 4 problems\n'
+		cat "$work/bad.txt"
+		saved=1
+	fi
+fi
+exit $saved

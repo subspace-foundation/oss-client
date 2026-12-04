@@ -4,9 +4,9 @@
 //! The stubs are `---@meta` files in `crates/oss-pack/luals/`, written from
 //! the extension spec's API pages (vendored beside them) and checked against
 //! those pages by `tests/luals.rs`, so they cannot drift from the spec.
-//! `oss-pack new` writes them into a new pack's `.luals/` folder with a
-//! `.luarc.json` that points the language server at them. Both are hidden
-//! files, so `pack` leaves them out of the zip.
+//! [`write()`] puts them in a folder's `.luals/`, with a `.luarc.json` that
+//! points the language server at them. Both are hidden files, so `pack`
+//! leaves them out of the zip.
 
 use std::path::{Path, PathBuf};
 

@@ -14,7 +14,6 @@ Usage:
   oss-pack new <template> <dir> [--id <pack_id>]
   oss-pack validate <dir|zip>
   oss-pack pack <dir> [-o <file.zip>]
-  oss-pack stubs <dir> [--server]
   oss-pack run <dir|zip> [--key <secs>:<key>]... [--ext <secs>:<hex>]... [--me <x,y,ship,freq>]
                 [--player <name,x,y,ship,freq>]... [--arena <name>] [--duration <secs>]
   oss-pack run <dir|zip> --server <host:port> [--key <secs>:<key>]... [--duration <secs>]
@@ -25,7 +24,6 @@ Commands:
   new        Make a new pack folder from a template
   validate   Check a pack folder or zip exactly as the client checks it
   pack       Fill in [files] in manifest.toml and write the pack's zip
-  stubs      Write the API stubs an editor completes from (new does this too)
   run        Run the pack's script: offline, or in a bot connected to a zone
 
 Templates:
@@ -53,11 +51,6 @@ manifest.toml before you share the pack.
 
 The new manifest.toml has no [files] table: a folder you are working on does
 not need one. `oss-pack pack` fills it in when it writes the zip.
-
-It also writes .luarc.json and .luals/, so an editor with the Lua language
-server (in VS Code, the \"Lua\" extension, sumneko.lua) completes and explains
-the pack API: hooks, oss.*, drawing, events. They are hidden files, so
-`pack` leaves them out of the zip. `oss-pack stubs` refreshes them.
 
 Templates:
 {templates}";
@@ -98,23 +91,6 @@ when a file does.
 
 Options:
   -o, --output <file.zip>   Where to write the zip
-
-Exit status: 0 written, 1 not.";
-
-const HELP_STUBS: &str = "\
-Usage: oss-pack stubs <dir> [--server]
-
-Writes the API stubs the Lua language server completes from into <dir>/.luals/
-(replacing older ones, so a pack made before an API change gets the new one),
-and <dir>/.luarc.json, which points the language server at them, unless the
-folder already has one. `oss-pack new` does this for every new pack.
-
-Open the folder in an editor with the Lua language server (in VS Code, the
-\"Lua\" extension, sumneko.lua) and it completes and documents the hooks, the
-oss table, drawing, input and events, and flags a misspelt name.
-
-  --server   The server module API (on, server, store) instead of the client
-             pack API, for a zone's Lua module folder.
 
 Exit status: 0 written, 1 not.";
 
@@ -210,7 +186,6 @@ fn dispatch(args: &[String]) -> Result<ExitCode, Usage> {
         "new" => HELP_NEW,
         "validate" => HELP_VALIDATE,
         "pack" => HELP_PACK,
-        "stubs" => HELP_STUBS,
         "run" => HELP_RUN,
         "-h" | "--help" | "help" => {
             let text = match rest.first().map(String::as_str) {
@@ -218,7 +193,6 @@ fn dispatch(args: &[String]) -> Result<ExitCode, Usage> {
                 Some("new") => HELP_NEW,
                 Some("validate") => HELP_VALIDATE,
                 Some("pack") => HELP_PACK,
-                Some("stubs") => HELP_STUBS,
                 Some("run") => HELP_RUN,
                 Some(other) => return Err(Usage(format!("there is no command {other}"), HELP)),
             };
@@ -239,7 +213,6 @@ fn dispatch(args: &[String]) -> Result<ExitCode, Usage> {
         "new" => new(rest),
         "validate" => validate(rest),
         "pack" => pack(rest),
-        "stubs" => stubs(rest),
         _ => run(rest),
     }
 }
@@ -316,36 +289,6 @@ fn new(args: &[String]) -> Result<ExitCode, Usage> {
                 dir.join("manifest.toml").display(),
                 dir.display()
             );
-            Ok(ExitCode::SUCCESS)
-        }
-        Err(p) => Ok(fail(&p)),
-    }
-}
-
-fn stubs(args: &[String]) -> Result<ExitCode, Usage> {
-    let server = args.iter().any(|a| a == "--server");
-    let rest: Vec<String> = args.iter().filter(|a| *a != "--server").cloned().collect();
-    let (plain, _) = split(&rest, &[], HELP_STUBS)?;
-    let [dir] = plain.as_slice() else {
-        return Err(Usage("stubs takes one folder".into(), HELP_STUBS));
-    };
-    let kind = if server {
-        oss_pack::luals::Kind::Server
-    } else {
-        oss_pack::luals::Kind::Client
-    };
-    let dir = PathBuf::from(dir);
-    match oss_pack::luals::write(&dir, kind) {
-        Ok(files) => {
-            let api = if server {
-                "server module"
-            } else {
-                "client pack"
-            };
-            println!("Wrote the {api} API stubs in {}:", dir.display());
-            for f in files {
-                println!("  {}", f.display());
-            }
             Ok(ExitCode::SUCCESS)
         }
         Err(p) => Ok(fail(&p)),

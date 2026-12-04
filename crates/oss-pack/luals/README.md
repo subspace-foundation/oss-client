@@ -8,10 +8,10 @@ completion, hover docs and a warning for a misspelt name:
 - `server.lua`: the server module API (`on`, `server`, `store`);
 - `luarc.json`: the language server's settings for a pack or module folder.
 
-`oss-pack new` writes the client stubs into a new pack's `.luals/` folder and
-the settings as its `.luarc.json`; `oss-pack stubs <dir> [--server]` writes
-them into an existing folder. Both are hidden, so `oss-pack pack` leaves them
-out of the zip.
+`oss_pack::luals::write` puts the stubs for a client pack or a server module
+in a folder's `.luals/` and the settings in its `.luarc.json`, the layout CI's
+`luals` job checks. Both are hidden, so `oss-pack pack` leaves them out of the
+zip.
 
 The stubs follow the extension spec, not one host's code: the spec is the
 contract both the client and the servers implement. `spec/` holds the pages

@@ -557,3 +557,30 @@ fn the_vendored_pages_are_named_in_the_readme() {
         assert_eq!(Stub::load(stub).version, v);
     }
 }
+
+/// `write` puts the stubs and settings in a folder, swaps the client API for
+/// the server's and back, and keeps a `.luarc.json` the author already has.
+#[test]
+fn write_lays_out_the_stubs_and_switches_the_api() {
+    use oss_pack::luals::{self, Kind};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let text = |p: &str| std::fs::read_to_string(dir.join(p)).unwrap();
+    let written = luals::write(dir, Kind::Client).unwrap();
+    assert_eq!(written.len(), 3);
+    assert_eq!(text(".luals/sandbox.lua"), luals::SANDBOX);
+    assert_eq!(text(".luals/client.lua"), luals::CLIENT);
+    assert_eq!(text(".luarc.json"), luals::LUARC);
+    assert!(luals::LUARC.contains("\"workspace.library\": [\".luals\"]"));
+
+    std::fs::write(dir.join(".luarc.json"), "{}").unwrap();
+    let written = luals::write(dir, Kind::Server).unwrap();
+    assert_eq!(written.len(), 2, "an existing .luarc.json is kept");
+    assert!(!dir.join(".luals/client.lua").exists());
+    assert_eq!(text(".luals/server.lua"), luals::SERVER);
+    assert_eq!(text(".luarc.json"), "{}");
+
+    luals::write(dir, Kind::Client).unwrap();
+    assert!(!dir.join(".luals/server.lua").exists());
+    assert!(luals::write(&dir.join("missing"), Kind::Client).is_err());
+}
