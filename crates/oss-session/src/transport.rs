@@ -86,7 +86,9 @@ impl<L: DatagramLink, C: Clock> Driver<L, C> {
 
     /// Receives everything waiting, ticks the session and sends what it
     /// queued. Never blocks. Until the link has an endpoint this does nothing,
-    /// so the session's login always carries it. Returns an error only for a
+    /// so the session's login always carries it; the session is not ticked
+    /// either, so its timers wait for a slow opening rather than spend their
+    /// time on it. Returns an error only for a
     /// link that has failed.
     pub fn pump(&mut self, session: &mut Session) -> io::Result<()> {
         // Before anything the session might do, including sending its login:
