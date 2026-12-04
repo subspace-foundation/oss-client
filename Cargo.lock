@@ -2387,6 +2387,7 @@ dependencies = [
  "flate2",
  "oss-bot",
  "oss-proto",
+ "oss-sandbox",
  "oss-session",
  "tempfile",
  "toml_edit",

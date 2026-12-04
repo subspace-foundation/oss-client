@@ -16,6 +16,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
+use oss_sandbox::client::Player;
+use oss_sandbox::{DrawOp, Layer};
 use oss_session::pack::{self, API_VERSION, Pack, PackError};
 use templates::Template;
 
@@ -329,6 +331,13 @@ pub struct Script {
     pub keys: Vec<(f32, String)>,
     /// `DATA` from the zone to the pack.
     pub ext: Vec<(f32, Vec<u8>)>,
+    /// The player, for `oss.me()`; `None` for none.
+    pub me: Option<Player>,
+    /// Other players in view, for `oss.visible_players()` (which also lists
+    /// the player).
+    pub players: Vec<Player>,
+    /// The arena the run starts in: `on_arena_enter` and `oss.arena_name()`.
+    pub arena: Option<String>,
     /// How long to run; `None` for two seconds after the last event, and at
     /// least three.
     pub duration: Option<f32>,
@@ -371,20 +380,85 @@ pub fn parse_hex(s: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+/// How many drawing calls a line shows before "and N more".
+const DRAWS_SHOWN: usize = 8;
+
+fn num(v: f64) -> String {
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else {
+        format!("{v:.1}")
+    }
+}
+
+/// One drawing call, as the conformance `ui` effects name it.
+pub fn describe_draw(op: &DrawOp) -> String {
+    let opt = |o: &Option<String>| o.as_ref().map(|t| format!(", {t:?}")).unwrap_or_default();
+    match op {
+        DrawOp::Panel { x, y, w, h, title } => format!(
+            "panel({}, {}, {}, {}{})",
+            num(*x),
+            num(*y),
+            num(*w),
+            num(*h),
+            opt(title)
+        ),
+        DrawOp::Text { x, y, text } => format!("text({}, {}, {text:?})", num(*x), num(*y)),
+        DrawOp::Button {
+            x,
+            y,
+            w,
+            h,
+            label,
+            id,
+        } => format!(
+            "button({}, {}, {}, {}, {label:?}{})",
+            num(*x),
+            num(*y),
+            num(*w),
+            num(*h),
+            opt(id)
+        ),
+        DrawOp::Image { asset, x, y, w, h } => {
+            let size = match (w, h) {
+                (Some(w), Some(h)) => format!(", {}, {}", num(*w), num(*h)),
+                _ => String::new(),
+            };
+            format!("image({asset:?}, {}, {}{size})", num(*x), num(*y))
+        }
+    }
+}
+
 fn describe(o: &Out) -> String {
     match o {
         Out::Send { payload, .. } => format!("sends the zone DATA {}", hex_bytes(payload)),
         Out::Played { asset, .. } => format!("plays {asset}"),
         Out::Print { line, .. } => format!("prints: {line}"),
         Out::Error { message, .. } => format!("error: {message}"),
+        Out::Drew { layer, ops, .. } => {
+            let hook = match layer {
+                Layer::Hud => "on_draw_hud",
+                Layer::World => "on_draw_world",
+            };
+            if ops.is_empty() {
+                return format!("{hook} draws nothing");
+            }
+            let mut calls: Vec<String> = ops.iter().take(DRAWS_SHOWN).map(describe_draw).collect();
+            if ops.len() > DRAWS_SHOWN {
+                calls.push(format!("and {} more", ops.len() - DRAWS_SHOWN));
+            }
+            format!("{hook} draws {}", calls.join(", "))
+        }
     }
 }
 
 /// `oss-pack run` without a zone: runs `pack`'s entry script in the client's
 /// sandbox, as a bot runs it, pressing `script`'s keys and handing it
-/// `script`'s `DATA` at their times, in real time. Each thing that happens
-/// goes to `say` as one line, with the seconds since the start. Returns
-/// whether the script ran to the end without stopping.
+/// `script`'s `DATA` at their times, in real time. The pack sees `script`'s
+/// player, players and arena, and its draw hooks run 10 times a second.
+/// Each thing that happens goes to `say` as one line, with the seconds since
+/// the start; a drawing is said when it changes. Returns whether the script
+/// ran to the end without an error.
 pub fn run_offline(pack: &Pack, script: &Script, mut say: impl FnMut(f32, String)) -> bool {
     let Some(entry) = &pack.entry else {
         say(
@@ -403,6 +477,13 @@ pub fn run_offline(pack: &Pack, script: &Script, mut say: impl FnMut(f32, String
     events.sort_by(|a, b| a.0.total_cmp(&b.0));
     let end = script.duration();
     let mut host = BotPacks::default();
+    let visible: Vec<Player> = script
+        .me
+        .iter()
+        .chain(script.players.iter())
+        .cloned()
+        .collect();
+    host.set_view(script.me.clone(), visible);
     let start = Instant::now();
     let mut ok = true;
     let show = |t: f32, out: Vec<Out>, ok: &mut bool, say: &mut dyn FnMut(f32, String)| {
@@ -416,8 +497,14 @@ pub fn run_offline(pack: &Pack, script: &Script, mut say: impl FnMut(f32, String
     say(0.0, format!("starts {entry}"));
     let out = host.start(pack, LOCAL_PACK_IDX);
     show(0.0, out, &mut ok, &mut say);
+    if let Some(arena) = &script.arena {
+        say(0.0, format!("enters arena {arena}"));
+        let out = host.arena(Some(arena));
+        show(0.0, out, &mut ok, &mut say);
+    }
     let mut next = 0;
     let mut last = Instant::now();
+    let mut drawn: Option<Instant> = None;
     loop {
         let t = start.elapsed().as_secs_f32();
         while let Some((at, ev)) = events.get(next).filter(|(at, _)| *at <= t) {
@@ -439,6 +526,11 @@ pub fn run_offline(pack: &Pack, script: &Script, mut say: impl FnMut(f32, String
         if host.any() {
             let out = host.tick(dt);
             show(t, out, &mut ok, &mut say);
+            if drawn.is_none_or(|d| d.elapsed() >= Duration::from_millis(100)) {
+                drawn = Some(Instant::now());
+                let out = host.draw();
+                show(t, out, &mut ok, &mut say);
+            }
         }
         if t >= end {
             break;

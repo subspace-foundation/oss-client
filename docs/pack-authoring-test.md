@@ -29,8 +29,8 @@ Three things stop the interesting packs:
    deaths, chat (subspace-extensions#32). Client packs now have `on_kill`
    and `on_chat` (oss-client#114), and the Kill Streak example uses them.
 3. **Nothing but DATA can be tested without the client, by eye**
-   (oss-client#107). Offline there is no player, and draw hooks are never
-   called. In a bot in a zone, the pack still sees no player.
+   (oss-client#107, now fixed). Offline there was no player, and draw hooks were never
+   called. In a bot in a zone, the pack still saw no player.
 
 ## The packs
 
@@ -62,7 +62,7 @@ Kill Streak only works with a practice key.
 |---|---|---|---|
 | 1 | **Packs with per-frame hooks are stopped for "too much time" within seconds**, even when the hooks are empty. Likely cause: the sandbox counts wall-clock time around each call against 20 ms a second, and the client calls `on_tick` and `on_draw_hud` every frame with no frame cap. | Every pack that draws or ticks. Includes the shipped Arena Clock. | oss-client#106 (fixed: confirmed cause, hooks now run at the logic rate) |
 | 2 | **No kill, death or chat events**, in the client API or the server module API. | Kill streaks, kill feeds, scoreboards, bounty alerts, chat-driven games. | subspace-extensions#32 (spec); client: fixed in oss-client#114; servers: oss-server#61, subspaceserver-extensions#27 |
-| 3 | **`oss-pack run` can't test game state or drawing.** Offline: no player, no players, no arena, draw hooks never called. With `--server`: `oss.me()` nil and no players, even with three in the arena. A pack started in an arena never gets `on_arena_enter`. | Authors find drawing and logic bugs only in the client, by eye. | oss-client#107 |
+| 3 | **`oss-pack run` can't test game state or drawing.** Offline: no player, no players, no arena, draw hooks never called. With `--server`: `oss.me()` nil and no players, even with three in the arena. A pack started in an arena never gets `on_arena_enter`. | Authors find drawing and logic bugs only in the client, by eye. | oss-client#107 (fixed: `--me`, `--player`, `--arena`, draw hooks offline and in the bot) |
 | 4 | **The drawing API is thin.** No text options listed (unknown ones are silently ignored), no text width, no rectangle or line, no mapping between world and screen, and HUD units undefined (they are UI-scaled: 1280×800 on a 2560×1600 window at scale 2). | HUDs look bolted on. Markers and arrows need guesswork or an image each. | subspace-extensions#33 |
 | 5 | **Not enough game state.** `oss.me()` has no velocity, rotation, energy, bounty or alive flag. It is unclear which players `visible_players()` lists, and that it includes you. There is no map or wall query. | Speedometers, energy warnings and death effects; teammate markers; anything placed in the world. | subspace-extensions#34 |
 | 6 | **No storage.** A client pack keeps nothing between sessions. | Best times, a pack's own settings, "tip already shown". | subspace-extensions#35 |
