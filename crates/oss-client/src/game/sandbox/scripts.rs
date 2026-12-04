@@ -561,7 +561,8 @@ fn pack_command(c: &oss_session::commands::CommandEntry) -> Command {
     }
 }
 
-#[cfg(test)]
+// These run pack scripts, so they need the engine.
+#[cfg(all(test, feature = "scripts"))]
 mod tests {
     use std::time::Duration;
 
