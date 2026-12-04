@@ -1,0 +1,522 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.3.0",
+  "description": "oss.commands() and on_commands: the zone's command list as a pack reads it, through the commands game step.",
+  "cases": [
+    {
+      "id": "commands-list",
+      "description": "oss.commands() returns the client's list, one table per command, with targets as words in bit order.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ],
+          "commands": [
+            {
+              "name": "find",
+              "args": "<name>",
+              "summary": "Where a player is.",
+              "category": "",
+              "help": "",
+              "targets": [
+                "none",
+                "player"
+              ]
+            },
+            {
+              "name": "next",
+              "args": "[queue]",
+              "summary": "Join the next match.",
+              "category": "Matches",
+              "help": "Puts you in the queue for the next match.\nWith no queue, the arena's own.",
+              "targets": [
+                "none"
+              ]
+            }
+          ]
+        },
+        "source": "local c = oss.commands()\nprint(#c)\nfor _, e in ipairs(c) do print(e.name .. '|' .. e.args .. '|' .. e.summary .. '|' .. e.category .. '|' .. table.concat(e.targets, ',') .. '|' .. #e.help) end",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "2"
+              },
+              {
+                "print": "find|<name>|Where a player is.||none,player|0"
+              },
+              {
+                "print": "next|[queue]|Join the next match.|Matches|none|73"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "commands-help-text",
+      "description": "help keeps its line breaks.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ],
+          "commands": [
+            {
+              "name": "next",
+              "args": "[queue]",
+              "summary": "Join the next match.",
+              "category": "Matches",
+              "help": "Puts you in the queue for the next match.\nWith no queue, the arena's own.",
+              "targets": [
+                "none"
+              ]
+            }
+          ]
+        },
+        "source": "local h = oss.commands()[1].help\nlocal _, lines = string.gsub(h, '\\n', '')\nprint(lines)",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "1"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "commands-none",
+      "description": "With no list, oss.commands() returns an empty list, not nil.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ],
+          "commands": []
+        },
+        "source": "print(type(oss.commands()), #oss.commands())",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "table\t0"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "commands-are-copies",
+      "description": "Changing a returned table changes nothing in the client.",
+      "section": "game-state",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ],
+          "commands": [
+            {
+              "name": "find",
+              "args": "<name>",
+              "summary": "Where a player is.",
+              "category": "",
+              "help": "",
+              "targets": [
+                "none",
+                "player"
+              ]
+            }
+          ]
+        },
+        "source": "local c = oss.commands()\nc[1].name = 'changed'\ntable.insert(c, {})\nprint(oss.commands()[1].name, #oss.commands())",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "find\t1"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "on-commands",
+      "description": "When the list changes, on_commands runs, and oss.commands() returns the new list.",
+      "section": "hooks",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ],
+          "commands": [
+            {
+              "name": "find",
+              "args": "<name>",
+              "summary": "Where a player is.",
+              "category": "",
+              "help": "",
+              "targets": [
+                "none",
+                "player"
+              ]
+            }
+          ]
+        },
+        "source": "function on_commands() local c = oss.commands() print(#c .. ' ' .. c[1].name .. ' ' .. c[#c].name) end",
+        "steps": [
+          {
+            "game": "commands",
+            "data": {
+              "commands": [
+                {
+                  "name": "find",
+                  "args": "<name>",
+                  "summary": "Where a player is.",
+                  "category": "",
+                  "help": "",
+                  "targets": [
+                    "none",
+                    "player"
+                  ]
+                },
+                {
+                  "name": "help",
+                  "args": "[command]",
+                  "summary": "Help on a command.",
+                  "category": "",
+                  "help": "",
+                  "targets": [
+                    "none"
+                  ]
+                },
+                {
+                  "name": "next",
+                  "args": "[queue]",
+                  "summary": "Join the next match.",
+                  "category": "Matches",
+                  "help": "Puts you in the queue for the next match.\nWith no queue, the arena's own.",
+                  "targets": [
+                    "none"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "3 find next"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "on-commands-emptied",
+      "description": "A list that becomes empty is a change too.",
+      "section": "hooks",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ],
+          "commands": [
+            {
+              "name": "find",
+              "args": "<name>",
+              "summary": "Where a player is.",
+              "category": "",
+              "help": "",
+              "targets": [
+                "none",
+                "player"
+              ]
+            }
+          ]
+        },
+        "source": "function on_commands() print(#oss.commands()) end",
+        "steps": [
+          {
+            "game": "commands",
+            "data": {
+              "commands": []
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "0"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "on-commands-not-defined",
+      "description": "Without on_commands the change is silent, and the new list is still there.",
+      "section": "hooks",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Escape"
+          ],
+          "commands": []
+        },
+        "source": "function count() return #oss.commands() end",
+        "steps": [
+          {
+            "game": "commands",
+            "data": {
+              "commands": [
+                {
+                  "name": "find",
+                  "args": "<name>",
+                  "summary": "Where a player is.",
+                  "category": "",
+                  "help": "",
+                  "targets": [
+                    "none",
+                    "player"
+                  ]
+                },
+                {
+                  "name": "next",
+                  "args": "[queue]",
+                  "summary": "Join the next match.",
+                  "category": "Matches",
+                  "help": "Puts you in the queue for the next match.\nWith no queue, the arena's own.",
+                  "targets": [
+                    "none"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "call": "count",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                2
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

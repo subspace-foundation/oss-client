@@ -361,6 +361,11 @@ impl Online {
         session.set_pack_cache(Some(oss_session::pack::PackCache::new(
             oss_session::pack::default_pack_dir(),
         )));
+        // This zone's command list from the last visit, shown until the
+        // zone's own arrives.
+        session.set_command_cache(Some(oss_session::commands::CommandCache::new(
+            oss_session::commands::default_cache_path(&opts.server),
+        )));
         Ok(Self {
             session,
             source: Source::Live(driver),

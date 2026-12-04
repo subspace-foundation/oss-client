@@ -48,6 +48,8 @@ This makes the folder `my-pack` with everything a valid pack needs. The template
   Start here for a pack that plays sounds.
 - `kill-streak`: the example Kill Streak, a banner and a tone for kills in a row. Start
   here for a pack that reacts to kills (`on_kill`) or chat (`on_chat`).
+- `zone-commands`: the example Zone Commands, the zone's commands in a panel on a key.
+  Start here for a pack that reads the zone's command list (`oss.commands()`).
 
 [examples/README.md](../examples/README.md) describes the example packs, with the
 SHA-256 of each zip. `oss-pack help new` always has the current list.
@@ -254,6 +256,23 @@ no position; use `oss.visible_players()` for where they are. Packs never see pri
 messages, messages from other zones, chat channels, moderator messages, or the commands
 the player types (`?` or `*`). A pack can send what it reads to its zone, so it only ever
 reads what everyone in the arena could.
+
+## Zone commands
+
+A zone that supports command discovery sends the client the commands the player may use.
+`oss.commands()` returns that list, sorted by name: one table per command with `name`,
+`args` (`<name>` required, `[queue]` optional), `summary`, `category` (empty for none),
+`help` (lines separated by `\n`, empty when the summary says it all) and `targets`, the
+ways it may be sent, as words: `"none"` (typed publicly), `"player"`, `"team"` and
+`"arena"`. With no list it is empty. The client keeps each zone's list between visits, so
+the list can be there before the zone answers.
+
+`on_commands()` runs when what `oss.commands()` returns changes: the zone's list arrived,
+or changed because the player entered another arena or was given other permissions. A
+pack that has read the list keeps it current: the client asks the zone again when it
+changes. The text is the zone's, so show it as plain text. A pack cannot run a command:
+the player still types it and presses Enter. The `zone-commands` template shows the list
+in a panel.
 
 ## Limits
 

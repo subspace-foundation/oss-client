@@ -1116,8 +1116,9 @@ impl Sandbox {
         }
         let mut send = false;
         for stroke in strokes {
-            // The chat line is always live. Tab finishes a name on it rather than
-            // dropping a bomb, but only once there is something to finish.
+            // The chat line is always live. Tab finishes a name (or a zone
+            // command) on it rather than dropping a bomb, but only once there
+            // is something to finish.
             if !self.chat.input.is_empty() && stroke.first_press() == Some(KeyCode::Tab) {
                 self.complete_name();
                 continue;
@@ -1142,6 +1143,13 @@ impl Sandbox {
         if send {
             let line = self.chat.submit();
             self.send_chat_line(&line);
+        }
+        // A command being typed is when the zone's command list is needed.
+        if self.chat.input.starts_with(['?', '*'])
+            && let Some(net) = self.net.as_mut()
+            && net.session.want_commands()
+        {
+            net.flush();
         }
         self.run_macros(strokes, shift, ctrl);
         for e in edges.iter() {
@@ -1308,12 +1316,19 @@ impl Sandbox {
         }
     }
 
-    /// Tab while typing `:partial`: completes the player name, cycling on repeats.
+    /// Tab while typing `:partial` or `?partial`: completes the player name
+    /// or zone command, cycling on repeats.
     fn complete_name(&mut self) {
         let Some(net) = self.net.as_ref() else { return };
         let names: Vec<String> = net.session.players().map(|p| p.name.clone()).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-        self.chat.complete_name(&refs);
+        let commands: Vec<&str> = net
+            .session
+            .commands()
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        self.chat.complete_name(&refs, &commands);
     }
 
     /// Whether `key` would fire a macro, and so belongs to the game rather than to
@@ -1871,7 +1886,10 @@ impl Sandbox {
                         packs.len()
                     );
                     self.pack_list.listed(&packs);
+                    // A list saved from the last visit, for packs that start.
+                    self.pack_commands();
                 }
+                SessionEvent::Commands => self.pack_commands(),
                 SessionEvent::PackReady {
                     pack,
                     cached,
@@ -2974,6 +2992,18 @@ impl Sandbox {
                 );
             }
             y -= 14.0;
+            // A zone command being typed: what it takes and does, on one line
+            // in blue, cut at the log's width.
+            let hint = self
+                .net
+                .as_ref()
+                .and_then(|n| chat::command_hint(line, n.session.commands()));
+            if let Some(hint) = hint {
+                let shown: String = hint.chars().take(width).collect();
+                c.text(r, 4.0, y, COMMAND_HINT, &shown);
+                rows = rows.saturating_sub(1);
+                y -= 12.0;
+            }
         }
         // The tab strip takes the top row while it shows: with the menu up, and
         // whenever a tab other than All is chosen, so the default log is
@@ -3106,6 +3136,8 @@ impl Sandbox {
 
 /// The line under a link in the chat log.
 const LINK_UNDERLINE: [f32; 4] = [0.55, 0.75, 1.0, 0.9];
+/// The font colour of the zone-command line above the chat line.
+const COMMAND_HINT: u32 = color::BLUE;
 
 /// The question a clicked link asks, with the whole address on it so the
 /// player sees exactly where it goes, however the line around it was worded.

@@ -136,7 +136,13 @@ impl MapCache {
 /// `%LOCALAPPDATA%\OpenSubSpace\maps\<server>` on Windows,
 /// `$XDG_CACHE_HOME/open-subspace/maps/<server>` (or `~/.cache/...`) elsewhere.
 pub fn default_cache_dir(server: &str) -> PathBuf {
-    let safe: String = server
+    cache_root().join("maps").join(safe_server(server))
+}
+
+/// `server` ("host:port") as a file name: letters, digits and dots kept,
+/// anything else `_`.
+pub(crate) fn safe_server(server: &str) -> String {
+    server
         .chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '.' {
@@ -145,8 +151,7 @@ pub fn default_cache_dir(server: &str) -> PathBuf {
                 '_'
             }
         })
-        .collect();
-    cache_root().join("maps").join(safe)
+        .collect()
 }
 
 /// The per-user cache root that maps (`maps/`) and packs (`packs/`) live

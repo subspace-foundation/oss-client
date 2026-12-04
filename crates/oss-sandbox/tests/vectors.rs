@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use oss_sandbox::client::{ChatKind, ClientApi, ClientState, GameEvent, Player, Screen};
+use oss_sandbox::client::{ChatKind, ClientApi, ClientState, Command, GameEvent, Player, Screen};
 use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
 use serde_json::{Value as Json, json};
 
@@ -113,6 +113,32 @@ fn player(j: &Json) -> Player {
     }
 }
 
+/// A `commands` list, in the shape `oss.commands()` returns.
+fn commands(j: &Json) -> Vec<Command> {
+    let text = |c: &Json, k: &str| c[k].as_str().unwrap_or_default().to_string();
+    j.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|c| Command {
+                    name: text(c, "name"),
+                    args: text(c, "args"),
+                    summary: text(c, "summary"),
+                    category: text(c, "category"),
+                    help: text(c, "help"),
+                    targets: c["targets"]
+                        .as_array()
+                        .map(|t| {
+                            t.iter()
+                                .filter_map(|w| w.as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn client_api(host: &Json) -> ClientApi {
     let strings = |k: &str| {
         host[k]
@@ -136,6 +162,7 @@ fn client_api(host: &Json) -> ClientApi {
             .map(|a| a.iter().map(player).collect())
             .unwrap_or_default(),
         arena_name: host["arena_name"].as_str().map(String::from),
+        commands: commands(&host["commands"]),
         sounds: strings("sounds"),
         reserved_keys: strings("reserved_keys"),
     })
@@ -205,6 +232,13 @@ impl Runner for Script<ClientApi> {
     }
 
     fn game_step(&mut self, kind: &str, data: &Json, now: u64) -> Outcome {
+        if kind == "commands" {
+            // The client's list changed: the host updates it, then tells
+            // the pack.
+            let list = commands(&data["commands"]);
+            self.api().update(|s| s.commands = list);
+            return self.commands_changed(now);
+        }
         self.game(&game_event(kind, data), now)
     }
 }
@@ -316,5 +350,6 @@ fn client_pack_api() {
         "lua-client-api/api.json",
         "lua-client-api/example.json",
         "lua-client-api/game-events.json",
+        "lua-client-api/commands.json",
     ]);
 }

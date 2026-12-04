@@ -116,6 +116,20 @@ pub const TEMPLATES: &[Template] = &[
             ),
         ],
     },
+    Template {
+        name: "zone-commands",
+        about: "the example Zone Commands: the zone's commands in a panel on a key (oss.commands)",
+        files: &[
+            file!(
+                "manifest.toml",
+                "../../../examples/zone-commands/manifest.toml"
+            ),
+            file!(
+                "scripts/main.lua",
+                "../../../examples/zone-commands/scripts/main.lua"
+            ),
+        ],
+    },
 ];
 
 /// The template called `name`.

@@ -8,6 +8,10 @@ at 0.2.0, with the kill and chat events):
 - `lua-client-api/*.json` from `conformance/vectors/lua-client-api/`
 - `fixtures/lua-sandbox/*.lua` from `conformance/fixtures/lua-sandbox/`
 
+`lua-client-api/commands.json` (`oss.commands()` and `on_commands`, API page 0.3.0) was
+written here first and goes to the spec repository with that page's change
+(subspace-extensions#40); refresh it from there once it has landed.
+
 `source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.
 The server module API vectors (`lua-server-api/`) are not vendored: the client
 has no server profile. All of it is synthetic test data made for the spec.
