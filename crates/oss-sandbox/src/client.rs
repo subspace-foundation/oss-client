@@ -141,7 +141,10 @@ pub fn is_key_name(name: &str) -> bool {
         return one(d, b'0', b'9');
     }
     if let Some(n) = name.strip_prefix('F') {
-        return !n.starts_with('0') && n.parse::<u8>().is_ok_and(|n| (1..=12).contains(&n));
+        return matches!(
+            n,
+            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "10" | "11" | "12"
+        );
     }
     false
 }
@@ -857,5 +860,52 @@ impl Script<ClientApi> {
     /// Calls `on_tick(dt)`, `dt` in seconds.
     pub fn tick(&mut self, dt: f64, now_ms: u64) -> Outcome {
         self.call("on_tick", &[crate::Value::Number(dt)], now_ms)
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::is_key_name;
+
+    #[test]
+    fn key_names_are_exactly_the_table() {
+        for k in [
+            "F1",
+            "F12",
+            "A",
+            "Z",
+            "0",
+            "9",
+            "Numpad 0",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad Enter",
+            "PgDn",
+            "Space",
+            "Esc",
+            "Alt",
+        ] {
+            assert!(is_key_name(k), "{k}");
+        }
+        for k in [
+            "",
+            "F0",
+            "F13",
+            "F05",
+            "F+5",
+            "F 1",
+            "f1",
+            "a",
+            "AB",
+            "10",
+            "Numpad 10",
+            "Numpad +5",
+            "space",
+            "Escape",
+            "Numpad",
+            "Numpad ",
+        ] {
+            assert!(!is_key_name(k), "{k}");
+        }
     }
 }
