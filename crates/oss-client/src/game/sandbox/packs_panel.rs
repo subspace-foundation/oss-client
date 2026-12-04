@@ -41,7 +41,6 @@ impl Sandbox {
         self.pack_requests(started);
     }
 
-    /// The menu's P: puts the list up, with the cache counted afresh.
     /// Points packs' saved data at this game's zone (its address and port,
     /// or offline), before anything reads or changes it.
     fn sync_pack_zone(&mut self) {
@@ -49,6 +48,7 @@ impl Sandbox {
         self.pack_host.set_zone(zone.as_deref());
     }
 
+    /// The menu's P: puts the list up, with the cache counted afresh.
     pub(super) fn open_packs(&mut self) {
         self.sync_pack_zone();
         self.pack_list.open = true;
