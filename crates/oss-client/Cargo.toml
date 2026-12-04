@@ -16,6 +16,9 @@ default = ["scripts"]
 scripts = ["oss-sandbox/lua"]
 
 [dependencies]
+# std::time's clocks panic in a browser (wasm32-unknown-unknown); this is
+# std's own types on native.
+web-time = "1"
 oss-proto.workspace = true
 oss-net.workspace = true
 oss-formats.workspace = true

@@ -3,7 +3,9 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
+
+use web_time::Instant;
 
 use oss_sandbox::Layer;
 use oss_sandbox::client::{ChatKind, Command, GameEvent, Player, Screen, Walls};
@@ -561,7 +563,9 @@ fn pack_command(c: &oss_session::commands::CommandEntry) -> Command {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+
+    use web_time::Instant;
 
     use super::{PackWatch, WATCH_EVERY, shown};
     use crate::game::packs::View;

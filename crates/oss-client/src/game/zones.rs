@@ -6,7 +6,9 @@
 //! [`crate::config::DEFAULT_DIRECTORIES`], so the browser has somewhere to ask;
 //! `servers = none` in the settings file turns that off.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use super::input::Stroke;
 use super::login::Login;

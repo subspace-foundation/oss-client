@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use web_time::Instant;
 
 use oss_sandbox::client::{
     ClientApi, ClientState, Command, GameEvent, Pack as Script, Player, Screen, UiEvent, Walls,
@@ -1926,12 +1926,12 @@ mod tests {
     /// `secs` of real time, as the game does: ticks, then both draw layers.
     /// Returns the frames run.
     fn fly_uncapped(packs: &mut Packs, secs: f64) -> u64 {
-        let start = std::time::Instant::now();
+        let start = web_time::Instant::now();
         let mut last = start;
         let mut frames = 0;
         while start.elapsed().as_secs_f64() < secs {
             let dt = last.elapsed().as_secs_f64();
-            last = std::time::Instant::now();
+            last = web_time::Instant::now();
             packs.tick(
                 dt,
                 Some(player(1, 1)),
