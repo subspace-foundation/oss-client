@@ -2,12 +2,15 @@
 //! builds the repository's bundled graphics into the program, so the game can
 //! draw its first frame. Sounds are not built in (the browser build is silent
 //! for now). Native builds find the same files on disk and get nothing here.
+//! The graphics live outside the crate, so this builds only inside the
+//! repository, not from a published crate.
 
 use std::{env, fs, path::PathBuf};
 
 fn main() -> std::io::Result<()> {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     let table = out.join("bundled_assets.rs");
+    println!("cargo:rerun-if-changed=build.rs");
     if env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32") {
         return fs::write(table, "&[]\n");
     }
