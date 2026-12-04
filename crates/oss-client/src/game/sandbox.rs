@@ -1296,6 +1296,7 @@ impl Sandbox {
                 // Servers don't echo your own messages; commands get their reply.
                 // Your own line is shown as the type it was sent as, so it takes
                 // the same colours and the same name column as everyone else's.
+                self.pack_chat(kind, self.me_id as i16, &text);
                 if let Some(echo) = echo {
                     self.chat_message(kind, Some(me_name.clone()), echo);
                 }
@@ -1589,8 +1590,10 @@ impl Sandbox {
                     killer,
                     killed,
                     green,
-                    ..
+                    bounty: reported,
+                    flags,
                 } => {
+                    self.pack_kill(killer, killed, reported, flags);
                     let name = |pid: i16, s: &Self| {
                         s.net
                             .as_ref()
@@ -1637,11 +1640,16 @@ impl Sandbox {
                     }
                 }
                 SessionEvent::Chat {
-                    kind, name, text, ..
+                    kind,
+                    pid,
+                    name,
+                    text,
+                    ..
                 } => {
                     if let Some(from) = chat::private_sender(kind, name.as_deref(), &text) {
                         self.chat.saw_private(&from);
                     }
+                    self.pack_chat(kind, pid, &text);
                     self.chat_message(kind, name, text);
                 }
                 SessionEvent::News(text) => {

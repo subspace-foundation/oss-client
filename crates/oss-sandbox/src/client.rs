@@ -63,6 +63,85 @@ pub enum UiEvent {
     Click { id: String },
 }
 
+/// The kind of a chat message, as the client received or sent it. Only
+/// [`Public`](Self::Public), [`Team`](Self::Team), [`Freq`](Self::Freq) and
+/// [`Arena`](Self::Arena) ever reach a pack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatKind {
+    /// Public chat in the arena, macros included.
+    Public,
+    /// A message to the player's own frequency.
+    Team,
+    /// A message from another frequency to the player's.
+    Freq,
+    /// A message from the zone to the whole arena.
+    Arena,
+    /// A private message, to or from the player.
+    Private,
+    /// A message to or from another zone.
+    Remote,
+    /// A chat channel message.
+    Channel,
+    /// A moderator's message to the player.
+    Moderator,
+}
+
+impl ChatKind {
+    /// The name a pack sees, for the kinds a pack is told of.
+    fn pack_name(self) -> Option<&'static str> {
+        match self {
+            Self::Public => Some("public"),
+            Self::Team => Some("team"),
+            Self::Freq => Some("freq"),
+            Self::Arena => Some("arena"),
+            Self::Private | Self::Remote | Self::Channel | Self::Moderator => None,
+        }
+    }
+}
+
+/// Something that happened in the arena, as the game received it. The host
+/// hands every one to [`Pack::game`], which decides whether the pack hears of
+/// it (`lua-client-api` "Game events").
+#[derive(Clone, Debug, PartialEq)]
+pub enum GameEvent {
+    /// A player was killed.
+    Kill {
+        /// Who made the kill.
+        killer: Player,
+        /// Who died; may be the killer.
+        killed: Player,
+        /// What the kill was worth.
+        bounty: i64,
+        /// Flags that passed to the killer.
+        flags: i64,
+    },
+    /// A chat message.
+    Chat {
+        /// Its kind.
+        kind: ChatKind,
+        /// The sender, if known; the player for their own messages.
+        from: Option<Player>,
+        /// The text as the client shows it.
+        text: String,
+    },
+}
+
+impl GameEvent {
+    /// Whether a pack is told of this event, for a player whose id is `me`.
+    /// Kills always are. Chat is only what everyone it was sent to reads,
+    /// and never a command the player typed (`?` or `*`).
+    pub fn reaches_packs(&self, me: Option<i64>) -> bool {
+        match self {
+            Self::Kill { .. } => true,
+            Self::Chat { kind, from, text } => {
+                let own = me.is_some() && from.as_ref().and_then(|f| f.pid) == me;
+                kind.pack_name().is_some()
+                    && !(own && (text.starts_with('?') || text.starts_with('*')))
+            }
+        }
+    }
+}
+
 /// The game state a pack may see, which the host keeps current.
 #[derive(Clone, Debug, Default)]
 pub struct ClientState {
@@ -174,6 +253,16 @@ fn opt_field(opts: &LuaValue, key: &str) -> mlua::Result<Option<String>> {
 
 fn arg(args: &MultiValue, i: usize) -> LuaValue {
     args.get(i).cloned().unwrap_or(LuaValue::Nil)
+}
+
+/// A player in a game event: who, never where.
+fn event_player(lua: &Lua, p: &Player) -> mlua::Result<Table> {
+    let t = lua.create_table()?;
+    t.raw_set("pid", p.pid)?;
+    t.raw_set("name", p.name.as_deref())?;
+    t.raw_set("ship", p.ship)?;
+    t.raw_set("freq", p.freq)?;
+    Ok(t)
 }
 
 fn player_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
@@ -471,6 +560,45 @@ impl Script<ClientApi> {
     /// Calls `on_ext(payload)` with a `DATA` payload on the pack's own index.
     pub fn ext(&mut self, payload: &[u8], now_ms: u64) -> Outcome {
         self.call("on_ext", &[crate::Value::String(payload.to_vec())], now_ms)
+    }
+
+    /// Tells the pack of a game event: calls `on_kill(ev)` or `on_chat(ev)`
+    /// if the event [reaches packs](GameEvent::reaches_packs). An event that
+    /// does not, or a hook the pack lacks, is empty values.
+    pub fn game(&mut self, ev: &GameEvent, now_ms: u64) -> Outcome {
+        let me = self.api().0.borrow().state.me.as_ref().and_then(|m| m.pid);
+        if !ev.reaches_packs(me) {
+            return Outcome::values(Vec::new());
+        }
+        let ev = ev.clone();
+        let hook = match ev {
+            GameEvent::Kill { .. } => "on_kill",
+            GameEvent::Chat { .. } => "on_chat",
+        };
+        self.call_with(hook, now_ms, move |lua| {
+            let t = lua.create_table()?;
+            match ev {
+                GameEvent::Kill {
+                    killer,
+                    killed,
+                    bounty,
+                    flags,
+                } => {
+                    t.raw_set("killer", event_player(lua, &killer)?)?;
+                    t.raw_set("killed", event_player(lua, &killed)?)?;
+                    t.raw_set("bounty", bounty)?;
+                    t.raw_set("flags", flags)?;
+                }
+                GameEvent::Chat { kind, from, text } => {
+                    t.raw_set("kind", kind.pack_name())?;
+                    if let Some(from) = from {
+                        t.raw_set("from", event_player(lua, &from)?)?;
+                    }
+                    t.raw_set("text", text)?;
+                }
+            }
+            Ok(MultiValue::from_vec(vec![LuaValue::Table(t)]))
+        })
     }
 
     /// Calls `on_tick(dt)`, `dt` in seconds.

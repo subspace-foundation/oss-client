@@ -46,6 +46,8 @@ This makes the folder `my-pack` with everything a valid pack needs. The template
   on screen.
 - `chimes`: the example Chimes, short tones on game events, with the generated sounds.
   Start here for a pack that plays sounds.
+- `kill-streak`: the example Kill Streak, a banner and a tone for kills in a row. Start
+  here for a pack that reacts to kills (`on_kill`) or chat (`on_chat`).
 
 [examples/README.md](../examples/README.md) describes the example packs, with the
 SHA-256 of each zip. `oss-pack help new` always has the current list.
@@ -216,6 +218,20 @@ error: my-pack/scripts/main.lua: scripts/main.lua does not match its hash in [fi
 
 A folder does not need `[files]` at all, so you can delete the table while you work, and
 `pack` puts it back. A new pack from `oss-pack new` starts without one.
+
+## Kills and chat
+
+A pack can react to what happens in the arena. `on_kill(ev)` runs for every kill the client
+is told about, with `ev.killer`, `ev.killed`, `ev.bounty` and `ev.flags`. The player's
+own death is a kill whose `ev.killed.pid` is `oss.me().pid`. `on_chat(ev)` runs for public,
+team, freq and arena messages, with `ev.kind`, `ev.from` (`nil` for an arena message) and
+`ev.text`. The `kill-streak` template uses both.
+
+Some things never reach a pack. Event players have a `pid`, `name`, `ship` and `freq` but
+no position; use `oss.visible_players()` for where they are. Packs never see private
+messages, messages from other zones, chat channels, moderator messages, or the commands
+the player types (`?` or `*`). A pack can send what it reads to its zone, so it only ever
+reads what everyone in the arena could.
 
 ## Limits
 

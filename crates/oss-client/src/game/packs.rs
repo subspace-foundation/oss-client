@@ -16,7 +16,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::time::Instant;
 
-use oss_sandbox::client::{ClientApi, ClientState, Pack as Script, Player, Screen, UiEvent};
+use oss_sandbox::client::{
+    ClientApi, ClientState, GameEvent, Pack as Script, Player, Screen, UiEvent,
+};
 use oss_sandbox::{DrawOp, Effect, ErrorClass, Layer, Limits, Outcome};
 use oss_session::pack::Pack;
 
@@ -555,6 +557,20 @@ impl Packs {
         for p in &mut self.list {
             if p.script.is_running() && p.api.pack_idx() == pack_idx {
                 let o = p.script.ext(payload, now);
+                p.take(&o, now, &mut out, &mut self.console);
+            }
+        }
+        out
+    }
+
+    /// Something happened in the arena: each running pack hears of it if
+    /// the sandbox's rules allow (`on_kill`, `on_chat`).
+    pub fn game(&mut self, ev: &GameEvent) -> Vec<Request> {
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            if p.script.is_running() {
+                let o = p.script.game(ev, now);
                 p.take(&o, now, &mut out, &mut self.console);
             }
         }
@@ -1351,5 +1367,83 @@ mod tests {
             heavy.unwrap().message.contains("ms of CPU"),
             "stopped by the CPU budget"
         );
+    }
+
+    /// `examples/kill-streak` works from `on_kill` alone: the second and
+    /// later kills in a row show a banner and a rising tone, a death resets
+    /// the count, and `!streak` in open chat (never a private message) shows
+    /// the arena's streaks.
+    #[test]
+    fn the_kill_streak_example_counts_from_on_kill() {
+        use oss_sandbox::client::{ChatKind, GameEvent};
+        let mut packs = Packs::default();
+        packs.start(&load_example("kill-streak"), 1, reserved());
+        let me = player(5, 1);
+        packs.tick(
+            0.02,
+            Some(me.clone()),
+            std::slice::from_ref(&me),
+            Some("0"),
+            &reserved(),
+        );
+        let kill = |packs: &mut Packs, killer: i64, killed: i64| {
+            sounds(&packs.game(&GameEvent::Kill {
+                killer: player(killer, 1),
+                killed: player(killed, 2),
+                bounty: 10,
+                flags: 0,
+            }))
+        };
+        let hud_text = |packs: &mut Packs| -> Vec<String> {
+            packs.draw_hooks(Layer::Hud, SCREEN);
+            packs.list[0]
+                .hud
+                .iter()
+                .filter_map(|op| match op {
+                    DrawOp::Text { text, .. } => Some(text.clone()),
+                    DrawOp::Panel { title: Some(t), .. } => Some(t.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert!(kill(&mut packs, 5, 9).is_empty(), "one kill is no streak");
+        assert!(hud_text(&mut packs).is_empty());
+        assert_eq!(kill(&mut packs, 5, 9), ["sounds/streak2.wav"]);
+        assert_eq!(hud_text(&mut packs), ["Double kill!"]);
+        assert_eq!(kill(&mut packs, 5, 7), ["sounds/streak3.wav"]);
+        assert_eq!(kill(&mut packs, 5, 9), ["sounds/streak4.wav"]);
+        assert_eq!(hud_text(&mut packs), ["4 kills in a row!"]);
+        // Another player's kills are counted, but make no sound for you.
+        assert!(kill(&mut packs, 7, 9).is_empty());
+        assert!(kill(&mut packs, 7, 9).is_empty());
+        // Your death ends your streak; the next kill starts again at one.
+        assert!(kill(&mut packs, 9, 5).is_empty());
+        assert_eq!(hud_text(&mut packs), ["Your streak of 4 is over"]);
+        assert!(kill(&mut packs, 5, 9).is_empty());
+
+        let chat = |packs: &mut Packs, kind: ChatKind| {
+            packs.game(&GameEvent::Chat {
+                kind,
+                from: Some(player(9, 2)),
+                text: "!streak".into(),
+            });
+        };
+        // The banner has run out by now.
+        for _ in 0..400 {
+            packs.tick(
+                0.01,
+                Some(me.clone()),
+                std::slice::from_ref(&me),
+                Some("0"),
+                &reserved(),
+            );
+        }
+        chat(&mut packs, ChatKind::Private);
+        assert!(
+            hud_text(&mut packs).is_empty(),
+            "private chat never reaches a pack"
+        );
+        chat(&mut packs, ChatKind::Public);
+        assert_eq!(hud_text(&mut packs), ["Streaks", "Pilot7  2"]);
     }
 }

@@ -90,6 +90,32 @@ pub const TEMPLATES: &[Template] = &[
             ),
         ],
     },
+    Template {
+        name: "kill-streak",
+        about: "the example Kill Streak: a banner and a tone for kills in a row (on_kill, on_chat)",
+        files: &[
+            file!(
+                "manifest.toml",
+                "../../../examples/kill-streak/manifest.toml"
+            ),
+            file!(
+                "scripts/main.lua",
+                "../../../examples/kill-streak/scripts/main.lua"
+            ),
+            file!(
+                "sounds/streak2.wav",
+                "../../../examples/kill-streak/sounds/streak2.wav"
+            ),
+            file!(
+                "sounds/streak3.wav",
+                "../../../examples/kill-streak/sounds/streak3.wav"
+            ),
+            file!(
+                "sounds/streak4.wav",
+                "../../../examples/kill-streak/sounds/streak4.wav"
+            ),
+        ],
+    },
 ];
 
 /// The template called `name`.

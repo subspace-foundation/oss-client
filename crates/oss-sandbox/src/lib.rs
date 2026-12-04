@@ -213,7 +213,7 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    fn values(values: Vec<Value>) -> Self {
+    pub(crate) fn values(values: Vec<Value>) -> Self {
         Self {
             result: Ok(values),
             effects: Vec::new(),

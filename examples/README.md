@@ -9,6 +9,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Voice Menu](voice-menu) | `example.voice-menu` | 1.0.0 | `3948b4939a6787ccf7b11f19b5022bdc174db387e8c436f910aaa55ae6417e1a` |
 | [Arena Clock](arena-clock) | `example.arena-clock` | 1.0.0 | `a4fbd9fdc2dbc44022ebaeadb3025a58b7555eb7b52d79760505b1e41c4a21ba` |
 | [Chimes](chimes) | `example.chimes` | 1.0.0 | `e19145ece77f17f40b266deade950190cfecb2e2a51a2e848207900a73650c8c` |
+| [Kill Streak](kill-streak) | `example.kill-streak` | 1.0.0 | `1de9a4d6f7a768d216b737a61fc520c9581c984effe1296f85ff3f9038393a7e` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -19,9 +20,14 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   comes into view. Its sounds play under "Pack sounds" in the client's volume settings.
   The tones are made from sine waves by
   [scripts/example-tones.py](../scripts/example-tones.py); nothing is recorded.
+- **Kill Streak**: counts kills without dying, from the `on_kill` hook alone. Your second,
+  third and later kills in a row show a banner and play a rising tone (also made by
+  `example-tones.py`), and ending someone's streak of three or more says so. Anyone typing
+  `!streak` in public or team chat shows the arena's current streaks for a few seconds
+  (`on_chat`).
 
-All three are GPL-2.0-or-later, like the rest of this repository, and need nothing from a
-zone but to be offered. `scripts/playtest.sh` offers all three to its local zone as optional
+All four are GPL-2.0-or-later, like the rest of this repository, and need nothing from a
+zone but to be offered. `scripts/playtest.sh` offers all four to its local zone as optional
 packs, so the Packs menu (Esc, then P) can turn each one off.
 
 A zone names a pack by the SHA-256 of its zip, so the hashes above are what a zone that

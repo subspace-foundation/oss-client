@@ -1,0 +1,13 @@
+pack_id = "example.kill-streak"
+version = "1.0.0"
+api_version = 1
+name = "Kill Streak"
+description = "Counts your kills without dying: a banner and a rising tone from the second in a row. Type !streak in chat to see the arena's streaks."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[files]
+"scripts/main.lua" = "1c6d6944f1d12a509c135eda7e0d8c4bacbc524494612ed8e3629c708eb0653f"
+"sounds/streak2.wav" = "9b14eb2a92733e7d6ec401d2b3acdf67b6e4afd3328fa2f2b0efbd7efb803c3f"
+"sounds/streak3.wav" = "5c7194940fa4da7dc6f2abb1647ac0a093f787aceba002de161cc0e34f7c72a9"
+"sounds/streak4.wav" = "2865bca3faac3cee6beeaf94048693094e3518f2a884ca55955ecdde3e541467"
