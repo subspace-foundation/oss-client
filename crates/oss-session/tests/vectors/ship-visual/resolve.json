@@ -1,0 +1,911 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "ship-visual",
+  "spec_version": "0.1.0",
+  "description": "What a client draws and collides with after a sequence of events.",
+  "cases": [
+    {
+      "id": "resolve-stock",
+      "description": "No SHIP_VISUAL: the stock radius, 0 meaning 14.",
+      "section": "visual-state",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 0
+            }
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 0,
+          "radius": 14,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-stock-arena-radius",
+      "description": "No SHIP_VISUAL: the arena's Ship:Radius for that ship.",
+      "section": "visual-state",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 20,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-radius",
+      "description": "A SHIP_VISUAL sets the radius for the ship it names.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000400"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 48,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-radius-above-255",
+      "description": "Radii above the settings packet's 255 are allowed.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050000040400"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 1024,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-sprite",
+      "description": "A SHIP_VISUAL with a sprite.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0a0005003000040107000100"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 48,
+          "sprite": {
+            "pack_idx": 1,
+            "sprite_id": 7
+          }
+        }
+      }
+    },
+    {
+      "id": "resolve-radius-zero-keeps-stock-radius",
+      "description": "radius_px 0 with a sprite keeps the stock radius.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 7
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0a0005000000070103000000"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 7,
+          "radius": 30,
+          "sprite": {
+            "pack_idx": 0,
+            "sprite_id": 3
+          }
+        }
+      }
+    },
+    {
+      "id": "resolve-other-ship-kind",
+      "description": "A visual for another ship than the one flown does not apply.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000200"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 20,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-ship-change-clears",
+      "description": "A ship change clears the visual.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000400"
+          },
+          {
+            "ship_change": {
+              "pid": 5,
+              "ship": 4
+            }
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 20,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-ship-change-then-new-visual",
+      "description": "A visual sent after the ship change applies.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000400"
+          },
+          {
+            "ship_change": {
+              "pid": 5,
+              "ship": 2
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0a0005003c00020109000300"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 2,
+          "radius": 60,
+          "sprite": {
+            "pack_idx": 3,
+            "sprite_id": 9
+          }
+        }
+      }
+    },
+    {
+      "id": "resolve-spectator",
+      "description": "A spectator has no radius or sprite.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000400"
+          },
+          {
+            "ship_change": {
+              "pid": 5,
+              "ship": 8
+            }
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 8,
+          "radius": null,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-reset-to-stock",
+      "description": "radius 0 and no sprite returns to stock.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0a0005003000040107000100"
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050000000400"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 20,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-latest-wins",
+      "description": "The last SHIP_VISUAL for a player replaces the earlier one.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0a0005003000040107000100"
+          },
+          {
+            "ship_visual_hex": "40011200ffff060005001e000400"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 30,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-leave-clears",
+      "description": "Leaving clears the visual; entering again starts stock.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000400"
+          },
+          {
+            "leave": {
+              "pid": 5
+            }
+          },
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 20,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-unknown-pid-ignored",
+      "description": "A SHIP_VISUAL for an unknown player is ignored, even if the player enters later.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "ship_visual_hex": "40011200ffff0600090030000400"
+          },
+          {
+            "enter": {
+              "pid": 9,
+              "ship": 4
+            }
+          }
+        ],
+        "pid": 9
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 20,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-not-present",
+      "description": "A player who left is not present.",
+      "section": "operations",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "leave": {
+              "pid": 5
+            }
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": false,
+          "ship": null,
+          "radius": null,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-other-player-unaffected",
+      "description": "A visual for one player does not change another.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "enter": {
+              "pid": 6,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000400"
+          }
+        ],
+        "pid": 6
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 20,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-ignores-bad-kind",
+      "description": "A SHIP_VISUAL with ship_kind 8 is refused by the decoder and changes nothing.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000400"
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000800"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 48,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-ignores-radius-1025",
+      "description": "A SHIP_VISUAL with radius 1025 is refused by the decoder and changes nothing.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000400"
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050001040400"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 48,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-ignores-sprite-id-zero",
+      "description": "A SHIP_VISUAL with sprite id 0 is refused by the decoder and changes nothing.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000400"
+          },
+          {
+            "ship_visual_hex": "40011200ffff0a0005003000040100000100"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 48,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-ignores-sheet-pack-ffff",
+      "description": "A SHIP_VISUAL with sheet_pack_idx 0xFFFF is refused by the decoder and changes nothing.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000400"
+          },
+          {
+            "ship_visual_hex": "40011200ffff0a000500300004010700ffff"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 48,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-ignores-truncated",
+      "description": "A SHIP_VISUAL with a sprite without its pack index is refused by the decoder and changes nothing.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000400"
+          },
+          {
+            "ship_visual_hex": "40011200ffff08000500300004010700"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 48,
+          "sprite": null
+        }
+      }
+    },
+    {
+      "id": "resolve-ignores-not-control",
+      "description": "A SHIP_VISUAL with pack_idx not 0xFFFF is refused by the decoder and changes nothing.",
+      "section": "client-rules",
+      "op": "resolve",
+      "input": {
+        "stock_radius": [
+          0,
+          0,
+          16,
+          0,
+          20,
+          0,
+          0,
+          30
+        ],
+        "events": [
+          {
+            "enter": {
+              "pid": 5,
+              "ship": 4
+            }
+          },
+          {
+            "ship_visual_hex": "40011200ffff0600050030000400"
+          },
+          {
+            "ship_visual_hex": "4001120000000600050030000400"
+          }
+        ],
+        "pid": 5
+      },
+      "expect": {
+        "ok": {
+          "present": true,
+          "ship": 4,
+          "radius": 48,
+          "sprite": null
+        }
+      }
+    }
+  ]
+}

@@ -430,6 +430,7 @@ mod tests {
                 requires: Vec::new(),
                 conflicts: Vec::new(),
                 files: None,
+                ship_sheets: Vec::new(),
             },
             entry: Some("scripts/main.lua".into()),
             files,

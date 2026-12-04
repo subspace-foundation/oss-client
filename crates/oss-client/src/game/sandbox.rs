@@ -113,6 +113,11 @@ pub struct Sandbox {
     /// Packs ready to use: downloaded from the zone or loaded with `--pack`.
     /// Their scripts run in `pack_host`.
     pub(super) packs: Vec<oss_session::pack::Pack>,
+    /// The ready packs' ship sheets (spec page `ship-visual`), by `pack_idx`
+    /// and sheet id, for the atlas.
+    pack_sheets: std::collections::HashMap<(u16, u16), art::PackSheet>,
+    /// Set when `pack_sheets` changed and the atlas needs rebuilding.
+    pack_sheets_changed: bool,
     /// The packs' scripts, running in the sandbox.
     pack_host: Packs,
     /// Keys packs may not bind: the game's own, and every key that types.
@@ -445,6 +450,8 @@ impl Sandbox {
             statbox_corner: (0.0, 0.0),
             lvz: Lvz::default(),
             packs: Vec::new(),
+            pack_sheets: std::collections::HashMap::new(),
+            pack_sheets_changed: false,
             pack_host: Packs::default(),
             pack_reserved: packs::always_reserved(),
             pack_list: PackList::default(),
@@ -522,6 +529,79 @@ impl Sandbox {
 
     pub(super) fn me(&self) -> &Ship {
         &self.world.ships[self.me_index()]
+    }
+
+    /// Decodes a ready pack's usable ship sheets for the atlas (spec page
+    /// `ship-visual`). An invalid sheet, or one whose image can't be read, is
+    /// left out, and players drawn with it get the stock ship.
+    fn add_pack_sheets(&mut self, pack: &oss_session::pack::Pack, pack_idx: u16) {
+        let sheets = pack.ship_sheets();
+        for i in &sheets.invalid {
+            log::warn!(
+                "pack {}: [[ship_sheet]] number {} is invalid; drawn stock",
+                pack.manifest.pack_id,
+                i + 1
+            );
+        }
+        for sheet in sheets.valid {
+            let Some(data) = pack.files.get(&sheet.asset) else {
+                continue;
+            };
+            match oss_assets::decode_image(data) {
+                Ok(image)
+                    if image.width == sheet.frame_width * 10
+                        && image.height == sheet.frame_height * 4 =>
+                {
+                    self.pack_sheets.insert(
+                        (pack_idx, sheet.id),
+                        art::PackSheet {
+                            image,
+                            frame_width: sheet.frame_width,
+                            frame_height: sheet.frame_height,
+                        },
+                    );
+                    self.pack_sheets_changed = true;
+                }
+                Ok(_) => log::warn!(
+                    "pack {}: {} is not the size its header says; drawn stock",
+                    pack.manifest.pack_id,
+                    sheet.asset
+                ),
+                Err(e) => log::warn!(
+                    "pack {}: {} can't be read ({e}); drawn stock",
+                    pack.manifest.pack_id,
+                    sheet.asset
+                ),
+            }
+        }
+    }
+
+    /// The `SHIP_VISUAL` that applies to player `id` now, if any.
+    fn ship_visual(&self, id: u16) -> Option<oss_proto::ext::ShipVisual> {
+        self.net.as_ref()?.session.ship_visual(id as i16)
+    }
+
+    /// The radius in pixels of player `id`'s ship, a `kind`: its
+    /// `SHIP_VISUAL`'s, else the arena's.
+    pub(super) fn ship_radius(&self, id: u16, kind: u8) -> i32 {
+        match self.ship_visual(id) {
+            Some(v) if v.radius_px != 0 && v.ship_kind == kind => i32::from(v.radius_px),
+            _ => self.world.settings.ships[kind as usize % 8].radius_pixels(),
+        }
+    }
+
+    /// The frame to draw player `id`'s ship with, a `kind` facing `direction`:
+    /// its `SHIP_VISUAL`'s pack sheet if that is loaded, else the stock (or
+    /// LVZ) sheet.
+    pub(super) fn ship_frame(&self, id: u16, kind: u8, direction: u8) -> crate::gfx::Region {
+        self.ship_visual(id)
+            .filter(|v| v.ship_kind == kind)
+            .and_then(|v| v.sprite)
+            .and_then(|sp| {
+                self.art
+                    .pack_ship(sp.sheet_pack_idx, sp.sprite_id, direction)
+            })
+            .unwrap_or_else(|| self.art.ship(kind, direction))
     }
 
     /// "name(bounty)" for another player's ship, online.
@@ -1877,8 +1957,9 @@ impl Sandbox {
                 // The extension protocol. Packs are fetched, checked and cached by
                 // the session; nothing runs their scripts yet, so a ready pack is
                 // reported and kept, and a failed one is reported and the player
-                // flies on. Tile layers and ship visuals are not drawn yet (the
-                // default offer grants neither).
+                // flies on. Ship visuals are kept by the session and drawn from
+                // the packs' ship sheets; tile layers are not drawn yet (the
+                // default offer doesn't ask for them).
                 SessionEvent::ExtGranted { grant, packs } => {
                     log::info!(
                         "zone extensions: protocol {}, {} pack(s) listed",
@@ -1907,6 +1988,7 @@ impl Sandbox {
                         ),
                         color::GREEN,
                     );
+                    self.add_pack_sheets(&pack, listing.pack_idx);
                     if self.pack_list.ready(&listing, &pack, cached) {
                         self.start_pack(&pack, listing.pack_idx);
                     } else {
@@ -1934,7 +2016,13 @@ impl Sandbox {
                 SessionEvent::TileLayer(bytes) => {
                     log::debug!("tile layer ({} bytes) not drawn", bytes.len())
                 }
-                SessionEvent::ShipVisual(v) => log::debug!("ship visual for {} not drawn", v.pid),
+                SessionEvent::ShipVisual(v) => log::debug!(
+                    "ship visual for {}: ship {}, radius {}, sprite {:?}",
+                    v.pid,
+                    v.ship_kind,
+                    v.radius_px,
+                    v.sprite
+                ),
                 _ => {}
             }
         }
@@ -1993,10 +2081,11 @@ impl Sandbox {
     /// Rebuilds the atlas with the LVZ replacement sheets. On failure (say the atlas
     /// is full) the current art stays.
     fn rebuild_art(&mut self, r: &mut Renderer) {
-        let built = art::load_with(
+        let built = art::load_full(
             &self.asset_dirs,
             self.tileset.as_deref(),
             &self.lvz.art_overrides,
+            &self.pack_sheets,
         );
         match built {
             Ok((art, size, pixels)) => {
@@ -2267,7 +2356,7 @@ impl Sandbox {
         let toucher = Toucher {
             x: p.x,
             y: p.y,
-            radius: self.world.settings.ships[me.kind as usize % 8].radius_pixels(),
+            radius: self.ship_radius(me.id, me.kind),
             freq: me.freq,
             carried: self.carried_flags(),
         };
@@ -2806,8 +2895,9 @@ impl Sandbox {
         // Before the canvases below take a copy of `self.atlas`, or they spend the
         // frame drawing the old atlas with the new art's regions.
         self.lvz.upload(r);
-        if self.lvz.art_changed {
+        if self.lvz.art_changed || self.pack_sheets_changed {
             self.lvz.art_changed = false;
+            self.pack_sheets_changed = false;
             self.rebuild_art(r);
         }
         let world = view::world_rect(r.size(), self.scale, self.view_cap());

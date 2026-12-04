@@ -81,6 +81,9 @@ pub struct Manifest {
     pub conflicts: Vec<String>,
     /// `[files]`: pack path to lower-case hex SHA-256, if present.
     pub files: Option<BTreeMap<String, String>>,
+    /// The `[[ship_sheet]]` tables as written. A bad one doesn't make the
+    /// pack invalid; [`Pack::ship_sheets`] checks them.
+    pub ship_sheets: Vec<SheetDecl>,
 }
 
 /// A pack that passed every check, held in memory.
@@ -485,7 +488,149 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
         requires,
         conflicts,
         files,
+        ship_sheets: sheet_decls(doc.as_table()),
     })
+}
+
+// ---- ship sheets (spec page `ship-visual`) ----
+
+/// Least and most frame width or height of a ship sheet, in pixels.
+pub const SHEET_FRAME_RANGE: std::ops::RangeInclusive<u32> = 8..=1024;
+
+/// One `[[ship_sheet]]` table as written: a field of the wrong type is
+/// `None`, which makes the sheet invalid.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SheetDecl {
+    pub id: Option<i64>,
+    pub asset: Option<String>,
+    pub frame_width: Option<i64>,
+    pub frame_height: Option<i64>,
+    /// Whether `frame_width` / `frame_height` were present at all.
+    pub has_width: bool,
+    pub has_height: bool,
+}
+
+/// A ship sheet that can be used: 40 frames of `frame_width` ×
+/// `frame_height` in 10 columns and 4 rows of `asset`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShipSheet {
+    pub id: u16,
+    pub asset: String,
+    pub frame_width: u32,
+    pub frame_height: u32,
+}
+
+/// The page's `load_sheets`: the usable sheets in input order, and the
+/// indexes of the others.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sheets {
+    pub valid: Vec<ShipSheet>,
+    pub invalid: Vec<usize>,
+}
+
+fn sheet_decls(doc: &toml_edit::Table) -> Vec<SheetDecl> {
+    let Some(item) = doc.get("ship_sheet") else {
+        return Vec::new();
+    };
+    let Some(tables) = item.as_array_of_tables() else {
+        return Vec::new();
+    };
+    let int = |t: &toml_edit::Table, f: &str| t.get(f).and_then(|i| i.as_integer());
+    tables
+        .iter()
+        .map(|t| SheetDecl {
+            id: int(t, "id"),
+            asset: t.get("asset").and_then(|i| i.as_str()).map(str::to_string),
+            frame_width: int(t, "frame_width"),
+            frame_height: int(t, "frame_height"),
+            has_width: t.contains_key("frame_width"),
+            has_height: t.contains_key("frame_height"),
+        })
+        .collect()
+}
+
+/// The frame size of one sheet, if it keeps the page's rules. `size` gives
+/// the width and height of a PNG the pack holds.
+fn sheet_frames(
+    d: &SheetDecl,
+    size: &impl Fn(&str) -> Option<(u32, u32)>,
+) -> Option<(u16, String, u32, u32)> {
+    let id = u16::try_from(d.id?).ok().filter(|&id| id != 0)?;
+    let asset = d.asset.as_deref()?;
+    if !(is_pack_path(asset) && asset.starts_with("assets/") && asset.ends_with(".png")) {
+        return None;
+    }
+    let (w, h) = size(asset)?;
+    let in_range = |n: u32| SHEET_FRAME_RANGE.contains(&n);
+    let (fw, fh) = match (d.has_width, d.has_height) {
+        (false, false) => {
+            if w % 10 != 0 || h % 4 != 0 {
+                return None;
+            }
+            (w / 10, h / 4)
+        }
+        (true, true) => {
+            let fw = u32::try_from(d.frame_width?).ok()?;
+            let fh = u32::try_from(d.frame_height?).ok()?;
+            if !(in_range(fw) && in_range(fh)) || u64::from(fw) * 10 != u64::from(w) {
+                return None;
+            }
+            if u64::from(fh) * 4 != u64::from(h) {
+                return None;
+            }
+            (fw, fh)
+        }
+        _ => return None,
+    };
+    (in_range(fw) && in_range(fh)).then(|| (id, asset.to_string(), fw, fh))
+}
+
+/// Checks ship sheets (the page's `load_sheets`). `size` gives the width and
+/// height of a PNG the pack holds, by pack path, or `None` if it holds no
+/// such image. Every sheet sharing an id with another is invalid.
+pub fn load_sheets(decls: &[SheetDecl], size: impl Fn(&str) -> Option<(u32, u32)>) -> Sheets {
+    let mut count: BTreeMap<i64, usize> = BTreeMap::new();
+    for d in decls {
+        if let Some(id) = d.id {
+            *count.entry(id).or_default() += 1;
+        }
+    }
+    let mut out = Sheets::default();
+    for (i, d) in decls.iter().enumerate() {
+        let shared =
+            d.id.is_some_and(|id| count.get(&id).copied().unwrap_or(0) > 1);
+        match sheet_frames(d, &size).filter(|_| !shared) {
+            Some((id, asset, frame_width, frame_height)) => out.valid.push(ShipSheet {
+                id,
+                asset,
+                frame_width,
+                frame_height,
+            }),
+            None => out.invalid.push(i),
+        }
+    }
+    out
+}
+
+/// The width and height a PNG file says it has (its `IHDR`), without
+/// decoding it; `None` if it doesn't start like a PNG.
+pub fn png_size(data: &[u8]) -> Option<(u32, u32)> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if data.len() < 24 || !data.starts_with(SIGNATURE) || &data[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes(data[16..20].try_into().ok()?);
+    let h = u32::from_be_bytes(data[20..24].try_into().ok()?);
+    Some((w, h))
+}
+
+impl Pack {
+    /// The pack's ship sheets, checked against the PNG files it holds.
+    pub fn ship_sheets(&self) -> Sheets {
+        load_sheets(&self.manifest.ship_sheets, |path| {
+            self.files.get(path).and_then(|d| png_size(d))
+        })
+    }
 }
 
 // ---- zip ----
