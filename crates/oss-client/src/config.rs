@@ -80,7 +80,7 @@ pub struct Cosmetics {
 /// The player's caps on a zone's lighting (spec page `lighting`), each a
 /// percentage of what the zone's lighting pack asks for: 100 takes the look as
 /// asked, 0 none of it. They only ever lower the look. Lighting is drawn only
-/// in a zone whose pack turns it on; `light = 0` turns it off everywhere.
+/// in a zone whose pack turns it on; all three at 0 turn it off everywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LightingCaps {
     /// The light on walls and map objects.
@@ -438,7 +438,7 @@ impl Config {
         s += &format!(
             "[lighting]\n\
              ; Only in a zone whose pack adds lighting. Each is 0-100, a share of\n\
-             ; what the zone asks for: 0 turns it off.\n\
+             ; what the zone asks for: 0 turns that part off, all three at 0 all of it.\n\
              light = {}   ; light from shots and explosions on walls\n\
              bloom = {}   ; the zone's glowing tiles and objects\n\
              flash = {}   ; the light of explosions and warps\n\n",

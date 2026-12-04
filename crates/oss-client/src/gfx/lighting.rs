@@ -707,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn lighting_ini_is_read_and_bad_lines_are_skipped() {
+    fn a_look_file_is_read_and_bad_lines_are_skipped() {
         let (look, warnings) = Look::parse(
             "[lighting]\n\
              intensity = 70   ; percent\n\
@@ -735,7 +735,7 @@ mod tests {
 
     /// A file from a zone is untrusted: nothing in it may panic.
     #[test]
-    fn hostile_lighting_ini_does_not_panic() {
+    fn a_hostile_look_file_does_not_panic() {
         for text in [
             "=",
             "bombs.=1",

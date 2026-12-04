@@ -168,6 +168,9 @@ pub struct Sandbox {
     /// The lighting pack whose look and masks the atlas was last built with:
     /// its id and content hash. `None` is no lighting.
     lit_by: Option<(String, [u8; 32])>,
+    /// The lighting pack the last atlas rebuild was asked for, whether or not
+    /// the rebuild worked: a failed rebuild is not retried every frame.
+    lit_wanted: Option<(String, [u8; 32])>,
     /// The world's view in game pixels as last drawn, after the view cap: what
     /// the radar's view box outlines.
     pub(super) world_view: (f32, f32),
@@ -490,6 +493,7 @@ impl Sandbox {
             cosmetics: Default::default(),
             lighting_caps: Default::default(),
             lit_by: None,
+            lit_wanted: None,
             world_view: (0.0, 0.0),
             crowned: Default::default(),
             crown_deadline: None,
@@ -2112,21 +2116,9 @@ impl Sandbox {
         }
     }
 
-    /// The pack that lights this zone (spec page `lighting`): of the enabled
-    /// packs, the first in the zone's order with a `[lighting]` table.
+    /// The pack that lights this zone; see [`super::pack_list::PackList::lighting_pack`].
     fn lighting_pack(&self) -> Option<&oss_session::pack::Pack> {
-        let mut on: Vec<&super::pack_list::Row> = self
-            .pack_list
-            .rows
-            .iter()
-            .filter(|r| r.state == super::pack_list::State::On)
-            .collect();
-        on.sort_by_key(|r| r.pack_idx);
-        on.iter().find_map(|r| {
-            self.packs
-                .iter()
-                .find(|p| p.manifest.pack_id == r.pack_id && p.manifest.lighting.is_some())
-        })
+        self.pack_list.lighting_pack(&self.packs)
     }
 
     /// Hands the renderer's lighting the new atlas, with the lighting pack's
@@ -2969,7 +2961,8 @@ impl Sandbox {
         let lit_by = self
             .lighting_pack()
             .map(|p| (p.manifest.pack_id.clone(), p.content_hash));
-        if lit_by != self.lit_by {
+        if lit_by != self.lit_wanted {
+            self.lit_wanted = lit_by;
             self.pack_sheets_changed = true;
         }
         if self.lvz.art_changed || self.pack_sheets_changed {

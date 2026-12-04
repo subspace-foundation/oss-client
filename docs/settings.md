@@ -80,8 +80,8 @@ default, apply when saved, and are kept in the file's `[effects]` section.
 ### Lighting
 
 In a zone whose pack adds lighting, the `[lighting]` section caps it: `light`, `bloom` and
-`flash`, each 0-100, a share of what the zone asks for (100 by default). `light = 0` turns
-it off. [lighting.md](lighting.md) says what each one scales.
+`flash`, each 0-100, a share of what the zone asks for (100 by default). All three
+at 0 turn it off. [lighting.md](lighting.md) says what each one scales.
 
 ## Sound levels
 

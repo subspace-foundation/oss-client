@@ -89,7 +89,7 @@ of what the pack's look asks for, so a cap only ever lowers it:
 
 | Key | What it scales |
 |---|---|
-| `light` | The light on surfaces. 0 turns lighting off: the classic frame |
+| `light` | The light on surfaces. 0 = none |
 | `bloom` | The glow of emissive masks. 0 = none |
 | `flash` | The light of explosions, warps and repels, on top of `light` |
 

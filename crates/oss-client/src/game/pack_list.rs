@@ -305,6 +305,23 @@ impl PackList {
     }
 
     /// A running pack's script stopped by itself (it overran, or failed).
+    /// The pack that lights the zone (spec page `lighting`): of the packs
+    /// loaded and enabled, the first in the zone's order with a `[lighting]`
+    /// table. A pack whose script stopped is still loaded and enabled.
+    pub fn lighting_pack<'a>(&self, packs: &'a [Pack]) -> Option<&'a Pack> {
+        self.rows
+            .iter()
+            .filter(|r| matches!(r.state, State::On | State::Stopped(_)))
+            .filter_map(|r| {
+                let pack = packs
+                    .iter()
+                    .find(|p| p.manifest.pack_id == r.pack_id && p.manifest.lighting.is_some())?;
+                Some((r.pack_idx, pack))
+            })
+            .min_by_key(|(idx, _)| *idx)
+            .map(|(_, pack)| pack)
+    }
+
     pub fn stopped(&mut self, pack_id: &str, why: String) {
         if let Some(row) = self.row_mut(pack_id)
             && row.state == State::On
@@ -457,6 +474,39 @@ mod tests {
             entry: Some("scripts/main.lua".into()),
             files,
         }
+    }
+
+    fn lit(id: &str) -> Pack {
+        let mut p = pack(id);
+        p.manifest.lighting = Some(oss_session::lighting::LightingDecl::default());
+        p
+    }
+
+    #[test]
+    fn the_first_enabled_lighting_pack_in_the_zones_order_lights_it() {
+        let mut list = PackList::default();
+        let packs = [
+            pack("example.plain"),
+            lit("example.late"),
+            lit("example.early"),
+        ];
+        assert!(list.lighting_pack(&packs).is_none(), "no rows, no lighting");
+        list.local(&packs[0], 1);
+        list.local(&packs[1], 5);
+        assert!(list.local(&packs[2], 3));
+        let id = |list: &PackList| {
+            list.lighting_pack(&packs)
+                .map(|p| p.manifest.pack_id.clone())
+        };
+        assert_eq!(id(&list).as_deref(), Some("example.early"));
+        // A stopped script leaves the pack loaded and enabled.
+        list.stopped("example.early", "it used too much time".into());
+        assert_eq!(id(&list).as_deref(), Some("example.early"));
+        // Turned off by the player: the next one lights the zone.
+        list.row_mut("example.early").unwrap().state = State::Off;
+        assert_eq!(id(&list).as_deref(), Some("example.late"));
+        list.row_mut("example.late").unwrap().state = State::Off;
+        assert!(list.lighting_pack(&packs).is_none());
     }
 
     #[test]
