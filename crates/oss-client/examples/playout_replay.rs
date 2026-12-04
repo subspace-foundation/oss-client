@@ -14,6 +14,15 @@
 //! clock of FPS frames a second (default 60), so an update that arrives
 //! between frames waits for the next one.
 //!
+//! The frame clock runs 0.1% slow against the trace's (59.94 for 60), as a
+//! display's does against the zone's: the two are not locked. Senders report
+//! on whole ticks, often a whole number of frames apart (a classic zone's
+//! 200 ms is 12 frames at 60 Hz), so a frame clock locked to the trace would
+//! put every report at the same point in a frame for a whole run, set by
+//! when the run started: one run would wait most of a frame for every report
+//! and the next almost none (oss-client#98). The drift sweeps that point
+//! through a whole frame about every 17 s of trace.
+//!
 //! `--coalesce` replays the client as it was before oss-client#84, which
 //! pushed the player's *newest* position for every event, so two updates
 //! from one player in one frame were pushed as the newer one twice (how the
@@ -99,7 +108,8 @@ fn main() {
         now0.wrapping_mul(10)
             .wrapping_add(((us - at0).div_euclid(1_000)) as u32)
     };
-    let frame_us = (1e6 / fps) as i64;
+    // the frame period, 0.1% long so the frames drift against the trace
+    let frame_us = 1e6 / fps * 1.001;
 
     let mut buffer: Playout<usize> = Playout::new(mode);
     // rx index -> (frame, pushed, release, age)
@@ -110,7 +120,9 @@ fn main() {
     // weapons raised so far, so a copy fires at most once
     let mut weapons_seen: std::collections::HashSet<(i16, u32, u32)> = Default::default();
     let mut next = 0;
-    let mut frame = at0 - at0.rem_euclid(frame_us) + frame_us;
+    let first_frame = at0 + frame_us as i64;
+    let mut frames = 0u64;
+    let mut frame = first_frame;
     let end = rx.last().map_or(at0, |r| r.at) + 2_000_000;
     while frame <= end {
         let now = ticks(frame);
@@ -154,7 +166,8 @@ fn main() {
                 rows[i].3 = i64::from(due.age + rx[due.item].uplink);
             }
         }
-        frame += frame_us;
+        frames += 1;
+        frame = first_frame + (frames as f64 * frame_us) as i64;
     }
     for (i, (f, p, r, a)) in rows.iter().enumerate() {
         let _ = writeln!(out, "{i},{f},{p},{r},{a}");
