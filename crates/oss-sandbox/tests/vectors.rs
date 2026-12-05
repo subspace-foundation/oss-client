@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use oss_sandbox::client::{
-    ChatKind, ClientApi, ClientState, Command, GameEvent, Player, Screen, Walls,
+    ChatKind, ClientApi, ClientState, Command, GameEvent, Player, Screen, UiEvent, Walls,
 };
 use oss_sandbox::store::{Saved, Store};
 use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
@@ -67,6 +67,7 @@ fn to_json(v: &Value) -> Json {
 fn effect_json(e: &Effect) -> Json {
     match e {
         Effect::Print(s) => json!({ "print": s }),
+        Effect::ChatInput(text) => json!({ "chat_input": { "text": text } }),
         Effect::Send { pack_idx, payload } => {
             json!({ "send": { "pack_idx": pack_idx, "payload_hex": hex(payload) } })
         }
@@ -209,6 +210,7 @@ fn client_api(host: &Json) -> ClientApi {
         commands: commands(&host["commands"]),
         sounds: strings("sounds"),
         reserved_keys: strings("reserved_keys"),
+        selected: host["selected"].as_i64(),
     })
 }
 
@@ -279,6 +281,25 @@ impl Runner for Script<ClientApi> {
             };
             return self.draw(layer, screen, now);
         }
+        // A key or click handed to `on_ui_event` is the host delivering the
+        // player's input (`oss.chat_input` is allowed during it).
+        if name == "on_ui_event"
+            && let Some(ev) = args.first()
+        {
+            let input = match ev["kind"].as_str() {
+                Some("key") => Some(UiEvent::Key {
+                    key: ev["key"].as_str().unwrap_or_default().to_string(),
+                    down: ev["down"].as_bool().unwrap_or(false),
+                }),
+                Some("click") => Some(UiEvent::Click {
+                    id: ev["id"].as_str().unwrap_or_default().to_string(),
+                }),
+                _ => None,
+            };
+            if let Some(input) = input {
+                return self.ui_event(&input, now);
+            }
+        }
         self.call(name, &args.iter().map(to_value).collect::<Vec<_>>(), now)
     }
 
@@ -299,6 +320,9 @@ impl Runner for Script<ClientApi> {
                 };
             }
             return self.commands_changed(now);
+        }
+        if kind == "select" {
+            return self.select(data["pid"].as_i64(), now);
         }
         self.game(&game_event(kind, data), now)
     }
@@ -416,5 +440,7 @@ fn client_pack_api() {
         "lua-client-api/commands.json",
         "lua-client-api/state.json",
         "lua-client-api/store.json",
+        "lua-client-api/select.json",
+        "lua-client-api/chat-input.json",
     ]);
 }

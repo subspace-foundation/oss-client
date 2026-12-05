@@ -295,6 +295,8 @@ pub enum Effect {
     },
     /// A drawing call.
     Draw { layer: Layer, op: DrawOp },
+    /// `oss.chat_input`: put this text in the player's chat line, unsent.
+    ChatInput(String),
 }
 
 /// What one step did.
