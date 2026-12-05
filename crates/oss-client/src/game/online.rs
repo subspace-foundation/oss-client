@@ -292,7 +292,7 @@ impl Online {
             extensions: if opts.no_extensions {
                 None
             } else {
-                SessionConfig::default().extensions
+                transport_offer(SessionConfig::default().extensions)
             },
             client: supplied
                 .client
@@ -933,8 +933,55 @@ fn size_text(bytes: usize) -> String {
     }
 }
 
+/// The largest datagram the browser's WebTransport gateway carries each way
+/// (oss-net's `relay::MAX_DATAGRAM`; `web/transport.mjs` has the same limit).
+/// In the browser the game offers the zone no larger `max_datagram`, so the
+/// zone never sends a datagram the gateway would drop.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub const WEB_MAX_DATAGRAM: u16 = oss_net::relay::MAX_DATAGRAM as u16;
+
+/// The capabilities to offer over this build's transport: in the browser,
+/// with `max_datagram` lowered to what the gateway carries
+/// ([`WEB_MAX_DATAGRAM`]); elsewhere as given.
+fn transport_offer(
+    caps: Option<oss_proto::ext::Capabilities>,
+) -> Option<oss_proto::ext::Capabilities> {
+    #[cfg(target_arch = "wasm32")]
+    let caps = caps.map(|c| cap_max_datagram(c, WEB_MAX_DATAGRAM));
+    caps
+}
+
+/// `caps` with its `max_datagram` offer lowered to at most `limit`.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn cap_max_datagram(
+    mut caps: oss_proto::ext::Capabilities,
+    limit: u16,
+) -> oss_proto::ext::Capabilities {
+    caps.max_datagram = caps.max_datagram.map(|n| n.min(limit));
+    caps
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_browser_offers_no_larger_datagrams_than_its_gateway_carries() {
+        let caps = super::SessionConfig::default().extensions.unwrap();
+        assert!(caps.max_datagram.unwrap() > super::WEB_MAX_DATAGRAM);
+        assert_eq!(
+            super::cap_max_datagram(caps.clone(), super::WEB_MAX_DATAGRAM).max_datagram,
+            Some(1024)
+        );
+        assert!(oss_proto::ext::MAX_DATAGRAM_RANGE.contains(&super::WEB_MAX_DATAGRAM));
+        let none = oss_proto::ext::Capabilities {
+            max_datagram: None,
+            ..caps
+        };
+        assert_eq!(
+            super::cap_max_datagram(none, super::WEB_MAX_DATAGRAM).max_datagram,
+            None
+        );
+    }
+
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
