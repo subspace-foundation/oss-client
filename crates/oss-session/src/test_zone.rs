@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::io::{ErrorKind, Write};
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
-use std::time::Instant;
+use web_time::Instant;
 
 use oss_net::{Config, Event, Server, VieAcceptor};
 use oss_proto::c2s::GoArena;

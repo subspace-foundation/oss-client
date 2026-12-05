@@ -10,10 +10,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[cfg(feature = "lua")]
 use mlua::{Lua, MultiValue, Table, Value as LuaValue};
 
-use crate::store::{Saved, Store};
-use crate::{Align, Api, Color, DrawOp, Effect, Host, Layer, Outcome, Script, Value, limit};
+use crate::Script;
+#[cfg(feature = "lua")]
+use crate::store::Saved;
+use crate::store::Store;
+#[cfg(feature = "lua")]
+use crate::{Align, Api, Color, DrawOp, Effect, Host, Layer, Outcome, Value, limit};
 
 /// The largest `oss.send` payload: the default frame limit minus the header.
 pub const MAX_SEND: usize = 472;
@@ -355,6 +360,8 @@ impl ClientState {
 }
 
 #[derive(Default)]
+// Without the engine only the state and the store are used.
+#[cfg_attr(not(feature = "lua"), allow(dead_code))]
 struct Inner {
     state: ClientState,
     bound_keys: BTreeSet<String>,
@@ -434,6 +441,7 @@ impl ClientApi {
     }
 }
 
+#[cfg(feature = "lua")]
 fn number(v: &LuaValue, what: &str) -> mlua::Result<f64> {
     match v {
         LuaValue::Integer(i) => Ok(*i as f64),
@@ -442,6 +450,7 @@ fn number(v: &LuaValue, what: &str) -> mlua::Result<f64> {
     }
 }
 
+#[cfg(feature = "lua")]
 fn opt_number(v: &LuaValue, what: &str) -> mlua::Result<Option<f64>> {
     if v.is_nil() {
         Ok(None)
@@ -450,6 +459,7 @@ fn opt_number(v: &LuaValue, what: &str) -> mlua::Result<Option<f64>> {
     }
 }
 
+#[cfg(feature = "lua")]
 /// A text argument (a string, or a number as text), cut to
 /// [`MAX_DRAW_TEXT`] bytes: the host keeps it outside the script's memory.
 fn text(v: &LuaValue, what: &str) -> mlua::Result<String> {
@@ -465,6 +475,7 @@ fn text(v: &LuaValue, what: &str) -> mlua::Result<String> {
     Ok(crate::truncate(s, MAX_DRAW_TEXT))
 }
 
+#[cfg(feature = "lua")]
 /// One option from `opts` (a table or nil), or nil. Options the page does
 /// not define are never read, so they are ignored.
 fn option(opts: &LuaValue, key: &str) -> mlua::Result<LuaValue> {
@@ -475,6 +486,7 @@ fn option(opts: &LuaValue, key: &str) -> mlua::Result<LuaValue> {
     }
 }
 
+#[cfg(feature = "lua")]
 /// A string option.
 fn opt_field(opts: &LuaValue, key: &str) -> mlua::Result<Option<String>> {
     match option(opts, key)? {
@@ -484,6 +496,7 @@ fn opt_field(opts: &LuaValue, key: &str) -> mlua::Result<Option<String>> {
     }
 }
 
+#[cfg(feature = "lua")]
 /// A colour option: one of the colour names.
 fn opt_color(opts: &LuaValue) -> mlua::Result<Option<Color>> {
     let Some(name) = opt_field(opts, "color")? else {
@@ -496,6 +509,7 @@ fn opt_color(opts: &LuaValue) -> mlua::Result<Option<Color>> {
         .ok_or_else(|| mlua::Error::runtime("opts.color must be white, yellow, green, blue or red"))
 }
 
+#[cfg(feature = "lua")]
 fn opt_align(opts: &LuaValue) -> mlua::Result<Option<Align>> {
     match opt_field(opts, "align")?.as_deref() {
         None => Ok(None),
@@ -508,6 +522,7 @@ fn opt_align(opts: &LuaValue) -> mlua::Result<Option<Align>> {
     }
 }
 
+#[cfg(feature = "lua")]
 fn opt_bool(opts: &LuaValue, key: &str) -> mlua::Result<Option<bool>> {
     match option(opts, key)? {
         LuaValue::Nil => Ok(None),
@@ -518,10 +533,12 @@ fn opt_bool(opts: &LuaValue, key: &str) -> mlua::Result<Option<bool>> {
     }
 }
 
+#[cfg(feature = "lua")]
 fn arg(args: &MultiValue, i: usize) -> LuaValue {
     args.get(i).cloned().unwrap_or(LuaValue::Nil)
 }
 
+#[cfg(feature = "lua")]
 /// A player in a game event: who, never where.
 fn event_player(lua: &Lua, p: &Player) -> mlua::Result<Table> {
     let t = lua.create_table()?;
@@ -532,6 +549,7 @@ fn event_player(lua: &Lua, p: &Player) -> mlua::Result<Table> {
     Ok(t)
 }
 
+#[cfg(feature = "lua")]
 /// A player as `oss.visible_players()` gives them: who and where, never
 /// their velocity, energy or bounty.
 fn player_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
@@ -545,6 +563,7 @@ fn player_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
     Ok(t)
 }
 
+#[cfg(feature = "lua")]
 /// The player's own state, as `oss.me()` gives it.
 fn me_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
     let t = player_table(lua, p)?;
@@ -557,6 +576,7 @@ fn me_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
     Ok(t)
 }
 
+#[cfg(feature = "lua")]
 impl Api for ClientApi {
     fn install(&self, lua: &Lua, env: &Table, host: &Host) -> mlua::Result<()> {
         let oss = lua.create_table()?;
@@ -830,6 +850,7 @@ impl Api for ClientApi {
     }
 }
 
+#[cfg(feature = "lua")]
 /// Builds a drawing context valid until [`end_draw`] runs for its generation.
 fn draw_context(
     lua: &Lua,
@@ -989,6 +1010,7 @@ fn draw_context(
     Ok(ctx)
 }
 
+#[cfg(feature = "lua")]
 fn end_draw(inner: &Rc<RefCell<Inner>>) {
     inner.borrow_mut().draw = None;
 }
@@ -996,6 +1018,7 @@ fn end_draw(inner: &Rc<RefCell<Inner>>) {
 /// A client pack's script.
 pub type Pack = Script<ClientApi>;
 
+#[cfg(feature = "lua")]
 impl Script<ClientApi> {
     fn host(&self) -> Option<Host> {
         self.state.as_ref().map(|s| Host(s.shared.clone()))

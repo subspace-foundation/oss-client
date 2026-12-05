@@ -4,14 +4,17 @@
 
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use web_time::Instant;
 
+#[cfg(target_arch = "wasm32")]
+use crate::web::link::WebDriver as UdpDriver;
 use oss_session::map::{MapCache, default_cache_dir};
 use oss_session::replay::{Player as ReplayPlayer, Recorder};
 use oss_session::security::{
     Identities, KnownServers, MechanismRegistry, SecurityMode, client_handshake, context,
     fingerprint,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use oss_session::udp::UdpDriver;
 use oss_session::{Profile, RegistrationForm, Session, SessionConfig, SessionEvent, State};
 
@@ -271,8 +274,12 @@ impl Online {
         supplied: &Supplied,
         redirect_id: u32,
     ) -> Result<Self, String> {
+        #[cfg(not(target_arch = "wasm32"))]
         let driver =
             UdpDriver::connect(&opts.server).map_err(|e| format!("{}: {e}", opts.server))?;
+        #[cfg(target_arch = "wasm32")]
+        let driver =
+            crate::web::open_driver(&opts.server).map_err(|e| format!("{}: {e}", opts.server))?;
         let cfg = SessionConfig {
             name: opts.name.clone(),
             password: opts.password.clone(),
@@ -294,8 +301,8 @@ impl Online {
             redirect_id,
             ..Default::default()
         };
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let seed = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map(|d| d.subsec_nanos() ^ d.as_secs() as u32)
             .unwrap_or(1);
         let now = driver.now_ms();
@@ -340,8 +347,8 @@ impl Online {
         .map_err(|e| format!("--security {}: {e}", opts.security))?;
         let mut session = Session::with_negotiation(cfg, now, negotiation);
         if let Some(path) = &opts.record {
-            let started = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
+            let started = web_time::SystemTime::now()
+                .duration_since(web_time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs())
                 .to_string();
             let meta = [

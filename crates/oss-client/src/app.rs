@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use oss_assets::{AssetDirs, AssetSearch};
 use winit::application::ApplicationHandler;
+#[cfg(not(target_arch = "wasm32"))]
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
@@ -299,7 +300,7 @@ struct Running {
     renderer: Renderer,
     screen: Screen,
     scale: u32,
-    started: std::time::Instant,
+    started: web_time::Instant,
     captured: bool,
     /// The window can't be seen (minimised/covered); Windows then stops sending
     /// redraws, so the game is driven from `about_to_wait` without drawing.
@@ -310,6 +311,12 @@ struct Running {
 }
 
 struct App {
+    /// Wakes the loop with the browser's renderer once it is made.
+    #[cfg(target_arch = "wasm32")]
+    proxy: winit::event_loop::EventLoopProxy<AppEvent>,
+    /// The browser's renderer is being made; the window is not ready yet.
+    #[cfg(target_arch = "wasm32")]
+    initializing_graphics: bool,
     options: Options,
     dir: AssetDirs,
     level: Vec<u8>,
@@ -403,7 +410,9 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
         Mode::Zone(_) | Mode::Login(_) | Mode::Replay(_) => Vec::new(),
     };
 
-    let event_loop = EventLoop::new().map_err(|e| e.to_string())?;
+    let event_loop = EventLoop::<AppEvent>::with_user_event()
+        .build()
+        .map_err(|e| e.to_string())?;
     event_loop.set_control_flow(ControlFlow::Poll);
     let gilrs = match gilrs::Gilrs::new() {
         Ok(g) => Some(g),
@@ -414,7 +423,11 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
     };
     let mut input = InputState::new(options.bindings.clone());
     input.set_pad_bindings(options.pad.clone());
-    let mut app = App {
+    let app = App {
+        #[cfg(target_arch = "wasm32")]
+        proxy: event_loop.create_proxy(),
+        #[cfg(target_arch = "wasm32")]
+        initializing_graphics: false,
         options,
         dir,
         level,
@@ -427,15 +440,36 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
         pointed: 0,
         clicked: false,
         cursor: None,
+        // A browser has no password store (and no thread to ask one on), so
+        // there it is None.
         vault: crate::game::remember::Vault::probe(),
         zone_names: Vec::new(),
         titled: None,
     };
-    event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
-    match app.error {
-        Some(e) => Err(e),
-        None => Ok(()),
+    // In a browser the loop runs from the page's own event loop: this
+    // returns at once, and an error is told to the page when the loop ends.
+    #[cfg(target_arch = "wasm32")]
+    {
+        use winit::platform::web::EventLoopExtWebSys;
+        event_loop.spawn_app(app);
+        Ok(())
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut app = app;
+        event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
+        match app.error {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}
+
+/// What the event loop is woken with from outside a frame.
+enum AppEvent {
+    /// The browser's renderer is ready (or failed), for its window.
+    #[cfg(target_arch = "wasm32")]
+    GraphicsReady(Arc<Window>, Result<Renderer, String>),
 }
 
 /// Leaves the zone before the process ends.
@@ -521,28 +555,15 @@ impl App {
     }
 }
 
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.running.is_some() {
-            return;
-        }
-        let title = match &self.options.mode {
-            Mode::Sandbox { .. } => "Open SubSpace — sandbox".to_string(),
-            Mode::Zone(z) => window_title(&z.server, &[]),
-            Mode::Login(_) => "Open SubSpace".to_string(),
-            Mode::Replay(p) => format!("Open SubSpace — replay {}", p.display()),
-        };
-        let mut attrs = Window::default_attributes()
-            .with_title(title)
-            .with_inner_size(LogicalSize::new(1280.0, 800.0));
-        if self.options.fullscreen {
-            attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
-        }
-        let window = match event_loop.create_window(attrs) {
-            Ok(w) => Arc::new(w),
-            Err(e) => return self.fail(event_loop, format!("window: {e}")),
-        };
-        let mut renderer = match Renderer::new(window.clone(), self.options.vsync) {
+impl App {
+    /// The rest of [`ApplicationHandler::resumed`], once the renderer is made.
+    fn finish_resume(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        window: Arc<Window>,
+        renderer: Result<Renderer, String>,
+    ) {
+        let mut renderer = match renderer {
             Ok(r) => r,
             Err(e) => return self.fail(event_loop, format!("graphics: {e}")),
         };
@@ -646,7 +667,7 @@ impl ApplicationHandler for App {
                 let hold = self.options.form_plays_itself.then(|| {
                     login.as_command_line(z);
                     crate::game::remember::Hold::new(
-                        std::time::Instant::now(),
+                        web_time::Instant::now(),
                         crate::game::remember::IfNone::Stay,
                     )
                 });
@@ -669,10 +690,78 @@ impl ApplicationHandler for App {
             screen,
             front_end: None,
             scale,
-            started: std::time::Instant::now(),
+            started: web_time::Instant::now(),
             captured: false,
             occluded: false,
         });
+    }
+}
+
+impl ApplicationHandler<AppEvent> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.running.is_some() {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        if self.initializing_graphics {
+            return;
+        }
+        let title = match &self.options.mode {
+            Mode::Sandbox { .. } => "Open SubSpace — sandbox".to_string(),
+            Mode::Zone(z) => window_title(&z.server, &[]),
+            Mode::Login(_) => "Open SubSpace".to_string(),
+            Mode::Replay(p) => format!("Open SubSpace — replay {}", p.display()),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut attrs = Window::default_attributes()
+            .with_title(title)
+            .with_inner_size(LogicalSize::new(1280.0, 800.0));
+        // In a browser the page owns the tab's title and the canvas's size:
+        // the canvas is sized by the page's CSS and the game follows it.
+        #[cfg(target_arch = "wasm32")]
+        let mut attrs = {
+            use winit::platform::web::WindowAttributesExtWebSys;
+            let _ = title;
+            Window::default_attributes()
+                .with_append(true)
+                .with_prevent_default(true)
+        };
+        if self.options.fullscreen {
+            attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        }
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => return self.fail(event_loop, format!("window: {e}")),
+        };
+        // A browser cannot wait for the GPU: the renderer is made in the
+        // background and handed back as an event.
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.initializing_graphics = true;
+            let proxy = self.proxy.clone();
+            let vsync = self.options.vsync;
+            wasm_bindgen_futures::spawn_local(async move {
+                let renderer = Renderer::new_async(window.clone(), vsync).await;
+                let _ = proxy.send_event(AppEvent::GraphicsReady(window, renderer));
+            });
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let renderer = Renderer::new(window.clone(), self.options.vsync);
+            self.finish_resume(event_loop, window, renderer);
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: AppEvent) {
+        let AppEvent::GraphicsReady(window, renderer) = event;
+        self.initializing_graphics = false;
+        self.finish_resume(event_loop, window, renderer);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        crate::web::game_ended(self.error.as_deref());
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
@@ -807,7 +896,7 @@ impl ApplicationHandler for App {
             // Keep the simulation and connection alive, at a modest rate.
             self.frame(event_loop, false);
             event_loop.set_control_flow(ControlFlow::WaitUntil(
-                std::time::Instant::now() + std::time::Duration::from_millis(5),
+                web_time::Instant::now() + std::time::Duration::from_millis(5),
             ));
         } else {
             event_loop.set_control_flow(ControlFlow::Poll);
@@ -818,7 +907,7 @@ impl ApplicationHandler for App {
 impl App {
     /// One frame: input, network, simulation and (when `draw`) rendering.
     fn frame(&mut self, event_loop: &ActiveEventLoop, draw: bool) {
-        let frame_at = std::time::Instant::now();
+        let frame_at = web_time::Instant::now();
         if let Some(g) = self.gilrs.as_mut() {
             while let Some(ev) = g.next_event() {
                 let pressed = self.input.gamepad(ev.event);
@@ -924,7 +1013,7 @@ impl App {
             ls.login.set_vault(self.vault.store().is_some());
             if let Some(store) = self.vault.store() {
                 ls.recall
-                    .tick(&mut ls.login, &store, std::time::Instant::now());
+                    .tick(&mut ls.login, &store, web_time::Instant::now());
                 if let Some(who) = ls.login.take_forget() {
                     crate::game::remember::forget(&store, who);
                 }
@@ -1019,7 +1108,7 @@ impl App {
             }
             // Play with the password box empty while the store may still be
             // looking up a saved password for this name and zone: wait for it.
-            let now = std::time::Instant::now();
+            let now = web_time::Instant::now();
             if matches!(choice, Some(Choice::Connect(_)))
                 && remember::Hold::needed(&ls.login, &ls.recall, &self.vault)
             {
@@ -1348,7 +1437,7 @@ impl App {
                     }
                 }
                 draw.then(|| {
-                    let at = std::time::Instant::now();
+                    let at = web_time::Instant::now();
                     let stars = game.draw(&mut run.renderer);
                     let took = at.elapsed();
                     run.renderer.perf().record(crate::gfx::Stage::Draw, took);
@@ -1550,8 +1639,8 @@ fn screenshot_path(settings: Option<&std::path::Path>) -> std::io::Result<PathBu
         .and_then(std::path::Path::parent)
         .map_or_else(|| PathBuf::from("screenshots"), |d| d.join("screenshots"));
     std::fs::create_dir_all(&dir)?;
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    let secs = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let stamp = utc_stamp(secs);
     for n in 0..100 {

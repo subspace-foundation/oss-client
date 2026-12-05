@@ -12,7 +12,9 @@ use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use oss_net::{Config, Connection, Event as NetEvent, VieClientHandshake};
 use oss_proto::directory::{ZoneList, ZoneListRequest};
@@ -148,8 +150,8 @@ impl DirectoryClient {
         let socket = UdpSocket::bind(any_for(addr))?;
         socket.connect(addr)?;
         socket.set_nonblocking(true)?;
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let seed = web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
             .map_or(1, |d| d.subsec_nanos() | 1);
         Ok(Self {
             fetch: ZoneListFetch::new(0, seed, min_players),

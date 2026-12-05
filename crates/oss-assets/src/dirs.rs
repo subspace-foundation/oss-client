@@ -86,7 +86,14 @@ fn env_path(var: &str) -> Option<PathBuf> {
 impl AssetDirs {
     /// Builds the search path. A folder given explicitly (flag or environment) that
     /// doesn't exist is an error, so typos are noticed.
+    ///
+    /// In a browser there are no folders: every file comes from the set built
+    /// into the program, and this is an empty search path.
     pub fn locate(search: &AssetSearch) -> Result<Self, AssetError> {
+        if cfg!(target_arch = "wasm32") {
+            let _ = search;
+            return Ok(Self { roots: Vec::new() });
+        }
         let mut roots = Vec::new();
         let mut tried = Vec::new();
         if let Some(dir) = search
@@ -151,11 +158,30 @@ impl AssetDirs {
 
     /// Loads `graphics/<name>` (`.bm2`, `.bmp`, then `.png`) as RGBA.
     pub fn load_graphic(&self, name: &str) -> Result<Image, AssetError> {
+        if let Some((path, data)) = self.bundled("graphics", name, &["bm2", "bmp", "png"]) {
+            return decode_image(data).map_err(|source| AssetError::Image { path, source });
+        }
         let path = self
             .find("graphics", name, &["bm2", "bmp", "png"])
             .ok_or_else(|| AssetError::Missing(format!("graphics/{name}")))?;
         let data = read_file(&path)?;
         decode_image(&data).map_err(|source| AssetError::Image { path, source })
+    }
+
+    /// A file from the set built into the browser build, when no folder has
+    /// it (there are none in a browser). Always `None` on the desktop.
+    fn bundled(&self, subdir: &str, stem: &str, exts: &[&str]) -> Option<(PathBuf, &'static [u8])> {
+        const BUNDLED: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/bundled_assets.rs"));
+        if !self.roots.is_empty() {
+            return None;
+        }
+        exts.iter().find_map(|ext| {
+            let key = format!("{subdir}/{stem}.{ext}").to_ascii_lowercase();
+            BUNDLED
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, data)| (PathBuf::from(key), *data))
+        })
     }
 
     /// Loads `sound/<name>` (`.wa2`, then `.wav`).

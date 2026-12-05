@@ -6,6 +6,10 @@ on:
     # the checks on a PR's head commit. Remove it once PR events arrive.
     branches: [main, "t/**"]
   pull_request:
+  # Push events for merges to main are not reliably delivered for this fork,
+  # so a main commit may have no run. Start one with
+  # `gh workflow run ci.yml --ref main`.
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -116,6 +120,45 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+
+  # The browser build (wasm32), so nothing native-only creeps into it: the
+  # client without Lua (Luau does not build for the browser yet) and the
+  # crates it uses.
+  wasm:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: oss-client
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: oss-client
+      - name: oss-core pin
+        id: core
+        working-directory: .
+        shell: bash
+        run: |
+          rev="$(grep -v '^#' oss-client/oss-core.rev | head -n 1 | tr -d '[:space:]')"
+          if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::oss-core.rev must hold one full commit hash, got '${rev}'"
+            exit 1
+          fi
+          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/oss-core
+          ref: ${{ steps.core.outputs.rev }}
+          path: oss-core
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_PINNED }}
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: oss-client
+      - run: cargo clippy --target wasm32-unknown-unknown -p oss-session -p oss-assets -- -D warnings
+      - run: cargo clippy --target wasm32-unknown-unknown -p oss-client --no-default-features -- -D warnings
 
   # The render smoke: the client run in a window under a virtual X server,
   # drawing with Mesa's software Vulkan (lavapipe) and GL (llvmpipe) drivers,
