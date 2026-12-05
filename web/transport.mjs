@@ -3,6 +3,10 @@
 // carries one game datagram per WebTransport datagram (oss-core docs/protocol/webtransport-gateway.md).
 // `certHash` (optional) is the hex SHA-256 of a short-lived self-signed gateway
 // certificate (gateway.py --self-signed), for a gateway without a CA-signed one.
+// The largest datagram the gateway carries each way: oss-net's relay::MAX_DATAGRAM. The game
+// asks the zone for no larger ones in the browser (WEB_MAX_DATAGRAM in src/game/online.rs).
+export const MAX_DATAGRAM = 1024;
+
 export async function connectZone(endpoint, onDatagram, onDisconnect, { certHash } = {}) {
   if (typeof WebTransport === "undefined") {
     throw new Error("This browser does not support WebTransport.");
@@ -93,7 +97,7 @@ export async function connectZone(endpoint, onDatagram, onDisconnect, { certHash
     // Bound the write backlog: the game's reliable layer resends what is dropped.
     send(datagram) {
       if (closed || pending >= 16) return false;
-      if (datagram.byteLength === 0 || datagram.byteLength > 520) return false;
+      if (datagram.byteLength === 0 || datagram.byteLength > MAX_DATAGRAM) return false;
       pending++;
       void writer.write(datagram.slice()).catch(disconnect).finally(() => pending--);
       return true;

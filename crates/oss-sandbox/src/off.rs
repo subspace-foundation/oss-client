@@ -118,6 +118,11 @@ impl Script<ClientApi> {
     }
 
     /// `disabled`.
+    pub fn select(&mut self, _pid: Option<i64>, _now_ms: u64) -> Outcome {
+        self.not_run()
+    }
+
+    /// `disabled`.
     pub fn game(&mut self, _ev: &GameEvent, _now_ms: u64) -> Outcome {
         self.not_run()
     }
@@ -156,6 +161,10 @@ mod tests {
             Some(UNAVAILABLE)
         );
         assert_eq!(script.tick(0.01, 10).error(), Some(ErrorClass::Disabled));
+        assert_eq!(
+            script.select(Some(1), 15).error(),
+            Some(ErrorClass::Disabled)
+        );
         assert!(script.unload(20).result.is_ok());
     }
 }
