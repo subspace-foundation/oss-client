@@ -1,3 +1,4 @@
+#![cfg(feature = "lua")]
 //! Runs the vendored `lua-sandbox` and `lua-client-api` conformance vectors
 //! (see `tests/vectors/README.md`) against the sandbox.
 

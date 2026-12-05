@@ -1,3 +1,4 @@
+#![cfg(feature = "lua")]
 //! Sandbox cases beyond the spec vectors: ways around a guard that the
 //! vectors do not try.
 
