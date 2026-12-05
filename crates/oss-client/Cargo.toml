@@ -8,6 +8,9 @@ license = "GPL-2.0-or-later"
 repository.workspace = true
 
 [dependencies]
+# std::time's clocks panic in a browser (wasm32-unknown-unknown); this is
+# std's own types on native.
+web-time = "1"
 oss-proto.workspace = true
 oss-net.workspace = true
 oss-formats.workspace = true

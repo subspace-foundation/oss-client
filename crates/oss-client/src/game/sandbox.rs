@@ -7,7 +7,9 @@
 //! packets and their weapons are recreated locally.
 
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use oss_assets::AssetDirs;
 use oss_proto::objects::layer;
@@ -269,8 +271,8 @@ const SOUNDS: &[&str] = &[
 const HEARING_RANGE: f32 = 1200.0;
 
 fn time_seed() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
+    web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos() ^ d.as_secs() as u32)
         .unwrap_or(1)
 }
