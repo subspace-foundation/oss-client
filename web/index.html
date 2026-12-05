@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Play SubSpace</title>
+<link rel="stylesheet" href="play.css">
+<script type="module" src="play.mjs"></script>
+</head>
+<body>
+<main id="entry">
+  <form class="card" id="login" autocomplete="on">
+    <h1 id="zone-name">SubSpace</h1>
+    <p class="dim" id="zone-blurb">Play in your browser. No download, no install.</p>
+    <label>Name <input id="name" name="username" maxlength="20" autocomplete="username" required></label>
+    <label>Password <input id="password" name="password" type="password" maxlength="32" autocomplete="current-password"></label>
+    <label>Arena <input id="arena" maxlength="15" placeholder="public" autocomplete="off"></label>
+    <button type="submit" id="start" disabled><span id="start-label">Enter</span></button>
+    <p id="status" role="status" aria-live="polite"></p>
+    <p class="dim small" id="links"></p>
+  </form>
+  <footer class="dim small">
+    This is <a href="https://github.com/subspace-foundation/oss-client">Open SubSpace</a>'s game client,
+    free software under the <a href="LICENSE.txt">GNU GPL v2 or later</a>
+    (<a id="source" href="https://github.com/subspace-foundation/oss-client">source code</a>).
+    SubSpace and Continuum graphics belong to their authors (<a href="ASSETS.md">about them</a>).
+  </footer>
+</main>
+</body>
+</html>
