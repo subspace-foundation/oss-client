@@ -121,6 +121,44 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  # The crates a browser build of the client uses, checked for wasm32 (the
+  # browser target), so nothing native-only creeps into them. The client
+  # itself joins once its Lua engine can be left out of a build.
+  wasm:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: oss-client
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: oss-client
+      - name: oss-core pin
+        id: core
+        working-directory: .
+        shell: bash
+        run: |
+          rev="$(grep -v '^#' oss-client/oss-core.rev | head -n 1 | tr -d '[:space:]')"
+          if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::oss-core.rev must hold one full commit hash, got '${rev}'"
+            exit 1
+          fi
+          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository_owner }}/oss-core
+          ref: ${{ steps.core.outputs.rev }}
+          path: oss-core
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ env.RUST_PINNED }}
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: oss-client
+      - run: cargo clippy --target wasm32-unknown-unknown -p oss-session -p oss-assets -- -D warnings
+
   # The render smoke: the client run in a window under a virtual X server,
   # drawing with Mesa's software Vulkan (lavapipe) and GL (llvmpipe) drivers,
   # with --screenshot on the built-in sandbox map and on the recorded replay
