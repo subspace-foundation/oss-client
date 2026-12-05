@@ -1171,6 +1171,7 @@ fn touch(path: &Path) {
     let _ = std::fs::File::options()
         .append(true)
         .open(path)
+        // std's clock, as std::fs wants: a file's time, and a browser has no files.
         .and_then(|f| f.set_modified(std::time::SystemTime::now()));
 }
 
