@@ -121,9 +121,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
-  # The crates a browser build of the client uses, checked for wasm32 (the
-  # browser target), so nothing native-only creeps into them. The client
-  # itself joins once its Lua engine can be left out of a build.
+  # The browser build (wasm32), so nothing native-only creeps into it: the
+  # client without Lua (Luau does not build for the browser yet) and the
+  # crates it uses.
   wasm:
     runs-on: ubuntu-latest
     defaults:
@@ -158,6 +158,7 @@ jobs:
         with:
           workspaces: oss-client
       - run: cargo clippy --target wasm32-unknown-unknown -p oss-session -p oss-assets -- -D warnings
+      - run: cargo clippy --target wasm32-unknown-unknown -p oss-client --no-default-features -- -D warnings
 
   # The render smoke: the client run in a window under a virtual X server,
   # drawing with Mesa's software Vulkan (lavapipe) and GL (llvmpipe) drivers,

@@ -73,6 +73,8 @@ mod audio;
 mod config;
 mod game;
 mod gfx;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 pub use app::{Mode, Options, run, startup_lines};
 pub use cli::{asks_for_version, init_logging, options, options_with, usage, version_line};
