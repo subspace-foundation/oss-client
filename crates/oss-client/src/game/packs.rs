@@ -642,7 +642,7 @@ impl Packs {
     }
 
     /// The console's lines (for tests).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "scripts"))]
     fn console_text(&self) -> Vec<String> {
         self.console.lines().map(|l| l.text.clone()).collect()
     }
@@ -1239,7 +1239,44 @@ impl Running {
     }
 }
 
-#[cfg(test)]
+/// A build without Lua (the `scripts` feature off, as in the browser): a
+/// pack's script does not run, and the player is told why.
+#[cfg(all(test, not(feature = "scripts")))]
+mod without_scripts {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::{Packs, Request};
+
+    #[test]
+    fn a_pack_script_says_scripts_are_not_available() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/voice-menu");
+        let mut pack = oss_session::pack::load_local(&dir).expect("the example pack loads");
+        pack.files = BTreeMap::from([(
+            "scripts/main.lua".to_string(),
+            b"function on_tick() end".to_vec(),
+        )]);
+        pack.entry = Some("scripts/main.lua".into());
+        let mut packs = Packs::default();
+        let out = packs.start(&pack, 0, BTreeSet::new());
+        let said: Vec<&str> = out
+            .iter()
+            .filter_map(|r| match r {
+                Request::Message { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            said.iter()
+                .any(|t| t.contains("scripts are not available in this build")),
+            "{said:?}"
+        );
+        assert!(!packs.any_running(&pack.manifest.pack_id));
+    }
+}
+
+// These run pack scripts, so they need the engine.
+#[cfg(all(test, feature = "scripts"))]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 

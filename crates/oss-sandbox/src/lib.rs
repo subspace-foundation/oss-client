@@ -19,22 +19,33 @@
 //! ```
 
 pub mod client;
+#[cfg(feature = "lua")]
 mod guards;
 pub mod store;
 mod value;
 
+#[cfg(feature = "lua")]
 use std::cell::{Cell, RefCell};
+#[cfg(feature = "lua")]
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+#[cfg(feature = "lua")]
 use std::rc::Rc;
 use std::time::Duration;
 
+#[cfg(feature = "lua")]
 use web_time::Instant;
 
+#[cfg(feature = "lua")]
 use mlua::chunk::ChunkMode;
+#[cfg(feature = "lua")]
 use mlua::{Function, Lua, MultiValue, Table, VmState};
 
 pub use value::Value;
+#[cfg(not(feature = "lua"))]
+mod off;
+#[cfg(not(feature = "lua"))]
+pub use off::{Api, Common, Script};
 
 /// The largest chunk (main script or module), in bytes.
 pub const MAX_SOURCE: usize = 262_144;
@@ -332,11 +343,13 @@ impl fmt::Display for LimitError {
 
 impl std::error::Error for LimitError {}
 
+#[cfg(feature = "lua")]
 /// A `limit` error to return from an API function.
 pub fn limit(message: impl Into<String>) -> mlua::Error {
     mlua::Error::external(LimitError(message.into()))
 }
 
+#[cfg(feature = "lua")]
 /// The two uncatchable outcomes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Abort {
@@ -344,6 +357,7 @@ enum Abort {
     Memory,
 }
 
+#[cfg(feature = "lua")]
 impl fmt::Display for Abort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -353,8 +367,10 @@ impl fmt::Display for Abort {
     }
 }
 
+#[cfg(feature = "lua")]
 impl std::error::Error for Abort {}
 
+#[cfg(feature = "lua")]
 impl Abort {
     fn error(self) -> mlua::Error {
         mlua::Error::external(self)
@@ -368,6 +384,7 @@ impl Abort {
     }
 }
 
+#[cfg(feature = "lua")]
 fn classify(e: &mlua::Error) -> ErrorClass {
     match e {
         mlua::Error::SyntaxError { .. } => ErrorClass::Syntax,
@@ -387,6 +404,7 @@ fn classify(e: &mlua::Error) -> ErrorClass {
     }
 }
 
+#[cfg(feature = "lua")]
 /// Counts a call's instructions and remembers an uncatchable outcome until the
 /// call ends.
 struct Meter {
@@ -397,6 +415,7 @@ struct Meter {
     call_time: Option<Duration>,
 }
 
+#[cfg(feature = "lua")]
 impl Meter {
     fn start(&self) {
         self.used.set(0);
@@ -419,6 +438,7 @@ impl Meter {
     }
 }
 
+#[cfg(feature = "lua")]
 struct Timer {
     id: u64,
     due: u64,
@@ -426,6 +446,7 @@ struct Timer {
     seq: u64,
 }
 
+#[cfg(feature = "lua")]
 #[derive(Default)]
 struct Timers {
     list: Vec<Timer>,
@@ -433,6 +454,7 @@ struct Timers {
     next_seq: u64,
 }
 
+#[cfg(feature = "lua")]
 /// State a script's state shares with the functions it calls back into.
 struct Shared {
     now: Cell<u64>,
@@ -446,10 +468,12 @@ struct Shared {
     prints: Cell<(u64, u32)>,
 }
 
+#[cfg(feature = "lua")]
 /// What an API function may use of its host: the time and the effect list.
 #[derive(Clone)]
 pub struct Host(Rc<Shared>);
 
+#[cfg(feature = "lua")]
 impl Host {
     /// Host time, in milliseconds.
     pub fn now_ms(&self) -> u64 {
@@ -467,6 +491,7 @@ impl Host {
     }
 }
 
+#[cfg(feature = "lua")]
 /// The functions a kind of script gets on top of the sandbox: a profile.
 pub trait Api: 'static {
     /// Adds the API's globals to a fresh script's environment.
@@ -493,16 +518,19 @@ pub trait Api: 'static {
     }
 }
 
+#[cfg(feature = "lua")]
 /// The `common` profile: the sandbox and nothing else.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Common;
 
+#[cfg(feature = "lua")]
 impl Api for Common {
     fn install(&self, _: &Lua, _: &Table, _: &Host) -> mlua::Result<()> {
         Ok(())
     }
 }
 
+#[cfg(feature = "lua")]
 /// One Lua state: a version of a script.
 struct State {
     lua: Lua,
@@ -510,6 +538,7 @@ struct State {
     timer_fns: Table,
 }
 
+#[cfg(feature = "lua")]
 impl State {
     fn new(
         api: &dyn Api,
@@ -610,6 +639,7 @@ impl State {
     }
 }
 
+#[cfg(feature = "lua")]
 /// Fills a script's environment with the sandbox globals.
 fn build_env(lua: &Lua, env: &Table, shared: &Rc<Shared>, timer_fns: &Table) -> mlua::Result<()> {
     let g = lua.globals();
@@ -769,6 +799,7 @@ return pcall_, xpcall_, setmetatable_
     Ok(())
 }
 
+#[cfg(feature = "lua")]
 fn timer_table(lua: &Lua, shared: &Rc<Shared>, timer_fns: &Table) -> mlua::Result<Table> {
     let t = lua.create_table()?;
     let schedule = |repeat: bool| {
@@ -831,6 +862,7 @@ fn timer_table(lua: &Lua, shared: &Rc<Shared>, timer_fns: &Table) -> mlua::Resul
     Ok(t)
 }
 
+#[cfg(feature = "lua")]
 /// Whether `name` is a module name: lower-case letters, digits and `_`,
 /// separated by single dots.
 fn module_name_ok(name: &[u8]) -> bool {
@@ -843,6 +875,7 @@ fn module_name_ok(name: &[u8]) -> bool {
         })
 }
 
+#[cfg(feature = "lua")]
 fn require_fn(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
     let loaded = lua.create_table()?;
     let s = shared.clone();
@@ -908,6 +941,7 @@ fn require_fn(lua: &Lua, shared: &Rc<Shared>) -> mlua::Result<Function> {
     })
 }
 
+#[cfg(feature = "lua")]
 /// A script: its running version, its overrun record, and whether it is
 /// disabled.
 pub struct Script<A: Api> {
@@ -920,6 +954,7 @@ pub struct Script<A: Api> {
     cpu: (u64, Duration, bool),
 }
 
+#[cfg(feature = "lua")]
 impl<A: Api> Script<A> {
     /// Loads a script: compiles and runs its main chunk, then the profile's
     /// load hook. `files` are the other files of the pack (path → bytes), for
@@ -1262,6 +1297,7 @@ pub fn truncate(mut s: String, max: usize) -> String {
     s
 }
 
+#[cfg(feature = "lua")]
 /// Joins two outcomes: the first one's values, the first error, all effects.
 fn merge(a: Outcome, b: Outcome) -> Outcome {
     let mut effects = a.effects;
@@ -1274,6 +1310,7 @@ fn merge(a: Outcome, b: Outcome) -> Outcome {
     Outcome { result, effects }
 }
 
+#[cfg(feature = "lua")]
 #[cfg(test)]
 mod tests {
     use super::*;
