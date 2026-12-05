@@ -21,6 +21,7 @@ pub mod replay;
 pub mod security;
 pub mod sim;
 pub mod test_zone;
+pub mod transport;
 pub mod udp;
 pub mod visual;
 
@@ -922,6 +923,12 @@ impl Session {
     /// `u32::from(Ipv4Addr)` gives); 0 for IPv6, which the field cannot carry.
     pub fn set_local_endpoint(&mut self, server_ip: u32, bound_port: u16) {
         self.endpoint = (server_ip, bound_port);
+    }
+
+    /// The server address and local port the login will carry, as last set
+    /// with [`Session::set_local_endpoint`] (zeros before that).
+    pub fn local_endpoint(&self) -> (u32, u16) {
+        self.endpoint
     }
 
     /// A session opened with a handshake built from the mechanism registry

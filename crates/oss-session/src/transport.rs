@@ -1,0 +1,134 @@
+//! What a [`Session`] needs from the network, as a trait: a link that carries
+//! datagrams to one server, and a millisecond clock.
+//!
+//! [`Driver`] runs a session over any [`DatagramLink`]. The desktop build uses
+//! a UDP socket ([`crate::udp::UdpLink`], driven as [`crate::udp::UdpDriver`]);
+//! a browser, which cannot send UDP, supplies a link over WebTransport
+//! datagrams instead. The reliable layer, acknowledgements, clustering, time
+//! sync and ciphers all live in `oss_net`, above this trait, and do not change
+//! with the link.
+
+use std::io;
+
+use crate::Session;
+
+/// Largest datagram a [`Driver`] reads.
+pub const MAX_DATAGRAM: usize = 2048;
+
+/// Carries datagrams between this client and one server. Nothing in it may
+/// block: a driver calls it once per frame.
+pub trait DatagramLink {
+    /// Copies one waiting datagram into `buf` and returns its length, or
+    /// `Ok(None)` when nothing is waiting (or the link is not ready yet).
+    /// A datagram longer than `buf` may be cut short.
+    fn recv(&mut self, buf: &mut [u8]) -> io::Result<Option<usize>>;
+
+    /// Queues one datagram. A full queue, or a link that is not ready yet, is
+    /// not an error: the datagram is dropped and the reliable layer resends.
+    fn send(&mut self, datagram: &[u8]) -> io::Result<()>;
+
+    /// The server's IPv4 address (a host-order `u32`, 0 for IPv6) and this
+    /// client's port, as the login carries them; `None` until the link knows
+    /// them. A driver sends nothing until it does.
+    fn endpoint(&self) -> Option<(u32, u16)>;
+
+    /// Starts again from a fresh local endpoint, which the server will meet as
+    /// a client it has never seen (the security step-down; see
+    /// [`Session::take_fresh_endpoint`]). It may finish later: until then
+    /// [`DatagramLink::endpoint`] is `None`.
+    fn reopen(&mut self) -> io::Result<()>;
+}
+
+/// The session's clock: milliseconds since some fixed start, never going back.
+pub trait Clock {
+    fn now_ms(&self) -> u64;
+}
+
+/// Runs a [`Session`] over a [`DatagramLink`] with a [`Clock`].
+pub struct Driver<L, C> {
+    link: L,
+    clock: C,
+    buf: Vec<u8>,
+}
+
+impl<L: DatagramLink, C: Clock> Driver<L, C> {
+    pub fn new(link: L, clock: C) -> Self {
+        Self {
+            link,
+            clock,
+            buf: vec![0; MAX_DATAGRAM],
+        }
+    }
+
+    pub fn link(&self) -> &L {
+        &self.link
+    }
+
+    pub fn link_mut(&mut self) -> &mut L {
+        &mut self.link
+    }
+
+    /// Milliseconds on the session's clock.
+    pub fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
+    /// Tells the session the link's endpoint (every time: two stores, and a
+    /// session swapped in under the same driver still hears it). False while
+    /// the link has none.
+    fn report_endpoint(&mut self, session: &mut Session) -> bool {
+        let Some((ip, port)) = self.link.endpoint() else {
+            return false;
+        };
+        session.set_local_endpoint(ip, port);
+        true
+    }
+
+    /// Receives everything waiting, ticks the session and sends what it
+    /// queued. Never blocks. Until the link has an endpoint this does nothing,
+    /// so the session's login always carries it; the session is not ticked
+    /// either, so its timers wait for a slow opening rather than spend their
+    /// time on it. Returns an error only for a
+    /// link that has failed.
+    pub fn pump(&mut self, session: &mut Session) -> io::Result<()> {
+        // Before anything the session might do, including sending its login:
+        // the link is the only thing that knows the endpoint, and telling it
+        // here means no caller has to remember to.
+        if !self.report_endpoint(session) {
+            return Ok(());
+        }
+        while let Some(n) = self.link.recv(&mut self.buf)? {
+            let now = self.clock.now_ms();
+            let n = n.min(self.buf.len());
+            session.handle_datagram(now, &self.buf[..n]);
+        }
+        session.tick(self.clock.now_ms());
+        self.send_pending(session)
+    }
+
+    /// Sends every datagram the session has queued, then, if the connection
+    /// has stepped down to its next encryption mechanism, reopens the link
+    /// from a fresh local endpoint for it (see [`Session::take_fresh_endpoint`]).
+    ///
+    /// The server then meets the next attempt as a client it has never seen:
+    /// whatever it kept from the last one, including a goodbye it sends later,
+    /// goes to the old endpoint, which is closed. The login reports the new one.
+    pub fn send_pending(&mut self, session: &mut Session) -> io::Result<()> {
+        if !self.report_endpoint(session) {
+            return Ok(());
+        }
+        while let Some(d) = session.poll_transmit() {
+            self.link.send(&d)?;
+        }
+        if session.take_fresh_endpoint() {
+            let old = self.link.endpoint().map_or(0, |e| e.1);
+            self.link.reopen()?;
+            self.report_endpoint(session);
+            log::info!(
+                "security: stepping down to the next mechanism from a new local endpoint ({old} -> {})",
+                self.link.endpoint().map_or(0, |e| e.1)
+            );
+        }
+        Ok(())
+    }
+}

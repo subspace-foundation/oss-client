@@ -1,20 +1,47 @@
-//! Drives a [`Session`] over a real UDP socket (non-blocking, std only).
+//! Drives a [`Session`] over a real UDP socket (non-blocking, std only): the
+//! desktop [`DatagramLink`].
+//!
+//! [`Session`]: crate::Session
 
 use std::io::ErrorKind;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::time::Instant;
 
-use crate::Session;
+use crate::transport::{Clock, DatagramLink, Driver};
 
-/// Largest datagram we read.
-const MAX_DATAGRAM: usize = 2048;
+/// A [`Driver`] over a UDP socket with the system clock: the desktop client's,
+/// the bot's and the tests'.
+pub type UdpDriver = Driver<UdpLink, StdClock>;
 
-/// A UDP socket connected to one server, plus a millisecond clock.
-pub struct UdpDriver {
+/// Milliseconds since this clock was made, from [`std::time::Instant`].
+pub struct StdClock {
+    start: Instant,
+}
+
+impl StdClock {
+    pub fn new() -> Self {
+        Self {
+            start: Instant::now(),
+        }
+    }
+}
+
+impl Default for StdClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Clock for StdClock {
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+}
+
+/// A UDP socket connected to one server.
+pub struct UdpLink {
     socket: UdpSocket,
     server: SocketAddr,
-    start: Instant,
-    buf: Vec<u8>,
 }
 
 /// A non-blocking socket on any local port, connected to `server`.
@@ -31,19 +58,14 @@ fn open_socket(server: SocketAddr) -> std::io::Result<UdpSocket> {
     Ok(socket)
 }
 
-impl UdpDriver {
+impl UdpLink {
     /// Opens a socket for `server` ("host:port").
     pub fn connect(server: &str) -> std::io::Result<Self> {
         let server = server.to_socket_addrs()?.next().ok_or_else(|| {
             std::io::Error::new(ErrorKind::NotFound, "server address did not resolve")
         })?;
         let socket = open_socket(server)?;
-        Ok(Self {
-            socket,
-            server,
-            start: Instant::now(),
-            buf: vec![0; MAX_DATAGRAM],
-        })
+        Ok(Self { socket, server })
     }
 
     pub fn server(&self) -> SocketAddr {
@@ -64,73 +86,70 @@ impl UdpDriver {
             SocketAddr::V6(_) => 0,
         }
     }
+}
 
-    /// Milliseconds since this driver was created (the session's clock).
-    pub fn now_ms(&self) -> u64 {
-        self.start.elapsed().as_millis() as u64
+impl DatagramLink for UdpLink {
+    fn recv(&mut self, buf: &mut [u8]) -> std::io::Result<Option<usize>> {
+        match self.socket.recv(buf) {
+            Ok(n) => Ok(Some(n)),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(None),
+            // Windows reports ICMP "port unreachable" as a reset on the next recv;
+            // the transport's timeout handles a dead server.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
     }
 
-    /// Receives everything waiting, ticks the session and sends what it queued.
-    /// Never blocks. Returns an error only for unexpected socket failures.
-    pub fn pump(&mut self, session: &mut Session) -> std::io::Result<()> {
-        // Before anything the session might do, including sending its login:
-        // this driver is the only thing that knows either value, and telling
-        // it here means no caller has to remember to. Two stores per pump.
-        session.set_local_endpoint(self.server_ip(), self.bound_port());
-        loop {
-            match self.socket.recv(&mut self.buf) {
-                Ok(n) => {
-                    let now = self.now_ms();
-                    session.handle_datagram(now, &self.buf[..n]);
-                }
-                Err(e) if e.kind() == ErrorKind::WouldBlock => break,
-                // Windows reports ICMP "port unreachable" as a reset on the next recv;
-                // the transport's timeout handles a dead server.
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::ConnectionReset | ErrorKind::ConnectionRefused
-                    ) =>
-                {
-                    break;
-                }
-                Err(e) => return Err(e),
+    fn send(&mut self, datagram: &[u8]) -> std::io::Result<()> {
+        match self.socket.send(datagram) {
+            Ok(_) => Ok(()),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::WouldBlock | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                Ok(())
             }
+            Err(e) => Err(e),
         }
-        let now = self.now_ms();
-        session.tick(now);
-        self.send_pending(session)
     }
 
-    /// Sends every datagram the session has queued, then, if the connection has
-    /// stepped down to its next encryption mechanism, moves to a fresh local
-    /// port for it (see [`Session::take_fresh_endpoint`]).
-    ///
-    /// The server then meets the next attempt as a client it has never seen:
-    /// whatever it kept from the last one, including a goodbye it sends later,
-    /// goes to the old port, which is closed. The login reports the new port.
-    pub fn send_pending(&mut self, session: &mut Session) -> std::io::Result<()> {
-        while let Some(d) = session.poll_transmit() {
-            match self.socket.send(&d) {
-                Ok(_) => {}
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        ErrorKind::WouldBlock | ErrorKind::ConnectionRefused
-                    ) => {}
-                Err(e) => return Err(e),
-            }
-        }
-        if session.take_fresh_endpoint() {
-            let old = self.bound_port();
-            self.socket = open_socket(self.server)?;
-            session.set_local_endpoint(self.server_ip(), self.bound_port());
-            log::info!(
-                "security: stepping down to the next mechanism from a new local port ({old} -> {})",
-                self.bound_port()
-            );
-        }
+    fn endpoint(&self) -> Option<(u32, u16)> {
+        Some((self.server_ip(), self.bound_port()))
+    }
+
+    fn reopen(&mut self) -> std::io::Result<()> {
+        self.socket = open_socket(self.server)?;
         Ok(())
+    }
+}
+
+impl Driver<UdpLink, StdClock> {
+    /// Opens a socket for `server` ("host:port"), with the clock starting now.
+    pub fn connect(server: &str) -> std::io::Result<Self> {
+        Ok(Driver::new(UdpLink::connect(server)?, StdClock::new()))
+    }
+
+    pub fn server(&self) -> SocketAddr {
+        self.link().server()
+    }
+
+    /// See [`UdpLink::bound_port`].
+    pub fn bound_port(&self) -> u16 {
+        self.link().bound_port()
+    }
+
+    /// See [`UdpLink::server_ip`].
+    pub fn server_ip(&self) -> u32 {
+        self.link().server_ip()
     }
 }
 
