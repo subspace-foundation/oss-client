@@ -229,6 +229,8 @@ pub struct Sandbox {
     pub(super) big_radar: bool,
     /// How often the game is updated and drawn (F12 and the log).
     pacing: pacing::Pacing,
+    /// One-shot ship keys (portal, warp, the toggles) waiting for a tick.
+    tick_edges: TickEdges,
     /// The player asked to leave. In SubSpace and Continuum the menu's Q goes back
     /// to the front end rather than ending the program, and it waits until you have
     /// half your energy, so that quitting cannot dodge a death.
@@ -535,6 +537,7 @@ impl Sandbox {
             last_ship: 0,
             big_radar: false,
             pacing: pacing::Pacing::default(),
+            tick_edges: TickEdges::default(),
             leaving: false,
             leave: false,
             open_settings: false,
@@ -1000,6 +1003,10 @@ impl Sandbox {
         if self.leaving && self.can_leave() {
             self.leave = true;
         }
+        // What the screens above left of this update's one-shot keys is the
+        // ship's, for the next tick, which may not come in this update: one
+        // comes every 10 ms, and updates run more often than that.
+        self.tick_edges.carry(edges);
         self.acc += dt;
         self.sync_clock(dt);
         let mut ticks = 0;
@@ -1007,7 +1014,7 @@ impl Sandbox {
             let mut ship_input = if self.spectating {
                 ShipInput::default()
             } else {
-                let mut i = input.ship_input(&edges);
+                let mut i = input.ship_input(self.tick_edges.waiting());
                 if !self.chat.input.is_empty() {
                     // Tab completes names while typing rather than firing. The rest
                     // of the ship keys carry on: in SubSpace you fly while you talk.
@@ -1032,7 +1039,7 @@ impl Sandbox {
                 ship_input.bomb &= self.ball_rules.allow_bombs;
             }
             // Edge-triggered actions apply to one tick only.
-            edges.clear();
+            self.tick_edges.used();
             let mut inputs = vec![ShipInput::default(); self.world.ships.len()];
             let me = self.me_index();
             if let Some(slot) = inputs.get_mut(me) {
@@ -3420,6 +3427,30 @@ fn add_own_ship(world: &mut World, id: u16, ship: u8, freq: u16) {
     }
 }
 
+/// One-shot keys pressed since the last tick. Each update hands over what it
+/// took from the keyboard; the next tick reads them and they are gone. An
+/// update that runs no tick (a quick frame, or the browser's steps between
+/// frames) keeps them for the next one, rather than losing the press.
+#[derive(Debug, Default)]
+struct TickEdges(Vec<Action>);
+
+impl TickEdges {
+    /// Keeps an update's one-shot keys until a tick reads them.
+    fn carry(&mut self, edges: Vec<Action>) {
+        self.0.extend(edges);
+    }
+
+    /// The keys the next tick should act on.
+    fn waiting(&self) -> &[Action] {
+        &self.0
+    }
+
+    /// A tick has acted on them.
+    fn used(&mut self) {
+        self.0.clear();
+    }
+}
+
 /// The round trip measured by the last clock-sync exchange, in ms (see
 /// [`Sandbox::ping_ms`]).
 fn clock_sync_ping(session: &oss_session::Session) -> Option<u64> {
@@ -3506,6 +3537,28 @@ fn buffer_update(
 
 #[cfg(test)]
 mod tests {
+    /// A one-shot key (portal, warp, a toggle) pressed in an update that runs
+    /// no tick still reaches the next tick, and only that one. Updates run
+    /// more often than ticks in a browser, so most of them run none.
+    #[test]
+    fn a_press_in_an_update_without_a_tick_reaches_the_next_tick() {
+        use super::Action;
+        use super::TickEdges;
+        let mut edges = TickEdges::default();
+        // Update 1: Portal pressed, no tick due.
+        edges.carry(vec![Action::Portal]);
+        // Update 2: nothing new pressed; a tick runs and reads it.
+        edges.carry(Vec::new());
+        assert_eq!(edges.waiting(), [Action::Portal]);
+        edges.used();
+        // A second tick in the same update has nothing left.
+        assert!(edges.waiting().is_empty());
+        // Presses from two quick updates both reach the tick.
+        edges.carry(vec![Action::Warp]);
+        edges.carry(vec![Action::Cloak]);
+        assert_eq!(edges.waiting(), [Action::Warp, Action::Cloak]);
+    }
+
     /// A weapon in a report that came after a newer one is fired, and the
     /// ship stays where the newer report put it; a dead ship fires nothing.
     #[test]
