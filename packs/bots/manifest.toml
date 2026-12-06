@@ -1,0 +1,10 @@
+pack_id = "foundation.bots"
+version = "1.0.0"
+api_version = 1
+name = "Bots"
+description = "B opens a window listing the arena's bots; staff add a bot (ship, behaviour, team, name) or remove them, and the zone starts and stops them."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[files]
+"scripts/main.lua" = "2880e5f9bb0fa9bd2b6aa13e52c6588f7a9a8fb7c366350130e2c27edd0686ce"
