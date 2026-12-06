@@ -793,6 +793,12 @@ fn draw_messages(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
     if s.fps_view == FpsView::Net {
         draw_net_graph(c, r, s, fps_line_y(s.statbox_corner.1) + LINE);
     }
+    if s.fps_view == FpsView::Detail {
+        // How often the game is updated and drawn: in a browser the two differ,
+        // and a player reporting choppy flying can read both from here.
+        let y = fps_line_y(s.statbox_corner.1) + LINE;
+        c.text(r, 4.0, y, color::WHITE, &s.pacing().line());
+    }
 }
 
 /// Height of one text line.
@@ -831,6 +837,7 @@ fn draw_net_graph(c: &Canvas, r: &mut Renderer, s: &Sandbox, top: f32) {
 pub(super) fn fps_block_height(view: FpsView) -> f32 {
     match view {
         FpsView::Net => LINE * 5.0 + 2.0 + STRIP * 2.0 + 2.0,
+        FpsView::Detail => LINE * 2.0,
         _ => LINE,
     }
 }
