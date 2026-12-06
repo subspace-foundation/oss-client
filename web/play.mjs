@@ -93,9 +93,10 @@ globalThis.ossGameEnded = (reason) => {
 // hands it what this zone needs (the packs, the settings, this zone's maps), and the game hands back
 // each change, written here behind it. Two object stores, both keyed "area\nkey": blobs holds
 // { area, key, bytes, used }, meta holds { area, key, len, used } so the page can see what it keeps
-// without reading it. Before the hand-over the game says what to drop (unused for long, or over its
-// size cap; see storage_evictions). Without storage (a private window, a browser that refuses it,
-// one too slow to answer) the game still plays; it just downloads again next time.
+// without reading it. A use updates meta only, so meta's `used` is the one that counts. Before the
+// hand-over the game says what to drop (unused for long, or over its size cap; see
+// storage_evictions). Without storage (a private window, a browser that refuses it, one too slow
+// to answer) the game still plays; it just downloads again next time.
 const DB_NAME = "oss-client";
 const BLOBS = "blobs";
 const META = "meta";
@@ -126,8 +127,8 @@ function change(what, write) {
     try {
       const tx = db.transaction([BLOBS, META], "readwrite");
       write(tx.objectStore(BLOBS), tx.objectStore(META));
-      tx.onerror = (event) => { event.preventDefault(); };
-      // A full disk or the browser's quota ends the transaction here, with nothing written.
+      // Any failed request (a full disk, the browser's quota) aborts the whole transaction, so a
+      // blob and its meta are written together or not at all; the abort is reported here.
       tx.onabort = () => failed(tx.error);
     } catch (error) { failed(error); }
   });
@@ -148,16 +149,13 @@ globalThis.ossStorage = {
     const id = entryKey(area, key);
     change(key, (blobs, meta) => { blobs.delete(id); meta.delete(id); });
   },
+  // A use changes only the meta record: the blob's own `used` is what it was when written, and
+  // nothing reads it for ordering.
   touch(area, key, used) {
     const id = entryKey(area, key);
-    change(key, (blobs, meta) => {
+    change(key, (_blobs, meta) => {
       const get = meta.get(id);
-      get.onsuccess = () => {
-        if (!get.result) return;
-        meta.put({ ...get.result, used }, id);
-        const blob = blobs.get(id);
-        blob.onsuccess = () => { if (blob.result) blobs.put({ ...blob.result, used }, id); };
-      };
+      get.onsuccess = () => { if (get.result) meta.put({ ...get.result, used }, id); };
     });
   },
 };
@@ -174,18 +172,22 @@ async function handOverStorage() {
       valid.map((m) => m.area), valid.map((m) => m.key),
       Float64Array.from(valid, (m) => Number(m.len) || 0), Float64Array.from(valid, (m) => Number(m.used) || 0),
       Date.now());
+    // Past the time limit the game may already be writing what it downloaded; a plan made from
+    // the meta read before that must not delete it.
+    if (late) return;
     if (drop.length) {
       change(`${drop.length} old entries`, (blobs, meta) => {
         for (const i of drop) { const id = entryKey(valid[i].area, valid[i].key); blobs.delete(id); meta.delete(id); }
       });
     }
     const dropped = new Set(Array.from(drop, (i) => entryKey(valid[i].area, valid[i].key)));
+    const lastUse = new Map(valid.map((m) => [entryKey(m.area, m.key), Number(m.used) || 0]));
     for (const area of game.storage_areas()) {
       const entries = (await asked(db.transaction(BLOBS, "readonly").objectStore(BLOBS).getAll(areaRange(area)))) ?? [];
       if (late) return;
       for (const e of entries) {
         if (e?.area === area && typeof e.key === "string" && e.bytes instanceof Uint8Array && !dropped.has(entryKey(area, e.key))) {
-          game.stored(area, e.key, e.bytes, Number(e.used) || 0);
+          game.stored(area, e.key, e.bytes, lastUse.get(entryKey(area, e.key)) ?? (Number(e.used) || 0));
         }
       }
     }
