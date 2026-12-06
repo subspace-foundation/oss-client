@@ -2,7 +2,7 @@
 # Fields are separated by one TAB: voice <id> <name> | menu <code> <label> |
 # say <code> <global|team> <label> <text>. The menu lists records in this order.
 # {square} becomes the speaker's map square (G7).
-# Menus, lines and wording are the Dare zone's voice menu (voice/phrases.json there).
+# Menus, lines and wording are those the Vet Pilot clips were made for.
 voice	1	Vet Pilot
 menu	g	Global
 say	gy	global	Yes	Yes!

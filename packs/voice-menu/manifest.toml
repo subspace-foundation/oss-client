@@ -7,7 +7,7 @@ authors = ["Open SubSpace contributors"]
 license = "GPL-2.0-or-later"
 
 [files]
-"assets/voice/phrases.txt" = "649d00ce770cb55d198e914d244f5da852d7cda744a274a6ff5689a504550004"
+"assets/voice/phrases.txt" = "cb9aca4c0fa6995280e7b49de4660a4d167dd82855e4cd88bdeee090b107cac7"
 "scripts/main.lua" = "8d4b9ef79377676b5edb5a53909f64d196943c7e51456096429884a8a26b40c0"
 "sounds/voice1/aa.wav" = "1978ce5c7ba4416a8fe6e3b5cbbbece3e998c3f863b5f162cd8d84b9711f0207"
 "sounds/voice1/ac.wav" = "457033855b6b6838cc68b89138ee55ec0b7ba7129d6b010a9ff104e4b08470ca"
