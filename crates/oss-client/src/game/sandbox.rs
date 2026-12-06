@@ -39,6 +39,7 @@ use crate::gfx::{Renderer, StarParams, TextureId};
 use scripts::LOCAL_PACK_IDX;
 
 mod arenas;
+mod clock;
 mod commands;
 mod help;
 mod menu;
@@ -48,20 +49,8 @@ mod scripts;
 const TICK: Duration = Duration::from_millis(10);
 /// Most sim ticks run per frame before we give up catching up (e.g. after a stall).
 const MAX_TICKS_PER_FRAME: u32 = 25;
-/// How much faster or slower than real time the clock runs while it works off a
-/// small difference from the server's: 5%, plus 1% for each tick past five, up
-/// to 20%. Measured against the frame's real time, so it is the same at any
-/// frame rate. 5 ticks take about 0.6 s; the most a slew ever has to work off
-/// (just under [`CLOCK_JUMP_TICKS`], e.g. after the browser stalled the page)
-/// about 10 s, where a flat 5% would take 40.
-const SLEW_RATE_MIN: f64 = 0.05;
-const SLEW_RATE_MAX: f64 = 0.20;
-const SLEW_RATE_PER_TICK: f64 = 0.01;
-/// A difference from the server's clock larger than this many ticks is not
-/// worked off but jumped (a long stall, or the clock resynchronised).
-const CLOCK_JUMP_TICKS: u32 = 200;
-/// The clock's log lines come at most this often (seconds); the rest are counted.
-const CLOCK_LOG_EVERY: f32 = 5.0;
+/// The most real time one frame counts; a longer stall is cut to this.
+const LONGEST_FRAME: Duration = Duration::from_millis(250);
 /// Spectator camera speed, pixels per second.
 const SPEC_SPEED: f32 = 1200.0;
 
@@ -217,10 +206,9 @@ pub struct Sandbox {
     /// because reference point 9 is the top-left of this very run, so the anchor and
     /// the drawing have to be the same string.
     pub(super) radar_line: String,
-    /// While the clock is being worked toward the server's (online): when that
-    /// started, on `clock`, and how far off it was then, in ticks.
-    slewing: Option<(f32, i32)>,
-    clock_log: ClockLog,
+    /// Keeps the world's ticks on the server's (online), and its log lines.
+    clock_sync: clock::ClockSync,
+    clock_log: clock::ClockLog,
     brick_count: usize,
     last: Instant,
     acc: Duration,
@@ -530,8 +518,8 @@ impl Sandbox {
                 .unwrap_or_default(),
             screen_refs: [(0.0, 0.0); 12],
             radar_line: String::new(),
-            slewing: None,
-            clock_log: ClockLog::default(),
+            clock_sync: clock::ClockSync::default(),
+            clock_log: clock::ClockLog::default(),
             brick_count: 0,
             last: Instant::now(),
             acc: Duration::ZERO,
@@ -865,9 +853,7 @@ impl Sandbox {
     /// Handles UI keys, the network and advances the simulation to the current time.
     pub fn update(&mut self, input: &mut InputState) {
         let now = Instant::now();
-        let dt = now
-            .saturating_duration_since(self.last)
-            .min(Duration::from_millis(250));
+        let dt = now.saturating_duration_since(self.last).min(LONGEST_FRAME);
         self.last = now;
         self.clock += dt.as_secs_f32();
         self.fps.frame(now);
@@ -2691,41 +2677,16 @@ impl Sandbox {
         }
     }
 
-    /// Online, keeps the world's tick count on the server's clock. A large jump (a
-    /// long stall, or a clock resync) moves the clock at once. Smaller drift is
-    /// worked off by running the clock a little fast or slow (see [`slew`]) until
-    /// it is back within a tick: adding or dropping a whole 10 ms tick at once, as
-    /// this used to, made your ship hop on screen. `dt` is the real time this
-    /// frame covered. Both kinds of correction are logged at info, at most every
-    /// [`CLOCK_LOG_EVERY`] seconds, so they can be measured in the browser too.
+    /// Online, keeps the world's tick count on the server's clock (see
+    /// [`clock::ClockSync`]), and logs jumps and finished corrections at info so
+    /// they can be measured in the browser too. `dt` is the real time this frame
+    /// covered, already in `acc`.
     fn sync_clock(&mut self, dt: Duration) {
         let Some(net) = self.net.as_ref() else { return };
-        let target = net.session.server_ticks(net.now_ms());
-        let pending = (self.acc.as_nanos() / TICK.as_nanos()) as i32;
-        let drift = target.wrapping_sub(self.world.tick) as i32 - pending;
-        if drift.unsigned_abs() > CLOCK_JUMP_TICKS {
-            self.world.tick = target;
-            self.acc = Duration::ZERO;
-            self.slewing = None;
-            self.clock_log.note(self.clock, || {
-                format!("clock: jumped {drift} ticks to the server's")
-            });
-            return;
-        }
-        let (acc, on) = slew(self.acc, drift, self.slewing.is_some(), dt);
-        self.acc = acc;
-        match (self.slewing, on) {
-            (None, true) => {
-                self.slewing = Some((self.clock, drift));
-            }
-            (Some((since, from)), false) => {
-                self.slewing = None;
-                let secs = self.clock - since;
-                self.clock_log.note(self.clock, || {
-                    format!("clock: worked off {from} ticks to the server's in {secs:.2} s")
-                });
-            }
-            _ => {}
+        let server = net.session.server_ticks(net.now_ms());
+        let (tick, acc) = (&mut self.world.tick, &mut self.acc);
+        if let Some(fix) = self.clock_sync.frame(tick, acc, server, dt, self.clock) {
+            self.clock_log.write(self.clock, fix);
         }
     }
 
@@ -3546,149 +3507,8 @@ fn buffer_update(
     }
 }
 
-/// One frame of working off a small clock difference: `drift` ticks behind the
-/// server (negative: ahead). Starts past two ticks (one is just rounding), stops
-/// once within one, and moves the tick accumulator by a share of the frame's real
-/// time `dt` (see [`SLEW_RATE_MIN`]). Returns the new accumulator and whether it
-/// is still slewing.
-fn slew(acc: Duration, drift: i32, slewing: bool, dt: Duration) -> (Duration, bool) {
-    let off = drift.unsigned_abs();
-    let slewing = off > 2 || (slewing && off > 1);
-    if !slewing {
-        return (acc, false);
-    }
-    let rate =
-        (SLEW_RATE_MIN + SLEW_RATE_PER_TICK * f64::from(off.saturating_sub(5))).min(SLEW_RATE_MAX);
-    let step = dt.mul_f64(rate);
-    let acc = if drift > 0 {
-        acc + step
-    } else {
-        acc.saturating_sub(step)
-    };
-    (acc, true)
-}
-
-/// Rate-limits the clock's info lines: one at most every [`CLOCK_LOG_EVERY`]
-/// seconds, counting the ones it held back.
-#[derive(Default)]
-struct ClockLog {
-    /// When the last line was written; `None` before the first.
-    last: Option<f32>,
-    held: u32,
-}
-
-impl ClockLog {
-    /// Logs `line()` at info if it is time, at `now` seconds; returns whether it did.
-    fn note(&mut self, now: f32, line: impl FnOnce() -> String) -> bool {
-        if self.last.is_some_and(|at| now - at < CLOCK_LOG_EVERY) {
-            self.held += 1;
-            return false;
-        }
-        let line = line();
-        if self.held > 0 {
-            log::info!("{line} ({} more since the last)", self.held);
-        } else {
-            log::info!("{line}");
-        }
-        self.last = Some(now);
-        self.held = 0;
-        true
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    /// Runs the frame loop's clock (add the frame's time, slew, run whole ticks)
-    /// at `fps` against a server clock `drift` ticks off ours (positive: ahead of
-    /// us); returns how long the drift took to work off, or `None` within `secs`.
-    fn time_to_settle(fps: u32, drift: i32, secs: f64) -> Option<f64> {
-        use super::{TICK, slew};
-        use std::time::Duration;
-        let dt = Duration::from_secs_f64(1.0 / f64::from(fps));
-        let (mut acc, mut slewing) = (Duration::ZERO, false);
-        let (mut real, mut ticks) = (Duration::ZERO, 0i64);
-        for frame in 1..=(secs * f64::from(fps)) as u64 {
-            real += dt;
-            acc += dt;
-            let target = i64::from(drift) + (real.as_nanos() / TICK.as_nanos()) as i64;
-            let pending = (acc.as_nanos() / TICK.as_nanos()) as i64;
-            let off = (target - ticks - pending) as i32;
-            let before = acc;
-            (acc, slewing) = slew(acc, off, slewing, dt);
-            // never faster or slower than the largest rate
-            let moved = acc.abs_diff(before);
-            assert!(moved <= dt.mul_f64(super::SLEW_RATE_MAX) + Duration::from_nanos(1));
-            while acc >= TICK {
-                acc -= TICK;
-                ticks += 1;
-            }
-            if !slewing && frame > 1 {
-                return Some(frame as f64 / f64::from(fps));
-            }
-        }
-        None
-    }
-
-    /// Small drift is worked off in the same time whatever the frame rate: 30 and
-    /// 60 Hz, a fast native loop, and a covered window looping far faster.
-    #[test]
-    fn clock_slew_takes_the_same_time_at_any_frame_rate() {
-        for fps in [30, 60, 270, 40_000] {
-            for drift in [5, -5] {
-                let t = time_to_settle(fps, drift, 5.0)
-                    .unwrap_or_else(|| panic!("{fps} fps, {drift}: never settled"));
-                assert!(
-                    (0.5..=1.0).contains(&t),
-                    "{fps} fps, {drift}: settled in {t:.3} s"
-                );
-            }
-        }
-    }
-
-    /// The most a slew ever has to work off (just under a jump) takes seconds,
-    /// not most of a minute, at any frame rate.
-    #[test]
-    fn a_large_drift_is_worked_off_in_seconds() {
-        for fps in [30, 60, 270, 40_000] {
-            for drift in [199, -199] {
-                let t = time_to_settle(fps, drift, 30.0)
-                    .unwrap_or_else(|| panic!("{fps} fps, {drift}: never settled"));
-                assert!(t <= 12.0, "{fps} fps, {drift}: settled in {t:.1} s");
-            }
-        }
-    }
-
-    /// Up to two ticks is rounding and left alone; once slewing, it carries on
-    /// down to within one tick, at 5% of the frame's time.
-    #[test]
-    fn clock_slew_leaves_rounding_alone() {
-        use super::slew;
-        use std::time::Duration;
-        let acc = Duration::from_millis(3);
-        let dt = Duration::from_millis(20);
-        assert_eq!(slew(acc, 1, false, dt), (acc, false));
-        assert_eq!(slew(acc, 2, false, dt), (acc, false));
-        assert_eq!(slew(acc, -2, false, dt), (acc, false));
-        assert_eq!(slew(acc, 1, true, dt), (acc, false));
-        assert_eq!(
-            slew(acc, 2, true, dt),
-            (acc + Duration::from_millis(1), true)
-        );
-        assert_eq!(slew(acc, -3, false, dt), (Duration::from_millis(2), true));
-    }
-
-    /// The clock's log lines are rate-limited, and say how many were held back.
-    #[test]
-    fn clock_log_lines_are_rate_limited() {
-        let mut log = super::ClockLog::default();
-        assert!(log.note(10.0, String::new));
-        assert!(!log.note(11.0, String::new));
-        assert!(!log.note(14.9, String::new));
-        assert_eq!(log.held, 2);
-        assert!(log.note(15.0, String::new));
-        assert_eq!(log.held, 0);
-    }
-
     /// A weapon in a report that came after a newer one is fired, and the
     /// ship stays where the newer report put it; a dead ship fires nothing.
     #[test]
