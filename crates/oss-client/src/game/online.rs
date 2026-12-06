@@ -8,7 +8,9 @@ use web_time::Instant;
 
 #[cfg(target_arch = "wasm32")]
 use crate::web::link::WebDriver as UdpDriver;
-use oss_session::map::{MapCache, default_cache_dir};
+use oss_session::map::MapCache;
+#[cfg(not(target_arch = "wasm32"))]
+use oss_session::map::default_cache_dir;
 use oss_session::replay::{Player as ReplayPlayer, Recorder};
 use oss_session::security::{
     Identities, KnownServers, MechanismRegistry, SecurityMode, client_handshake, context,
@@ -17,6 +19,32 @@ use oss_session::security::{
 #[cfg(not(target_arch = "wasm32"))]
 use oss_session::udp::UdpDriver;
 use oss_session::{Profile, RegistrationForm, Session, SessionConfig, SessionEvent, State};
+
+/// The pack cache: one for every zone, in the per-user cache folder on the
+/// desktop and in the page's storage in a browser.
+pub(crate) fn pack_cache() -> oss_session::pack::PackCache {
+    #[cfg(target_arch = "wasm32")]
+    {
+        oss_session::pack::PackCache::with_store(crate::web::storage::packs())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        oss_session::pack::PackCache::new(oss_session::pack::default_pack_dir())
+    }
+}
+
+/// The map cache for `server`: its own folder on the desktop, its own area of
+/// the page's storage in a browser.
+fn map_cache(server: &str) -> MapCache {
+    #[cfg(target_arch = "wasm32")]
+    {
+        MapCache::with_store(crate::web::storage::maps(server))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        MapCache::new(default_cache_dir(server))
+    }
+}
 
 /// The mechanisms a connection can use and the client it presents itself as.
 /// The default is this repository's own: the built-in mechanisms and
@@ -365,9 +393,7 @@ impl Online {
         }
         // One pack cache for every zone, beside the maps: two zones serving
         // the same archive share one copy.
-        session.set_pack_cache(Some(oss_session::pack::PackCache::new(
-            oss_session::pack::default_pack_dir(),
-        )));
+        session.set_pack_cache(Some(pack_cache()));
         // This zone's command list from the last visit, shown until the
         // zone's own arrives.
         session.set_command_cache(Some(oss_session::commands::CommandCache::new(
@@ -376,7 +402,7 @@ impl Online {
         Ok(Self {
             session,
             source: Source::Live(driver),
-            cache: MapCache::new(default_cache_dir(&opts.server)),
+            cache: map_cache(&opts.server),
             map: None,
             seeds: None,
             status: format!("Connecting to {}...", opts.server),

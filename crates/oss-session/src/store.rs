@@ -56,6 +56,31 @@ pub fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Which of `entries` to drop so what is left stays within `max_bytes` and
+/// holds nothing unused for longer than `max_age_ms`: first everything that
+/// old, then the least recently used until the rest fits. Returns indexes
+/// into `entries`. A store that cannot shrink on its own (a browser's) runs
+/// this as it starts.
+pub fn evictions(entries: &[Stored], now_ms: u64, max_bytes: u64, max_age_ms: u64) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..entries.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (x, y) = (&entries[a], &entries[b]);
+        x.used_ms.cmp(&y.used_ms).then_with(|| x.key.cmp(&y.key))
+    });
+    let mut total: u64 = entries.iter().map(|e| e.len).sum();
+    let mut out = Vec::new();
+    for i in order {
+        let e = &entries[i];
+        let stale = now_ms.saturating_sub(e.used_ms) > max_age_ms;
+        if stale || total > max_bytes {
+            total -= e.len;
+            out.push(i);
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
 /// Blobs as files in one folder, named by their keys. The folder is made on
 /// the first write; a missing folder is an empty store.
 #[derive(Debug, Clone)]
@@ -257,6 +282,34 @@ mod tests {
     #[test]
     fn the_memory_store_is_a_store() {
         behaves_as_a_store(&MemoryStore::new());
+    }
+
+    #[test]
+    fn evictions_drop_the_stale_then_the_least_recently_used() {
+        let e = |key: &str, len: u64, used_ms: u64| Stored {
+            key: key.into(),
+            len,
+            used_ms,
+        };
+        let day = 86_400_000;
+        let now = 100 * day;
+        let entries = [
+            e("new", 40, now - day),
+            e("old", 10, now - 90 * day),
+            e("mid", 30, now - 5 * day),
+            e("recent", 30, now - 2 * day),
+        ];
+        // Nothing to do when all is recent and fits.
+        assert!(evictions(&entries[..1], now, 100, 60 * day).is_empty());
+        // Unused for 90 days goes, however much room there is.
+        assert_eq!(evictions(&entries, now, 1_000, 60 * day), [1]);
+        // Over the cap: after the stale one, the least recently used go first
+        // until the rest fits (40 + 30 = 70 <= 75).
+        assert_eq!(evictions(&entries, now, 75, 60 * day), [1, 2]);
+        // A cap smaller than the newest entry drops everything.
+        assert_eq!(evictions(&entries, now, 5, 60 * day), [0, 1, 2, 3]);
+        // A use in the future (another clock) is simply recent.
+        assert!(evictions(&[e("x", 1, now + day)], now, 10, day).is_empty());
     }
 
     /// Uses in quick succession still order: a touch is always the latest.

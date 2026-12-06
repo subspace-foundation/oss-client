@@ -1589,6 +1589,29 @@ pub fn startup_lines(options: &Options) -> [String; 2] {
     oss_session::security::startup_lines(&options.supplied.mechanisms)
 }
 
+/// Saving with no settings file: a browser keeps the settings itself; a
+/// desktop without a settings folder applies them for this run only.
+fn saved_without_folder(ui: &mut SettingsUi, text: &str) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use oss_session::store::BlobStore;
+        let (area, key) = crate::web::storage::SETTINGS;
+        match crate::web::storage::area(area).write(key, text.as_bytes()) {
+            Ok(()) => {
+                ui.mark_saved();
+                "Saved in this browser".into()
+            }
+            Err(e) => format!("Applied for this visit only: {e}"),
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = text;
+        ui.mark_saved();
+        "No settings folder; applied for this session only".into()
+    }
+}
+
 /// What the settings window opens on: the settings file's own values, never the
 /// command line's (see [`Options::saved`]).
 fn current_config(o: &Options) -> crate::config::Config {
@@ -1611,10 +1634,7 @@ impl App {
                 }
                 Err(e) => format!("Couldn't save: {e}"),
             },
-            None => {
-                ui.mark_saved();
-                "No settings folder; applied for this session only".into()
-            }
+            None => saved_without_folder(ui, &cfg.to_text(&self.options.supplied.mechanisms)),
         });
         // Apply what can change now.
         let o = &mut self.options;

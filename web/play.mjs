@@ -88,6 +88,121 @@ globalThis.ossGameEnded = (reason) => {
   location.reload();
 };
 
+// ---- what the game keeps between visits (IndexedDB) ------------------------------------------
+// Downloaded packs, maps and the settings. The game works on a copy in memory: as it loads, the page
+// hands it what this zone needs (the packs, the settings, this zone's maps), and the game hands back
+// each change, written here behind it. Two object stores, both keyed "area\nkey": blobs holds
+// { area, key, bytes, used }, meta holds { area, key, len, used } so the page can see what it keeps
+// without reading it. Before the hand-over the game says what to drop (unused for long, or over its
+// size cap; see storage_evictions). Without storage (a private window, a browser that refuses it,
+// one too slow to answer) the game still plays; it just downloads again next time.
+const DB_NAME = "oss-client";
+const BLOBS = "blobs";
+const META = "meta";
+const HAND_OVER_MS = 3000; // the most the stored data may delay Enter
+let storageReady = false; // false until the database is open; writes before then are refused
+const database = new Promise((resolve) => {
+  try {
+    const request = indexedDB.open(DB_NAME, 1);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(BLOBS);
+      request.result.createObjectStore(META);
+    };
+    request.onsuccess = () => { storageReady = true; resolve(request.result); };
+    request.onerror = () => resolve(null);
+    request.onblocked = () => resolve(null);
+  } catch { resolve(null); }
+});
+const entryKey = (area, key) => `${area}\n${key}`;
+const areaRange = (area) => IDBKeyRange.bound(`${area}\n`, `${area}\n\uffff`);
+const asked = (request) => new Promise((resolve, reject) => {
+  request.onsuccess = () => resolve(request.result);
+  request.onerror = () => reject(request.error);
+});
+function change(what, write) {
+  database.then((db) => {
+    if (!db) return;
+    const failed = (error) => console.warn(`Couldn't keep ${what} in this browser: ${error?.message ?? error ?? "refused"}`);
+    try {
+      const tx = db.transaction([BLOBS, META], "readwrite");
+      write(tx.objectStore(BLOBS), tx.objectStore(META));
+      tx.onerror = (event) => { event.preventDefault(); };
+      // A full disk or the browser's quota ends the transaction here, with nothing written.
+      tx.onabort = () => failed(tx.error);
+    } catch (error) { failed(error); }
+  });
+}
+globalThis.ossStorage = {
+  // bytes is a view of the game's memory, so it is copied before the game moves on. Throws when
+  // this page has no storage, so the game can say it isn't kept.
+  put(area, key, bytes, used) {
+    if (!storageReady) throw new Error("this browser is not keeping data for this page");
+    const id = entryKey(area, key);
+    const copy = bytes.slice();
+    change(key, (blobs, meta) => {
+      blobs.put({ area, key, bytes: copy, used }, id);
+      meta.put({ area, key, len: copy.length, used }, id);
+    });
+  },
+  remove(area, key) {
+    const id = entryKey(area, key);
+    change(key, (blobs, meta) => { blobs.delete(id); meta.delete(id); });
+  },
+  touch(area, key, used) {
+    const id = entryKey(area, key);
+    change(key, (blobs, meta) => {
+      const get = meta.get(id);
+      get.onsuccess = () => {
+        if (!get.result) return;
+        meta.put({ ...get.result, used }, id);
+        const blob = blobs.get(id);
+        blob.onsuccess = () => { if (blob.result) blobs.put({ ...blob.result, used }, id); };
+      };
+    });
+  },
+};
+// Drops what the game says to, then hands it the areas it needs. Bounded by HAND_OVER_MS: storage
+// that answers late is ignored for this visit (the game downloads instead).
+async function handOverStorage() {
+  let late = false;
+  const work = (async () => {
+    const db = await database;
+    if (!db) return;
+    const kept = (await asked(db.transaction(META, "readonly").objectStore(META).getAll())) ?? [];
+    const valid = kept.filter((m) => typeof m?.area === "string" && typeof m?.key === "string");
+    const drop = game.storage_evictions(
+      valid.map((m) => m.area), valid.map((m) => m.key),
+      Float64Array.from(valid, (m) => Number(m.len) || 0), Float64Array.from(valid, (m) => Number(m.used) || 0),
+      Date.now());
+    if (drop.length) {
+      change(`${drop.length} old entries`, (blobs, meta) => {
+        for (const i of drop) { const id = entryKey(valid[i].area, valid[i].key); blobs.delete(id); meta.delete(id); }
+      });
+    }
+    const dropped = new Set(Array.from(drop, (i) => entryKey(valid[i].area, valid[i].key)));
+    for (const area of game.storage_areas()) {
+      const entries = (await asked(db.transaction(BLOBS, "readonly").objectStore(BLOBS).getAll(areaRange(area)))) ?? [];
+      if (late) return;
+      for (const e of entries) {
+        if (e?.area === area && typeof e.key === "string" && e.bytes instanceof Uint8Array && !dropped.has(entryKey(area, e.key))) {
+          game.stored(area, e.key, e.bytes, Number(e.used) || 0);
+        }
+      }
+    }
+  })().catch((error) => console.warn(`Couldn't read what this browser kept: ${error?.message ?? error}`));
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      late = true;
+      console.warn("This browser's storage is slow to answer; downloading instead this time.");
+      resolve();
+    }, HAND_OVER_MS);
+  });
+  await Promise.race([work, timeout]);
+  clearTimeout(timer);
+  late = true;
+}
+
 // ---- what this browser can do ---------------------------------------------------------------
 async function missingFeature() {
   if (typeof WebTransport === "undefined") {
@@ -130,6 +245,7 @@ function loadGame() {
     await glue.default({ module_or_path: module });
     game = glue;
     game.configure_zone(String(config.zone ?? ""), String(config.security ?? ""));
+    await handOverStorage();
     progress(100);
   })();
   loading.catch(() => { loading = null; });
