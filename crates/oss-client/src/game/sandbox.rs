@@ -910,6 +910,16 @@ impl Sandbox {
             self.start_pack(&pack, LOCAL_PACK_IDX);
         }
         self.poll_pack_watch();
+        // Esc while a pack holds the key capture closes the pack's menu, not
+        // the game's.
+        let captured = self.pack_host.capture_held();
+        if captured
+            && strokes
+                .iter()
+                .any(|s| s.first_press() == Some(KeyCode::Escape))
+        {
+            edges.retain(|e| *e != Action::Menu);
+        }
         let strokes = self.route_pack_keys(strokes);
         self.ui_input(&mut edges, &strokes, mods);
         // While the menu is up the keys that type are the menu's, so they must
@@ -918,7 +928,7 @@ impl Sandbox {
         // "Message history (ESC) displays more chat, and you can fly while it
         // is on". The chat line's rule already draws exactly that line between
         // the two kinds of key, so the menu borrows it.
-        input.set_typing(self.menu || !self.chat.input.is_empty());
+        input.set_typing(self.menu || !self.chat.input.is_empty() || self.pack_host.capture_held());
         // The help shows the player's own keys, so it reads the live table. Copied
         // only while it is open, which is the only time anything looks at it.
         if self.help_open && self.bindings != input.bindings {

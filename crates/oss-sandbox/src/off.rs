@@ -123,6 +123,10 @@ impl Script<ClientApi> {
         self.not_run()
     }
 
+    pub fn release_keys(&mut self, _now_ms: u64) -> Outcome {
+        self.not_run()
+    }
+
     /// `disabled`.
     pub fn game(&mut self, _ev: &GameEvent, _now_ms: u64) -> Outcome {
         self.not_run()

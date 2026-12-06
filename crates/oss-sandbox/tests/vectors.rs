@@ -68,6 +68,8 @@ fn effect_json(e: &Effect) -> Json {
     match e {
         Effect::Print(s) => json!({ "print": s }),
         Effect::ChatInput(text) => json!({ "chat_input": { "text": text } }),
+        Effect::CaptureKeys => json!({ "capture_keys": {} }),
+        Effect::ReleaseKeys => json!({ "release_keys": {} }),
         Effect::Send { pack_idx, payload } => {
             json!({ "send": { "pack_idx": pack_idx, "payload_hex": hex(payload) } })
         }
@@ -211,6 +213,15 @@ fn client_api(host: &Json) -> ClientApi {
         sounds: strings("sounds"),
         reserved_keys: strings("reserved_keys"),
         selected: host["selected"].as_i64(),
+        files: host["files"]
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap().as_bytes().to_vec()))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        menu_keys_taken: strings("menu_keys_taken"),
     })
 }
 
@@ -323,6 +334,9 @@ impl Runner for Script<ClientApi> {
         }
         if kind == "select" {
             return self.select(data["pid"].as_i64(), now);
+        }
+        if kind == "release" {
+            return self.release_keys(now);
         }
         self.game(&game_event(kind, data), now)
     }
@@ -442,5 +456,6 @@ fn client_pack_api() {
         "lua-client-api/store.json",
         "lua-client-api/select.json",
         "lua-client-api/chat-input.json",
+        "lua-client-api/menu-keys.json",
     ]);
 }

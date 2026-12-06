@@ -121,6 +121,12 @@ impl BotPacks {
             visible_players: self.visible.clone(),
             arena_name: self.arena.clone(),
             commands: self.commands.clone(),
+            files: pack
+                .files
+                .iter()
+                .filter(|(p, _)| oss_sandbox::client::readable_asset(p))
+                .map(|(p, b)| (p.clone(), b.clone()))
+                .collect(),
             ..Default::default()
         });
         let now = self.now();
@@ -248,14 +254,26 @@ impl BotPacks {
         out
     }
 
-    /// A key press (down then up) for every running pack that bound it, and
-    /// a digit for every running pack: a bot has no chat line to type into.
+    /// A key press (down then up) for every running pack that bound it (as a
+    /// key or a menu key), and a digit for every running pack: a bot has no
+    /// chat line to type into. While a pack holds the key capture, the keys
+    /// that type are its alone, and Esc then ends the capture.
     pub fn key(&mut self, key: &str) -> Vec<Out> {
+        use oss_sandbox::client::is_captured_key;
         let now = self.now();
         let digit = key.len() == 1 && key.as_bytes()[0].is_ascii_digit();
         let mut out = Vec::new();
+        let captured = self
+            .list
+            .iter()
+            .any(|p| p.script.is_running() && p.api.has_capture());
         for p in &mut self.list {
-            if !p.script.is_running() || !(digit || p.api.is_bound(key)) {
+            let takes = if captured && is_captured_key(key) {
+                p.api.has_capture()
+            } else {
+                digit || p.api.is_bound(key) || p.api.menu_keys().iter().any(|k| k == key)
+            };
+            if !p.script.is_running() || !takes {
                 continue;
             }
             for down in [true, false] {
@@ -264,6 +282,10 @@ impl BotPacks {
                     down,
                 };
                 let o = p.script.ui_event(&ev, now);
+                p.take(&o, &mut out);
+            }
+            if key == "Esc" && p.api.has_capture() {
+                let o = p.script.release_keys(now);
                 p.take(&o, &mut out);
             }
         }

@@ -297,6 +297,11 @@ pub enum Effect {
     Draw { layer: Layer, op: DrawOp },
     /// `oss.chat_input`: put this text in the player's chat line, unsent.
     ChatInput(String),
+    /// `oss.capture_keys`: the pack now holds the keys that type.
+    CaptureKeys,
+    /// The pack's key capture ended (`oss.release_keys`, `oss.chat_input`, or
+    /// the client ended it).
+    ReleaseKeys,
 }
 
 /// What one step did.

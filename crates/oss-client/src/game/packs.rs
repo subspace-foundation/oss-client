@@ -128,6 +128,19 @@ fn sounds(files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<String> {
     files.keys().filter(|p| is_sound(p)).cloned().collect()
 }
 
+/// The pack files `oss.read` may return (`assets/*.txt` and `*.json`).
+fn readable(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
+    files
+        .iter()
+        .filter(|(p, _)| oss_sandbox::client::readable_asset(p))
+        .map(|(p, b)| (p.clone(), b.clone()))
+        .collect()
+}
+
+/// Host milliseconds without a key down after which a pack's key capture
+/// ends by itself.
+pub(super) const CAPTURE_IDLE_MS: u64 = 4000;
+
 fn is_sound(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
     p.ends_with(".wav") || p.ends_with(".wa2")
@@ -243,6 +256,8 @@ pub(super) struct Packs {
     memory: HashMap<(String, String), Store>,
     /// Saved sizes of packs not running, read from disk once for the menu.
     sizes: HashMap<String, usize>,
+    /// When the pack holding the key capture last got a key down.
+    capture_key_at: u64,
 }
 
 /// How often a pack's saved data is written while it keeps changing.
@@ -285,6 +300,7 @@ impl Default for Packs {
             zone: "offline".to_string(),
             memory: HashMap::new(),
             sizes: HashMap::new(),
+            capture_key_at: 0,
         }
     }
 }
@@ -337,6 +353,13 @@ impl Packs {
             walls: self.walls.clone(),
             store: self.read_store(&pack.manifest.pack_id),
             selected: self.selected,
+            files: readable(&pack.files),
+            menu_keys_taken: self
+                .list
+                .iter()
+                .filter(|p| p.pack_id != pack.manifest.pack_id)
+                .flat_map(|p| p.api.menu_keys())
+                .collect(),
             ..Default::default()
         });
         let now = self.now();
@@ -585,7 +608,10 @@ impl Packs {
                 p.hud.clear();
                 p.world.clear();
                 p.buttons.clear();
-                p.api.update(|s| s.sounds = sounds(&pack.files));
+                p.api.update(|s| {
+                    s.sounds = sounds(&pack.files);
+                    s.files = readable(&pack.files);
+                });
                 let id = p.pack_id.clone();
                 let stale = &mut self.stale;
                 self.images.retain(|(pack_id, _), tex| {
@@ -685,6 +711,10 @@ impl Packs {
             });
             let o = p.script.tick(dt, now);
             p.take(&o, now, &mut out, &mut self.console);
+            if p.api.has_capture() && now.saturating_sub(self.capture_key_at) >= CAPTURE_IDLE_MS {
+                let o = p.script.release_keys(now);
+                p.take(&o, now, &mut out, &mut self.console);
+            }
             let o = p.script.advance_to(now);
             p.take(&o, now, &mut out, &mut self.console);
         }
@@ -696,14 +726,19 @@ impl Packs {
         out
     }
 
-    /// A key went down or up. Delivered to every pack that bound it; returns
-    /// whether any did.
+    /// A key went down or up. Delivered to every pack that bound it (as a
+    /// key, or as a menu key that is not a letter); returns whether any did.
     pub fn key(&mut self, name: &str, down: bool) -> (bool, Vec<Request>) {
         let now = self.now();
         let mut out = Vec::new();
         let mut taken = false;
+        if down {
+            self.capture_key_at = now;
+        }
         for p in &mut self.list {
-            if p.script.is_running() && p.api.is_bound(name) {
+            let menu = !oss_sandbox::client::is_letter_key(name)
+                && p.api.menu_keys().iter().any(|k| k == name);
+            if p.script.is_running() && (p.api.is_bound(name) || menu) {
                 taken = true;
                 let o = p.script.ui_event(
                     &UiEvent::Key {
@@ -716,6 +751,83 @@ impl Packs {
             }
         }
         (taken, out)
+    }
+
+    /// Whether a running pack holds the key capture.
+    pub fn capture_held(&self) -> bool {
+        self.list
+            .iter()
+            .any(|p| p.script.is_running() && p.api.has_capture())
+    }
+
+    /// A letter key pressed with the chat line empty: if a running pack holds
+    /// it as its menu key, and no pack holds the capture, the pack gets it
+    /// (down, then up) instead of the chat line. Returns whether one did.
+    pub fn menu_key(&mut self, name: &str) -> (bool, Vec<Request>) {
+        let mut out = Vec::new();
+        if self.capture_held() {
+            return (false, out);
+        }
+        let now = self.now();
+        let Some(p) = self
+            .list
+            .iter_mut()
+            .find(|p| p.script.is_running() && p.api.menu_keys().iter().any(|k| k == name))
+        else {
+            return (false, out);
+        };
+        self.capture_key_at = now;
+        for down in [true, false] {
+            let key = name.to_string();
+            let o = p.script.ui_event(&UiEvent::Key { key, down }, now);
+            p.take(&o, now, &mut out, &mut self.console);
+        }
+        (true, out)
+    }
+
+    /// A key while a pack holds the key capture: letters, digits, Backspace
+    /// and Esc go to that pack alone (down, then up), and Esc then ends the
+    /// capture. Returns whether the pack took the key.
+    pub fn captured_key(&mut self, name: &str) -> (bool, Vec<Request>) {
+        let mut out = Vec::new();
+        if !oss_sandbox::client::is_captured_key(name) {
+            return (false, out);
+        }
+        let now = self.now();
+        let Some(p) = self
+            .list
+            .iter_mut()
+            .find(|p| p.script.is_running() && p.api.has_capture())
+        else {
+            return (false, out);
+        };
+        self.capture_key_at = now;
+        for down in [true, false] {
+            let key = name.to_string();
+            let o = p.script.ui_event(&UiEvent::Key { key, down }, now);
+            p.take(&o, now, &mut out, &mut self.console);
+        }
+        if name == "Esc" && p.api.has_capture() {
+            let o = p.script.release_keys(now);
+            p.take(&o, now, &mut out, &mut self.console);
+        }
+        (true, out)
+    }
+
+    /// The client ends any pack's key capture (one of its own menus opened,
+    /// the player left the arena): the pack hears `release`.
+    pub fn release_capture(&mut self) -> Vec<Request> {
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            if p.script.is_running() && p.api.has_capture() {
+                let o = p.script.release_keys(now);
+                p.take(&o, now, &mut out, &mut self.console);
+            } else {
+                p.api.drop_capture();
+            }
+        }
+        out
     }
 
     /// A digit typed while a pack's panel is on screen goes to that pack (the
@@ -742,6 +854,7 @@ impl Packs {
     /// A click at a UI position: a pack button there gets a click event.
     pub fn click(&mut self, x: f32, y: f32) -> (bool, Vec<Request>) {
         let now = self.now();
+        self.capture_key_at = now;
         let mut out = Vec::new();
         for p in self.list.iter_mut().rev() {
             if !p.script.is_running() {
@@ -867,9 +980,10 @@ impl Packs {
 
     /// The player entered (`Some(name)`) or left (`None`) an arena.
     pub fn arena(&mut self, entered: Option<&str>) -> Vec<Request> {
+        // Leaving an arena (or entering another) ends a key capture.
+        let mut out = self.release_capture();
         self.arena = entered.map(String::from);
         let now = self.now();
-        let mut out = Vec::new();
         for p in &mut self.list {
             let o = match entered {
                 Some(name) => {
@@ -2204,5 +2318,116 @@ mod tests {
         );
         chat(&mut packs, ChatKind::Public);
         assert_eq!(hud_text(&mut packs), ["Streaks", "Pilot7  2"]);
+    }
+
+    // --- the Voice Menu pack (packs/voice-menu) ------------------------------
+
+    fn voice_menu() -> Pack {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/voice-menu");
+        oss_session::pack::load_local(&dir).expect("the Voice Menu pack loads")
+    }
+
+    fn sent(out: &[Request]) -> Vec<Vec<u8>> {
+        out.iter()
+            .filter_map(|r| match r {
+                Request::Send { payload, .. } => Some(payload.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn started_voice_menu() -> Packs {
+        let mut packs = Packs::default();
+        packs.start(&voice_menu(), 2, reserved());
+        packs.arena(Some("Arena One"));
+        packs
+    }
+
+    /// V opens the menu with the chat line empty; G then H says "Hi!" as
+    /// `SAY_REQ` voice 1, code "gh", and gives the keys back.
+    #[test]
+    fn the_voice_menu_says_a_line_from_letters() {
+        let mut packs = started_voice_menu();
+        assert!(packs.menu_key("V").0, "V is the menu key");
+        assert!(packs.capture_held());
+        assert!(hud_text(&mut packs).iter().any(|t| t == "V"));
+        assert!(hud_text(&mut packs).iter().any(|t| t == "G  Global >"));
+        assert!(packs.captured_key("G").0);
+        let shown = hud_text(&mut packs);
+        assert!(shown.iter().any(|t| t == "V G  (everyone)"), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "C  Compliment >"), "{shown:?}");
+        let (taken, out) = packs.captured_key("H");
+        assert!(taken);
+        assert_eq!(sent(&out), vec![b"\x04\x01\x02gh".to_vec()]);
+        assert!(!packs.capture_held(), "a line said gives the keys back");
+        assert!(hud_text(&mut packs).is_empty());
+    }
+
+    /// Team menus say so; Backspace goes up, Esc closes and ends the capture.
+    #[test]
+    fn the_voice_menu_goes_back_and_closes() {
+        let mut packs = started_voice_menu();
+        packs.menu_key("V");
+        packs.captured_key("D");
+        assert!(hud_text(&mut packs).iter().any(|t| t == "V D  (team)"));
+        packs.captured_key("Backspace");
+        assert!(hud_text(&mut packs).iter().any(|t| t == "V"));
+        let (taken, out) = packs.captured_key("Esc");
+        assert!(taken && sent(&out).is_empty());
+        assert!(!packs.capture_held());
+        assert!(hud_text(&mut packs).is_empty());
+        // Closed, letters are not the pack's
+        assert!(!packs.captured_key("G").0);
+    }
+
+    /// Four idle seconds close the menu and give the keys back.
+    #[test]
+    fn the_voice_menu_closes_after_four_idle_seconds() {
+        let mut packs = started_voice_menu();
+        packs.menu_key("V");
+        packs.started -= std::time::Duration::from_millis(super::CAPTURE_IDLE_MS + 100);
+        packs.tick(1.0, None, &[], Some("Arena One"), &reserved());
+        assert!(!packs.capture_held());
+        assert!(hud_text(&mut packs).is_empty());
+    }
+
+    /// A letter that is no menu at the top was the start of a message: the
+    /// chat line gets "v" and that letter.
+    #[test]
+    fn a_message_starting_with_v_still_types() {
+        let mut packs = started_voice_menu();
+        packs.menu_key("V");
+        let (_, out) = packs.captured_key("E");
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, Request::ChatInput(t) if t == "ve")),
+            "{out:?}"
+        );
+        assert!(!packs.capture_held());
+    }
+
+    /// `SAY` from the zone plays the phrase's clip in that voice; a silence
+    /// shows in the menu.
+    #[test]
+    fn the_voice_menu_plays_the_zone_s_say_and_shows_a_silence() {
+        let mut packs = started_voice_menu();
+        let out = packs.ext(2, b"\x05\x07\x00\x02\x01\x02db");
+        assert_eq!(sounds(&out), vec!["sounds/voice1/db.wav"]);
+        packs.ext(2, b"\x03\x04\x0a\x00");
+        packs.menu_key("V");
+        assert!(
+            hud_text(&mut packs)
+                .iter()
+                .any(|t| t.starts_with("Silenced - "))
+        );
+    }
+
+    /// Leaving the arena ends the capture.
+    #[test]
+    fn leaving_the_arena_gives_the_keys_back() {
+        let mut packs = started_voice_menu();
+        packs.menu_key("V");
+        packs.arena(None);
+        assert!(!packs.capture_held());
     }
 }

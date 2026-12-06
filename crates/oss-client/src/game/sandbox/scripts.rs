@@ -239,20 +239,45 @@ impl Sandbox {
         self.pack_reserved = keys;
     }
 
-    /// Gives packs the keys that are theirs and returns the rest. A key a pack
-    /// bound goes to it; with a pack panel on screen, the menu closed and the
-    /// chat line empty, a digit goes to that pack instead of starting a line.
+    /// Gives packs the keys that are theirs and returns the rest. While a pack
+    /// holds the key capture, the keys that type are its alone. A letter that
+    /// is a pack's menu key, with the chat line empty, goes to that pack. A
+    /// key a pack bound goes to it; with a pack panel on screen, the menu
+    /// closed and the chat line empty, a digit goes to that pack instead of
+    /// starting a line.
     pub(super) fn route_pack_keys(&mut self, strokes: Vec<Stroke>) -> Vec<Stroke> {
         if !self.pack_host.any() {
             return strokes;
         }
         let mut kept = Vec::with_capacity(strokes.len());
         for stroke in strokes {
+            // A pack holding the key capture takes the keys that type, held
+            // repeats included, so none of them reaches the chat line.
+            if self.pack_host.capture_held()
+                && let Some(key) = stroke.key
+                && oss_sandbox::client::is_captured_key(&key_name(key))
+            {
+                if !stroke.repeat {
+                    let (_, out) = self.pack_host.captured_key(&key_name(key));
+                    self.pack_requests(out);
+                }
+                continue;
+            }
             let Some(key) = stroke.first_press() else {
                 kept.push(stroke);
                 continue;
             };
             let name = key_name(key);
+            // A letter a pack holds as its menu key, with the chat line empty,
+            // opens that pack's menu instead of starting a line.
+            if oss_sandbox::client::is_letter_key(&name) && !self.menu && self.chat.input.is_empty()
+            {
+                let (taken, out) = self.pack_host.menu_key(&name);
+                self.pack_requests(out);
+                if taken {
+                    continue;
+                }
+            }
             if !self.pack_reserved.contains(&name) {
                 let (taken, out) = self.pack_host.key(&name, true);
                 self.pack_requests(out);
@@ -460,6 +485,13 @@ impl Sandbox {
             && net.session.want_commands()
         {
             net.flush();
+        }
+        // The client's own menus and dialogs take the keyboard back.
+        if (self.menu || self.help_open || self.pack_list.open || self.news_open)
+            && self.pack_host.capture_held()
+        {
+            let out = self.pack_host.release_capture();
+            self.pack_requests(out);
         }
         let arena = self.pack_arena_name();
         let out = self.pack_host.tick(
