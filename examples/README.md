@@ -13,6 +13,8 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Big Ship](big-ship) | `example.big-ship` | 1.0.0 | `ca081921b7af909b87b43a91469e163faa42cd0a34620bb50eb1bb5af5d0e52d` |
 | [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.0 | `751b8331799e15a58bdfe7c5fdad43eb130b77aee668be02d79c1bd2650f1d84` |
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
+| [Time Trial](time-trial) | `foundation.time-trial` | 1.0.0 | `8e58fc203ff56f58a2cebb8c839bff6ea6a704e9af9fc314ad2429cbbd5e1cd3` |
+| [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -47,11 +49,31 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   file writes out the client's own levels, so a zone can copy it and change what it likes.
   [docs/lighting.md](../docs/lighting.md) says what each line does.
 
-All seven are GPL-2.0-or-later, like the rest of this repository. All but Big Ship need
-nothing from a zone but to be offered (Zone Commands shows an empty list without command
-discovery), and `scripts/playtest.sh` offers those six to its local zone as optional
-packs, so the Packs menu (Esc, then P) can turn each one off. oss-server's test zone kit
-offers Big Ship with `prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
+- **Time Trial** (a showcase pack): a race against the clock through gates drawn in the
+  arena. Fly through START, then every gate in order and back: the panel shows the lap time
+  and, at each gate, how far ahead (green) or behind (red) of your best lap you are, and your
+  best lap flies beside you as a ghost. An arrow at the screen's edge points to the next gate.
+  Best times, splits and the ghost are kept per zone with `oss.save`. Courses come by arena
+  name from `scripts/courses.lua` (one is included for the bundled `scf` arena); Home opens a
+  course editor that lays one by flying it (Insert adds a gate where you are, Delete removes
+  the last, End saves it and prints a line ready for `courses.lua`). It needs nothing from a
+  zone. Its tones are made by `example-tones.py`.
+- **Hill** (a showcase pack): a ring the teams fight over, run by the zone. A team alone in
+  the ring takes it, the team holding it scores a point a second, and the first to the target
+  wins the round. The pack draws the ring in the world in team colours (yellow yours, blue
+  another team's, a red pulse while contested) with an arc for capture progress, an arrow to it
+  when it is off screen, a panel with the capture meter and the scores, and a banner and a tone
+  when the ring is taken or lost and a round is won. It needs a zone running oss-server's
+  `hill` module (spec page `hill`); players without the pack still play and are told in arena
+  messages.
+
+All nine are GPL-2.0-or-later, like the rest of this repository. All but Big Ship and Hill
+need nothing from a zone but to be offered (Zone Commands shows an empty list without command
+discovery). `scripts/playtest.sh` offers those but Hill to its local zone as optional
+packs, so the Packs menu (Esc, then P) can turn each one off. Hill needs a zone running
+oss-server's `hill` module with an arena that sets `[Hill] Radius` (its
+`zone/arenas/scf/arena.conf` has one to uncomment). oss-server's test zone kit offers Big
+Ship with `prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
 
 A zone names a pack by the SHA-256 of its zip, so the hashes above are what a zone that
 serves these zips pins. A test (`crates/oss-pack`, `the_examples_list_matches_the_zips`)

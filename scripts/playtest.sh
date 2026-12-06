@@ -153,7 +153,7 @@ cp -R "$server_src/zone" "$zone"
 mkdir -p "$zone/packs"
 # The other example packs, at the version their folder says: each is copied
 # into the zone's packs/ under the name the zone looks for.
-others=(arena-clock chimes kill-streak zone-commands lighting)
+others=(arena-clock chimes kill-streak zone-commands lighting time-trial)
 offered="example.voice-menu $pack_version"
 for p in "${others[@]}"; do
 	id=$(sed -n 's/^pack_id = "\(.*\)"$/\1/p' "$repo/examples/$p/manifest.toml")
@@ -241,7 +241,7 @@ if [ -n "$no_client" ]; then
 			fail "Bot-$b never reached the arena (see $work/bot-$b.log)"
 		grep -q "pack example.voice-menu $pack_version ready" "$work/bot-$b.log" ||
 			fail "Bot-$b has no Voice Menu pack (see $work/bot-$b.log)"
-		for id in example.arena-clock example.chimes example.kill-streak example.zone-commands; do
+		for id in example.arena-clock example.chimes example.kill-streak example.zone-commands foundation.time-trial; do
 			grep -q "pack $id [0-9.]* ready" "$work/bot-$b.log" ||
 				fail "Bot-$b has no $id pack (see $work/bot-$b.log)"
 		done

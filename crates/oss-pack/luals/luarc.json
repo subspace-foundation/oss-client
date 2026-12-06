@@ -16,6 +16,7 @@
     "table.new": "disable",
     "utf8": "disable"
   },
+  "diagnostics.globals": ["require"],
   "workspace.library": [".luals"],
   "workspace.checkThirdParty": false
 }

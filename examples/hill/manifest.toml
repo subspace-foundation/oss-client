@@ -1,0 +1,14 @@
+pack_id = "foundation.hill"
+version = "1.0.0"
+api_version = 1
+name = "Hill"
+description = "Fight over a ring in the arena: hold it alone to take it, hold it to score, first to the target wins. Draws the ring in team colours, the capture meter and the scores. Needs a zone running the hill module."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[files]
+"scripts/main.lua" = "f743abad703aa01eef843860f5b20fad71cdd6afe8fbaaf36391a905751dff01"
+"sounds/lost.wav" = "f5367fa5ec88635bff1d7925c7248bb7c6a219fde66b10de70999d677a2d75bc"
+"sounds/round.wav" = "3392ed689563df1ff52ebc5c2df9c15dda69efabf4b60890250c1d92a0217b1f"
+"sounds/taken.wav" = "82cc05d0e986b12d59546cc75292d868d11d0ed127e943ceb599b64e3c8c05fa"
+"sounds/won.wav" = "42b56a0d1b7e07cc40b1761fdb4b035a252adced9c67ffa5de74902fc48e106b"
