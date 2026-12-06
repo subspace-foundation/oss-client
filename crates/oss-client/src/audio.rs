@@ -399,6 +399,12 @@ impl Audio {
         }
         let loaded = match self.dir.load_sound(name) {
             Ok(snd) => Some(to_mono_resampled(&snd, self.rate)),
+            // The browser build has no game sounds of its own (only packs'),
+            // so a missing one there is expected, not worth a warning each.
+            Err(e) if cfg!(target_arch = "wasm32") => {
+                log::debug!("{e}");
+                None
+            }
             Err(e) => {
                 log::warn!("{e}");
                 None

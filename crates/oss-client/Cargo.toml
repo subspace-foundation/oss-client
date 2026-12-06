@@ -58,6 +58,8 @@ js-sys = "0.3"
 wgpu = { version = "30", features = ["webgl"] }
 # The clock's time zone from the browser.
 jiff = { version = "0.2", default-features = false, features = ["js"] }
+# Sound through the browser's Web Audio.
+cpal = { version = "0.18", features = ["wasm-bindgen"] }
 # One heap for Rust and Luau's C++ (the `scripts` feature).
 oss-wasm-libc = { path = "../oss-wasm-libc", optional = true }
 
