@@ -1,0 +1,536 @@
+-- foundation.time-trial: a race against the clock and against your own best
+-- lap, drawn in the world.
+--
+-- Gates are rings in the arena. Fly through gate 1 to start, then every gate
+-- in order and back through gate 1: that is a lap, and the next one starts at
+-- once. The panel at the top shows the lap time and, at each gate, how far
+-- ahead (green) or behind (red) of your best lap you are. Your best lap flies
+-- beside you as a ghost. Dying, changing ship or leaving the arena ends the
+-- lap. Best times and the ghost are kept on your machine, per zone.
+--
+-- The course comes from courses.lua, by arena name. Home opens the course
+-- editor: Insert puts a gate where your ship is, Delete takes the last one
+-- off, End saves the course (and prints it, ready for courses.lua). Saving an
+-- empty course goes back to the zone's.
+local COURSES = require('courses')
+
+local SEGMENTS = 28        -- sides of a drawn ring
+local SAMPLE = 0.125       -- seconds between ghost samples (8 a second)
+local MAX_LAP = 300        -- a lap longer than this is not recorded
+local ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+
+local KEYS = {}            -- action -> the key bound for it
+local arena                -- the arena's name, or nil
+local course               -- { name, gates = { {x, y, r}, ... }, own = bool }
+local fits                 -- nil until checked against the map, then true/false
+local clock = 0            -- seconds since the pack started, for pulsing
+
+-- The lap in progress.
+local running = false
+local nextg = 1            -- the gate to fly through next
+local lap = 0              -- seconds into the lap
+local splits = {}          -- splits[i]: lap time at gate i (i >= 2)
+local samples = {}         -- the ghost being recorded, one encoded sample each
+local since_sample = 0
+local last_x, last_y       -- where the ship was last tick
+local last_ship
+
+-- The best lap, from saved data.
+local best                 -- seconds, or nil
+local best_splits = {}
+local ghost                -- the best lap's samples as saved (5 characters each), or nil
+
+-- Messages on the panel.
+local delta, delta_left = nil, 0
+local banner, banner_color, banner_left = nil, 'white', 0
+
+-- The editor.
+local editing = false
+local draft = {}
+
+---------------------------------------------------------------- saved data
+
+local function key(what)
+  return what .. ':' .. (arena or '')
+end
+
+-- A number 0..4095 as two characters.
+local function enc2(n)
+  n = math.max(0, math.min(4095, math.floor(n + 0.5)))
+  local hi, lo = math.floor(n / 64), n % 64
+  return ALPHABET:sub(hi + 1, hi + 1) .. ALPHABET:sub(lo + 1, lo + 1)
+end
+
+local INDEX = {}
+for i = 1, #ALPHABET do
+  INDEX[ALPHABET:sub(i, i)] = i - 1
+end
+
+local function dec(s, i)
+  return INDEX[s:sub(i, i)] or 0
+end
+
+-- The ghost is 5 characters a sample: x and y in 4-pixel steps, and the
+-- rotation. Each sample is encoded as it is taken, and only the two samples a
+-- frame needs are decoded, so no call does work in proportion to the lap.
+local function encode_sample(x, y, rot)
+  return enc2(x / 4) .. enc2(y / 4) .. ALPHABET:sub(rot + 1, rot + 1)
+end
+
+local function decode_sample(s, n)
+  local i = (n - 1) * 5 + 1
+  return (dec(s, i) * 64 + dec(s, i + 1)) * 4, (dec(s, i + 2) * 64 + dec(s, i + 3)) * 4,
+    dec(s, i + 4) % 40
+end
+
+-- s split at every `sep`, with plain finds (patterns are capped in length).
+local function split(s, sep)
+  local out, i = {}, 1
+  while s and i <= #s + 1 do
+    local j = s:find(sep, i, true)
+    if not j then
+      out[#out + 1] = s:sub(i)
+      break
+    end
+    out[#out + 1] = s:sub(i, j - 1)
+    i = j + 1
+  end
+  return out
+end
+
+local function encode_splits(list, n)
+  local out = {}
+  for i = 2, n do
+    out[#out + 1] = string.format('%.2f', list[i] or 0)
+  end
+  return table.concat(out, ',')
+end
+
+local function decode_splits(s)
+  local list = {}
+  if not s or s == '' then return list end
+  for i, v in ipairs(split(s, ',')) do
+    list[i + 1] = tonumber(v)
+  end
+  return list
+end
+
+local function encode_course(gates)
+  local out = {}
+  for _, g in ipairs(gates) do
+    out[#out + 1] = string.format('%d,%d,%d', g[1], g[2], g[3])
+  end
+  return table.concat(out, ';')
+end
+
+local function decode_course(s)
+  local gates = {}
+  if not s or s == '' then return gates end
+  for _, g in ipairs(split(s, ';')) do
+    local v = split(g, ',')
+    local x, y, r = tonumber(v[1]), tonumber(v[2]), tonumber(v[3])
+    if x and y and r then gates[#gates + 1] = { x, y, r } end
+  end
+  return gates
+end
+
+-- The course for this arena: the player's own if they saved one, else the
+-- zone's from courses.lua.
+local function load_course()
+  course, fits = nil, nil
+  if not arena then return end
+  local own = decode_course(oss.load(key('course')))
+  if #own >= 2 then
+    course = { name = 'Your course', gates = own, own = true }
+  else
+    local c = COURSES[arena] or COURSES[arena:lower()]
+    if c and #c.gates >= 2 then
+      course = { name = c.name or arena, gates = c.gates }
+    end
+  end
+  best = oss.load(key('best'))
+  best_splits = decode_splits(oss.load(key('splits')))
+  ghost = oss.load(key('ghost'))
+end
+
+local function forget_best()
+  oss.save(key('best'), nil)
+  oss.save(key('splits'), nil)
+  oss.save(key('ghost'), nil)
+  best, best_splits, ghost = nil, {}, nil
+end
+
+---------------------------------------------------------------- the lap
+
+local function show(text, color, secs)
+  banner, banner_color, banner_left = text, color or 'white', secs or 3
+end
+
+local function clock_text(s)
+  if not s then return '-:--.--' end
+  local m = math.floor(s / 60)
+  return string.format('%d:%05.2f', m, s - m * 60)
+end
+
+local function signed(d)
+  return (d < 0 and '-' or '+') .. string.format('%.2f', math.abs(d))
+end
+
+local function stop()
+  running, nextg, lap = false, 1, 0
+  splits, samples, since_sample = {}, {}, 0
+  delta_left = 0
+end
+
+local function start_lap()
+  running, nextg, lap = true, 2, 0
+  splits, samples, since_sample = {}, {}, SAMPLE
+end
+
+local function finish_lap()
+  local t = lap
+  local n = #course.gates
+  splits[n + 1] = t
+  if not best or t < best then
+    local was = best
+    best = t
+    best_splits = {}
+    for i = 2, n + 1 do best_splits[i] = splits[i] end
+    ghost = table.concat(samples)
+    oss.save(key('best'), t)
+    oss.save(key('splits'), encode_splits(best_splits, n + 1))
+    if t <= MAX_LAP and not oss.save(key('ghost'), ghost) then
+      print('Time Trial: no room left to keep the ghost of this lap')
+    end
+    if was then
+      show('New best  ' .. clock_text(t) .. '  ' .. signed(t - was), 'green', 4)
+    else
+      show('First lap  ' .. clock_text(t), 'green', 4)
+    end
+    oss.sound('sounds/best.wav')
+  else
+    show('Lap  ' .. clock_text(t) .. '  ' .. signed(t - best), 'red', 3)
+    oss.sound('sounds/lap.wav')
+  end
+  start_lap()
+end
+
+-- Whether the segment from (ax, ay) to (bx, by) passes within r of (cx, cy).
+local function crosses(ax, ay, bx, by, cx, cy, r)
+  local dx, dy = bx - ax, by - ay
+  local len2 = dx * dx + dy * dy
+  local t = 0
+  if len2 > 0 then
+    t = math.max(0, math.min(1, ((cx - ax) * dx + (cy - ay) * dy) / len2))
+  end
+  local px, py = ax + dx * t - cx, ay + dy * t - cy
+  return px * px + py * py <= r * r
+end
+
+local function through_gate(x, y)
+  local g = course.gates[nextg]
+  if not crosses(last_x, last_y, x, y, g[1], g[2], g[3]) then return end
+  if not running then
+    start_lap()
+    show('Go!', 'green', 1)
+    oss.sound('sounds/start.wav')
+  elseif nextg == 1 then
+    finish_lap()
+  else
+    splits[nextg] = lap
+    if best_splits[nextg] then
+      delta, delta_left = lap - best_splits[nextg], 3
+    end
+    oss.sound('sounds/gate.wav')
+    nextg = nextg % #course.gates + 1
+  end
+end
+
+local function check_fit()
+  if fits ~= nil or not course then return end
+  for _, g in ipairs(course.gates) do
+    local wall = oss.is_wall(g[1], g[2])
+    if wall == nil then return end -- no map yet: try again next tick
+    if wall then
+      fits = false
+      print('Time Trial: gate at ' .. g[1] .. ',' .. g[2] .. ' is inside a wall; this course is for another map')
+      return
+    end
+  end
+  fits = true
+end
+
+---------------------------------------------------------------- hooks
+
+function on_load()
+  for _, k in ipairs({ { 'edit', 'Home' }, { 'add', 'Insert' }, { 'remove', 'Delete' }, { 'save', 'End' } }) do
+    if oss.bind_key(k[2]) then KEYS[k[1]] = k[2] end
+  end
+end
+
+function on_arena_enter(name)
+  arena = name
+  stop()
+  editing, draft = false, {}
+  last_x = nil
+  load_course()
+end
+
+function on_arena_leave()
+  arena, course = nil, nil
+  stop()
+end
+
+function on_tick(dt)
+  clock = clock + dt
+  -- A client that started the pack inside an arena without calling
+  -- on_arena_enter (older clients did that) still gets its course.
+  if not arena and oss.arena_name() then
+    on_arena_enter(oss.arena_name())
+  end
+  banner_left = math.max(0, banner_left - dt)
+  delta_left = math.max(0, delta_left - dt)
+  check_fit()
+  local me = oss.me()
+  if not me or me.ship == 8 or not me.x or me.alive == false or me.ship ~= last_ship then
+    if running then
+      show('Lap over', 'red', 2)
+    end
+    stop()
+    last_ship = me and me.ship
+    last_x = nil
+    return
+  end
+  if running then
+    lap = lap + dt
+    since_sample = since_sample + dt
+    if since_sample >= SAMPLE and lap <= MAX_LAP then
+      since_sample = since_sample - SAMPLE
+      samples[#samples + 1] = encode_sample(me.x, me.y, me.rotation or 0)
+    end
+  end
+  if course and fits ~= false and not editing and last_x then
+    through_gate(me.x, me.y)
+  end
+  last_x, last_y = me.x, me.y
+end
+
+function on_ui_event(ev)
+  if ev.kind ~= 'key' or not ev.down then return end
+  if ev.key == KEYS.edit then
+    editing = not editing
+    stop()
+    draft = {}
+    if editing and course then
+      for i, g in ipairs(course.gates) do draft[i] = { g[1], g[2], g[3] } end
+    end
+    return
+  end
+  if not editing then return end
+  local me = oss.me()
+  if ev.key == KEYS.add and me and me.x then
+    draft[#draft + 1] = { math.floor(me.x), math.floor(me.y), #draft == 0 and 128 or 112 }
+  elseif ev.key == KEYS.remove then
+    draft[#draft] = nil
+  elseif ev.key == KEYS.save then
+    if #draft >= 2 then
+      oss.save(key('course'), encode_course(draft))
+      local lines = {}
+      for _, g in ipairs(draft) do
+        lines[#lines + 1] = string.format('{ %d, %d, %d }', g[1], g[2], g[3])
+      end
+      print('Time Trial: for courses.lua: ' .. (arena or 'arena') .. " = { name = '" .. (arena or '')
+        .. "', gates = { " .. table.concat(lines, ', ') .. ' } },')
+      show('Course saved: ' .. #draft .. ' gates', 'green', 3)
+    else
+      oss.save(key('course'), nil)
+      show("Back to the zone's course", 'green', 3)
+    end
+    forget_best()
+    editing = false
+    load_course()
+  end
+end
+
+---------------------------------------------------------------- drawing
+
+-- A ring of radius r round (x, y), in HUD units.
+local function ring(ui, x, y, r, color)
+  local px, py = x + r, y
+  for i = 1, SEGMENTS do
+    local a = i * 2 * math.pi / SEGMENTS
+    local nx, ny = x + math.cos(a) * r, y + math.sin(a) * r
+    ui.line(px, py, nx, ny, { color = color })
+    px, py = nx, ny
+  end
+end
+
+-- The ghost: an arrowhead pointing along rotation (0 up, 9 degrees a step).
+local function ship_mark(ui, x, y, rot, size, color)
+  local a = rot * 2 * math.pi / 40
+  local fx, fy = math.sin(a), -math.cos(a)
+  local sx, sy = -fy, fx
+  local tipx, tipy = x + fx * size, y + fy * size
+  local lx, ly = x - fx * size * 0.7 + sx * size * 0.7, y - fy * size * 0.7 + sy * size * 0.7
+  local rx, ry = x - fx * size * 0.7 - sx * size * 0.7, y - fy * size * 0.7 - sy * size * 0.7
+  local bx, by = x - fx * size * 0.3, y - fy * size * 0.3
+  ui.line(tipx, tipy, lx, ly, { color = color })
+  ui.line(lx, ly, bx, by, { color = color })
+  ui.line(bx, by, rx, ry, { color = color })
+  ui.line(rx, ry, tipx, tipy, { color = color })
+end
+
+-- Where the ghost was `t` seconds into its lap, between two samples.
+local function ghost_at(t)
+  if not ghost then return nil end
+  local n = math.floor(#ghost / 5)
+  local f = t / SAMPLE
+  local i = math.floor(f)
+  if i + 2 > n then return nil end
+  local k = f - i
+  local ax, ay, ra = decode_sample(ghost, i + 1)
+  local bx, by, rb = decode_sample(ghost, i + 2)
+  if rb - ra > 20 then rb = rb - 40 elseif ra - rb > 20 then rb = rb + 40 end
+  return ax + (bx - ax) * k, ay + (by - ay) * k, (ra + (rb - ra) * k) % 40
+end
+
+-- An arrow at the edge of the screen toward (x, y), with how far it is.
+local function edge_arrow(ui, x, y, dist, color)
+  local cx, cy = ui.width / 2, ui.height / 2
+  local dx, dy = x - cx, y - cy
+  local len = math.sqrt(dx * dx + dy * dy)
+  if len < 1 then return end
+  dx, dy = dx / len, dy / len
+  local m = 28
+  local sx = math.abs(dx) > 0.001 and (cx - m) / math.abs(dx) or math.huge
+  local sy = math.abs(dy) > 0.001 and (cy - m) / math.abs(dy) or math.huge
+  local s = math.min(sx, sy)
+  local ax, ay = cx + dx * s, cy + dy * s
+  local px, py = -dy, dx
+  local tipx, tipy = ax + dx * 12, ay + dy * 12
+  ui.line(ax - px * 9, ay - py * 9, tipx, tipy, { color = color })
+  ui.line(ax + px * 9, ay + py * 9, tipx, tipy, { color = color })
+  ui.line(ax - px * 9 - dx * 6, ay - py * 9 - dy * 6, tipx - dx * 6, tipy - dy * 6, { color = color })
+  ui.line(ax + px * 9 - dx * 6, ay + py * 9 - dy * 6, tipx - dx * 6, tipy - dy * 6, { color = color })
+  local label = string.format('%d', math.floor(dist / 16 + 0.5))
+  ui.text(ax - dx * 20, ay - dy * 20 - 6, label, { color = color, align = 'center' })
+end
+
+local function on_screen(ui, x, y, r)
+  return x + r >= 0 and y + r >= 0 and x - r <= ui.width and y - r <= ui.height
+end
+
+local function draw_gates(ui, zoom, gates, next_i, label_all)
+  local n = #gates
+  local after = next_i and (next_i % n + 1)
+  for i, g in ipairs(gates) do
+    local x, y = ui.from_world(g[1], g[2])
+    local r = g[3] * zoom
+    if on_screen(ui, x, y, r + 16) then
+      local color = 'white'
+      if i == next_i then
+        color = 'yellow'
+        ring(ui, x, y, r + 3 + 2 * math.sin(clock * 6), 'yellow')
+      elseif i == after then
+        color = 'white'
+      elseif running and next_i and (i < next_i and i > 1) then
+        color = 'green'
+      end
+      ring(ui, x, y, r, color)
+      local text = i == 1 and (running and 'FINISH' or 'START') or tostring(i - 1)
+      if label_all or i == next_i or i == 1 then
+        ui.text(x, y - 6, text, { color = color, align = 'center' })
+      end
+    end
+  end
+  -- A dotted guide from the next gate to the one after it.
+  if next_i and after and after ~= next_i then
+    local a, b = gates[next_i], gates[after]
+    local ax, ay = ui.from_world(a[1], a[2])
+    local bx, by = ui.from_world(b[1], b[2])
+    local dx, dy = bx - ax, by - ay
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len > 1 then
+      local steps = math.min(24, math.floor(len / 24))
+      for k = 1, steps - 1, 2 do
+        local t0, t1 = k / steps, (k + 0.5) / steps
+        ui.line(ax + dx * t0, ay + dy * t0, ax + dx * t1, ay + dy * t1, { color = 'white' })
+      end
+    end
+  end
+end
+
+local function panel(ui)
+  local w = 200
+  local x = math.floor((ui.width - w) / 2)
+  local y = 44
+  ui.panel(x, y, w, 64, { title = course and course.name or 'Time Trial' })
+  local cx = x + w / 2
+  if editing then
+    ui.text(cx, y + 18, 'Course editor: ' .. #draft .. ' gates', { color = 'yellow', align = 'center' })
+    ui.text(cx, y + 32, (KEYS.add or '?') .. ' add  ' .. (KEYS.remove or '?') .. ' remove', { align = 'center' })
+    ui.text(cx, y + 46, (KEYS.save or '?') .. ' save  ' .. (KEYS.edit or '?') .. ' cancel', { align = 'center' })
+    return
+  end
+  if not course then
+    ui.text(cx, y + 24, 'No course in this arena', { align = 'center' })
+    ui.text(cx, y + 40, (KEYS.edit or 'Home') .. ' lays one', { color = 'yellow', align = 'center' })
+    return
+  end
+  if fits == false then
+    ui.text(cx, y + 24, 'This course is for', { color = 'red', align = 'center' })
+    ui.text(cx, y + 40, 'another map', { color = 'red', align = 'center' })
+    return
+  end
+  if running then
+    ui.text(cx, y + 18, clock_text(lap), { color = 'yellow', align = 'center' })
+    local n = #course.gates
+    local gate = nextg == 1 and 'finish' or ('gate ' .. (nextg - 1) .. '/' .. (n - 1))
+    ui.text(x + 8, y + 34, gate)
+    if delta_left > 0 and delta then
+      ui.text(x + w - 8, y + 34, signed(delta), { color = delta < 0 and 'green' or 'red', align = 'right' })
+    end
+  else
+    ui.text(cx, y + 18, 'Fly through START', { color = 'yellow', align = 'center' })
+  end
+  ui.text(x + 8, y + 48, 'best ' .. clock_text(best))
+end
+
+function on_draw_hud(ui)
+  if not arena then return end
+  local x0 = ui.from_world(0, 0)
+  local x1 = ui.from_world(1000, 0)
+  local zoom = (x1 - x0) / 1000
+  if editing then
+    draw_gates(ui, zoom, draft, nil, true)
+  elseif course and fits ~= false then
+    draw_gates(ui, zoom, course.gates, nextg, false)
+    local g = course.gates[nextg]
+    local gx, gy = ui.from_world(g[1], g[2])
+    if not on_screen(ui, gx, gy, 0) then
+      local me = oss.me()
+      local dist = 0
+      if me and me.x then
+        dist = math.sqrt((g[1] - me.x) ^ 2 + (g[2] - me.y) ^ 2)
+      end
+      edge_arrow(ui, gx, gy, dist, 'yellow')
+    end
+    if running then
+      local hx, hy, hr = ghost_at(lap)
+      if hx then
+        local sx, sy = ui.from_world(hx, hy)
+        if on_screen(ui, sx, sy, 20) then
+          ship_mark(ui, sx, sy, hr, 14 * math.max(zoom, 0.5), 'blue')
+          ui.text(sx, sy + 16, 'best', { color = 'blue', align = 'center' })
+        end
+      end
+    end
+  end
+  if course or editing then panel(ui) end
+  if banner_left > 0 and banner then
+    local w = ui.text_width(banner) + 24
+    local bx = math.floor((ui.width - w) / 2)
+    ui.panel(bx, 116, w, 24)
+    ui.text(ui.width / 2, 122, banner, { color = banner_color, align = 'center' })
+  end
+end

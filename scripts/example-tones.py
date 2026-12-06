@@ -62,7 +62,31 @@ KILL_STREAK = {
                         note(739.99, 0.06, decay=14), note(880.00, 0.30, decay=6)),
 }
 
-PACKS = {"chimes": CHIMES, "kill-streak": KILL_STREAK}
+TIME_TRIAL = {
+    # A gate passed: one short high E.
+    "gate.wav": note(1318.5, 0.09, volume=0.35, decay=22),
+    # A lap starts: E then B, up a fifth.
+    "start.wav": join(note(659.25, 0.09, decay=14), note(987.77, 0.22, decay=8)),
+    # A lap ends, not your best: G down to E.
+    "lap.wav": join(note(783.99, 0.08, decay=14), note(659.25, 0.20, decay=8)),
+    # A new best lap: C E G C, up to the octave.
+    "best.wav": join(note(523.25, 0.07, decay=14), note(659.25, 0.07, decay=14),
+                     note(783.99, 0.07, decay=14), note(1046.5, 0.34, decay=5)),
+}
+
+HILL = {
+    # Your team took the ring: D up to A.
+    "taken.wav": join(note(587.33, 0.08, decay=14), note(880.00, 0.24, decay=7)),
+    # Another team took it: E down to A.
+    "lost.wav": join(note(659.25, 0.10, decay=12), note(440.00, 0.28, decay=7)),
+    # A round is won: C G C E, rising.
+    "won.wav": join(note(523.25, 0.08, decay=14), note(783.99, 0.08, decay=14),
+                    note(1046.5, 0.08, decay=14), note(1318.5, 0.40, decay=4)),
+    # A new round: one A.
+    "round.wav": note(880.00, 0.18, volume=0.35, decay=10),
+}
+
+PACKS = {"chimes": CHIMES, "kill-streak": KILL_STREAK, "time-trial": TIME_TRIAL, "hill": HILL}
 
 
 def main():

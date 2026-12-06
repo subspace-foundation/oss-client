@@ -2022,6 +2022,165 @@ mod tests {
         );
     }
 
+    fn at(x: f64, y: f64) -> oss_sandbox::client::Player {
+        oss_sandbox::client::Player {
+            x: Some(x),
+            y: Some(y),
+            rotation: Some(0),
+            ..player(1, 1)
+        }
+    }
+
+    /// `examples/time-trial` on its bundled `scf` course: START starts a
+    /// lap, each gate in order ticks, back through START finishes the lap,
+    /// a faster lap is a new best, and leaving the ship ends a lap.
+    #[test]
+    fn time_trial_times_laps_through_its_gates() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("time-trial"), 4, reserved());
+        packs.arena(Some("scf"));
+        let gates = [
+            (7968.0, 7520.0),
+            (8576.0, 6800.0),
+            (8576.0, 5360.0),
+            (7968.0, 4896.0),
+            (7376.0, 5360.0),
+            (7376.0, 6800.0),
+        ];
+        let r = reserved();
+        let go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
+            sounds(&packs.tick(dt, Some(me.clone()), &[me], Some("scf"), &r))
+        };
+        // The first tick in a ship only notes the ship, the second the place.
+        assert!(go(&mut packs, 0.5, at(7968.0, 7800.0)).is_empty());
+        assert!(go(&mut packs, 0.5, at(7968.0, 7800.0)).is_empty());
+        assert!(hud_text(&mut packs).contains(&"Fly through START".to_owned()));
+        assert_eq!(
+            go(&mut packs, 0.5, at(7968.0, 7520.0)),
+            ["sounds/start.wav"]
+        );
+        for &(x, y) in &gates[1..] {
+            assert_eq!(go(&mut packs, 3.0, at(x, y)), ["sounds/gate.wav"]);
+        }
+        // Back through START: the first lap, 16 seconds, is the best so far.
+        assert_eq!(go(&mut packs, 1.0, at(7968.0, 7520.0)), ["sounds/best.wav"]);
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"First lap  0:16.00".to_owned()), "{text:?}");
+        assert!(text.contains(&"best 0:16.00".to_owned()), "{text:?}");
+        // The next lap runs at once; two seconds a gate is a new best. (A
+        // pack plays at most 8 sounds a second of real time, which this test
+        // has used, so from here it reads the panel.)
+        for (i, &(x, y)) in gates[1..].iter().enumerate() {
+            go(&mut packs, 2.0, at(x, y));
+            let gate = if i == 4 {
+                "finish".to_owned()
+            } else {
+                format!("gate {}/5", i + 2)
+            };
+            assert!(hud_text(&mut packs).contains(&gate), "{gate}");
+        }
+        go(&mut packs, 1.0, at(7968.0, 7520.0));
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"New best  0:11.00  -5.00".to_owned()),
+            "{text:?}"
+        );
+        // A slower lap is just a lap.
+        for &(x, y) in &gates[1..] {
+            go(&mut packs, 3.0, at(x, y));
+        }
+        go(&mut packs, 1.0, at(7968.0, 7520.0));
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"Lap  0:16.00  +5.00".to_owned()), "{text:?}");
+        // Spectating ends the lap that had started.
+        go(&mut packs, 1.0, at(8576.0, 6800.0));
+        let spec = oss_sandbox::client::Player {
+            ship: Some(8),
+            ..at(8576.0, 6800.0)
+        };
+        go(&mut packs, 0.5, spec);
+        assert!(hud_text(&mut packs).contains(&"Lap over".to_owned()));
+    }
+
+    /// A hill `STATE` (spec page `hill`): ring at 7936,6752 radius 160,
+    /// `owner` and `capturing` as given, contested if asked, target 300,
+    /// freq 0 on 90 and freq 1 on 40.
+    fn hill_state(owner: u16, capturing: u16, progress: u8, contested: bool) -> Vec<u8> {
+        let mut b = vec![0x11, 0x00, 0x1f, 0x60, 0x1a, 0xa0, 0x00];
+        b.extend_from_slice(&owner.to_le_bytes());
+        b.extend_from_slice(&capturing.to_le_bytes());
+        b.extend_from_slice(&[progress, u8::from(contested), 0x2c, 0x01, 2]);
+        b.extend_from_slice(&[0, 0, 90, 0, 1, 0, 40, 0]);
+        b
+    }
+
+    /// `examples/hill` draws what the zone's hill module sends and nothing
+    /// else: who holds the ring, the scores, a banner and a tone for each
+    /// take and win, and an arrow to the ring while it is off screen.
+    #[test]
+    fn the_hill_pack_shows_the_zones_hill() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("hill"), 4, reserved());
+        packs.arena(Some("scf"));
+        let me = player(1, 1); // freq 0, far from the ring
+        let r = reserved();
+        packs.tick(
+            0.1,
+            Some(me.clone()),
+            std::slice::from_ref(&me),
+            Some("scf"),
+            &r,
+        );
+        assert!(
+            hud_text(&mut packs).is_empty(),
+            "nothing before the zone says"
+        );
+
+        assert!(packs.ext(4, &hill_state(0, 0xFFFF, 0, false)).is_empty());
+        let text = hud_text(&mut packs);
+        for want in [
+            "Hill  (first to 300)",
+            "Held by your team",
+            "You",
+            "90",
+            "Freq 1",
+            "40",
+        ] {
+            assert!(text.contains(&want.to_owned()), "{want}: {text:?}");
+        }
+        assert!(
+            text.iter().any(|t| t.starts_with("HILL ")),
+            "an arrow to the ring: {text:?}"
+        );
+
+        // Freq 1 takes it from us; then we win a round.
+        let out = packs.ext(4, &[0x12, 0x01, 0x01, 0x00]);
+        assert_eq!(sounds(&out), ["sounds/lost.wav"]);
+        assert!(hud_text(&mut packs).contains(&"Freq 1 took the hill from you".to_owned()));
+        packs.ext(4, &hill_state(1, 0, 128, true));
+        assert!(hud_text(&mut packs).contains(&"Contested!".to_owned()));
+        let out = packs.ext(4, &[0x12, 0x02, 0x00, 0x00]);
+        assert_eq!(sounds(&out), ["sounds/won.wav"]);
+        assert!(hud_text(&mut packs).contains(&"Your team wins the round!".to_owned()));
+
+        // Junk is ignored, and the hill goes away when the zone stops sending.
+        for junk in [&[][..], &[0x11, 1, 2], &[0x12, 9, 0, 0], &[0x55; 40]] {
+            assert!(packs.ext(4, junk).is_empty());
+        }
+        packs.tick(
+            6.0,
+            Some(me.clone()),
+            std::slice::from_ref(&me),
+            Some("scf"),
+            &r,
+        );
+        assert!(
+            hud_text(&mut packs).is_empty(),
+            "{:?}",
+            hud_text(&mut packs)
+        );
+    }
+
     /// The console keeps its newest lines and goes away after a while.
     #[test]
     fn the_console_keeps_its_newest_lines_for_a_while() {
