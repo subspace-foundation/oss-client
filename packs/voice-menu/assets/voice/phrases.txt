@@ -2,7 +2,8 @@
 # Fields are separated by one TAB: voice <id> <name> | menu <code> <label> |
 # say <code> <global|team> <label> <text>. The menu lists records in this order.
 # {square} becomes the speaker's map square (G7).
-voice	1	Standard
+# Menus, lines and wording are the Dare zone's voice menu (voice/phrases.json there).
+voice	1	Vet Pilot
 menu	g	Global
 say	gy	global	Yes	Yes!
 say	gn	global	No	No!
@@ -15,22 +16,21 @@ menu	gc	Compliment
 say	gca	global	Awesome!	Awesome!
 say	gcs	global	Great shot!	Great shot!
 say	gcn	global	Nice move!	Nice move!
-say	gcg	global	Good game	Good game.
+say	gcg	global	Good game.	Good game.
 menu	gr	Respond
-say	gra	global	Any time	Any time.
+say	gra	global	Anytime.	Anytime.
 say	grt	global	Thanks!	Thanks!
-say	grw	global	Wait	Wait.
-say	grd	global	Don't know	I don't know.
+say	grw	global	Wait.	Wait.
+say	grd	global	Don't know.	Don't know.
 menu	gt	Taunt
-say	gta	global	Aww...	Aww...
-say	gtb	global	Is that all?	Is that all you've got?
-say	gtw	global	Too slow!	Too slow!
+say	gta	global	Awww...	Awww...
+say	gtb	global	Is that the best you can do?	Is that the best you can do?
+say	gtw	global	When will you learn?	When will you learn?
 menu	a	Attack
 say	aa	team	Attack!	Attack!
 say	af	team	Get their flags!	Get their flags!
-say	ab	team	Hit their base!	Hit their base!
-say	ac	team	Chase him!	Chase him down!
-say	ag	team	Go go go!	Go, go, go!
+say	ac	team	Chase him!	Chase him!
+say	ag	team	Go go go!	Go go go!
 menu	d	Defend
 say	db	team	Defend the base!	Defend the base!
 say	df	team	Defend our flags!	Defend our flags!
@@ -40,51 +40,37 @@ menu	f	Flag
 say	ff	team	I have the flags!	I have the flags!
 say	ft	team	Take the flags!	Take the flags!
 say	fe	team	They have our flags!	They have our flags!
-say	fs	team	Flags secure	Flags secure.
+say	fs	team	Flags secure.	Flags secure.
 menu	b	Base
-say	bs	team	Base secure	Base secure.
+say	bs	team	Base secure.	Base secure.
 say	be	team	Enemy in the base!	Enemy in the base!
-say	bc	team	Base is clear	Base is clear.
+say	bc	team	Base is clear.	Base is clear.
 say	br	team	Retake the base!	Retake the base!
 menu	n	Need
 say	nh	team	Help!	Help!
-say	nc	team	Need cover!	Need cover!
-say	ne	team	Need an escort!	Need an escort!
+say	ne	team	Need an escort!	Need an escort at {square}
+say	nr	team	Need a Terrier	Need a Terrier!
 say	na	team	Attach to me!	Attach to me!
 say	nt	team	Can I attach?	Can I attach?
 menu	t	Target
-say	ta	team	Target acquired	Target at {square}!
-say	tm	team	Fire on my target!	Fire on my target!
 say	tr	team	He's red!	He's red!
-say	tw	team	He warped!	He warped!
-say	tk	team	Got him!	Got him!
 menu	w	Warn
-say	we	team	Enemies incoming!	Enemies incoming at {square}!
-say	wb	team	Bombs!	Bombs!
 say	wc	team	Cloaker!	Cloaker!
-say	wm	team	Mines!	Mines!
-say	wi	team	Behind you!	Behind you!
 menu	m	Move
-say	ml	team	Break left!	Break left!
-say	mr	team	Break right!	Break right!
 say	mf	team	Fall back!	Fall back!
 say	mp	team	Push!	Push!
 say	ms	team	Spread out!	Spread out!
-say	mg	team	Group up!	Group up at {square}!
+say	mg	team	Group up!	Group up!
 menu	s	Self
-say	so	team	On it	On it.
-say	sa	team	I'm attacking	I'm attacking.
-say	sd	team	I'm defending	I'm defending.
-say	sr	team	I'm red	I'm red, backing off!
+say	sr	team	I'm red, backing off!	I'm red, backing off!
 menu	c	Command
-say	ca	team	Acknowledged	Acknowledged.
-say	cd	team	Declined	Declined.
-say	cc	team	Done	Done.
+say	ca	team	Acknowledged.	Acknowledged.
+say	cd	team	Declined.	Declined.
+say	cc	team	Done.	Done.
 menu	p	Ball
 say	pp	team	Pass!	Pass!
 say	ps	team	Shoot!	Shoot!
 say	pi	team	I'm open!	I'm open!
-say	pd	team	Defend the goal!	Defend the goal!
 menu	v	Very quick
 say	vy	team	Yes	Yes!
 say	vn	team	No	No!

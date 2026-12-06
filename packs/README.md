@@ -23,8 +23,9 @@ line. In the Packs menu (Esc, then P), K turns a pack's letter key off; it then 
 | N | Need | P | Ball |
 | V | Very quick | | |
 
-The lines and who hears them are in `voice-menu/assets/voice/phrases.txt`. The zone reads
-the same table from the pack the player holds, sends the line as that player's own public
+The lines and who hears them are in `voice-menu/assets/voice/phrases.txt`: the Dare zone's
+voice menu (its menus, lines and wording), with `%coords` written as `{square}`. The zone
+reads the same table from the pack the player holds, sends the line as that player's own public
 or team chat (so every client reads it, classic ones included), and tells pack holders to
 play the clip. Zones turn it on in `[VoiceMenu]` and offer the pack with `Optional =`.
 
@@ -38,16 +39,21 @@ and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.voice-menu 1.
 
 ### Licence and where the clips come from
 
-The pack (script, phrase table and clips) is GPL-2.0-or-later, like the client.
+The script (`scripts/main.lua`) and the phrase table are GPL-2.0-or-later, like the client.
 
-The clips in `voice-menu/sounds/voice1/` were made by `scripts/voice-clips.py` with
-[Chatterbox](https://github.com/resemble-ai/chatterbox) (MIT licence, code and weights) in
-its built-in default voice, then lowered, compressed and trimmed with ffmpeg. Nobody was
-recorded and no voice was cloned. Two things come with Chatterbox's output:
+**The clips are not under the GPL.** The clips in `voice-menu/sounds/voice1/` (voice
+"Vet Pilot") are ElevenLabs output: a voice made with ElevenLabs Voice Design, every line
+spoken by the `eleven_v3` model at speed 1.15, one take picked per line, then given a radio
+treatment (band-pass, soft clip, compression, silence trim, -16 LUFS, 11 025 Hz mono) by
+`scripts/voice-clips.py <takes-folder>`. ElevenLabs' terms govern that audio:
 
-- the default voice is the voice prompt (conditioning) Resemble AI ships with the model, so
-  the voice is Resemble's, under the model's MIT licence;
-- Chatterbox marks everything it speaks with Resemble's imperceptible Perth watermark, which
-  says the audio was made by AI. The ffmpeg treatment was not made to keep or to remove it. Anyone can remake them, or a different voice set, from the
-phrase table with that script. A zone that wants another voice adds a `voice` record and a
-`sounds/voice<id>/` folder; players pick it with a digit at the top of the menu.
+- credit is required wherever the pack is offered or shown: **"Voice by ElevenLabs"**;
+- audio made on ElevenLabs' free plan is for non-commercial use only; which plan made these
+  takes is still to be confirmed, so treat them as non-commercial until it is;
+- they are not offered under the GPL, so a fork or redistribution that needs GPL-only content
+  should drop `sounds/voice1/` and supply its own clips.
+
+The pack manifest's `license` points here, and its description carries the credit. A zone that wants another voice adds
+a `voice` record and a `sounds/voice<id>/` folder; players pick it with a digit at the top
+of the menu. `scripts/voice-clips.py` treats any folder of `<code>.mp3` or `<code>.wav`
+takes the same way.
