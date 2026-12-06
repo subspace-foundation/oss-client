@@ -116,6 +116,28 @@ pub const DRAG_STEP: f32 = 0.05;
 /// How many lines of the settings window's lists one notch of the wheel moves.
 const WHEEL_LINES: i32 = 3;
 
+/// In a browser the page is drawn only when the browser asks for a frame: at
+/// the display's refresh rate, and at 30 Hz or less under some power settings.
+/// Run only then, the game would read input, send and take in packets up to a
+/// whole frame late. So between draws it also runs on its own, this often,
+/// updating without drawing. Natively the loop polls and runs flat out.
+const STEP_BETWEEN_DRAWS: Option<std::time::Duration> = if cfg!(target_arch = "wasm32") {
+    Some(std::time::Duration::from_millis(4))
+} else {
+    None
+};
+
+/// When the game should next run between draws, having last run at `last`:
+/// `None` when it is due now (at `now`), else the moment it will be.
+fn next_step_between_draws(
+    last: web_time::Instant,
+    now: web_time::Instant,
+    every: std::time::Duration,
+) -> Option<web_time::Instant> {
+    let due = last + every;
+    (due > now).then_some(due)
+}
+
 /// The events `--hold <at>:<key>:<secs>` arrives as: down, then repeats, then up.
 ///
 /// The repeats are counted rather than stepped up to, so how many there are does
@@ -302,9 +324,12 @@ struct Running {
     scale: u32,
     started: web_time::Instant,
     captured: bool,
-    /// The window can't be seen (minimised/covered); Windows then stops sending
-    /// redraws, so the game is driven from `about_to_wait` without drawing.
+    /// The window can't be seen (minimised/covered, or a hidden browser tab);
+    /// redraws then stop, so the game is driven from `about_to_wait` without
+    /// drawing.
     occluded: bool,
+    /// When the game last ran, drawn or not.
+    last_run: web_time::Instant,
     /// The login form to come back to when the player leaves the game, as it was
     /// when they went in. `None` when the run never passed through it.
     front_end: Option<Login>,
@@ -413,7 +438,15 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
     let event_loop = EventLoop::<AppEvent>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
-    event_loop.set_control_flow(ControlFlow::Poll);
+    // Natively the loop polls. A browser's loop waits instead: polling there
+    // queues a task straight after every task and keeps the page busy, while
+    // the game is woken by the browser's frames and by its own timer (see
+    // `about_to_wait`).
+    event_loop.set_control_flow(if STEP_BETWEEN_DRAWS.is_some() {
+        ControlFlow::Wait
+    } else {
+        ControlFlow::Poll
+    });
     let gilrs = match gilrs::Gilrs::new() {
         Ok(g) => Some(g),
         Err(e) => {
@@ -693,6 +726,7 @@ impl App {
             started: web_time::Instant::now(),
             captured: false,
             occluded: false,
+            last_run: web_time::Instant::now(),
         });
     }
 }
@@ -898,8 +932,23 @@ impl ApplicationHandler<AppEvent> for App {
             event_loop.set_control_flow(ControlFlow::WaitUntil(
                 web_time::Instant::now() + std::time::Duration::from_millis(5),
             ));
-        } else {
+            return;
+        }
+        let Some(every) = STEP_BETWEEN_DRAWS else {
             event_loop.set_control_flow(ControlFlow::Poll);
+            return;
+        };
+        // Between the browser's frames: run the game when it is due, then
+        // sleep until it next is. A frame drawn meanwhile runs it as well,
+        // and pushes the next run back.
+        let now = web_time::Instant::now();
+        if next_step_between_draws(run.last_run, now, every).is_none() {
+            self.frame(event_loop, false);
+        }
+        if let Some(run) = self.running.as_ref() {
+            let wake = next_step_between_draws(run.last_run, now, every)
+                .unwrap_or_else(|| web_time::Instant::now() + every);
+            event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
         }
     }
 }
@@ -1001,6 +1050,7 @@ impl App {
         let Some(run) = self.running.as_mut() else {
             return;
         };
+        run.last_run = frame_at;
         if self.options.autopilot {
             self.input.autopilot(run.started.elapsed().as_secs_f32());
         }
@@ -2096,6 +2146,21 @@ fn known_servers_path(o: &Options) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Between a browser's frames the game runs again once 4 ms have passed
+    /// since it last ran, drawn or not, and sleeps until then otherwise.
+    #[test]
+    fn the_game_runs_between_draws_every_few_ms() {
+        let every = std::time::Duration::from_millis(4);
+        let ran = web_time::Instant::now();
+        let ms = |n| ran + std::time::Duration::from_millis(n);
+        assert_eq!(next_step_between_draws(ran, ms(0), every), Some(ms(4)));
+        assert_eq!(next_step_between_draws(ran, ms(3), every), Some(ms(4)));
+        assert_eq!(next_step_between_draws(ran, ms(4), every), None);
+        assert_eq!(next_step_between_draws(ran, ms(40), every), None);
+        // Natively the loop polls instead, as it always has.
+        assert_eq!(STEP_BETWEEN_DRAWS.is_some(), cfg!(target_arch = "wasm32"));
+    }
 
     /// A test run's `--directory 127.0.0.1:4991` reached the lead's own
     /// settings file, twice, and the next ordinary start showed a local
