@@ -489,8 +489,17 @@ fn build<T: SizedSample + FromSample<f32>>(
         .ok()
 }
 
+/// The lowest rate a sound is played at, in Hz (telephone audio is 8000).
+const MIN_SOURCE_RATE: u32 = 1000;
+/// The longest a sound plays, in seconds: the most a resampled sound holds.
+const MAX_SECONDS: u32 = 60;
+
 /// Mixes to mono f32 and linearly resamples to `rate`.
 pub fn to_mono_resampled(snd: &Sound, rate: u32) -> Samples {
+    // A file can declare any rate (a pack's sound comes off the network), and
+    // the output grows by the ratio: 1 Hz played at 48 kHz is 48 000 times
+    // the input. Below MIN_SOURCE_RATE it is played as that rate instead, and
+    // nothing comes out longer than MAX_SECONDS.
     let ch = snd.channels.max(1) as usize;
     let mono: Vec<f32> = snd
         .samples
@@ -500,8 +509,9 @@ pub fn to_mono_resampled(snd: &Sound, rate: u32) -> Samples {
     if snd.sample_rate == rate || mono.len() < 2 || rate == 0 {
         return mono.into();
     }
-    let step = snd.sample_rate as f64 / rate as f64;
-    let out_len = ((mono.len() - 1) as f64 / step).floor() as usize + 1;
+    let step = snd.sample_rate.max(MIN_SOURCE_RATE) as f64 / rate as f64;
+    let out_len = (((mono.len() - 1) as f64 / step).floor() as usize + 1)
+        .min(rate as usize * MAX_SECONDS as usize);
     let mut out = Vec::with_capacity(out_len);
     for i in 0..out_len {
         let p = i as f64 * step;
@@ -516,6 +526,27 @@ pub fn to_mono_resampled(snd: &Sound, rate: u32) -> Samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sound declaring an absurd rate (a pack's file) must not blow up to
+    /// gigabytes when resampled: it is played as MIN_SOURCE_RATE, and nothing
+    /// comes out longer than MAX_SECONDS.
+    #[test]
+    fn a_tiny_declared_rate_cannot_blow_up_the_output() {
+        let snd = Sound {
+            sample_rate: 1,
+            channels: 1,
+            samples: vec![1000; 100_000],
+        };
+        let out = to_mono_resampled(&snd, 48_000);
+        assert_eq!(out.len(), 48_000 * MAX_SECONDS as usize);
+        let short = Sound {
+            sample_rate: 1,
+            channels: 1,
+            samples: vec![1000; 11],
+        };
+        // 10 gaps at 1000 Hz is 10 ms: 480 samples (plus the first) at 48 kHz.
+        assert_eq!(to_mono_resampled(&short, 48_000).len(), 481);
+    }
 
     #[test]
     fn resamples_length_and_endpoints() {
