@@ -8,6 +8,7 @@
 
 pub(crate) mod link;
 mod log;
+pub(crate) mod storage;
 
 use wasm_bindgen::prelude::*;
 

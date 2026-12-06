@@ -590,6 +590,10 @@ fn scripted_key(flag: &str, arg: &str) -> Result<(f32, winit::keyboard::KeyCode)
 }
 
 fn apply_config(opts: &mut app::Options) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    if opts.config.is_none() {
+        return browser_settings(opts);
+    }
     let path = match &opts.config {
         Some(p) => p.clone(),
         None => match config::default_dir() {
@@ -608,6 +612,26 @@ fn apply_config(opts: &mut app::Options) -> Result<(), String> {
         log::warn!("{}: {w}", path.display());
     }
     log::info!("settings: {}", path.display());
+    finish_options(opts, cfg)
+}
+
+/// In a browser, which has no settings folder: the settings this browser kept
+/// (the settings window saves them there), else the defaults.
+#[cfg(target_arch = "wasm32")]
+fn browser_settings(opts: &mut app::Options) -> Result<(), String> {
+    use oss_session::store::BlobStore;
+    let (area, key) = crate::web::storage::SETTINGS;
+    let cfg = match crate::web::storage::area(area).read(key) {
+        Some(bytes) => {
+            let (cfg, warnings) = config::Config::parse(&String::from_utf8_lossy(&bytes));
+            for w in warnings {
+                log::warn!("settings: {w}");
+            }
+            log::info!("settings: as this browser kept them");
+            cfg
+        }
+        None => config::Config::default(),
+    };
     finish_options(opts, cfg)
 }
 

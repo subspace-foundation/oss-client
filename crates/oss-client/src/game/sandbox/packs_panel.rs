@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use oss_session::pack::{Pack, PackCache, default_pack_dir};
+use oss_session::pack::Pack;
 use winit::keyboard::KeyCode;
 
 use super::Sandbox;
@@ -54,7 +54,7 @@ impl Sandbox {
         self.pack_list.open = true;
         self.pack_list.clear_armed = false;
         self.pack_list.clear_data_armed = false;
-        self.pack_list.cache = PackCache::new(default_pack_dir()).usage();
+        self.pack_list.cache = crate::game::online::pack_cache().usage();
     }
 
     /// Keys while the list is up. Up and Down pick a pack, Enter or Space
@@ -123,7 +123,7 @@ impl Sandbox {
                 );
             }
             Choice::ClearCache => {
-                let cache = PackCache::new(default_pack_dir());
+                let cache = crate::game::online::pack_cache();
                 let removed = cache.clear();
                 self.pack_list.cache = cache.usage();
                 self.message(
