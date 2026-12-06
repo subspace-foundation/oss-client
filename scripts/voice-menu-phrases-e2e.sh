@@ -76,10 +76,11 @@ run_bot mate Voice-Mate --duration 12
 run_bot enemy Voice-Enemy --ship 1 --duration 12
 run_bot classic Voice-Classic --no-extensions --duration 12
 sleep 1
-run_bot speaker Voice-Speaker --duration 10 \
+run_bot speaker Voice-Speaker --duration 11 \
 	--key 3:V --key 3.2:G --key 3.4:H \
 	--key 5:V --key 5.2:D --key 5.4:B \
-	--key 7:V --key 7.2:E
+	--key 7:V --key 7.2:E \
+	--key 8:V --key 8.2:S --key 8.4:Space
 for p in $(jobs -p); do [ "$p" = "$server_pid" ] || wait "$p" || true; done
 
 expect speaker "Voice Menu: press V"
