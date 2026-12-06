@@ -10,8 +10,8 @@ ship selection and `oss.chat_input`):
 - `fixtures/lua-sandbox/*.lua` from `conformance/fixtures/lua-sandbox/`
 
 `lua-client-api/menu-keys.json` (the client API page at 0.8.0: menu keys, key
-capture, `oss.read`) is from the spec branch `t/56-voice-menu-0.2` at `a7ee21e`;
-to be refreshed from its merge commit.
+capture, `oss.read`) is from spec commit `76a7f71`
+(subspace-extensions#57).
 
 `source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.
 The server module API vectors (`lua-server-api/`) are not vendored: the client

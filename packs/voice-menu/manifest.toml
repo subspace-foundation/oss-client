@@ -2,9 +2,9 @@ pack_id = "foundation.voice-menu"
 version = "1.0.0"
 api_version = 1
 name = "Voice Menu"
-description = "V, then letters: quick voice lines to everyone or to your team, as your own chat, with a clip for players holding the pack. Voice by ElevenLabs."
+description = "V, then letters: quick voice lines to everyone or to your team, as your own chat, with a clip for players holding the pack."
 authors = ["Open SubSpace contributors"]
-license = "GPL-2.0-or-later; clips: see packs/README.md"
+license = "GPL-2.0-or-later"
 
 [files]
 "assets/voice/phrases.txt" = "649d00ce770cb55d198e914d244f5da852d7cda744a274a6ff5689a504550004"

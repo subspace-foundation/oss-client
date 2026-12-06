@@ -10,9 +10,8 @@ plays.
 
 The takes of voice 1 ("Vet Pilot") are ElevenLabs output: a voice made with
 ElevenLabs Voice Design, each line spoken by the eleven_v3 model at speed 1.15,
-one take picked per line by ear. A text with {square} was spoken as its label,
-since the square is filled in by the zone at the time. ElevenLabs' terms apply
-to that audio (see packs/README.md); this script only treats it.
+one take picked per line by ear, on a paid plan. A text with {square} was
+spoken as its label, since the square is filled in by the zone at the time.
 
     python3 scripts/voice-clips.py <takes-folder>
     python3 scripts/voice-clips.py <takes-folder> --only gh,db

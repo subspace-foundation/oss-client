@@ -39,21 +39,14 @@ and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.voice-menu 1.
 
 ### Licence and where the clips come from
 
-The script (`scripts/main.lua`) and the phrase table are GPL-2.0-or-later, like the client.
+The pack (script, phrase table and clips) is GPL-2.0-or-later, like the client.
 
-**The clips are not under the GPL.** The clips in `voice-menu/sounds/voice1/` (voice
-"Vet Pilot") are ElevenLabs output: a voice made with ElevenLabs Voice Design, every line
-spoken by the `eleven_v3` model at speed 1.15, one take picked per line, then given a radio
-treatment (band-pass, soft clip, compression, silence trim, -16 LUFS, 11 025 Hz mono) by
-`scripts/voice-clips.py <takes-folder>`. ElevenLabs' terms govern that audio:
+The clips in `voice-menu/sounds/voice1/` (voice "Vet Pilot") were generated with ElevenLabs
+on a paid plan: a voice made with ElevenLabs Voice Design, every line spoken by the
+`eleven_v3` model at speed 1.15, one take picked per line, then given a radio treatment
+(band-pass, soft clip, compression, silence trim, -16 LUFS, 11 025 Hz mono) by
+`scripts/voice-clips.py <takes-folder>`. Voice generated with ElevenLabs.
 
-- credit is required wherever the pack is offered or shown: **"Voice by ElevenLabs"**;
-- audio made on ElevenLabs' free plan is for non-commercial use only; which plan made these
-  takes is still to be confirmed, so treat them as non-commercial until it is;
-- they are not offered under the GPL, so a fork or redistribution that needs GPL-only content
-  should drop `sounds/voice1/` and supply its own clips.
-
-The pack manifest's `license` points here, and its description carries the credit. A zone that wants another voice adds
-a `voice` record and a `sounds/voice<id>/` folder; players pick it with a digit at the top
-of the menu. `scripts/voice-clips.py` treats any folder of `<code>.mp3` or `<code>.wav`
-takes the same way.
+A zone that wants another voice adds a `voice` record and a `sounds/voice<id>/` folder;
+players pick it with a digit at the top of the menu. `scripts/voice-clips.py` treats any
+folder of `<code>.mp3` or `<code>.wav` takes the same way.
