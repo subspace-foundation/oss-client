@@ -43,6 +43,7 @@ mod clock;
 mod commands;
 mod help;
 mod menu;
+mod pacing;
 mod packs_panel;
 mod scripts;
 
@@ -226,7 +227,8 @@ pub struct Sandbox {
     /// The ship F11 goes back to after spectating.
     last_ship: u8,
     pub(super) big_radar: bool,
-    fps: FpsCounter,
+    /// How often the game is updated and drawn (F12 and the log).
+    pacing: pacing::Pacing,
     /// The player asked to leave. In SubSpace and Continuum the menu's Q goes back
     /// to the front end rather than ending the program, and it waits until you have
     /// half your energy, so that quitting cannot dodge a death.
@@ -532,7 +534,7 @@ impl Sandbox {
             arena_list: None,
             last_ship: 0,
             big_radar: false,
-            fps: FpsCounter::default(),
+            pacing: pacing::Pacing::default(),
             leaving: false,
             leave: false,
             open_settings: false,
@@ -650,8 +652,14 @@ impl Sandbox {
         self.net.is_some()
     }
 
+    /// Frames drawn a second.
     pub(super) fn fps(&self) -> f32 {
-        self.fps.fps
+        self.pacing.latest().draws_per_sec
+    }
+
+    /// Updates and draws a second, and the longest waits between them.
+    pub(super) fn pacing(&self) -> pacing::PacingFigures {
+        self.pacing.latest()
     }
 
     /// The round trip to the zone, online and not in a replay, once one has
@@ -856,7 +864,15 @@ impl Sandbox {
         let dt = now.saturating_duration_since(self.last).min(LONGEST_FRAME);
         self.last = now;
         self.clock += dt.as_secs_f32();
-        self.fps.frame(now);
+        if let Some(line) = self.pacing.updated(now) {
+            // In the browser's console too, where a player can copy it from.
+            let level = if cfg!(target_arch = "wasm32") {
+                log::Level::Info
+            } else {
+                log::Level::Debug
+            };
+            log::log!(level, "{line}");
+        }
         while self.scripted.last().is_some_and(|(t, _)| self.clock >= *t) {
             if let Some((_, line)) = self.scripted.pop() {
                 log::info!("--send: {line}");
@@ -2960,6 +2976,7 @@ impl Sandbox {
 
     /// Queues the whole frame on the renderer and returns the starfield parameters.
     pub fn draw(&mut self, r: &mut Renderer) -> StarParams {
+        self.pacing.drawn(Instant::now());
         let alpha = self.acc.as_secs_f32() / TICK.as_secs_f32();
         let cam = self.camera(alpha);
         let tints = self.palette.text_tints();
@@ -3400,26 +3417,6 @@ fn add_own_ship(world: &mut World, id: u16, ship: u8, freq: u16) {
         world.ships[i].takes_damage = false;
     } else {
         world.add_ship(id, ship, freq);
-    }
-}
-
-#[derive(Default)]
-struct FpsCounter {
-    window_start: Option<Instant>,
-    frames: u32,
-    fps: f32,
-}
-
-impl FpsCounter {
-    fn frame(&mut self, now: Instant) {
-        let start = *self.window_start.get_or_insert(now);
-        self.frames += 1;
-        let elapsed = now.saturating_duration_since(start).as_secs_f32();
-        if elapsed >= 0.5 {
-            self.fps = self.frames as f32 / elapsed;
-            self.frames = 0;
-            self.window_start = Some(now);
-        }
     }
 }
 
