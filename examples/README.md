@@ -14,7 +14,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.0 | `751b8331799e15a58bdfe7c5fdad43eb130b77aee668be02d79c1bd2650f1d84` |
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
 | [Time Trial](time-trial) | `foundation.time-trial` | 1.0.0 | `8e58fc203ff56f58a2cebb8c839bff6ea6a704e9af9fc314ad2429cbbd5e1cd3` |
-| [Hill](hill) | `foundation.hill` | 1.0.0 | `8897941a9313f8e3f0d4b5d1ac943dc29335b168c3a7f4676053a064810e3b92` |
+| [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a

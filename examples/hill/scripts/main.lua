@@ -20,6 +20,27 @@ local SEGMENTS = 40       -- sides of a drawn ring
 local STALE = 3           -- seconds without STATE before the hill is hidden
 local NONE = 0xFFFF
 
+---@class HillScore
+---@field freq integer
+---@field score integer
+
+---@class HillState
+---@field x integer world pixels
+---@field y integer world pixels
+---@field radius integer pixels
+---@field owner integer? the freq holding the ring
+---@field capturing integer? the freq taking it
+---@field progress integer 0-255
+---@field contested boolean
+---@field paused boolean
+---@field target integer
+---@field scores HillScore[] highest first
+
+---@class HillEvent
+---@field kind string 'taken', 'won' or 'round'
+---@field freq integer?
+
+---@type HillState?
 local hill = nil          -- the last STATE, decoded
 local age = 0             -- seconds since it came
 local clock = 0
@@ -38,35 +59,38 @@ local function freq(v)
   return v
 end
 
--- Returns a STATE table, an EVENT table, or nil for a payload to ignore.
-local function decode(p)
-  local t = p:byte(1)
-  if t == 0x11 then
-    if #p < 16 then return nil end
-    local count = p:byte(16)
-    if count > 8 or #p < 16 + 4 * count then return nil end
-    local flags = p:byte(13)
-    local s = {
-      msg = 'state',
-      x = u16(p, 2), y = u16(p, 4), radius = u16(p, 6),
-      owner = freq(u16(p, 8)), capturing = freq(u16(p, 10)),
-      progress = p:byte(12),
-      contested = flags % 2 == 1, paused = math.floor(flags / 2) % 2 == 1,
-      target = u16(p, 14), scores = {},
-    }
-    if s.radius == 0 or s.target == 0 then return nil end
-    for i = 0, count - 1 do
-      s.scores[#s.scores + 1] = { freq = u16(p, 17 + 4 * i), score = u16(p, 19 + 4 * i) }
-    end
-    return s
-  elseif t == 0x12 then
-    if #p < 4 then return nil end
-    local kinds = { 'taken', 'won', 'round' }
-    local kind = kinds[p:byte(2)]
-    if not kind then return nil end
-    return { msg = 'event', kind = kind, freq = freq(u16(p, 3)) }
+-- A STATE payload, or nil for one to ignore.
+---@param p string
+---@return HillState?
+local function decode_state(p)
+  if #p < 16 then return nil end
+  local count = p:byte(16)
+  if count > 8 or #p < 16 + 4 * count then return nil end
+  local flags = p:byte(13)
+  ---@type HillState
+  local s = {
+    x = u16(p, 2), y = u16(p, 4), radius = u16(p, 6),
+    owner = freq(u16(p, 8)), capturing = freq(u16(p, 10)),
+    progress = p:byte(12),
+    contested = flags % 2 == 1, paused = math.floor(flags / 2) % 2 == 1,
+    target = u16(p, 14), scores = {},
+  }
+  if s.radius == 0 or s.target == 0 then return nil end
+  for i = 0, count - 1 do
+    s.scores[#s.scores + 1] = { freq = u16(p, 17 + 4 * i), score = u16(p, 19 + 4 * i) }
   end
-  return nil
+  return s
+end
+
+-- An EVENT payload, or nil for one to ignore.
+---@param p string
+---@return HillEvent?
+local function decode_event(p)
+  if #p < 4 then return nil end
+  local kinds = { 'taken', 'won', 'round' }
+  local kind = kinds[p:byte(2)]
+  if not kind then return nil end
+  return { kind = kind, freq = freq(u16(p, 3)) }
 end
 
 ---------------------------------------------------------------- events
@@ -91,6 +115,7 @@ local function show(text, color, secs)
   banner, banner_color, banner_left = text, color or 'white', secs or 3
 end
 
+---@param e HillEvent
 local function on_event(e)
   local mine = e.freq ~= nil and e.freq == my_freq()
   if e.kind == 'taken' then
@@ -99,17 +124,17 @@ local function on_event(e)
       show('Your team took the hill!', 'yellow')
       oss.sound('sounds/taken.wav')
     elseif before ~= nil and before == my_freq() then
-      show('Freq ' .. e.freq .. ' took the hill from you', 'red')
+      show('Freq ' .. tostring(e.freq) .. ' took the hill from you', 'red')
       oss.sound('sounds/lost.wav')
     else
-      show('Freq ' .. e.freq .. ' took the hill', 'blue')
+      show('Freq ' .. tostring(e.freq) .. ' took the hill', 'blue')
       oss.sound('sounds/lost.wav')
     end
   elseif e.kind == 'won' then
     if mine then
       show('Your team wins the round!', 'yellow', 5)
     else
-      show('Freq ' .. e.freq .. ' wins the round', 'blue', 5)
+      show('Freq ' .. tostring(e.freq) .. ' wins the round', 'blue', 5)
     end
     oss.sound('sounds/won.wav')
   elseif e.kind == 'round' then
@@ -119,12 +144,13 @@ local function on_event(e)
 end
 
 function on_ext(payload)
-  local m = decode(payload)
-  if not m then return end
-  if m.msg == 'state' then
-    hill, age = m, 0
-  else
-    on_event(m)
+  local t = payload:byte(1)
+  if t == 0x11 then
+    local s = decode_state(payload)
+    if s then hill, age = s, 0 end
+  elseif t == 0x12 then
+    local e = decode_event(payload)
+    if e then on_event(e) end
   end
 end
 
@@ -140,8 +166,9 @@ function on_tick(dt)
   clock = clock + dt
   age = age + dt
   banner_left = math.max(0, banner_left - dt)
-  if hill then
-    local want = hill.capturing and hill.progress or 0
+  local h = hill
+  if h then
+    local want = h.capturing and h.progress or 0
     shown_progress = shown_progress + (want - shown_progress) * math.min(1, dt * 8)
   end
 end
@@ -188,19 +215,20 @@ local function edge_arrow(ui, x, y, dist, color)
     { color = color, align = 'center' })
 end
 
-local function draw_ring(ui, zoom)
-  local x, y = ui.from_world(hill.x, hill.y)
-  local r = hill.radius * zoom
+---@param st HillState
+local function draw_ring(ui, zoom, st)
+  local x, y = ui.from_world(st.x, st.y)
+  local r = st.radius * zoom
   if not on_screen(ui, x, y, r + 24) then
     local me = oss.me()
     local dist = 0
     if me and me.x then
-      dist = math.sqrt((hill.x - me.x) ^ 2 + (hill.y - me.y) ^ 2)
+      dist = math.sqrt((st.x - me.x) ^ 2 + (st.y - me.y) ^ 2)
     end
-    edge_arrow(ui, x, y, dist, hill.contested and 'red' or team_color(hill.owner))
+    edge_arrow(ui, x, y, dist, st.contested and 'red' or team_color(st.owner))
     return
   end
-  local color = team_color(hill.owner)
+  local color = team_color(st.owner)
   ring(ui, x, y, r, color)
   ring(ui, x, y, r - 2, color)
   -- tick marks inside the ring, turning slowly, so it reads as a zone
@@ -209,34 +237,35 @@ local function draw_ring(ui, zoom)
     local ix, iy = math.sin(a), -math.cos(a)
     ui.line(x + ix * (r - 10), y + iy * (r - 10), x + ix * (r - 4), y + iy * (r - 4), { color = color })
   end
-  if hill.contested then
+  if st.contested then
     local pulse = r + 8 + 4 * math.abs(math.sin(clock * 5))
     ring(ui, x, y, pulse, 'red')
   end
-  if hill.capturing and shown_progress > 1 then
-    local c = team_color(hill.capturing)
+  if st.capturing and shown_progress > 1 then
+    local c = team_color(st.capturing)
     local to = 2 * math.pi * shown_progress / 255
     arc(ui, x, y, r + 5, 0, to, c)
     arc(ui, x, y, r + 7, 0, to, c)
   end
-  local label = hill.owner and team_name(hill.owner) or 'HILL'
-  if hill.contested then label = 'CONTESTED' end
-  ui.text(x, y - 6, label, { color = hill.contested and 'red' or color, align = 'center' })
+  local label = st.owner and team_name(st.owner) or 'HILL'
+  if st.contested then label = 'CONTESTED' end
+  ui.text(x, y - 6, label, { color = st.contested and 'red' or color, align = 'center' })
 end
 
-local function panel(ui)
-  local rows = math.min(#hill.scores, 4)
+---@param st HillState
+local function panel(ui, st)
+  local rows = math.min(#st.scores, 4)
   local w, h = 220, 50 + 14 * math.max(rows, 1)
   local x = math.floor((ui.width - w) / 2)
   local y = 44
-  ui.panel(x, y, w, h, { title = 'Hill  (first to ' .. hill.target .. ')' })
+  ui.panel(x, y, w, h, { title = 'Hill  (first to ' .. st.target .. ')' })
   local status, scolor
-  if hill.paused then
+  if st.paused then
     status, scolor = 'Round over', 'green'
-  elseif hill.contested then
+  elseif st.contested then
     status, scolor = 'Contested!', 'red'
-  elseif hill.owner then
-    status, scolor = 'Held by ' .. (hill.owner == my_freq() and 'your team' or ('freq ' .. hill.owner)), team_color(hill.owner)
+  elseif st.owner then
+    status, scolor = 'Held by ' .. (st.owner == my_freq() and 'your team' or ('freq ' .. tostring(st.owner))), team_color(st.owner)
   else
     status, scolor = 'Free: fly in to take it', 'white'
   end
@@ -244,33 +273,34 @@ local function panel(ui)
   -- capture meter
   local bx, by, bw = x + 8, y + 32, w - 16
   ui.rect(bx, by, bw, 8, { color = 'white' })
-  if hill.capturing and shown_progress > 1 then
+  if st.capturing and shown_progress > 1 then
     ui.rect(bx + 1, by + 1, math.floor((bw - 2) * shown_progress / 255), 6,
-      { color = team_color(hill.capturing), fill = true })
+      { color = team_color(st.capturing), fill = true })
   end
   if rows == 0 then
     ui.text(x + 8, y + 44, 'No points yet', { color = 'white' })
     return
   end
   for i = 1, rows do
-    local s = hill.scores[i]
+    local s = st.scores[i]
     local ry = y + 44 + 14 * (i - 1)
     local c = team_color(s.freq)
     ui.text(x + 8, ry, s.freq == my_freq() and 'You' or ('Freq ' .. s.freq), { color = c })
     local mw = w - 110
     ui.rect(x + 66, ry + 3, mw, 6, { color = c })
-    ui.rect(x + 66, ry + 3, math.floor(mw * math.min(1, s.score / hill.target)), 6, { color = c, fill = true })
+    ui.rect(x + 66, ry + 3, math.floor(mw * math.min(1, s.score / st.target)), 6, { color = c, fill = true })
     ui.text(x + w - 8, ry, tostring(s.score), { color = c, align = 'right' })
   end
 end
 
 function on_draw_hud(ui)
-  if hill and age <= STALE then
+  local st = hill
+  if st and age <= STALE then
     local x0 = ui.from_world(0, 0)
     local x1 = ui.from_world(1000, 0)
     local zoom = (x1 - x0) / 1000
-    draw_ring(ui, zoom)
-    panel(ui)
+    draw_ring(ui, zoom, st)
+    panel(ui, st)
   end
   if banner_left > 0 and banner then
     local w = ui.text_width(banner) + 24
