@@ -8,7 +8,7 @@ license = "GPL-2.0-or-later"
 
 [files]
 "assets/voice/phrases.txt" = "fad87cc9bea6099d5d95f2d586af9348328c30a655738d40dfa189eedf611cb1"
-"scripts/main.lua" = "16f29ce9b87c7a8fe13c4435db55690ea865f61955542c2ab41814716eedbeb9"
+"scripts/main.lua" = "8d4b9ef79377676b5edb5a53909f64d196943c7e51456096429884a8a26b40c0"
 "sounds/voice1/aa.wav" = "be7c3631a96e993f1c1f280b711bb212ada7fe8d255a04591137e4c6dfa58f54"
 "sounds/voice1/ab.wav" = "c374504d64c091916898a3db89f6f2595092819c985d506821685195ce771eef"
 "sounds/voice1/ac.wav" = "dcf27a475ab41a6cfb14988421caef979e4c4b889c5498e7f78a524a15b14997"

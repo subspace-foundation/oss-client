@@ -37,6 +37,9 @@ pub enum Out {
     Played { pack: String, asset: String },
     /// A line the script printed.
     Print { pack: String, line: String },
+    /// Text the pack put in the chat line (`oss.chat_input`); a bot has none,
+    /// so it is only logged.
+    ChatLine { pack: String, text: String },
     /// A call that failed, or the pack stopping.
     Error { pack: String, message: String },
     /// What a draw hook drew, when it differs from the last time.
@@ -267,6 +270,17 @@ impl BotPacks {
             .list
             .iter()
             .any(|p| p.script.is_running() && p.api.has_capture());
+        // Space types and is not captured: it ends the capture, and the pack
+        // may hand what it held to the chat line.
+        if captured && key == "Space" {
+            for p in &mut self.list {
+                if p.script.is_running() && p.api.has_capture() {
+                    let o = p.script.release_keys(oss_sandbox::Release::Typing, now);
+                    p.take(&o, &mut out);
+                }
+            }
+            return out;
+        }
         for p in &mut self.list {
             let takes = if captured && is_captured_key(key) {
                 p.api.has_capture()
@@ -285,7 +299,7 @@ impl BotPacks {
                 p.take(&o, &mut out);
             }
             if key == "Esc" && p.api.has_capture() {
-                let o = p.script.release_keys(now);
+                let o = p.script.release_keys(oss_sandbox::Release::Esc, now);
                 p.take(&o, &mut out);
             }
         }
@@ -372,6 +386,10 @@ impl Running {
                 Effect::Sound { asset, .. } if !hard => out.push(Out::Played {
                     pack: self.pack_id.clone(),
                     asset: asset.clone(),
+                }),
+                Effect::ChatInput(text) if !hard => out.push(Out::ChatLine {
+                    pack: self.pack_id.clone(),
+                    text: text.clone(),
                 }),
                 _ => {}
             }

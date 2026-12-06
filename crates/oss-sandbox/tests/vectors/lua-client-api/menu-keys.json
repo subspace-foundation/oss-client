@@ -472,6 +472,239 @@
       }
     },
     {
+      "id": "menu-key-one-letter",
+      "description": "A pack holds one letter at most: a second is refused, the same one again is not, and a function key still may be.",
+      "section": "menu-keys-and-key-capture",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_load() local t = {} for _, k in ipairs({'V', 'B', 'V', 'F8'}) do t[#t + 1] = tostring(oss.bind_menu_key(k)) end print(table.concat(t, ',')) end",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "true,false,true,true"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "menu-key-letter-not-allowed",
+      "description": "Where the client allows the pack no letter (a required pack, or the player said no), every letter is refused and a function key is not.",
+      "section": "menu-keys-and-key-capture",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ],
+          "letter_menu_key": false
+        },
+        "source": "function on_load() print(tostring(oss.bind_menu_key('V')) .. ',' .. tostring(oss.bind_menu_key('F8'))) end",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "false,true"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
       "id": "bind-key-still-refuses-letters",
       "description": "bind_key still refuses letters.",
       "section": "menu-keys-and-key-capture",
@@ -1904,6 +2137,897 @@
           ]
         }
       }
+    },
+    {
+      "id": "release-reason-esc",
+      "description": "The release event says why the capture ended: esc.",
+      "section": "menu-keys-and-key-capture",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) if ev.kind == 'key' then oss.capture_keys() else print(ev.reason) end end",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "key",
+                "key": "V",
+                "down": true
+              }
+            ]
+          },
+          {
+            "game": "release",
+            "data": {
+              "reason": "esc"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "capture_keys": {}
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "release_keys": {}
+                },
+                {
+                  "print": "esc"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "release-reason-idle",
+      "description": "The release event says why the capture ended: idle.",
+      "section": "menu-keys-and-key-capture",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) if ev.kind == 'key' then oss.capture_keys() else print(ev.reason) end end",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "key",
+                "key": "V",
+                "down": true
+              }
+            ]
+          },
+          {
+            "game": "release",
+            "data": {
+              "reason": "idle"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "capture_keys": {}
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "release_keys": {}
+                },
+                {
+                  "print": "idle"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "release-reason-client",
+      "description": "The release event says why the capture ended: client.",
+      "section": "menu-keys-and-key-capture",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) if ev.kind == 'key' then oss.capture_keys() else print(ev.reason) end end",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "key",
+                "key": "V",
+                "down": true
+              }
+            ]
+          },
+          {
+            "game": "release",
+            "data": {
+              "reason": "client"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "capture_keys": {}
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "release_keys": {}
+                },
+                {
+                  "print": "client"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "release-reason-typing",
+      "description": "The release event says why the capture ended: typing.",
+      "section": "menu-keys-and-key-capture",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) if ev.kind == 'key' then oss.capture_keys() else print(ev.reason) end end",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "key",
+                "key": "V",
+                "down": true
+              }
+            ]
+          },
+          {
+            "game": "release",
+            "data": {
+              "reason": "typing"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "capture_keys": {}
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "release_keys": {}
+                },
+                {
+                  "print": "typing"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "release-typing-hands-back",
+      "description": "A typing release is the player's own key: the pack may hand its keys to the chat line.",
+      "section": "menu-keys-and-key-capture",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) if ev.kind == 'key' then oss.capture_keys() else oss.chat_input('vs') end end",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "key",
+                "key": "V",
+                "down": true
+              }
+            ]
+          },
+          {
+            "game": "release",
+            "data": {
+              "reason": "typing"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "capture_keys": {}
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "release_keys": {}
+                },
+                {
+                  "chat_input": {
+                    "text": "vs"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "release-idle-no-chat-input",
+      "description": "An idle release is not the player's key: chat_input is refused.",
+      "section": "menu-keys-and-key-capture",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) if ev.kind == 'key' then oss.capture_keys() else oss.chat_input('vs') end end",
+        "steps": [
+          {
+            "call": "on_ui_event",
+            "args": [
+              {
+                "kind": "key",
+                "key": "V",
+                "down": true
+              }
+            ]
+          },
+          {
+            "game": "release",
+            "data": {
+              "reason": "idle"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "capture_keys": {}
+                }
+              ]
+            },
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
     },
     {
       "id": "release-event-not-held",

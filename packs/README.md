@@ -8,8 +8,10 @@ what `oss-pack pack <folder>` writes, which a zone copies into its `packs/` fold
 Quick voice lines from the keyboard (spec page `voice-menu`, 0.2): V opens the menu when the
 chat line is empty, then a letter per category and per line. V G H says "Hi!" to everyone,
 V D B "Defend the base!" to the team. Backspace goes up a level, Esc closes, four idle
-seconds close it too. A letter that means nothing at the top goes to the chat line, so a
-message starting with "v" still types.
+seconds close it too. A message that starts with "v" still types: a key that leads nowhere
+in the menu (a letter with no line or menu, a space, a punctuation mark) hands everything
+typed since V to the chat line. Only a word whose letters spell a whole line's keys says that
+line. In the Packs menu (Esc, then P), K turns a pack's letter key off; it then opens with F8.
 
 | Key | Category | Key | Category |
 | --- | --- | --- | --- |
@@ -41,6 +43,11 @@ The pack (script, phrase table and clips) is GPL-2.0-or-later, like the client.
 The clips in `voice-menu/sounds/voice1/` were made by `scripts/voice-clips.py` with
 [Chatterbox](https://github.com/resemble-ai/chatterbox) (MIT licence, code and weights) in
 its built-in default voice, then lowered, compressed and trimmed with ffmpeg. Nobody was
-recorded and no voice was cloned. Anyone can remake them, or a different voice set, from the
+recorded and no voice was cloned. Two things come with Chatterbox's output:
+
+- the default voice is the voice prompt (conditioning) Resemble AI ships with the model, so
+  the voice is Resemble's, under the model's MIT licence;
+- Chatterbox marks everything it speaks with Resemble's imperceptible Perth watermark, which
+  says the audio was made by AI. The ffmpeg treatment was not made to keep or to remove it. Anyone can remake them, or a different voice set, from the
 phrase table with that script. A zone that wants another voice adds a `voice` record and a
 `sounds/voice<id>/` folder; players pick it with a digit at the top of the menu.

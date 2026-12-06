@@ -123,7 +123,7 @@ impl Script<ClientApi> {
         self.not_run()
     }
 
-    pub fn release_keys(&mut self, _now_ms: u64) -> Outcome {
+    pub fn release_keys(&mut self, _reason: crate::Release, _now_ms: u64) -> Outcome {
         self.not_run()
     }
 

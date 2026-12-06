@@ -21,7 +21,7 @@ use oss_sandbox::client::{
     ClientApi, ClientState, Command, GameEvent, Pack as Script, Player, Screen, UiEvent, Walls,
 };
 use oss_sandbox::store::Store;
-use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome};
+use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome, Release};
 use oss_session::pack::Pack;
 
 use super::start_spots::Rect;
@@ -318,11 +318,25 @@ impl Packs {
 
     /// Starts a pack's script, if it has one. A pack whose script fails to
     /// load is reported and stays off; the game goes on.
+    #[cfg(test)]
     pub fn start(
         &mut self,
         pack: &Pack,
         pack_idx: u16,
         reserved_keys: BTreeSet<String>,
+    ) -> Vec<Request> {
+        self.start_as(pack, pack_idx, reserved_keys, true)
+    }
+
+    /// [`Packs::start`], saying whether the pack may hold a letter as its
+    /// menu key: not a pack the zone requires, nor one whose letter key the
+    /// player turned off.
+    pub fn start_as(
+        &mut self,
+        pack: &Pack,
+        pack_idx: u16,
+        reserved_keys: BTreeSet<String>,
+        letter_key: bool,
     ) -> Vec<Request> {
         let name = pack.manifest.name.clone();
         let Some(entry) = &pack.entry else {
@@ -360,6 +374,7 @@ impl Packs {
                 .filter(|p| p.pack_id != pack.manifest.pack_id)
                 .flat_map(|p| p.api.menu_keys())
                 .collect(),
+            no_letter_menu_key: !letter_key,
             ..Default::default()
         });
         let now = self.now();
@@ -405,6 +420,13 @@ impl Packs {
 
     /// Whether this pack's script is running.
     pub fn any_running(&self, pack_id: &str) -> bool {
+        self.list
+            .iter()
+            .any(|p| p.pack_id == pack_id && p.script.is_running())
+    }
+
+    /// Whether the pack's script is running.
+    pub fn is_running(&self, pack_id: &str) -> bool {
         self.list
             .iter()
             .any(|p| p.pack_id == pack_id && p.script.is_running())
@@ -712,7 +734,7 @@ impl Packs {
             let o = p.script.tick(dt, now);
             p.take(&o, now, &mut out, &mut self.console);
             if p.api.has_capture() && now.saturating_sub(self.capture_key_at) >= CAPTURE_IDLE_MS {
-                let o = p.script.release_keys(now);
+                let o = p.script.release_keys(Release::Idle, now);
                 p.take(&o, now, &mut out, &mut self.console);
             }
             let o = p.script.advance_to(now);
@@ -732,9 +754,7 @@ impl Packs {
         let now = self.now();
         let mut out = Vec::new();
         let mut taken = false;
-        if down {
-            self.capture_key_at = now;
-        }
+        let held = self.capture_held();
         for p in &mut self.list {
             let menu = !oss_sandbox::client::is_letter_key(name)
                 && p.api.menu_keys().iter().any(|k| k == name);
@@ -749,6 +769,11 @@ impl Packs {
                 );
                 p.take(&o, now, &mut out, &mut self.console);
             }
+        }
+        // Only captured keys keep a capture alive; a key that started one
+        // starts its idle time.
+        if !held && self.capture_held() {
+            self.capture_key_at = now;
         }
         (taken, out)
     }
@@ -808,7 +833,7 @@ impl Packs {
             p.take(&o, now, &mut out, &mut self.console);
         }
         if name == "Esc" && p.api.has_capture() {
-            let o = p.script.release_keys(now);
+            let o = p.script.release_keys(Release::Esc, now);
             p.take(&o, now, &mut out, &mut self.console);
         }
         (true, out)
@@ -817,11 +842,24 @@ impl Packs {
     /// The client ends any pack's key capture (one of its own menus opened,
     /// the player left the arena): the pack hears `release`.
     pub fn release_capture(&mut self) -> Vec<Request> {
+        self.release_capture_for(Release::Client)
+    }
+
+    /// A key that types, and is not one the capture takes (Space, a
+    /// punctuation mark), ends the capture: the pack hears `release` with
+    /// reason `typing` and may hand what it held to the chat line (its
+    /// `chat_input` comes first in the requests), and the key then goes on to
+    /// the chat line.
+    pub fn release_capture_typing(&mut self) -> Vec<Request> {
+        self.release_capture_for(Release::Typing)
+    }
+
+    fn release_capture_for(&mut self, reason: Release) -> Vec<Request> {
         let now = self.now();
         let mut out = Vec::new();
         for p in &mut self.list {
             if p.script.is_running() && p.api.has_capture() {
-                let o = p.script.release_keys(now);
+                let o = p.script.release_keys(reason, now);
                 p.take(&o, now, &mut out, &mut self.console);
             } else {
                 p.api.drop_capture();
@@ -854,7 +892,7 @@ impl Packs {
     /// A click at a UI position: a pack button there gets a click event.
     pub fn click(&mut self, x: f32, y: f32) -> (bool, Vec<Request>) {
         let now = self.now();
-        self.capture_key_at = now;
+        let held = self.capture_held();
         let mut out = Vec::new();
         for p in self.list.iter_mut().rev() {
             if !p.script.is_running() {
@@ -869,6 +907,9 @@ impl Packs {
             {
                 let o = p.script.ui_event(&UiEvent::Click { id }, now);
                 p.take(&o, now, &mut out, &mut self.console);
+                if !held && self.capture_held() {
+                    self.capture_key_at = now;
+                }
                 return (true, out);
             }
         }
@@ -2404,6 +2445,93 @@ mod tests {
             "{out:?}"
         );
         assert!(!packs.capture_held());
+    }
+
+    /// "vs the team": V, then S (the Self menu), then a space. The space
+    /// types, so the capture ends and the chat line gets "vs" back before it;
+    /// nothing is said.
+    #[test]
+    fn a_message_whose_second_letter_is_a_menu_still_types() {
+        let mut packs = started_voice_menu();
+        packs.menu_key("V");
+        let (_, out) = packs.captured_key("S");
+        assert!(sent(&out).is_empty());
+        assert!(packs.capture_held(), "S is the Self menu");
+        let out = packs.release_capture_typing();
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, Request::ChatInput(t) if t == "vs")),
+            "{out:?}"
+        );
+        assert!(sent(&out).is_empty());
+        assert!(!packs.capture_held());
+        assert!(hud_text(&mut packs).is_empty());
+    }
+
+    /// Deeper down too: a letter with no line or menu under V G hands
+    /// "vgx" to the chat line, and Backspace takes a letter off what is
+    /// handed back.
+    #[test]
+    fn a_letter_that_leads_nowhere_hands_back_everything_typed() {
+        let mut packs = started_voice_menu();
+        packs.menu_key("V");
+        packs.captured_key("G");
+        let (_, out) = packs.captured_key("X");
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, Request::ChatInput(t) if t == "vgx")),
+            "{out:?}"
+        );
+        assert!(sent(&out).is_empty() && !packs.capture_held());
+
+        packs.menu_key("V");
+        packs.captured_key("G");
+        packs.captured_key("C");
+        packs.captured_key("Backspace");
+        let (_, out) = packs.captured_key("E");
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, Request::ChatInput(t) if t == "vge")),
+            "{out:?}"
+        );
+    }
+
+    /// Only captured keys keep the menu open: a function key or a click
+    /// does not put off the four idle seconds.
+    #[test]
+    fn only_captured_keys_keep_the_menu_open() {
+        let mut packs = started_voice_menu();
+        packs.menu_key("V");
+        packs.started -= std::time::Duration::from_millis(super::CAPTURE_IDLE_MS - 500);
+        packs.key("F5", true);
+        packs.click(1.0, 1.0);
+        packs.started -= std::time::Duration::from_millis(600);
+        packs.tick(1.0, None, &[], Some("Arena One"), &reserved());
+        assert!(!packs.capture_held());
+    }
+
+    /// A captured key does keep it open.
+    #[test]
+    fn a_captured_key_keeps_the_menu_open() {
+        let mut packs = started_voice_menu();
+        packs.menu_key("V");
+        packs.started -= std::time::Duration::from_millis(super::CAPTURE_IDLE_MS - 500);
+        packs.captured_key("G");
+        packs.started -= std::time::Duration::from_millis(600);
+        packs.tick(1.0, None, &[], Some("Arena One"), &reserved());
+        assert!(packs.capture_held());
+    }
+
+    /// A pack allowed no letter (the zone requires it, or the player said
+    /// no) opens with F8 instead, and V types.
+    #[test]
+    fn a_pack_without_a_letter_key_opens_with_a_function_key() {
+        let mut packs = Packs::default();
+        packs.start_as(&voice_menu(), 2, reserved(), false);
+        packs.arena(Some("Arena One"));
+        assert!(!packs.menu_key("V").0, "V is not the pack's");
+        assert!(packs.key("F8", true).0, "F8 is");
+        assert!(packs.capture_held());
     }
 
     /// `SAY` from the zone plays the phrase's clip in that voice; a silence

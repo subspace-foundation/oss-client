@@ -18,7 +18,7 @@ use crate::Script;
 use crate::store::Saved;
 use crate::store::Store;
 #[cfg(feature = "lua")]
-use crate::{Align, Api, Color, DrawOp, Effect, Host, Layer, Outcome, Value, limit};
+use crate::{Align, Api, Color, DrawOp, Effect, Host, Layer, Outcome, Release, Value, limit};
 
 /// The largest `oss.send` payload: the default frame limit minus the header.
 pub const MAX_SEND: usize = 472;
@@ -355,6 +355,9 @@ pub struct ClientState {
     /// Letters other packs hold as their menu key: `oss.bind_menu_key`
     /// refuses them.
     pub menu_keys_taken: BTreeSet<String>,
+    /// `oss.bind_menu_key` refuses every letter: the pack is one the zone
+    /// requires, or the player turned its letter key off.
+    pub no_letter_menu_key: bool,
 }
 
 /// Whether `oss.read` may return the pack file at `path`: a file under
@@ -891,7 +894,11 @@ impl Api for ClientApi {
                 let key = key.to_string_lossy();
                 let mut i = inner.borrow_mut();
                 let ok = if is_letter_key(&key) {
-                    !i.state.menu_keys_taken.contains(&key)
+                    // One letter per pack, never one another pack holds, and
+                    // none where the player (or a required pack) says no.
+                    !i.state.no_letter_menu_key
+                        && !i.state.menu_keys_taken.contains(&key)
+                        && !i.menu_keys.iter().any(|k| is_letter_key(k) && *k != key)
                 } else {
                     is_key_name(&key) && !i.state.reserved_keys.contains(&key)
                 };
@@ -1193,19 +1200,27 @@ impl Script<ClientApi> {
     }
 
     /// The client ended the pack's key capture (Esc, four idle seconds, the
-    /// player left the arena, a client menu opened). If the pack held it,
-    /// the capture ends and `on_ui_event({ kind = "release" })` is called;
+    /// player left the arena, a client menu opened, a key that types and is
+    /// not captured). If the pack held it, the capture ends and
+    /// `on_ui_event({ kind = "release", reason })` is called;
     /// otherwise nothing is delivered (empty values).
-    pub fn release_keys(&mut self, now_ms: u64) -> Outcome {
+    pub fn release_keys(&mut self, reason: Release, now_ms: u64) -> Outcome {
         let inner = self.api().0.clone();
         if !std::mem::take(&mut inner.borrow_mut().capture) {
             return Outcome::values(Vec::new());
         }
+        // Esc and typing are the player's own keys: the pack may hand what
+        // it held back to the chat line.
+        let own = matches!(reason, Release::Esc | Release::Typing);
+        inner.borrow_mut().input_call = own;
         let mut out = self.call_with("on_ui_event", now_ms, move |lua| {
             let t = lua.create_table()?;
             t.raw_set("kind", "release")?;
+            t.raw_set("reason", reason.as_str())?;
             Ok(MultiValue::from_vec(vec![LuaValue::Table(t)]))
         });
+        inner.borrow_mut().input_call = false;
+        out.effects.retain(|e| *e != Effect::ReleaseKeys);
         out.effects.insert(0, Effect::ReleaseKeys);
         out
     }

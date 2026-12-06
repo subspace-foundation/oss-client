@@ -6,8 +6,10 @@
 -- the top, a digit picks the voice. The phrases are the pack's phrase table
 -- (assets/voice/phrases.txt, spec page voice-menu); the zone sends the line
 -- as the player's own chat, so everyone reads it, and clients holding the
--- pack play its clip. A letter that means nothing at the top hands "v" and
--- that letter to the chat line, so a message starting with v still types.
+-- pack play its clip. A message that starts with v still types: a key that
+-- leads nowhere in the menu (a letter with no line or menu, a space, a
+-- punctuation mark) hands everything typed since V to the chat line. Only
+-- a word whose letters spell a whole line's keys says that line.
 
 local SAY_REQ, NACK, SAY = 0x04, 0x03, 0x05
 local PHRASES = 'assets/voice/phrases.txt'
@@ -16,6 +18,7 @@ local LINE_H = 12
 local menus, phrases, voices = {}, {}, {} -- by code; voices in file order
 local order = {} -- every menu and phrase code, in file order
 local open, path = false, ''
+local typed = '' -- every key since the menu opened, as the chat line would have it
 local key -- the menu key we hold
 local voice = 1
 local clock = 0
@@ -79,8 +82,14 @@ function on_load()
 end
 
 local function close()
-  open, path = false, ''
+  open, path, typed = false, '', ''
   oss.release_keys()
+end
+
+-- The player was writing a message: give the chat line what they typed.
+local function hand_back(text)
+  open, path, typed = false, '', ''
+  oss.chat_input(text)
 end
 
 local function say(code)
@@ -91,6 +100,7 @@ end
 local function open_menu()
   if oss.capture_keys() then
     open, path = true, ''
+    typed = #key == 1 and key:lower() or ''
   end
 end
 
@@ -101,16 +111,21 @@ local function letter(l)
     say(code)
   elseif menus[code] then
     path = code
-  elseif path == '' and #key == 1 then
+    typed = typed .. l
+  elseif #key == 1 then
     -- Not a voice line: the player was typing a message.
-    open, path = false, ''
-    oss.chat_input(key:lower() .. l)
+    hand_back(typed .. l)
   end
 end
 
 function on_ui_event(ev)
   if ev.kind == 'release' then
-    open, path = false, ''
+    -- A space or a punctuation mark: the player is writing, and that key
+    -- follows what we hand back.
+    if ev.reason == 'typing' and open and typed ~= '' then
+      hand_back(typed)
+    end
+    open, path, typed = false, '', ''
     return
   end
   if ev.kind ~= 'key' or not ev.down then return end
@@ -120,16 +135,24 @@ function on_ui_event(ev)
   end
   local k = ev.key
   if k == 'Esc' then
-    open, path = false, ''
+    open, path, typed = false, '', ''
   elseif k == 'Backspace' then
-    if path == '' then close() else path = path:sub(1, -2) end
+    if path == '' then
+      close()
+    else
+      path = path:sub(1, -2)
+      typed = typed:sub(1, -2)
+    end
   elseif k:match('^%u$') then
     letter(k:lower())
-  elseif k:match('^%d$') and path == '' then
-    local v = has_voice(tonumber(k))
+  elseif k:match('^%d$') then
+    local v = path == '' and has_voice(tonumber(k))
     if v then
       voice = v.id
       oss.save('voice', voice)
+      typed = typed .. k
+    elseif #key == 1 then
+      hand_back(typed .. k)
     end
   end
 end

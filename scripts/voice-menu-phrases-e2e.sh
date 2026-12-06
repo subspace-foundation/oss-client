@@ -8,8 +8,9 @@
 #   2. The same player presses V D B: the other spectator (same team) reads
 #      "Defend the base!" as team chat and plays db.wav; a player in a ship
 #      (another team) hears nothing.
-#   3. V then E (no such menu) does not send anything: it was the start of a
-#      typed message.
+#   3. V then E (no such menu), and V S then a space ("vs the team": S is
+#      the Self menu), send nothing: they were the start of a typed message,
+#      and the pack hands "ve" and "vs" back to the chat line.
 #
 # Usage: scripts/voice-menu-phrases-e2e.sh [workdir]
 #   OSS_SERVER_DIR  an oss-server checkout with the voice module's phrases
@@ -92,5 +93,8 @@ done
 refuse enemy "Defend the base!"
 refuse enemy "db.wav"
 refuse speaker "DATA 04 01 01 65"
+expect speaker "fills the chat line: ve"
+expect speaker "fills the chat line: vs"
+refuse speaker "DATA 04 01 02 73"
 for b in speaker mate enemy classic; do refuse "$b" "panicked"; done
 say "all checks passed (logs in $work)"

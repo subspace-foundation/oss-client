@@ -523,6 +523,7 @@ fn describe(o: &Out) -> String {
         Out::Send { payload, .. } => format!("sends the zone DATA {}", hex_bytes(payload)),
         Out::Played { asset, .. } => format!("plays {asset}"),
         Out::Print { line, .. } => format!("prints: {line}"),
+        Out::ChatLine { text, .. } => format!("fills the chat line: {text}"),
         Out::Error { message, .. } => format!("error: {message}"),
         Out::Drew { layer, ops, .. } => {
             let hook = match layer {

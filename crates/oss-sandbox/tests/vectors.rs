@@ -9,7 +9,7 @@ use oss_sandbox::client::{
     ChatKind, ClientApi, ClientState, Command, GameEvent, Player, Screen, UiEvent, Walls,
 };
 use oss_sandbox::store::{Saved, Store};
-use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
+use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Release, Script, Value};
 use serde_json::{Value as Json, json};
 
 fn dir() -> PathBuf {
@@ -222,6 +222,7 @@ fn client_api(host: &Json) -> ClientApi {
             })
             .unwrap_or_default(),
         menu_keys_taken: strings("menu_keys_taken"),
+        no_letter_menu_key: host["letter_menu_key"].as_bool() == Some(false),
     })
 }
 
@@ -336,7 +337,11 @@ impl Runner for Script<ClientApi> {
             return self.select(data["pid"].as_i64(), now);
         }
         if kind == "release" {
-            return self.release_keys(now);
+            let reason = data["reason"]
+                .as_str()
+                .map_or(Some(Release::Client), Release::from_name)
+                .expect("a release reason the spec names");
+            return self.release_keys(reason, now);
         }
         self.game(&game_event(kind, data), now)
     }

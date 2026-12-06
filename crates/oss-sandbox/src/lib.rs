@@ -304,6 +304,46 @@ pub enum Effect {
     ReleaseKeys,
 }
 
+/// Why the client ended a pack's key capture: the `reason` of the
+/// `release` event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Release {
+    /// The player pressed Esc.
+    Esc,
+    /// Four seconds passed with no captured key.
+    Idle,
+    /// The client took the keys back: the player left the arena, a client
+    /// menu opened, the pack is stopping.
+    Client,
+    /// The player pressed a key that types and is not captured (Space, a
+    /// punctuation mark): it goes on to the chat line.
+    Typing,
+}
+
+impl Release {
+    /// The name the event carries.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Release::Esc => "esc",
+            Release::Idle => "idle",
+            Release::Client => "client",
+            Release::Typing => "typing",
+        }
+    }
+
+    /// The reason by name (the conformance vectors' `release` step).
+    pub fn from_name(name: &str) -> Option<Self> {
+        [
+            Release::Esc,
+            Release::Idle,
+            Release::Client,
+            Release::Typing,
+        ]
+        .into_iter()
+        .find(|r| r.as_str() == name)
+    }
+}
+
 /// What one step did.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {

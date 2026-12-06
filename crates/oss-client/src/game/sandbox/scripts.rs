@@ -263,6 +263,16 @@ impl Sandbox {
                 }
                 continue;
             }
+            // A key that types and is not captured (Space, a punctuation mark,
+            // a character from an IME) means the player is writing a message:
+            // the capture ends, the pack may hand what it held to the chat
+            // line, and this key goes on after it.
+            if self.pack_host.capture_held() && ends_capture_by_typing(&stroke) {
+                let out = self.pack_host.release_capture_typing();
+                self.pack_requests(out);
+                kept.push(stroke);
+                continue;
+            }
             let Some(key) = stroke.first_press() else {
                 kept.push(stroke);
                 continue;
@@ -680,6 +690,51 @@ fn pack_command(c: &oss_session::commands::CommandEntry) -> Command {
         .filter(|(bit, _)| c.targets & bit != 0)
         .map(|(_, w)| w.to_string())
         .collect(),
+    }
+}
+
+/// Whether a key, while a pack holds the key capture, means the player is
+/// writing a message: it types a character and the capture does not take it
+/// (Space, a punctuation mark, a character from an IME). Held repeats do not
+/// count; the key that started them did.
+fn ends_capture_by_typing(stroke: &Stroke) -> bool {
+    let captured = stroke
+        .key
+        .is_some_and(|k| oss_sandbox::client::is_captured_key(&key_name(k)));
+    !captured && !stroke.repeat && stroke.text.is_some_and(|c| !c.is_control())
+}
+
+#[cfg(test)]
+mod typing_tests {
+    use winit::keyboard::KeyCode;
+
+    use super::ends_capture_by_typing;
+    use crate::game::input::Stroke;
+
+    /// Space and punctuation end a capture; the captured keys, keys that
+    /// type nothing and held repeats do not.
+    #[test]
+    fn keys_that_type_and_are_not_captured_end_a_capture() {
+        assert!(ends_capture_by_typing(
+            &Stroke::press(KeyCode::Space).typing(' ')
+        ));
+        assert!(ends_capture_by_typing(
+            &Stroke::press(KeyCode::Comma).typing(',')
+        ));
+        assert!(ends_capture_by_typing(&Stroke::text('é')));
+        assert!(!ends_capture_by_typing(
+            &Stroke::press(KeyCode::KeyS).typing('s')
+        ));
+        assert!(!ends_capture_by_typing(
+            &Stroke::press(KeyCode::Digit2).typing('2')
+        ));
+        assert!(!ends_capture_by_typing(
+            &Stroke::press(KeyCode::Backspace).typing('\u{8}')
+        ));
+        assert!(!ends_capture_by_typing(&Stroke::press(KeyCode::ArrowUp)));
+        let mut held = Stroke::press(KeyCode::Space).typing(' ');
+        held.repeat = true;
+        assert!(!ends_capture_by_typing(&held));
     }
 }
 
