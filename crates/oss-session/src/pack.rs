@@ -16,8 +16,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
+
+use crate::store::{BlobStore, FolderStore, Stored};
 
 /// The pack script API this client implements. No script runtime exists yet;
 /// 1 is the first version, and the lowest a pack may ask for.
@@ -1028,52 +1031,53 @@ pub fn load_local(path: &Path) -> Result<Pack, PackError> {
 
 // ---- cache ----
 
-/// Downloaded pack archives, one file per archive hash:
-/// `<dir>/<sha256 hex>.zip`. One cache serves every zone, so two zones that
-/// serve the same bytes share one copy.
+/// Downloaded pack archives, one blob per archive hash, named
+/// `<sha256 hex>.zip`. One cache serves every zone, so two zones that serve
+/// the same bytes share one copy. On the desktop the blobs are files in a
+/// folder ([`PackCache::new`]); a browser keeps them elsewhere
+/// ([`PackCache::with_store`]).
 #[derive(Debug, Clone)]
 pub struct PackCache {
-    dir: PathBuf,
+    store: Arc<dyn BlobStore>,
 }
 
 impl PackCache {
+    /// The cache in a folder: `<dir>/<sha256 hex>.zip`.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self::with_store(Arc::new(FolderStore::new(dir)))
     }
 
-    pub fn dir(&self) -> &Path {
-        &self.dir
+    /// The cache in any store.
+    pub fn with_store(store: Arc<dyn BlobStore>) -> Self {
+        Self { store }
     }
 
-    /// Where the archive with this hash is kept. The name is the hash in hex,
-    /// so nothing from the network reaches the file system.
-    pub fn path(&self, sha256: &[u8; 32]) -> PathBuf {
-        self.dir.join(format!("{}.zip", hex(sha256)))
+    /// The name the archive with this hash is kept under. It is the hash in
+    /// hex, so nothing from the network names anything in the store.
+    pub fn key(sha256: &[u8; 32]) -> String {
+        format!("{}.zip", hex(sha256))
     }
 
     /// The cached pack with this hash, checked again: its bytes must still
     /// hash to `sha256` and pass the archive checks. Anything else is a miss,
-    /// and the bad file is removed so it is fetched afresh.
+    /// and the bad blob is removed so it is fetched afresh.
     /// A hit counts as a use for [`installed`](Self::installed)'s order.
     pub fn load(&self, sha256: &[u8; 32], api: u8, ext: u8) -> Option<Pack> {
         let pack = self.check(sha256, api, ext)?;
-        touch(&self.path(sha256));
+        self.store.touch(&Self::key(sha256));
         Some(pack)
     }
 
     /// [`load`](Self::load) without marking the pack as used.
     fn check(&self, sha256: &[u8; 32], api: u8, ext: u8) -> Option<Pack> {
-        let path = self.path(sha256);
-        let bytes = std::fs::read(&path).ok()?;
+        let key = Self::key(sha256);
+        let bytes = self.store.read(&key)?;
         let valid = (self::sha256(&bytes) == *sha256)
             .then(|| validate_archive(&bytes, api, ext).ok())
             .flatten();
         if valid.is_none() {
-            log::warn!(
-                "cached pack {} is damaged; fetching it again",
-                path.display()
-            );
-            let _ = std::fs::remove_file(&path);
+            log::warn!("cached pack {key} is damaged; fetching it again");
+            let _ = self.store.remove(&key);
         }
         valid
     }
@@ -1083,16 +1087,9 @@ impl PackCache {
     /// is not a use, so it leaves the order as it was. Lazy, so a caller that
     /// stops early (the frame is full) reads no more archives than it lists.
     pub fn installed(&self, api: u8, ext: u8) -> impl Iterator<Item = InstalledPack> + '_ {
-        let mut found: Vec<([u8; 32], std::time::SystemTime)> = std::fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|e| {
-                let name = e.file_name();
-                let sha = parse_hex32(name.to_str()?.strip_suffix(".zip")?)?;
-                let used = e.metadata().ok()?.modified().ok()?;
-                Some((sha, used))
-            })
+        let mut found: Vec<([u8; 32], u64)> = self
+            .archives()
+            .map(|(sha, stored)| (sha, stored.used_ms))
             .collect();
         found.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         found.into_iter().filter_map(move |(sha, _)| {
@@ -1106,54 +1103,41 @@ impl PackCache {
         })
     }
 
-    /// How many archives the cache holds and their bytes on disk, without
-    /// reading them. Only files named as the cache names them count.
+    /// How many archives the cache holds and their bytes, without reading
+    /// them. Only blobs named as the cache names them count.
     pub fn usage(&self) -> (usize, u64) {
         self.archives()
-            .filter_map(|p| std::fs::metadata(p).ok())
-            .fold((0, 0), |(n, bytes), m| (n + 1, bytes + m.len()))
+            .fold((0, 0), |(n, bytes), (_, s)| (n + 1, bytes + s.len))
     }
 
     /// Empties the cache: every archive it named is removed, and nothing
-    /// else in the directory is touched. Packs already loaded keep running;
+    /// else in the store is touched. Packs already loaded keep running;
     /// the next connection downloads what its zone lists. Returns how many
     /// archives were removed.
     pub fn clear(&self) -> usize {
         self.archives()
-            .filter(|p| match std::fs::remove_file(p) {
+            .filter(|(_, s)| match self.store.remove(&s.key) {
                 Ok(()) => true,
                 Err(e) => {
-                    log::warn!("couldn't remove {}: {e}", p.display());
+                    log::warn!("couldn't remove cached pack {}: {e}", s.key);
                     false
                 }
             })
             .count()
     }
 
-    /// The cache's archive files: `<64 hex digits>.zip`.
-    fn archives(&self) -> impl Iterator<Item = PathBuf> {
-        std::fs::read_dir(&self.dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| {
-                e.file_name()
-                    .to_str()
-                    .and_then(|n| n.strip_suffix(".zip"))
-                    .and_then(parse_hex32)
-                    .is_some()
-            })
-            .map(|e| e.path())
+    /// The cache's archives: blobs named `<64 hex digits>.zip`.
+    fn archives(&self) -> impl Iterator<Item = ([u8; 32], Stored)> {
+        self.store.list().into_iter().filter_map(|s| {
+            let sha = parse_hex32(s.key.strip_suffix(".zip")?)?;
+            Some((sha, s))
+        })
     }
 
-    /// Stores an archive that has already passed its checks. Written to a
-    /// temporary name and renamed, so a reader never sees half a file.
+    /// Stores an archive that has already passed its checks. A reader never
+    /// sees half of it.
     pub fn store(&self, sha256: &[u8; 32], bytes: &[u8]) -> std::io::Result<()> {
-        std::fs::create_dir_all(&self.dir)?;
-        let path = self.path(sha256);
-        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-        std::fs::write(&tmp, bytes)?;
-        std::fs::rename(&tmp, &path)
+        self.store.write(&Self::key(sha256), bytes)
     }
 }
 
@@ -1163,16 +1147,6 @@ pub struct InstalledPack {
     pub pack_id: String,
     pub version: [u16; 3],
     pub sha256: [u8; 32],
-}
-
-/// Marks a cached archive as just used, for [`PackCache::installed`]'s
-/// order. A cache on a read-only disk still works, in no particular order.
-fn touch(path: &Path) {
-    let _ = std::fs::File::options()
-        .append(true)
-        .open(path)
-        // std's clock, as std::fs wants: a file's time, and a browser has no files.
-        .and_then(|f| f.set_modified(std::time::SystemTime::now()));
 }
 
 /// `"1.2.3"` as numbers; `None` for anything [`is_version`] refuses.
@@ -1229,48 +1203,83 @@ mod tests {
         }
     }
 
+    use crate::store::MemoryStore;
+
+    /// A cache in a fresh folder, and one in memory: every cache test runs
+    /// on both. The folder is removed when the guard drops.
+    fn caches(name: &str) -> Vec<(PackCache, Arc<dyn BlobStore>, Option<Dir>)> {
+        let dir = std::env::temp_dir().join(format!("oss-pack-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder: Arc<dyn BlobStore> = Arc::new(FolderStore::new(&dir));
+        let memory: Arc<dyn BlobStore> = Arc::new(MemoryStore::new());
+        vec![
+            (
+                PackCache::with_store(folder.clone()),
+                folder,
+                Some(Dir(dir)),
+            ),
+            (PackCache::with_store(memory.clone()), memory, None),
+        ]
+    }
+
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     #[test]
     fn the_cache_misses_on_damaged_or_foreign_bytes() {
-        let dir = std::env::temp_dir().join(format!("oss-pack-cache-{}", std::process::id()));
+        for (cache, store, _dir) in caches("damaged") {
+            let key = [7; 32];
+            assert_eq!(cache.load(&key, 1, 1), None, "nothing there");
+            // Bytes that do not hash to the key are a miss, and are removed.
+            cache.store(&key, b"not the pack").unwrap();
+            assert_eq!(cache.load(&key, 1, 1), None);
+            assert_eq!(store.read(&PackCache::key(&key)), None);
+            // Bytes that hash right but are not a pack are a miss too.
+            let junk = b"junk".to_vec();
+            let k = sha256(&junk);
+            cache.store(&k, &junk).unwrap();
+            assert_eq!(cache.load(&k, 1, 1), None);
+            assert_eq!(store.read(&PackCache::key(&k)), None);
+        }
+    }
+
+    /// The folder cache keeps the names it always had, so a cache from an
+    /// earlier version is still read.
+    #[test]
+    fn the_folder_cache_keeps_its_file_names() {
+        let dir = std::env::temp_dir().join(format!("oss-pack-names-{}", std::process::id()));
+        let _guard = Dir(dir.clone());
         let cache = PackCache::new(&dir);
-        let key = [7; 32];
-        assert_eq!(cache.load(&key, 1, 1), None, "nothing there");
-        // Bytes that do not hash to the key are a miss, and are removed.
-        cache.store(&key, b"not the pack").unwrap();
-        assert_eq!(cache.load(&key, 1, 1), None);
-        assert!(!cache.path(&key).exists());
-        // Bytes that hash right but are not a pack are a miss too.
-        let junk = b"junk".to_vec();
-        let k = sha256(&junk);
-        cache.store(&k, &junk).unwrap();
-        assert_eq!(cache.load(&k, 1, 1), None);
-        let _ = std::fs::remove_dir_all(&dir);
+        cache.store(&[0xab; 32], b"bytes").unwrap();
+        assert!(dir.join(format!("{}.zip", "ab".repeat(32))).is_file());
     }
 
     /// Clearing takes every archive and leaves everything else in the
-    /// directory alone; `usage` counts what clearing would take.
+    /// store alone; `usage` counts what clearing would take.
     #[test]
     fn clearing_the_cache_removes_only_its_archives() {
-        let dir = std::env::temp_dir().join(format!("oss-pack-clear-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let cache = PackCache::new(&dir);
-        assert_eq!(cache.usage(), (0, 0), "no directory");
-        assert_eq!(cache.clear(), 0);
-        cache.store(&[1; 32], b"first").unwrap();
-        cache.store(&[2; 32], b"second!").unwrap();
-        std::fs::write(dir.join("notes.zip"), b"mine").unwrap();
-        std::fs::write(dir.join("readme.txt"), b"mine").unwrap();
-        assert_eq!(cache.usage(), (2, 12));
-        assert_eq!(cache.clear(), 2);
-        assert_eq!(cache.usage(), (0, 0));
-        assert!(!cache.path(&[1; 32]).exists());
-        assert!(dir.join("notes.zip").exists());
-        assert!(dir.join("readme.txt").exists());
-        let _ = std::fs::remove_dir_all(&dir);
+        for (cache, store, _dir) in caches("clear") {
+            assert_eq!(cache.usage(), (0, 0), "nothing yet");
+            assert_eq!(cache.clear(), 0);
+            cache.store(&[1; 32], b"first").unwrap();
+            cache.store(&[2; 32], b"second!").unwrap();
+            store.write("notes.zip", b"mine").unwrap();
+            store.write("readme.txt", b"mine").unwrap();
+            assert_eq!(cache.usage(), (2, 12));
+            assert_eq!(cache.clear(), 2);
+            assert_eq!(cache.usage(), (0, 0));
+            assert_eq!(store.read(&PackCache::key(&[1; 32])), None);
+            assert!(store.read("notes.zip").is_some());
+            assert!(store.read("readme.txt").is_some());
+        }
     }
 
     /// `installed` lists the valid archives, most recently used first; a
-    /// load counts as a use, and stray or damaged files are left out.
+    /// load counts as a use, and stray or damaged blobs are left out.
     #[test]
     fn installed_lists_valid_packs_most_recent_first() {
         let fixture = |name: &str| {
@@ -1281,53 +1290,67 @@ mod tests {
             )
             .unwrap()
         };
-        let dir = std::env::temp_dir().join(format!("oss-pack-installed-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let cache = PackCache::new(&dir);
-        assert_eq!(cache.installed(API_VERSION, 1).count(), 0, "no directory");
         let voice = fixture("voice-menu.zip");
         let skin = fixture("asset-only.zip");
         let (v, s) = (sha256(&voice), sha256(&skin));
-        cache.store(&v, &voice).unwrap();
-        cache.store(&s, &skin).unwrap();
-        // Strays: a damaged archive, a name that is not a hash, a temp file.
-        cache.store(&[9; 32], b"damaged").unwrap();
-        std::fs::write(dir.join("notes.zip"), b"x").unwrap();
-        std::fs::write(dir.join(format!("{}.tmp1", hex(&v))), b"x").unwrap();
-        let age = |sha: &[u8; 32], secs: u64| {
-            std::fs::File::options()
-                .append(true)
-                .open(cache.path(sha))
-                .unwrap()
-                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs))
-                .unwrap();
-        };
-        age(&v, 1_000);
-        age(&s, 2_000);
-        let listed: Vec<_> = cache.installed(API_VERSION, 1).collect();
-        assert_eq!(
-            listed,
-            [
-                InstalledPack {
-                    pack_id: "example.skin".into(),
-                    version: [0, 2, 0],
-                    sha256: s,
-                },
-                InstalledPack {
-                    pack_id: "example.voice-menu".into(),
-                    version: [1, 0, 0],
-                    sha256: v,
-                },
-            ]
-        );
-        assert!(!cache.path(&[9; 32]).exists(), "the damaged one is removed");
-        // Listing is not a use: the order holds from one listing to the next.
-        assert_eq!(cache.installed(API_VERSION, 1).collect::<Vec<_>>(), listed);
-        // Using the older pack moves it to the front.
-        assert!(cache.load(&v, API_VERSION, 1).is_some());
-        let first = cache.installed(API_VERSION, 1).next().unwrap();
-        assert_eq!(first.sha256, v);
-        let _ = std::fs::remove_dir_all(&dir);
+        for (cache, store, dir) in caches("installed") {
+            assert_eq!(cache.installed(API_VERSION, 1).count(), 0, "empty");
+            // Strays: a damaged archive, a name that is not a hash, a temp file.
+            cache.store(&[9; 32], b"damaged").unwrap();
+            store.write("notes.zip", b"x").unwrap();
+            store.write(&format!("{}.tmp1", hex(&v)), b"x").unwrap();
+            // The older use first, then the newer; how a use is recorded is
+            // the store's business, so each is set its own way.
+            match &dir {
+                Some(Dir(dir)) => {
+                    cache.store(&v, &voice).unwrap();
+                    cache.store(&s, &skin).unwrap();
+                    let age = |sha: &[u8; 32], secs: u64| {
+                        std::fs::File::options()
+                            .append(true)
+                            .open(dir.join(PackCache::key(sha)))
+                            .unwrap()
+                            .set_modified(
+                                std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs),
+                            )
+                            .unwrap();
+                    };
+                    age(&v, 1_000);
+                    age(&s, 2_000);
+                }
+                None => {
+                    cache.store(&v, &voice).unwrap();
+                    cache.store(&s, &skin).unwrap();
+                }
+            }
+            let listed: Vec<_> = cache.installed(API_VERSION, 1).collect();
+            assert_eq!(
+                listed,
+                [
+                    InstalledPack {
+                        pack_id: "example.skin".into(),
+                        version: [0, 2, 0],
+                        sha256: s,
+                    },
+                    InstalledPack {
+                        pack_id: "example.voice-menu".into(),
+                        version: [1, 0, 0],
+                        sha256: v,
+                    },
+                ]
+            );
+            assert_eq!(
+                store.read(&PackCache::key(&[9; 32])),
+                None,
+                "the damaged one is removed"
+            );
+            // Listing is not a use: the order holds from one listing to the next.
+            assert_eq!(cache.installed(API_VERSION, 1).collect::<Vec<_>>(), listed);
+            // Using the older pack moves it to the front.
+            assert!(cache.load(&v, API_VERSION, 1).is_some());
+            let first = cache.installed(API_VERSION, 1).next().unwrap();
+            assert_eq!(first.sha256, v);
+        }
     }
 
     #[test]

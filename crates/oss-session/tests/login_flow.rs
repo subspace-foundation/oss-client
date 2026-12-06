@@ -1397,11 +1397,7 @@ fn a_pack_is_downloaded_once_then_comes_from_the_cache() {
         }
         other => panic!("{other:?}"),
     }
-    assert!(
-        oss_session::pack::PackCache::new(&cache)
-            .path(&sha)
-            .exists()
-    );
+    assert!(cache.join(oss_session::pack::PackCache::key(&sha)).exists());
 
     let mut zone = Zone {
         caps_ack: Some(ack_listing(sha)),
@@ -1515,7 +1511,8 @@ fn a_stale_cached_pack_is_listed_and_the_offered_one_downloaded() {
         }
         other => panic!("{other:?}"),
     }
-    assert!(store.path(&new_sha).exists() && store.path(&old_sha).exists());
+    let kept = |sha: &[u8; 32]| cache.join(oss_session::pack::PackCache::key(sha)).exists();
+    assert!(kept(&new_sha) && kept(&old_sha));
     let _ = std::fs::remove_dir_all(&cache);
 }
 
@@ -1585,11 +1582,7 @@ fn a_bad_or_missing_pack_is_inactive_and_the_player_flies_on() {
             other => panic!("{other:?}"),
         }
         assert_eq!(zone.pack_wants, [sha], "asked once, not again");
-        assert!(
-            !oss_session::pack::PackCache::new(&cache)
-                .path(&sha)
-                .exists()
-        );
+        assert!(!cache.join(oss_session::pack::PackCache::key(&sha)).exists());
     }
     let _ = std::fs::remove_dir_all(&cache);
 }

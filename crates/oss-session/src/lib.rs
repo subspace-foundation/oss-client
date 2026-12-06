@@ -20,6 +20,7 @@ pub mod pack;
 pub mod replay;
 pub mod security;
 pub mod sim;
+pub mod store;
 pub mod test_zone;
 pub mod transport;
 pub mod udp;
