@@ -172,10 +172,29 @@ impl Canvas {
         }
     }
 
+    /// Where world pixel (x, y) lands on screen, in whole physical pixels.
+    ///
+    /// World positions are snapped here and only here, in physical pixels, as
+    /// the camera is. Rounding one to whole game pixels first would move it in
+    /// steps of `scale` physical pixels while the camera moves in steps of one,
+    /// so at scale 2 and above it would wobble against the map: your own ship
+    /// most of all, since the camera follows it.
     fn to_screen(&self, x: f32, y: f32) -> (f32, f32) {
         (
             (x * self.scale).round() - self.cam_phys.0 + self.half.0,
             (y * self.scale).round() - self.cam_phys.1 + self.half.1,
+        )
+    }
+
+    /// Screen position of the top-left of a `w`×`h` sprite centred on world
+    /// pixel (x, y): the centre is snapped, then the sprite is put a whole
+    /// number of physical pixels up and left of it, so it keeps the same place
+    /// against its centre (an odd size included) wherever that falls.
+    fn centred_to_screen(&self, w: u32, h: u32, x: f32, y: f32) -> (f32, f32) {
+        let (cx, cy) = self.to_screen(x, y);
+        (
+            cx - (w as f32 * self.scale / 2.0).floor(),
+            cy - (h as f32 * self.scale / 2.0).floor(),
         )
     }
 
@@ -198,10 +217,15 @@ impl Canvas {
     }
 
     pub fn world_tint(&self, r: &mut Renderer, region: Region, x: f32, y: f32, color: [f32; 4]) {
+        let (px, py) = self.to_screen(x, y);
+        self.quad_at(r, region, px, py, color);
+    }
+
+    /// Draws `region` at screen position (px, py), in physical pixels.
+    fn quad_at(&self, r: &mut Renderer, region: Region, px: f32, py: f32, color: [f32; 4]) {
         if region.w == 0 {
             return;
         }
-        let (px, py) = self.to_screen(x, y);
         r.quad(
             self.atlas,
             region,
@@ -232,12 +256,22 @@ impl Canvas {
 
     /// Draws `region` centred on world pixel (x, y).
     pub fn world_centered(&self, r: &mut Renderer, region: Region, x: f32, y: f32) {
-        self.world(
-            r,
-            region,
-            (x - region.w as f32 / 2.0).round(),
-            (y - region.h as f32 / 2.0).round(),
-        );
+        self.world_centered_tint(r, region, x, y, [1.0; 4]);
+    }
+
+    /// Draws `region` centred on world pixel (x, y), tinted: a ship frame of any
+    /// size (the stock 36×36, an LVZ replacement sheet's, or a non-square one),
+    /// a shot or an explosion.
+    pub fn world_centered_tint(
+        &self,
+        r: &mut Renderer,
+        region: Region,
+        x: f32,
+        y: f32,
+        color: [f32; 4],
+    ) {
+        let (px, py) = self.centred_to_screen(region.w, region.h, x, y);
+        self.quad_at(r, region, px, py, color);
     }
 
     /// Draws `region` at UI position (game pixels from the top-left), optionally
@@ -656,12 +690,14 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
             };
             labels.push((ux, uy, col, label));
         }
-        let (ox, oy) = ship_origin(region, x, y);
-        c.world_tint(r, region, ox, oy, [1.0, 1.0, 1.0, alpha_tint]);
+        c.world_centered_tint(r, region, x, y, [1.0, 1.0, 1.0, alpha_tint]);
     }
 
+    // Not rounded to whole game pixels: the anchor is already on a whole
+    // physical pixel, and rounding again would let the name wobble against its
+    // ship at scale 2 and above.
     for (ux, uy, col, label) in labels {
-        c.text(r, ux.round(), uy.round(), col, &label);
+        c.text(r, ux, uy, col, &label);
     }
 
     // --- Fly-under tiles (drawn over ships) ------------------------------------------------
@@ -692,16 +728,6 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
     }
 
     s.lvz.draw(layer::AFTER_SHIPS, c, ui, r, t, &s.screen_refs);
-}
-
-/// Where a ship frame's top-left goes so that the frame is centred on the
-/// ship at world pixel (x, y), whatever its size: the stock 36×36 frames, an
-/// LVZ replacement sheet's, or a non-square one.
-pub fn ship_origin(frame: Region, x: f32, y: f32) -> (f32, f32) {
-    (
-        (x - frame.w as f32 / 2.0).round(),
-        (y - frame.h as f32 / 2.0).round(),
-    )
 }
 
 /// Where a ship's name and bounty start, in world pixels: Continuum puts them
@@ -735,34 +761,92 @@ mod tests {
         Region { x: 0, y: 0, w, h }
     }
 
+    /// A canvas at `scale` on a 1920×1080 screen, its camera at `cam`.
+    fn canvas(scale: u32, cam: (f32, f32)) -> Canvas {
+        Canvas::new(
+            &Art::default(),
+            TextureId::for_test(0),
+            (1920, 1080),
+            scale,
+            cam,
+        )
+    }
+
     /// The stock frame keeps the old fixed offsets: 18 to the top-left,
     /// the label 14 right and 10 down.
     #[test]
     fn a_stock_ship_is_drawn_where_it_always_was() {
-        assert_eq!(ship_origin(frame(36, 36), 100.0, 200.0), (82.0, 182.0));
+        let c = canvas(1, (100.0, 200.0));
+        assert_eq!(
+            c.centred_to_screen(36, 36, 100.0, 200.0),
+            (960.0 - 18.0, 540.0 - 18.0)
+        );
         assert_eq!(
             ship_label_anchor(frame(36, 36), 100.0, 200.0),
             (114.0, 210.0)
         );
     }
 
-    /// A 96×96 frame is centred on the ship, as is a non-square one.
+    /// A 96×96 frame is centred on the ship, as is a non-square one, at any
+    /// scale (to within half a game pixel for an odd size).
     #[test]
     fn any_frame_is_centred_on_the_ship() {
-        for (w, h) in [(96, 96), (64, 96), (17, 9)] {
-            let (ox, oy) = ship_origin(frame(w, h), 1000.0, 2000.0);
-            let centre = (ox + w as f32 / 2.0, oy + h as f32 / 2.0);
-            assert!(
-                (centre.0 - 1000.0).abs() <= 0.5 && (centre.1 - 2000.0).abs() <= 0.5,
-                "{w}x{h}: centred at {centre:?}"
-            );
+        for scale in [1, 2, 3] {
+            let c = canvas(scale, (1000.0, 2000.0));
+            let s = scale as f32;
+            for (w, h) in [(96, 96), (64, 96), (17, 9)] {
+                let (px, py) = c.centred_to_screen(w, h, 1000.0, 2000.0);
+                let centre = ((px + w as f32 * s / 2.0) / s, (py + h as f32 * s / 2.0) / s);
+                assert!(
+                    (centre.0 - 960.0 / s).abs() <= 0.5 && (centre.1 - 540.0 / s).abs() <= 0.5,
+                    "scale {scale}, {w}x{h}: centred at {centre:?}"
+                );
+            }
         }
-        assert_eq!(ship_origin(frame(96, 96), 1000.0, 2000.0), (952.0, 1952.0));
+        let c = canvas(1, (1000.0, 2000.0));
+        assert_eq!(
+            c.centred_to_screen(96, 96, 1000.0, 2000.0),
+            (960.0 - 48.0, 540.0 - 48.0)
+        );
         // the label stays at the frame's lower right
         assert_eq!(
             ship_label_anchor(frame(96, 96), 1000.0, 2000.0),
             (1044.0, 2040.0)
         );
+    }
+
+    /// The camera follows your ship, so your ship has to land on the same
+    /// physical pixel every frame wherever the camera's fraction of a game
+    /// pixel falls: at scale 2 and above, too, where the camera moves in steps
+    /// of one physical pixel. So does anything else drawn centred where the
+    /// camera is.
+    #[test]
+    fn a_ship_under_the_camera_holds_still_on_screen() {
+        for scale in [1, 2, 3] {
+            for (w, h) in [(36, 36), (17, 9), (5, 5)] {
+                let spots: Vec<(f32, f32)> = (0..40)
+                    .map(|i| {
+                        let cam = (1000.0 + i as f32 * 0.07, 2000.0 + i as f32 * 0.03);
+                        canvas(scale, cam).centred_to_screen(w, h, cam.0, cam.1)
+                    })
+                    .collect();
+                assert!(
+                    spots.iter().all(|&p| p == spots[0]),
+                    "scale {scale}, {w}x{h}: {spots:?}"
+                );
+            }
+        }
+    }
+
+    /// World positions snap to whole physical pixels, not to whole game
+    /// pixels: at scale 2 a ship half a game pixel along is one physical pixel
+    /// along.
+    #[test]
+    fn the_world_snaps_in_physical_pixels() {
+        let c = canvas(2, (500.0, 500.0));
+        assert_eq!(c.to_screen(500.0, 500.0), (960.0, 540.0));
+        assert_eq!(c.to_screen(500.5, 500.0), (961.0, 540.0));
+        assert_eq!(c.to_screen(500.24, 499.76), (960.0, 540.0));
     }
 
     /// The shipped sheet is 160x80: ten frames a row, a row per level.
