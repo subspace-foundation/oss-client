@@ -634,6 +634,9 @@ impl Bot {
                     log::info!("[{}] pack {pack} plays {asset}", self.label)
                 }
                 Out::Print { pack, line } => log::info!("[{}] [{pack}] {line}", self.label),
+                Out::ChatLine { pack, text } => {
+                    log::info!("[{}] pack {pack} fills the chat line: {text}", self.label)
+                }
                 Out::Error { pack, message } => {
                     log::warn!("[{}] pack {pack}: {message}", self.label)
                 }

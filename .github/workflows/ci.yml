@@ -120,6 +120,21 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # The shipped pack zip must be the folder beside it, byte for byte:
+      # oss-pack makes the same zip from the same files.
+      - name: packs/voice-menu.zip matches packs/voice-menu/
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo run -q -p oss-pack -- pack packs/voice-menu -o "$RUNNER_TEMP/voice-menu.zip"
+          if ! git diff --exit-code -- packs/voice-menu/manifest.toml; then
+            echo "::error::packs/voice-menu/manifest.toml is out of date: run oss-pack pack packs/voice-menu -o packs/voice-menu.zip"
+            exit 1
+          fi
+          if ! cmp "$RUNNER_TEMP/voice-menu.zip" packs/voice-menu.zip; then
+            echo "::error::packs/voice-menu.zip is not packs/voice-menu/: run oss-pack pack packs/voice-menu -o packs/voice-menu.zip"
+            exit 1
+          fi
 
   # The browser build (wasm32), so nothing native-only creeps into it: the
   # client with Lua and without, and the crates it uses. Lua's engine (Luau,

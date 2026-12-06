@@ -37,6 +37,9 @@ pub enum Out {
     Played { pack: String, asset: String },
     /// A line the script printed.
     Print { pack: String, line: String },
+    /// Text the pack put in the chat line (`oss.chat_input`); a bot has none,
+    /// so it is only logged.
+    ChatLine { pack: String, text: String },
     /// A call that failed, or the pack stopping.
     Error { pack: String, message: String },
     /// What a draw hook drew, when it differs from the last time.
@@ -121,6 +124,12 @@ impl BotPacks {
             visible_players: self.visible.clone(),
             arena_name: self.arena.clone(),
             commands: self.commands.clone(),
+            files: pack
+                .files
+                .iter()
+                .filter(|(p, _)| oss_sandbox::client::readable_asset(p))
+                .map(|(p, b)| (p.clone(), b.clone()))
+                .collect(),
             ..Default::default()
         });
         let now = self.now();
@@ -248,14 +257,37 @@ impl BotPacks {
         out
     }
 
-    /// A key press (down then up) for every running pack that bound it, and
-    /// a digit for every running pack: a bot has no chat line to type into.
+    /// A key press (down then up) for every running pack that bound it (as a
+    /// key or a menu key), and a digit for every running pack: a bot has no
+    /// chat line to type into. While a pack holds the key capture, the keys
+    /// that type are its alone, and Esc then ends the capture.
     pub fn key(&mut self, key: &str) -> Vec<Out> {
+        use oss_sandbox::client::is_captured_key;
         let now = self.now();
         let digit = key.len() == 1 && key.as_bytes()[0].is_ascii_digit();
         let mut out = Vec::new();
+        let captured = self
+            .list
+            .iter()
+            .any(|p| p.script.is_running() && p.api.has_capture());
+        // Space types and is not captured: it ends the capture, and the pack
+        // may hand what it held to the chat line.
+        if captured && key == "Space" {
+            for p in &mut self.list {
+                if p.script.is_running() && p.api.has_capture() {
+                    let o = p.script.release_keys(oss_sandbox::Release::Typing, now);
+                    p.take(&o, &mut out);
+                }
+            }
+            return out;
+        }
         for p in &mut self.list {
-            if !p.script.is_running() || !(digit || p.api.is_bound(key)) {
+            let takes = if captured && is_captured_key(key) {
+                p.api.has_capture()
+            } else {
+                digit || p.api.is_bound(key) || p.api.menu_keys().iter().any(|k| k == key)
+            };
+            if !p.script.is_running() || !takes {
                 continue;
             }
             for down in [true, false] {
@@ -264,6 +296,10 @@ impl BotPacks {
                     down,
                 };
                 let o = p.script.ui_event(&ev, now);
+                p.take(&o, &mut out);
+            }
+            if key == "Esc" && p.api.has_capture() {
+                let o = p.script.release_keys(oss_sandbox::Release::Esc, now);
                 p.take(&o, &mut out);
             }
         }
@@ -350,6 +386,10 @@ impl Running {
                 Effect::Sound { asset, .. } if !hard => out.push(Out::Played {
                     pack: self.pack_id.clone(),
                     asset: asset.clone(),
+                }),
+                Effect::ChatInput(text) if !hard => out.push(Out::ChatLine {
+                    pack: self.pack_id.clone(),
+                    text: text.clone(),
                 }),
                 _ => {}
             }

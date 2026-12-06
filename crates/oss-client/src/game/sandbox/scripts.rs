@@ -239,20 +239,55 @@ impl Sandbox {
         self.pack_reserved = keys;
     }
 
-    /// Gives packs the keys that are theirs and returns the rest. A key a pack
-    /// bound goes to it; with a pack panel on screen, the menu closed and the
-    /// chat line empty, a digit goes to that pack instead of starting a line.
+    /// Gives packs the keys that are theirs and returns the rest. While a pack
+    /// holds the key capture, the keys that type are its alone. A letter that
+    /// is a pack's menu key, with the chat line empty, goes to that pack. A
+    /// key a pack bound goes to it; with a pack panel on screen, the menu
+    /// closed and the chat line empty, a digit goes to that pack instead of
+    /// starting a line.
     pub(super) fn route_pack_keys(&mut self, strokes: Vec<Stroke>) -> Vec<Stroke> {
         if !self.pack_host.any() {
             return strokes;
         }
         let mut kept = Vec::with_capacity(strokes.len());
         for stroke in strokes {
+            // A pack holding the key capture takes the keys that type, held
+            // repeats included, so none of them reaches the chat line.
+            if self.pack_host.capture_held()
+                && let Some(key) = stroke.key
+                && oss_sandbox::client::is_captured_key(&key_name(key))
+            {
+                if !stroke.repeat {
+                    let (_, out) = self.pack_host.captured_key(&key_name(key));
+                    self.pack_requests(out);
+                }
+                continue;
+            }
+            // A key that types and is not captured (Space, a punctuation mark,
+            // a character from an IME) means the player is writing a message:
+            // the capture ends, the pack may hand what it held to the chat
+            // line, and this key goes on after it.
+            if self.pack_host.capture_held() && ends_capture_by_typing(&stroke) {
+                let out = self.pack_host.release_capture_typing();
+                self.pack_requests(out);
+                kept.push(stroke);
+                continue;
+            }
             let Some(key) = stroke.first_press() else {
                 kept.push(stroke);
                 continue;
             };
             let name = key_name(key);
+            // A letter a pack holds as its menu key, with the chat line empty,
+            // opens that pack's menu instead of starting a line.
+            if oss_sandbox::client::is_letter_key(&name) && !self.menu && self.chat.input.is_empty()
+            {
+                let (taken, out) = self.pack_host.menu_key(&name);
+                self.pack_requests(out);
+                if taken {
+                    continue;
+                }
+            }
             if !self.pack_reserved.contains(&name) {
                 let (taken, out) = self.pack_host.key(&name, true);
                 self.pack_requests(out);
@@ -461,6 +496,13 @@ impl Sandbox {
         {
             net.flush();
         }
+        // The client's own menus and dialogs take the keyboard back.
+        if (self.menu || self.help_open || self.pack_list.open || self.news_open)
+            && self.pack_host.capture_held()
+        {
+            let out = self.pack_host.release_capture();
+            self.pack_requests(out);
+        }
         let arena = self.pack_arena_name();
         let out = self.pack_host.tick(
             dt as f64,
@@ -648,6 +690,51 @@ fn pack_command(c: &oss_session::commands::CommandEntry) -> Command {
         .filter(|(bit, _)| c.targets & bit != 0)
         .map(|(_, w)| w.to_string())
         .collect(),
+    }
+}
+
+/// Whether a key, while a pack holds the key capture, means the player is
+/// writing a message: it types a character and the capture does not take it
+/// (Space, a punctuation mark, a character from an IME). Held repeats do not
+/// count; the key that started them did.
+fn ends_capture_by_typing(stroke: &Stroke) -> bool {
+    let captured = stroke
+        .key
+        .is_some_and(|k| oss_sandbox::client::is_captured_key(&key_name(k)));
+    !captured && !stroke.repeat && stroke.text.is_some_and(|c| !c.is_control())
+}
+
+#[cfg(test)]
+mod typing_tests {
+    use winit::keyboard::KeyCode;
+
+    use super::ends_capture_by_typing;
+    use crate::game::input::Stroke;
+
+    /// Space and punctuation end a capture; the captured keys, keys that
+    /// type nothing and held repeats do not.
+    #[test]
+    fn keys_that_type_and_are_not_captured_end_a_capture() {
+        assert!(ends_capture_by_typing(
+            &Stroke::press(KeyCode::Space).typing(' ')
+        ));
+        assert!(ends_capture_by_typing(
+            &Stroke::press(KeyCode::Comma).typing(',')
+        ));
+        assert!(ends_capture_by_typing(&Stroke::text('é')));
+        assert!(!ends_capture_by_typing(
+            &Stroke::press(KeyCode::KeyS).typing('s')
+        ));
+        assert!(!ends_capture_by_typing(
+            &Stroke::press(KeyCode::Digit2).typing('2')
+        ));
+        assert!(!ends_capture_by_typing(
+            &Stroke::press(KeyCode::Backspace).typing('\u{8}')
+        ));
+        assert!(!ends_capture_by_typing(&Stroke::press(KeyCode::ArrowUp)));
+        let mut held = Stroke::press(KeyCode::Space).typing(' ');
+        held.repeat = true;
+        assert!(!ends_capture_by_typing(&held));
     }
 }
 
