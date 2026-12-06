@@ -99,6 +99,11 @@ expect zone "bot logged in"
 [ "$(count zone "bot logged in")" -ge 2 ] || fail "two bots should have logged in (see $work/zone.log)"
 pgrep -f -- "--server $addr --name Kestrel" >/dev/null || fail "the Kestrel bot program is not running"
 pgrep -f -- "--server $addr --name Sparrow" >/dev/null || fail "the Sparrow bot program is not running"
+# The zone hands a bot its one-time pass in OSS_BOT_PASSWORD: no bot's
+# command line, which any local user can list, carries it.
+if pgrep -f -- "--server $addr --name (Kestrel|Sparrow) .*--password" >/dev/null; then
+	fail "a bot's pass is on its command line"
+fi
 
 say "a player without the right is refused"
 run_bot plain Bots-Plain --duration 6 --key 2:B --key 2.4:A --key 2.6:D

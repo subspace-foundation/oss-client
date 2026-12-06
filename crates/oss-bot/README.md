@@ -34,7 +34,7 @@ takes every option below, and the list it prints is the one to trust. The main o
 | option | what it does |
 |---|---|
 | `--server <host:port>` | the zone to connect to (required) |
-| `--name <name>`, `--password <pw>` | the account to log in with |
+| `--name <name>`, `--password <pw>` | the account to log in with; without `--password`, the password is read from `OSS_BOT_PASSWORD`, which keeps it off the command line |
 | `--arena <name>` | the arena to enter; otherwise any public one |
 | `--ship <1-8\|spec>` | the ship to fly, or spectator mode (the default) |
 | `--fly` | fly around and fire at random (needs a ship) |
