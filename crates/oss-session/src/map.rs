@@ -1,7 +1,10 @@
 //! Map download helpers: decompression and an on-disk cache keyed by name and CRC.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::store::{BlobStore, FolderStore};
 
 /// Marks a cache file whose name had to be derived. Not in the set
 /// [`MapCache::is_plain`] accepts, so derived and plain names cannot collide.
@@ -46,20 +49,23 @@ pub fn inflate(data: &[u8]) -> Result<Vec<u8>, std::io::Error> {
     Ok(out)
 }
 
-/// Downloaded maps, stored as `<dir>/<name>` (Continuum keeps them per zone the same
-/// way). A cached file is only used when its CRC matches the server's.
+/// Downloaded maps, stored by name: as `<dir>/<name>` on the desktop
+/// (Continuum keeps them per zone the same way), or in any [`BlobStore`]. A
+/// cached map is only used when its CRC matches the server's.
 #[derive(Debug, Clone)]
 pub struct MapCache {
-    dir: PathBuf,
+    store: Arc<dyn BlobStore>,
 }
 
 impl MapCache {
+    /// The cache in a folder: `<dir>/<name>`.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self::with_store(Arc::new(FolderStore::new(dir)))
     }
 
-    pub fn dir(&self) -> &Path {
-        &self.dir
+    /// The cache in any store (one per zone, as the folders are).
+    pub fn with_store(store: Arc<dyn BlobStore>) -> Self {
+        Self { store }
     }
 
     /// Whether `name` can be used as a file name exactly as the server sent it.
@@ -77,7 +83,7 @@ impl MapCache {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | ' '))
     }
 
-    /// Where `name` is cached.
+    /// The name `name` is cached under.
     ///
     /// A name made only of safe characters is used as it stands, which keeps the
     /// cache readable and keeps already-cached maps valid. Anything else gets a
@@ -92,12 +98,12 @@ impl MapCache {
     /// the original (so two names never share a file) and a flattened copy of it
     /// (so the cache stays legible). The prefix is a character `is_plain` rejects,
     /// so a derived name can never collide with a plain one.
-    fn path(&self, name: &str) -> Option<PathBuf> {
+    fn key(name: &str) -> Option<String> {
         if name.is_empty() || name.len() > 64 {
             return None;
         }
         if Self::is_plain(name) {
-            return Some(self.dir.join(name));
+            return Some(name.to_owned());
         }
         let flat: String = name
             .chars()
@@ -110,25 +116,26 @@ impl MapCache {
             })
             .collect();
         let crc = oss_proto::checksum::crc32(name.as_bytes());
-        Some(self.dir.join(format!("{DERIVED_PREFIX}{crc:08x}-{flat}")))
+        Some(format!("{DERIVED_PREFIX}{crc:08x}-{flat}"))
     }
 
     /// The cached map `name`, if present (the caller checks the CRC).
     pub fn load(&self, name: &str) -> Option<Vec<u8>> {
-        let path = self.path(name)?;
-        let meta = std::fs::metadata(&path).ok()?;
-        if meta.len() > MAX_MAP {
+        let key = Self::key(name)?;
+        let too_big = self
+            .store
+            .list()
+            .iter()
+            .any(|s| s.key == key && s.len > MAX_MAP);
+        if too_big {
             return None;
         }
-        std::fs::read(path).ok()
+        self.store.read(&key)
     }
 
     pub fn store(&self, name: &str, data: &[u8]) -> std::io::Result<()> {
-        let path = self
-            .path(name)
-            .ok_or_else(|| std::io::Error::other("unsafe map name"))?;
-        std::fs::create_dir_all(&self.dir)?;
-        std::fs::write(path, data)
+        let key = Self::key(name).ok_or_else(|| std::io::Error::other("unsafe map name"))?;
+        self.store.write(&key, data)
     }
 }
 
@@ -201,7 +208,7 @@ mod tests {
     #[test]
     fn cache_keeps_every_name_inside_its_directory() {
         let dir = std::env::temp_dir().join(format!("oss-map-tricks-{}", std::process::id()));
-        let c = MapCache::new(&dir);
+        let folder = FolderStore::new(&dir);
         for name in [
             "../evil.lvl",
             "a/b.lvl",
@@ -212,7 +219,13 @@ mod tests {
             "CON.lvl",
             "nul",
         ] {
-            let path = c.path(name).unwrap_or_else(|| panic!("{name} got no path"));
+            let key = MapCache::key(name).unwrap_or_else(|| panic!("{name} got no key"));
+            // What every store may rely on in a key.
+            assert!(
+                !key.contains(['/', '\\']) && !key.starts_with('.') && key.len() <= 255,
+                "{name} -> {key}"
+            );
+            let path = folder.path(&key);
             assert_eq!(
                 path.parent(),
                 Some(dir.as_path()),
@@ -221,8 +234,8 @@ mod tests {
             assert_eq!(path.components().count(), dir.components().count() + 1);
         }
         // Length and emptiness are still refused outright: there is nothing to cache.
-        assert!(c.path("").is_none());
-        assert!(c.path(&"x".repeat(65)).is_none());
+        assert!(MapCache::key("").is_none());
+        assert!(MapCache::key(&"x".repeat(65)).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -246,13 +259,22 @@ mod tests {
         assert_eq!(c.load("pub.lvl").unwrap(), b"data");
         assert!(c.load("missing.lvl").is_none());
         // Two different awkward names must never share a file.
-        assert_ne!(c.path("(a).lvl").unwrap(), c.path("(b).lvl").unwrap());
+        assert_ne!(MapCache::key("(a).lvl"), MapCache::key("(b).lvl"));
         // A Windows device name is a file in the cache, not the device.
         for device in ["CON.lvl", "nul", "LPT1.lvl", "com3 "] {
-            let f = c.path(device).unwrap();
-            let base = f.file_name().unwrap().to_str().unwrap();
+            let base = MapCache::key(device).unwrap();
             assert!(base.starts_with(DERIVED_PREFIX), "{device} -> {base}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same cache over a store in memory, as a browser keeps it.
+    #[test]
+    fn a_map_cache_in_memory() {
+        let c = MapCache::with_store(Arc::new(crate::store::MemoryStore::new()));
+        assert!(c.load("pub.lvl").is_none());
+        c.store("(public).lvl", b"data").unwrap();
+        assert_eq!(c.load("(public).lvl").unwrap(), b"data");
+        assert!(c.store("", b"x").is_err());
     }
 }

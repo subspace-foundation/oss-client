@@ -8,8 +8,8 @@ use std::path::Path;
 const ALLOWED: &[(&str, &str)] = &[
     // The desktop UDP link's clock.
     ("udp.rs", "std::time::Instant"),
-    // A pack file's time in the folder cache.
-    ("pack.rs", "std::time::SystemTime::now"),
+    // A file's time in the folder store (the desktop's caches).
+    ("store.rs", "std::time::SystemTime::now"),
 ];
 
 fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
