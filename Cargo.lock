@@ -2346,6 +2346,7 @@ dependencies = [
  "oss-sandbox",
  "oss-session",
  "oss-sim",
+ "oss-wasm-libc",
  "png",
  "pollster",
  "wasm-bindgen",
@@ -2440,6 +2441,10 @@ version = "0.1.0-dev11"
 dependencies = [
  "oss-proto",
 ]
+
+[[package]]
+name = "oss-wasm-libc"
+version = "0.1.0-dev11"
 
 [[package]]
 name = "owned_ttf_parser"

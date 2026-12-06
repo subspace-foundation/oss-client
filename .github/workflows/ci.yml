@@ -122,8 +122,10 @@ jobs:
       - run: cargo test --workspace
 
   # The browser build (wasm32), so nothing native-only creeps into it: the
-  # client without Lua (Luau does not build for the browser yet) and the
-  # crates it uses.
+  # client with Lua and without, and the crates it uses. Lua's engine (Luau,
+  # C++) is compiled with the WASI SDK (web/wasi-env.sh), pinned here by
+  # version and checksum; the client with Lua is also linked, since the C
+  # libraries it needs are only checked at link time.
   wasm:
     runs-on: ubuntu-latest
     defaults:
@@ -159,6 +161,23 @@ jobs:
           workspaces: oss-client
       - run: cargo clippy --target wasm32-unknown-unknown -p oss-session -p oss-assets -- -D warnings
       - run: cargo clippy --target wasm32-unknown-unknown -p oss-client --no-default-features -- -D warnings
+      - name: WASI SDK (for Luau)
+        working-directory: .
+        shell: bash
+        env:
+          WASI_SDK: wasi-sdk-34.0-x86_64-linux
+          WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
+        run: |
+          curl -fsSL -o wasi-sdk.tar.gz "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/${WASI_SDK}.tar.gz"
+          echo "${WASI_SDK_SHA256}  wasi-sdk.tar.gz" | sha256sum -c -
+          tar -xzf wasi-sdk.tar.gz
+          echo "WASI_SDK_PATH=${PWD}/${WASI_SDK}" >> "$GITHUB_ENV"
+      - name: clippy and link, with Lua
+        shell: bash
+        run: |
+          . web/wasi-env.sh
+          cargo clippy --target wasm32-unknown-unknown -p oss-client -p oss-sandbox -p oss-wasm-libc -- -D warnings
+          cargo rustc -p oss-client --lib --target wasm32-unknown-unknown --crate-type cdylib
 
   # The render smoke: the client run in a window under a virtual X server,
   # drawing with Mesa's software Vulkan (lavapipe) and GL (llvmpipe) drivers,

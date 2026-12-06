@@ -12,27 +12,43 @@ browser (this page + oss-client as wasm) ──WebTransport── gateway ──
 It needs a browser with WebTransport and either WebGPU or WebGL2: desktop Chrome, Edge or Firefox.
 The game draws with WebGPU when the browser offers it and with WebGL2 otherwise. On a browser without
 WebTransport or either kind of graphics, the page says what is missing and stops. Safari is not
-supported. In this build, sound and pack scripts (Luau) are
-not available: packs load without their scripts and the packs panel says why.
+supported. Packs work as on the desktop, scripts included (the same Luau engine, sandbox and
+limits). There is no sound yet.
 
 ## Build
 
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version <the wasm-bindgen version in Cargo.lock>
-web/build.sh <out>
+export WASI_SDK_PATH=<an unpacked WASI SDK 34>      # for pack scripts; see below
+web/build.sh <out>                                  # or: web/build.sh --no-scripts <out>
 ```
 
-`build.sh` builds the game in release mode without the `scripts` feature, runs wasm-bindgen
-(`--target web`) on it, and fills `<out>` with:
+`build.sh` builds the game in release mode, runs wasm-bindgen (`--target web`) on it, and fills
+`<out>` with:
 
 | File | What |
 |---|---|
-| `index.html`, `play.mjs`, `play.css`, `setup.mjs`, `transport.mjs` | the page |
+| `index.html`, `play.css`, `play.mjs`, `setup.mjs`, `transport.mjs` | the page |
+| `wasi.mjs` | the handful of system calls the Lua engine's C library makes (a clock, the console) |
 | `pkg/oss_client.js`, `pkg/oss_client_bg.wasm` | the game; the classic graphics are built into it |
 | `config.json` | copied from `config.example.json` only if `<out>` has none, since it is the operator's file |
 | `build.json` | the source commit (the page links to it, for the GPL source offer) and the wasm's size |
 | `LICENSE.txt`, `ASSETS.md` | the licence, and where the graphics come from |
+
+### Pack scripts (Lua)
+
+Pack scripts run on Luau, which is C++. For the browser it is compiled with the
+[WASI SDK](https://github.com/WebAssembly/wasi-sdk) (release 34) against the SDK's C and C++
+libraries, with WebAssembly exception handling, which Luau's errors use. Unpack the SDK for your
+machine and point `WASI_SDK_PATH` at it; `build.sh` sources `wasi-env.sh`, which sets the compilers
+and flags for the wasm target only (a desktop build is unaffected). Rust and the C library then
+share one heap, and Luau's C++ start-up code runs once as the page loads the game
+(`crates/oss-wasm-libc`). `build.sh` points the game's WASI imports at `wasi.mjs`.
+
+The browser must support WebAssembly exception handling (exnref): current Chrome, Edge and Firefox
+do. `--no-scripts` builds without the SDK: packs still load, their scripts do not run, and the packs
+panel says so.
 
 ## Configure
 
