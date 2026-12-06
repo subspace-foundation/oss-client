@@ -75,6 +75,14 @@ mod game;
 mod gfx;
 #[cfg(target_arch = "wasm32")]
 mod web;
+/// Lua in the browser: Rust allocates from the same heap as Luau's C++ (the
+/// crate's global allocator), and Luau's C++ start-up code runs once, as the
+/// page loads the game, before anything else.
+#[cfg(all(target_arch = "wasm32", feature = "scripts"))]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+fn start_c_runtime() {
+    oss_wasm_libc::run_constructors();
+}
 
 pub use app::{Mode, Options, run, startup_lines};
 pub use cli::{asks_for_version, init_logging, options, options_with, usage, version_line};

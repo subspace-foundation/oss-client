@@ -1,0 +1,17 @@
+[package]
+name = "oss-wasm-libc"
+description = "The browser build's ties to the C library the Luau engine is built with: one heap for Rust and C++, and C++'s start-up code run once"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-2.0-or-later"
+repository.workspace = true
+
+# The only `unsafe` code in the workspace: an allocator and a call into the C
+# runtime cannot be written without it. Everything else keeps the workspace's
+# `unsafe_code = "deny"`.
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

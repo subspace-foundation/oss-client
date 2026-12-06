@@ -17,8 +17,8 @@ lua = ["dep:mlua", "dep:web-time"]
 web-time = { version = "1", optional = true }
 # The Luau engine. Without the `lua` feature the crate still builds (the
 # types a host draws and reports with), but no script runs: loading one
-# fails with a message saying so. A browser build needs that until Luau
-# builds for the browser.
+# fails with a message saying so (a browser build made without the WASI SDK,
+# for one: see oss-client's web/README.md).
 mlua = { version = "0.12.3", features = ["luau", "vendored"], optional = true }
 
 [lints]

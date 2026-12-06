@@ -1,8 +1,9 @@
 //! A build without the Luau engine (the `lua` feature off): the same
 //! [`Script`] a host holds, but loading one fails with a message saying
 //! scripts are not available in this build, and every later call is
-//! `disabled`. A browser build uses this until Luau builds for the browser;
-//! the rest of a pack (its graphics, sounds, data) works as before.
+//! `disabled`. A browser build made without the WASI SDK (which Luau needs
+//! there) uses this; the rest of a pack (its graphics, sounds, data) works
+//! as before.
 
 use std::collections::BTreeMap;
 
