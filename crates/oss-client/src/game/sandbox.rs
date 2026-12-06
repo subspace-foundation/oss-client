@@ -39,6 +39,7 @@ use crate::gfx::{Renderer, StarParams, TextureId};
 use scripts::LOCAL_PACK_IDX;
 
 mod arenas;
+mod clock;
 mod commands;
 mod help;
 mod menu;
@@ -48,6 +49,8 @@ mod scripts;
 const TICK: Duration = Duration::from_millis(10);
 /// Most sim ticks run per frame before we give up catching up (e.g. after a stall).
 const MAX_TICKS_PER_FRAME: u32 = 25;
+/// The most real time one frame counts; a longer stall is cut to this.
+const LONGEST_FRAME: Duration = Duration::from_millis(250);
 /// Spectator camera speed, pixels per second.
 const SPEC_SPEED: f32 = 1200.0;
 
@@ -203,8 +206,9 @@ pub struct Sandbox {
     /// because reference point 9 is the top-left of this very run, so the anchor and
     /// the drawing have to be the same string.
     pub(super) radar_line: String,
-    /// World tick of the last clock correction (online).
-    slew_tick: u32,
+    /// Keeps the world's ticks on the server's (online), and its log lines.
+    clock_sync: clock::ClockSync,
+    clock_log: clock::ClockLog,
     brick_count: usize,
     last: Instant,
     acc: Duration,
@@ -514,7 +518,8 @@ impl Sandbox {
                 .unwrap_or_default(),
             screen_refs: [(0.0, 0.0); 12],
             radar_line: String::new(),
-            slew_tick: 0,
+            clock_sync: clock::ClockSync::default(),
+            clock_log: clock::ClockLog::default(),
             brick_count: 0,
             last: Instant::now(),
             acc: Duration::ZERO,
@@ -848,9 +853,7 @@ impl Sandbox {
     /// Handles UI keys, the network and advances the simulation to the current time.
     pub fn update(&mut self, input: &mut InputState) {
         let now = Instant::now();
-        let dt = now
-            .saturating_duration_since(self.last)
-            .min(Duration::from_millis(250));
+        let dt = now.saturating_duration_since(self.last).min(LONGEST_FRAME);
         self.last = now;
         self.clock += dt.as_secs_f32();
         self.fps.frame(now);
@@ -982,7 +985,7 @@ impl Sandbox {
             self.leave = true;
         }
         self.acc += dt;
-        self.sync_clock();
+        self.sync_clock(dt);
         let mut ticks = 0;
         while self.acc >= TICK {
             let mut ship_input = if self.spectating {
@@ -2674,25 +2677,16 @@ impl Sandbox {
         }
     }
 
-    /// Online, keeps the world's tick count on the server's clock: small drift is
-    /// corrected by stepping one tick more or less (at most every 10 ticks), a large
-    /// jump (a stall, or a clock resync) by moving the clock.
-    fn sync_clock(&mut self) {
+    /// Online, keeps the world's tick count on the server's clock (see
+    /// [`clock::ClockSync`]), and logs jumps and finished corrections at info so
+    /// they can be measured in the browser too. `dt` is the real time this frame
+    /// covered, already in `acc`.
+    fn sync_clock(&mut self, dt: Duration) {
         let Some(net) = self.net.as_ref() else { return };
-        let target = net.session.server_ticks(net.now_ms());
-        let pending = (self.acc.as_nanos() / TICK.as_nanos()) as i32;
-        let drift = target.wrapping_sub(self.world.tick) as i32 - pending;
-        if drift.unsigned_abs() > 200 {
-            log::debug!("clock: moved {drift} ticks to the server's");
-            self.world.tick = target;
-            self.acc = Duration::ZERO;
-        } else if drift.abs() > 2 && self.world.tick.wrapping_sub(self.slew_tick) >= 10 {
-            self.slew_tick = self.world.tick;
-            if drift > 0 {
-                self.acc += TICK;
-            } else {
-                self.acc = self.acc.saturating_sub(TICK);
-            }
+        let server = net.session.server_ticks(net.now_ms());
+        let (tick, acc) = (&mut self.world.tick, &mut self.acc);
+        if let Some(fix) = self.clock_sync.frame(tick, acc, server, dt, self.clock) {
+            self.clock_log.write(self.clock, fix);
         }
     }
 
