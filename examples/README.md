@@ -69,11 +69,11 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 
 All nine are GPL-2.0-or-later, like the rest of this repository. All but Big Ship and Hill
 need nothing from a zone but to be offered (Zone Commands shows an empty list without command
-discovery). `scripts/playtest.sh` offers every pack but Big Ship to its local zone as optional
-packs, so the Packs menu (Esc, then P) can turn each one off; Hill draws nothing there until
-an arena sets `[Hill] Radius` (oss-server's `zone/arenas/scf/arena.conf` has one to
-uncomment). oss-server's test zone kit offers Big Ship with
-`prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
+discovery). `scripts/playtest.sh` offers those but Hill to its local zone as optional
+packs, so the Packs menu (Esc, then P) can turn each one off. Hill needs a zone running
+oss-server's `hill` module with an arena that sets `[Hill] Radius` (its
+`zone/arenas/scf/arena.conf` has one to uncomment). oss-server's test zone kit offers Big
+Ship with `prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
 
 A zone names a pack by the SHA-256 of its zip, so the hashes above are what a zone that
 serves these zips pins. A test (`crates/oss-pack`, `the_examples_list_matches_the_zips`)
