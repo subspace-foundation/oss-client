@@ -1,7 +1,8 @@
 //! For the browser build only (`wasm32-unknown-unknown`, which has no files):
 //! builds the repository's bundled graphics into the program, so the game can
-//! draw its first frame. Sounds are not built in (the browser build is silent
-//! for now). Native builds find the same files on disk and get nothing here.
+//! draw its first frame. The game's own sounds are not built in (they would
+//! about double the download); packs bring their own, and those play. Native
+//! builds find the same files on disk and get nothing here.
 //! The graphics live outside the crate, so this builds only inside the
 //! repository, not from a published crate.
 

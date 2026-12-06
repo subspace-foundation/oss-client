@@ -13,7 +13,9 @@ It needs a browser with WebTransport and either WebGPU or WebGL2: desktop Chrome
 The game draws with WebGPU when the browser offers it and with WebGL2 otherwise. On a browser without
 WebTransport or either kind of graphics, the page says what is missing and stops. Safari is not
 supported. Packs work as on the desktop, scripts included (the same Luau engine, sandbox and
-limits). There is no sound yet.
+limits). Sound goes through Web Audio: packs' sounds play, but the game's own sounds (weapons,
+explosions, engine) are not in the browser build yet, so those are silent. The browser starts sound
+only after the player has used the page; the click on Enter counts.
 
 ## Build
 
