@@ -62,6 +62,8 @@ pub struct Row {
     pub source: Source,
     pub state: State,
     pub muted: bool,
+    /// The player turned off this pack's letter menu key (K).
+    pub letter_off: bool,
 }
 
 impl Row {
@@ -123,6 +125,9 @@ pub struct Prefs {
     pub off: BTreeSet<String>,
     /// Packs whose sounds are not played.
     pub muted: BTreeSet<String>,
+    /// Packs that may not take a letter key (V, say) to open their menu;
+    /// they fall back to a key that does not type.
+    pub letters_off: BTreeSet<String>,
 }
 
 impl Prefs {
@@ -141,6 +146,7 @@ impl Prefs {
             let set = match key.trim().to_ascii_lowercase().as_str() {
                 "off" => &mut p.off,
                 "muted" => &mut p.muted,
+                "letters_off" => &mut p.letters_off,
                 _ => continue,
             };
             set.extend(
@@ -159,9 +165,11 @@ impl Prefs {
         format!(
             "; The Packs menu's choices, by pack id. Required packs are never off.\n\
              off = {}\n\
-             muted = {}\n",
+             muted = {}\n\
+             letters_off = {}\n",
             list(&self.off),
-            list(&self.muted)
+            list(&self.muted),
+            list(&self.letters_off)
         )
     }
 
@@ -188,6 +196,9 @@ pub enum Choice {
     TurnOn { pack_id: String, pack_idx: u16 },
     /// Play or silence this pack's sounds.
     Mute { pack_id: String, muted: bool },
+    /// Let this pack take a letter as its menu key, or not; a running pack
+    /// starts again to pick its key afresh.
+    LetterKey { pack_id: String, pack_idx: u16 },
     /// Empty the pack cache (asked twice).
     ClearCache,
     /// Delete this pack's saved data for this zone (asked twice).
@@ -248,6 +259,7 @@ impl PackList {
                 source: Source::Zone,
                 state: State::Fetching,
                 muted: self.prefs.muted.contains(&p.pack.id),
+                letter_off: self.prefs.letters_off.contains(&p.pack.id),
             };
             match self.row_mut(&p.pack.id) {
                 Some(old) => *old = row,
@@ -286,6 +298,7 @@ impl PackList {
             source,
             state: if off { State::Off } else { State::On },
             muted: self.prefs.muted.contains(id),
+            letter_off: self.prefs.letters_off.contains(id),
         };
         match self.row_mut(id) {
             Some(old) => *old = row,
@@ -398,6 +411,37 @@ impl PackList {
         };
         self.save();
         Some(choice)
+    }
+
+    /// K: lets the selected pack take a letter (V, say) as its menu key, or
+    /// not, and saves the choice. A pack the zone requires never may.
+    pub fn letter_key_selected(&mut self) -> Option<Choice> {
+        self.clear_armed = false;
+        self.clear_data_armed = false;
+        let row = self.rows.get_mut(self.selected)?;
+        if row.required {
+            return None;
+        }
+        row.letter_off = !row.letter_off;
+        if row.letter_off {
+            self.prefs.letters_off.insert(row.pack_id.clone());
+        } else {
+            self.prefs.letters_off.remove(&row.pack_id);
+        }
+        let choice = Choice::LetterKey {
+            pack_id: row.pack_id.clone(),
+            pack_idx: row.pack_idx,
+        };
+        self.save();
+        Some(choice)
+    }
+
+    /// Whether the pack may take a letter as its menu key: not one the zone
+    /// requires, nor one the player said no for. A pack not in the list
+    /// (`--pack`) is the player's own choice, so it may.
+    pub fn letter_key_allowed(&self, pack_id: &str) -> bool {
+        !self.prefs.letters_off.contains(pack_id)
+            && !self.rows.iter().any(|r| r.pack_id == pack_id && r.required)
     }
 
     /// D: the first press asks, the second clears the selected pack's saved
@@ -618,6 +662,43 @@ mod tests {
             })
         );
         assert!(list.prefs.muted.contains("example.voice"));
+    }
+
+    /// K takes a pack's letter key away and gives it back, and the choice
+    /// is saved; a required pack never gets one.
+    #[test]
+    fn the_player_decides_which_packs_may_take_a_letter_key() {
+        let mut list = PackList::default();
+        list.listed(&[
+            listing("example.required", true, 1),
+            listing("example.voice", false, 2),
+        ]);
+        assert!(!list.letter_key_allowed("example.required"));
+        assert!(list.letter_key_allowed("example.voice"));
+        assert!(
+            list.letter_key_allowed("local.pack"),
+            "a --pack is the player's own"
+        );
+        list.selected = list
+            .rows
+            .iter()
+            .position(|r| r.pack_id == "example.voice")
+            .unwrap();
+        assert_eq!(
+            list.letter_key_selected(),
+            Some(Choice::LetterKey {
+                pack_id: "example.voice".into(),
+                pack_idx: 2
+            })
+        );
+        assert!(!list.letter_key_allowed("example.voice"));
+        let saved = Prefs::parse(&list.prefs.to_text());
+        assert!(saved.letters_off.contains("example.voice"));
+        list.letter_key_selected();
+        assert!(list.letter_key_allowed("example.voice"));
+        list.selected = 0;
+        assert_eq!(list.rows[0].pack_id, "example.required");
+        assert_eq!(list.letter_key_selected(), None);
     }
 
     #[test]

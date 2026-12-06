@@ -1,0 +1,80 @@
+# Voice Menu phrase table (spec page voice-menu, "The phrase table").
+# Fields are separated by one TAB: voice <id> <name> | menu <code> <label> |
+# say <code> <global|team> <label> <text>. The menu lists records in this order.
+# {square} becomes the speaker's map square (G7).
+# Menus, lines and wording are those the Vet Pilot clips were made for.
+voice	1	Vet Pilot
+menu	g	Global
+say	gy	global	Yes	Yes!
+say	gn	global	No	No!
+say	gh	global	Hi	Hi!
+say	gb	global	Bye	Bye!
+say	go	global	Oops	Oops!
+say	gq	global	Quiet!	Quiet!
+say	gw	global	Woohoo!	Woohoo!
+menu	gc	Compliment
+say	gca	global	Awesome!	Awesome!
+say	gcs	global	Great shot!	Great shot!
+say	gcn	global	Nice move!	Nice move!
+say	gcg	global	Good game.	Good game.
+menu	gr	Respond
+say	gra	global	Anytime.	Anytime.
+say	grt	global	Thanks!	Thanks!
+say	grw	global	Wait.	Wait.
+say	grd	global	Don't know.	Don't know.
+menu	gt	Taunt
+say	gta	global	Awww...	Awww...
+say	gtb	global	Is that the best you can do?	Is that the best you can do?
+say	gtw	global	When will you learn?	When will you learn?
+menu	a	Attack
+say	aa	team	Attack!	Attack!
+say	af	team	Get their flags!	Get their flags!
+say	ac	team	Chase him!	Chase him!
+say	ag	team	Go go go!	Go go go!
+menu	d	Defend
+say	db	team	Defend the base!	Defend the base!
+say	df	team	Defend our flags!	Defend our flags!
+say	dc	team	Cover the carrier!	Cover the carrier!
+say	dm	team	Cover me!	Cover me!
+menu	f	Flag
+say	ff	team	I have the flags!	I have the flags!
+say	ft	team	Take the flags!	Take the flags!
+say	fe	team	They have our flags!	They have our flags!
+say	fs	team	Flags secure.	Flags secure.
+menu	b	Base
+say	bs	team	Base secure.	Base secure.
+say	be	team	Enemy in the base!	Enemy in the base!
+say	bc	team	Base is clear.	Base is clear.
+say	br	team	Retake the base!	Retake the base!
+menu	n	Need
+say	nh	team	Help!	Help!
+say	ne	team	Need an escort!	Need an escort at {square}
+say	nr	team	Need a Terrier	Need a Terrier!
+say	na	team	Attach to me!	Attach to me!
+say	nt	team	Can I attach?	Can I attach?
+menu	t	Target
+say	tr	team	He's red!	He's red!
+menu	w	Warn
+say	wc	team	Cloaker!	Cloaker!
+menu	m	Move
+say	mf	team	Fall back!	Fall back!
+say	mp	team	Push!	Push!
+say	ms	team	Spread out!	Spread out!
+say	mg	team	Group up!	Group up!
+menu	s	Self
+say	sr	team	I'm red, backing off!	I'm red, backing off!
+menu	c	Command
+say	ca	team	Acknowledged.	Acknowledged.
+say	cd	team	Declined.	Declined.
+say	cc	team	Done.	Done.
+menu	p	Ball
+say	pp	team	Pass!	Pass!
+say	ps	team	Shoot!	Shoot!
+say	pi	team	I'm open!	I'm open!
+menu	v	Very quick
+say	vy	team	Yes	Yes!
+say	vn	team	No	No!
+say	vh	team	Help!	Help!
+say	vs	team	Sorry	Sorry!
+say	vt	team	Thanks	Thanks!
+say	vw	team	Wait	Wait!

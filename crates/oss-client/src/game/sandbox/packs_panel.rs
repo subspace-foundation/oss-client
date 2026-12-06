@@ -35,9 +35,10 @@ impl Sandbox {
         self.pack_host
             .set_muted(id, self.pack_list.prefs.muted.contains(id));
         self.sync_pack_zone();
-        let started = self
-            .pack_host
-            .start(pack, pack_idx, self.pack_reserved.clone());
+        let letter_key = self.pack_list.letter_key_allowed(id);
+        let started =
+            self.pack_host
+                .start_as(pack, pack_idx, self.pack_reserved.clone(), letter_key);
         self.pack_requests(started);
     }
 
@@ -58,8 +59,9 @@ impl Sandbox {
     }
 
     /// Keys while the list is up. Up and Down pick a pack, Enter or Space
-    /// turns an optional one on or off, M mutes it, C (twice) clears the
-    /// cache, and Esc puts the list away.
+    /// turns an optional one on or off, M mutes it, K lets it take a letter
+    /// menu key or not, C (twice) clears the cache, and Esc puts the list
+    /// away.
     pub(super) fn packs_panel_input(&mut self, strokes: &[Stroke]) {
         for stroke in strokes {
             let choice = match stroke.key {
@@ -80,6 +82,7 @@ impl Sandbox {
                         self.pack_list.toggle_selected()
                     }
                     Some(KeyCode::KeyM) => self.pack_list.mute_selected(),
+                    Some(KeyCode::KeyK) => self.pack_list.letter_key_selected(),
                     Some(KeyCode::KeyC) => self.pack_list.clear_cache(),
                     Some(KeyCode::KeyD) => self.pack_list.clear_data(),
                     _ => None,
@@ -114,6 +117,27 @@ impl Sandbox {
                 self.message(format!("Pack {pack_id} is on."), color::GREEN);
             }
             Choice::Mute { pack_id, muted } => self.pack_host.set_muted(&pack_id, muted),
+            Choice::LetterKey { pack_id, pack_idx } => {
+                let off = self.pack_list.prefs.letters_off.contains(&pack_id);
+                let pack = self
+                    .packs
+                    .iter()
+                    .find(|p| p.manifest.pack_id == pack_id)
+                    .cloned();
+                if let Some(pack) = pack
+                    && self.pack_host.is_running(&pack_id)
+                {
+                    let out = self.pack_host.stop(&pack_id);
+                    self.pack_requests(out);
+                    self.start_pack(&pack, pack_idx);
+                }
+                let text = if off {
+                    format!("Pack {pack_id} may not take a letter key; it opens with another key.")
+                } else {
+                    format!("Pack {pack_id} may take a letter key again.")
+                };
+                self.message(text, color::YELLOW);
+            }
             Choice::ClearData { pack_id } => {
                 self.sync_pack_zone();
                 self.pack_host.clear_saved(&pack_id);
@@ -213,7 +237,7 @@ impl Sandbox {
             y,
             color::WHITE,
             &truncate(
-                "Up/Down = pick  Enter = on/off  M = mute  D = clear saved data  C = clear cache",
+                "Up/Down = pick  Enter = on/off  M = mute  K = letter key  D = clear saved data  C = clear cache",
                 width,
             ),
         );
@@ -242,7 +266,16 @@ fn row_lines(row: &Row, chosen: bool) -> (String, String) {
         format!(" by {}", row.authors)
     };
     let muted = if row.muted { ", muted" } else { "" };
-    let detail = format!("    {}{by}: {}{muted}", row.pack_id, row.state_text());
+    let letter = if row.letter_off {
+        ", no letter key"
+    } else {
+        ""
+    };
+    let detail = format!(
+        "    {}{by}: {}{muted}{letter}",
+        row.pack_id,
+        row.state_text()
+    );
     (head, detail)
 }
 
@@ -276,6 +309,7 @@ mod tests {
             source: Source::Downloaded,
             state: State::Off,
             muted: true,
+            letter_off: false,
         };
         let (head, detail) = row_lines(&row, true);
         assert_eq!(head, "> Lights 0.2.1 (optional, downloaded, 40 KB)");
@@ -289,6 +323,7 @@ mod tests {
             source: Source::Zone,
             state: State::Fetching,
             muted: false,
+            letter_off: false,
             ..row
         };
         let (head, detail) = row_lines(&fetching, false);
