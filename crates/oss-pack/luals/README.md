@@ -28,3 +28,13 @@ fails the tests. To follow a new spec version, copy the pages again, run
 `cargo test -p oss-pack --test luals`, and change the stubs until it passes.
 CI's `luals` job also runs the language server itself over every template,
 example pack and the two files in `check/`, which call the whole API.
+
+`check/bad` must fail: the job expects a problem on each line with a `bad:`
+comment and on no other. The files in `check/` type their hooks' parameters
+with `---@param`. The language server gives an unannotated hook parameter (the
+`ui` of `function on_draw_hud(ui)`) the stubs' type only on some runs: the
+hook has two definitions, the stubs' and the script's, and which one it reads
+the type from is not fixed. On the other runs that parameter has no type and
+nothing called on it is checked, which made `check/bad` report two of its
+four problems at random. A pack's author can add the same `---@param` lines to
+make the editor's checks of a hook certain.
