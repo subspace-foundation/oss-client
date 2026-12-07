@@ -391,25 +391,100 @@ pub fn night_shift() -> Vec<f32> {
     c.finish()
 }
 
-/// The loop, being made away from the frame loop: on a thread of its own, or,
+/// What the front end plays: the music, or the shipyard ambience
+/// ([`crate::ambience`]). The player switches between them on the start-up
+/// screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Track {
+    #[default]
+    NightShift,
+    Shipyard,
+}
+
+impl Track {
+    /// Its title, for the credit.
+    pub fn title(self) -> &'static str {
+        match self {
+            Track::NightShift => "Night Shift",
+            Track::Shipyard => "Shipyard",
+        }
+    }
+
+    /// What it is, after the title in the credit.
+    pub fn kind(self) -> &'static str {
+        match self {
+            Track::NightShift => "original score",
+            Track::Shipyard => "ambience",
+        }
+    }
+
+    /// The other one.
+    pub fn other(self) -> Self {
+        match self {
+            Track::NightShift => Track::Shipyard,
+            Track::Shipyard => Track::NightShift,
+        }
+    }
+
+    /// Its slot among the tracks, 0 or 1.
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    /// Makes its loop in one go.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn make(self) -> Vec<f32> {
+        match self {
+            Track::NightShift => night_shift(),
+            Track::Shipyard => crate::ambience::shipyard(),
+        }
+    }
+}
+
+/// A loop, being made away from the frame loop: on a thread of its own, or,
 /// in a browser, a few milliseconds at a time each time it is asked.
 pub struct Making {
     #[cfg(not(target_arch = "wasm32"))]
     done: std::sync::mpsc::Receiver<Vec<f32>>,
     #[cfg(target_arch = "wasm32")]
-    composer: Option<Box<Composer>>,
+    slicer: Option<Slicer>,
+}
+
+/// A track's slice-at-a-time maker, for a browser.
+#[cfg(target_arch = "wasm32")]
+enum Slicer {
+    NightShift(Box<Composer>),
+    Shipyard(Box<crate::ambience::Shipyard>),
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Slicer {
+    fn work(&mut self, budget: usize) -> bool {
+        match self {
+            Slicer::NightShift(c) => c.work(budget),
+            Slicer::Shipyard(s) => s.work(budget),
+        }
+    }
+
+    fn finish(self) -> Vec<f32> {
+        match self {
+            Slicer::NightShift(c) => c.finish(),
+            Slicer::Shipyard(s) => s.finish(),
+        }
+    }
 }
 
 impl Making {
-    /// Starts making the loop. `None` if no thread could be started for it.
-    pub fn begin() -> Option<Self> {
+    /// Starts making `track`'s loop. `None` if no thread could be started for
+    /// it.
+    pub fn begin(track: Track) -> Option<Self> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let (tx, done) = std::sync::mpsc::channel();
             std::thread::Builder::new()
                 .name("music".into())
                 .spawn(move || {
-                    let _ = tx.send(night_shift());
+                    let _ = tx.send(track.make());
                 })
                 .map_err(|e| log::warn!("music: {e}"))
                 .ok()?;
@@ -417,8 +492,12 @@ impl Making {
         }
         #[cfg(target_arch = "wasm32")]
         {
+            let slicer = match track {
+                Track::NightShift => Slicer::NightShift(Box::default()),
+                Track::Shipyard => Slicer::Shipyard(Box::default()),
+            };
             Some(Self {
-                composer: Some(Box::new(Composer::new())),
+                slicer: Some(slicer),
             })
         }
     }
@@ -433,10 +512,10 @@ impl Making {
         #[cfg(target_arch = "wasm32")]
         {
             let began = web_time::Instant::now();
-            let c = self.composer.as_mut()?;
+            let c = self.slicer.as_mut()?;
             loop {
                 if c.work(8192) {
-                    return self.composer.take().map(|c| c.finish().into());
+                    return self.slicer.take().map(|c| c.finish().into());
                 }
                 if began.elapsed().as_secs_f32() > 0.004 {
                     return None;
@@ -704,7 +783,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn the_loop_is_made_on_its_own_thread() {
-        let mut m = Making::begin().expect("a thread");
+        let mut m = Making::begin(Track::NightShift).expect("a thread");
         let began = web_time::Instant::now();
         let samples = loop {
             if let Some(s) = m.poll() {
