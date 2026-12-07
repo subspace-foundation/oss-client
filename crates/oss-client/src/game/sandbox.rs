@@ -108,9 +108,6 @@ pub struct Sandbox {
     pub(super) radar: Option<RadarCache>,
     /// Bumped whenever doors or bricks change, so the radar image is rebuilt.
     pub(super) map_revision: u64,
-    /// Bumped when an arena's map is loaded (not for doors or bricks): the
-    /// map packs' `oss.is_wall` reads is built again then.
-    pub(super) map_loads: u64,
     /// Online: the server moved us to another arena and its map hasn't arrived yet.
     arena_change: bool,
     statbox: StatBox,
@@ -472,7 +469,6 @@ impl Sandbox {
             tileset: tileset.map(<[u8]>::to_vec),
             radar: None,
             map_revision: 0,
-            map_loads: 0,
             arena_change: false,
             statbox: StatBox::default(),
             statbox_moved: false,
@@ -2606,7 +2602,8 @@ impl Sandbox {
         // here for a tileset that had not moved.
         self.lvz.art_changed |= tileset_changed;
         self.map_revision += 1;
-        self.map_loads += 1;
+        // Packs read this map's walls from now on.
+        self.pack_host.map_loaded();
         let (arena, map_name) = self
             .net
             .as_ref()
