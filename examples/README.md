@@ -19,10 +19,10 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.0 | `dff77bae16e67dbdf9aa5ffba560b270eb230a1f7e1b82f0996b1427fe04427f` |
 | [Name Effects](name-fx) | `foundation.name-fx` | 1.1.0 | `372cb56294fc4587f4e5be6b32f96a1a41300f738c78976e21698484c6b2b7ef` |
 | [Control Deck](control-deck) | `foundation.control-deck` | 1.0.0 | `5a3ab58ca0b3450641b0b1dbae4820f0e1cdafad8ea6a59ba657372514d1cf5d` |
-| [Arena Board](arena-board) | `foundation.arena-board` | 1.0.0 | `2750b521039e2ded14dbebefccce025e981d6fc38cec4c03372048016a098aa5` |
+| [Arena Board](arena-board) | `foundation.arena-board` | 1.0.1 | `4aa8f1be1d312ec27b79657ed7ae932c8b62c617430873f0e1419218865f06ad` |
 | [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `3106d5f02a1e68b84a18ecf2953738ac1da04b7c333f308b0f38ef82249399dc` |
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
-| [Round HUD](round-hud) | `foundation.round-hud` | 1.0.0 | `8cfe0cf31dbad0d13163daba8cd1c61909f7470cf51150355032fbee4472228b` |
+| [Round HUD](round-hud) | `foundation.round-hud` | 1.0.1 | `e456d5953435cfc92ed63c678639f47a6c32359c056b4bf0e6c9e9e25ba7dda6` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
