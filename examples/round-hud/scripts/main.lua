@@ -188,7 +188,7 @@ end
 
 local function clock_text(secs)
   secs = math.max(0, math.ceil(secs))
-  return string.format('%d:%02d', secs // 60, secs % 60)
+  return string.format('%d:%02d', math.floor(secs / 60), secs % 60)
 end
 
 -- The bars under the clock, one per team, with its score.
