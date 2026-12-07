@@ -107,6 +107,10 @@ function on_ui_event(ev)
   if ev.kind == 'key' and ev.key == 'F8' and ev.down then
     oss.sound('sounds/ping.wav')
     oss.sound('sounds/ping.wav', 0.5, 100, 200)
+    oss.sound('sounds/ping.wav', { volume = 0.5, x = 100, y = 200, pitch = 1.5, key = 'hum' })
+    oss.stop_sound('hum')
+    oss.music('sounds/theme.ogg', { volume = 0.5, loop = true, fade = 2, crossfade = 1 })
+    oss.music(nil, { fade = 3 })
   elseif ev.kind == 'click' and ev.id == 'go' then
     oss.send('go')
     oss.burst({ x = 0, y = 0, count = 20, speed = { 50, 200 }, life = 0.5, color = 'yellow', blend = 'add', layer = 'world' })

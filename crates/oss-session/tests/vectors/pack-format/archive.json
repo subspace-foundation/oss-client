@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "pack-format",
-  "spec_version": "0.1.0",
+  "spec_version": "0.3.0",
   "description": "Validating pack archives, including hostile ones.",
   "cases": [
     {
@@ -31,6 +31,7 @@
             "min_ext_protocol": 1,
             "requires": [],
             "conflicts": [],
+            "cosmetic": false,
             "files": {
               "scripts/main.lua": "785528ad181e6ab868bd16bada3ef474eb3c71355d00072f7a68f5be1af834eb",
               "sounds/clip1.wav": "c38b5a652b34accc29e08e9828d6b993f54523fa801cf0d9d75536499a3c86cf",
@@ -68,6 +69,7 @@
             "min_ext_protocol": 1,
             "requires": [],
             "conflicts": [],
+            "cosmetic": false,
             "files": {
               "scripts/main.lua": "785528ad181e6ab868bd16bada3ef474eb3c71355d00072f7a68f5be1af834eb",
               "sounds/clip1.wav": "c38b5a652b34accc29e08e9828d6b993f54523fa801cf0d9d75536499a3c86cf",
@@ -105,6 +107,7 @@
             "min_ext_protocol": 1,
             "requires": [],
             "conflicts": [],
+            "cosmetic": false,
             "files": {
               "assets/graphics/ship1.png": "0ce10457f3151ba42d8c53601b8774a0740ec662a93dddd326aa1d785fea6dc0",
               "sounds/explode0.wav": "7a1e0cee76bd615b21ff58c78f25f34184c94fb2c66fccc9d2995d2bc678cfaa"
@@ -140,6 +143,7 @@
             "min_ext_protocol": 1,
             "requires": [],
             "conflicts": [],
+            "cosmetic": false,
             "files": {
               "scripts/menu.lua": "785528ad181e6ab868bd16bada3ef474eb3c71355d00072f7a68f5be1af834eb",
               "sounds/clip1.wav": "c38b5a652b34accc29e08e9828d6b993f54523fa801cf0d9d75536499a3c86cf",
@@ -757,6 +761,7 @@
             "min_ext_protocol": 1,
             "requires": [],
             "conflicts": [],
+            "cosmetic": false,
             "files": {
               "scripts/main.lua": "785528ad181e6ab868bd16bada3ef474eb3c71355d00072f7a68f5be1af834eb",
               "sounds/clip1.wav": "c38b5a652b34accc29e08e9828d6b993f54523fa801cf0d9d75536499a3c86cf",
@@ -766,6 +771,88 @@
           }
         }
       }
+    },
+    {
+      "id": "ogg-api-2",
+      "description": "Ogg Vorbis music in an API 2 pack.",
+      "section": "file-types",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/ogg-api-2.zip",
+        "api_version": 2,
+        "ext_protocol": 1
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "archive_sha256_hex": "be9e1bfad1a5f958d990f0111d771f26cb49f1b253b249619ca7eb9c37713556",
+          "content_hash_hex": "5dd17aec2e8d94db563ae954089eb01cb9581d93feb762d5f2831eb521e7fb55",
+          "entry": "scripts/main.lua",
+          "manifest": {
+            "pack_id": "example.radio",
+            "version": "1.0.0",
+            "api_version": 2,
+            "name": "Radio",
+            "description": "Plays a looping track.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "files": {
+              "scripts/main.lua": "dbc6dbd0868154145bad807bced7361fc25cb3d14cfb458f7e5441b5a0f6fa9f",
+              "sounds/theme.ogg": "a0e60c51e16b6df700d1c99f363ac974a77f142062d8fe98db6c0fca29049f4f"
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "ogg-api-1",
+      "description": "Ogg Vorbis in an API 1 pack is refused, so the pack still loads only where WAV is all there is.",
+      "section": "file-types",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/ogg-api-1.zip",
+        "api_version": 2,
+        "ext_protocol": 1
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "needs_api_2",
+          "where": "sounds/theme.ogg",
+          "message": "sounds/theme.ogg is Ogg Vorbis audio, which needs api_version 2 or later."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ogg-api-too-new",
+      "description": "On an API 1 client the API 2 pack with Ogg is refused by the API gate first.",
+      "section": "archive-checks",
+      "op": "validate_archive",
+      "input": {
+        "archive_file": "pack-format/ogg-api-2.zip",
+        "api_version": 1,
+        "ext_protocol": 1
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "api_unsupported",
+          "where": "api_version",
+          "message": "This pack needs script API 2, but this client supports API 1."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
     }
   ]
 }

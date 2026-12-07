@@ -8,6 +8,10 @@ page was added in `e9bc219`):
   `conformance/vectors/pack-format/`
 - `fixtures/*.zip` from `conformance/fixtures/pack-format/`
 
+`manifest.json`, `archive.json` and the `ogg-api-*.zip` fixtures (the
+pack-format page at 0.3.0: `cosmetic`, `ogg` and `needs_api_2`) are from spec
+commit `0af2ccb` (subspace-extensions#81).
+
 `archive_file` names in `archive.json` (`pack-format/<name>.zip`) resolve to
 `fixtures/<name>.zip` here. All of it is synthetic test data made for the spec.
 Refresh by copying the same files again; `tests/pack_vectors.rs` runs every case.
