@@ -400,6 +400,9 @@ struct App {
     /// rather than acted on in the event, so a click is read against the same
     /// regions, in the same place in the frame, as a key is.
     clicked: bool,
+    /// The left button went up and the game has not been told: a pack's
+    /// dragged window drops.
+    released: bool,
     /// This machine's password store, if it has one, for "Remember password".
     vault: crate::game::remember::Vault,
     /// The zone list as it stood when the player last pressed Play, as
@@ -522,6 +525,7 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
         pressed: 0,
         pointed: 0,
         clicked: false,
+        released: false,
         cursor: None,
         // A browser has no password store (and no thread to ask one on), so
         // there it is None.
@@ -1021,6 +1025,11 @@ impl ApplicationHandler<AppEvent> for App {
                 button: MouseButton::Left,
                 ..
             } => self.clicked = true,
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => self.released = true,
             WindowEvent::MouseWheel { delta, .. } => {
                 // `zoneup`/`zonedown` in the skin format are buttons beside the
                 // list. The wheel over the list is where a pointer looks for
@@ -1048,6 +1057,13 @@ impl ApplicationHandler<AppEvent> for App {
                     return;
                 };
                 let cursor = self.cursor;
+                // A pack's list under the pointer scrolls.
+                if let Screen::Game(game) = &mut run.screen
+                    && let Some((mx, my)) = cursor
+                    && game.wheel(mx, my, lines)
+                {
+                    return;
+                }
                 if let Screen::Login(ls) = &mut run.screen
                     && let Some((mx, my)) = cursor
                     && ls.spots.over_list(mx, my)
@@ -1128,6 +1144,7 @@ impl App {
             log::info!("pointer: {:?} at {},{}", p.what, p.x, p.y);
             self.cursor = Some((p.x, p.y));
             self.clicked |= p.what == PointerEdge::Press;
+            self.released |= p.what == PointerEdge::Release;
             self.pointed += 1;
         }
         // Taken before the run is borrowed, because the screens underneath want
@@ -1620,6 +1637,7 @@ impl App {
                             self.input.release(key);
                         }
                     }
+                    game.pointer(cursor, std::mem::take(&mut self.released));
                     game.update(&mut self.input);
                 } else {
                     // The world keeps running; your ship idles while the screen is open.

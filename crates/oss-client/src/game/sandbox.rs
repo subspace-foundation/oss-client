@@ -959,7 +959,8 @@ impl Sandbox {
         self.poll_pack_watch();
         // Esc while a pack holds the key capture closes the pack's menu, not
         // the game's.
-        let captured = self.pack_host.capture_held();
+        // So does Esc in a pack's focused text field: it gives focus back.
+        let captured = self.pack_host.capture_held() || self.pack_host.field_focused();
         if captured
             && strokes
                 .iter()
@@ -975,7 +976,12 @@ impl Sandbox {
         // "Message history (ESC) displays more chat, and you can fly while it
         // is on". The chat line's rule already draws exactly that line between
         // the two kinds of key, so the menu borrows it.
-        input.set_typing(self.menu || !self.chat.input.is_empty() || self.pack_host.capture_held());
+        input.set_typing(
+            self.menu
+                || !self.chat.input.is_empty()
+                || self.pack_host.capture_held()
+                || self.pack_host.field_focused(),
+        );
         // The help shows the player's own keys, so it reads the live table. Copied
         // only while it is open, which is the only time anything looks at it.
         if self.help_open && self.bindings != input.bindings {
@@ -1345,6 +1351,16 @@ impl Sandbox {
             match e {
                 Action::ShowFps => self.fps_view = self.fps_view.next(),
                 Action::Spectate => self.toggle_spectator(),
+                Action::HidePackWidgets => {
+                    let hidden = !self.pack_host.widgets_hidden();
+                    self.pack_host.set_widgets_hidden(hidden);
+                    let text = if hidden {
+                        "Pack widgets hidden."
+                    } else {
+                        "Pack widgets shown."
+                    };
+                    self.message(text, color::YELLOW);
+                }
                 Action::Screenshot => {
                     // Misc:DisableScreenshot: the arena forbids them.
                     let forbidden = self

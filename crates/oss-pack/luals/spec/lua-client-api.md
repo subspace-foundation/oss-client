@@ -1,7 +1,7 @@
 ---
 id: lua-client-api
 title: Lua client pack API
-version: 0.11.1
+version: 0.12.0
 status: draft
 ops: [run]
 errors: []
@@ -19,8 +19,8 @@ sandbox.
 ## Compatibility
 
 The API is versioned by the manifest's `api_version`. This page is API 1,
-and API 2 is API 1 plus [Graphics (API 2)](#graphics-api-2) and
-[Game state (API 2)](#game-state-api-2). A client refuses
+and API 2 is API 1 plus [Graphics (API 2)](#graphics-api-2),
+[Game state (API 2)](#game-state-api-2) and [Widgets (API 2)](#widgets-api-2). A client refuses
 a pack written for an API it does not implement
 ([pack format](pack-format.md#compatibility-gates)). Within an API, new
 functions and hooks may be added; existing ones do not change meaning. A
@@ -46,7 +46,7 @@ with its own budget. All are optional.
 | `on_draw_world(g)` | While the world is drawn, in world pixels. | drawing context |
 | `on_draw_under(g)` | API 2: while the world is drawn, [beneath ships and names](#the-under-layer), in world pixels. | drawing context |
 | `on_draw_hud(ui)` | While the HUD is drawn, in [HUD units](#units). | [drawing context](#drawing) |
-| `on_ui_event(ev)` | [Input](#input) for this pack, the [selection](#selecting-a-ship) changed, or the pack's [key capture](#menu-keys-and-key-capture) ended. | event table |
+| `on_ui_event(ev)` | [Input](#input) for this pack, the [selection](#selecting-a-ship) changed, the pack's [key capture](#menu-keys-and-key-capture) ended, or the player used one of the pack's [widgets](#widgets-api-2). | event table |
 | `on_ext(payload)` | `DATA` arrived for this pack. | payload string |
 | `on_kill(ev)` | A player in the arena was killed. | [kill event](#game-events) |
 | `on_chat(ev)` | A chat message the player can see. | [chat event](#game-events) |
@@ -271,6 +271,7 @@ world context `g` of `on_draw_world`, in world pixels with the game's camera.
 | `ui.text_width(text, opts?)` | The width `text` takes when drawn, in the context's units. It counts characters (UTF-8), not bytes. `opts` is [API 2](#more-options). |
 | `ui.from_world(x, y)` | Where world pixel (`x`, `y`) is on this context: two numbers. |
 | `ui.image_size(asset)` | API 2: an image's width and height in pixels, or `nil` ([more options](#more-options)). |
+| `ui.window`, `ui.toggle`, `ui.slider`, `ui.input`, `ui.list` | API 2, HUD context only: [widgets](#widgets-api-2). |
 
 The options, all optional:
 
@@ -610,6 +611,186 @@ on this layer, a ship or a name drawn over it stays visible: it is the layer
 for effects round ships and names, such as a glow under a name. The
 [area cap](#draw-cost) counts it with the pack's other drawing.
 
+## Widgets (API 2)
+
+A pack with `api_version = 2` can draw widgets: controls that the client
+draws and runs, so a pack can build settings panels, scoreboards and lists
+without drawing every pixel. They are on the HUD context only (`on_draw_hud`).
+On the world context, and in an API 1 pack, they are `nil`.
+
+| Call | Control | Returns |
+|---|---|---|
+| `ui.window(id, x, y, w, h, opts?)` | A panel with a title bar, which the player may drag, close or collapse. | The content box `x, y, w, h`, or `nil` while collapsed. |
+| `ui.toggle(id, x, y, label, on, opts?)` | A switch with a label. | Its width and height. |
+| `ui.slider(id, x, y, w, value, opts?)` | A bar with a handle, between `min` and `max`. | Its width and height. |
+| `ui.input(id, x, y, w, text, opts?)` | A one-line text field. | Its width and height. |
+| `ui.list(id, x, y, w, h, items, opts?)` | A list of rows that scrolls. | Nothing. |
+
+**The pack holds the state.** A widget shows the value the pack draws it with:
+`on` for a toggle, `value` for a slider, `text` for a field, `selected` for a
+list, `collapsed` for a window. When the player changes it, the pack receives
+an event and draws the new value in its next run. A pack that does not change
+it keeps it as it was: the client never keeps a widget's value for the pack.
+The client keeps only what the player is doing now: a drag, a list's scroll,
+the field's caret, and [focus](#focus), each by the widget's `id`.
+
+`id` is a string of 1 to 64 bytes. Each widget in one hook call needs its own
+`id`; a second widget with the same `id` is a runtime error. Widgets are drawn
+in call order with the pack's other shapes, so a later one is on top, and
+the client gives a click to the topmost widget under it. Clicks go to the
+packs' widgets and buttons before the game, as for
+[buttons](#selecting-a-ship): a click that a widget takes selects no ship.
+
+**The player's way past.** A pack cannot use widgets to keep clicks from
+the game:
+- A widget drawn with `alpha` below 0.05 takes no clicks: they fall through
+  to what is beneath it.
+- Each pack's widgets take clicks over at most half the HUD's area. The
+  client adds up the area of each widget's box (its window, its returned
+  size, or a list's `w × h`) in call order. A widget that would pass half the
+  HUD is drawn but takes no clicks, and neither do the pack's widgets after
+  it.
+- The client MUST give the player a key or an option that hides every pack's
+  widgets at once. While they are hidden they are not drawn, take no clicks
+  or keys, and a pack's focused field loses focus. A pack is not told; its
+  draws go on and simply take no input.
+
+### The controls
+
+| Call | Options |
+|---|---|
+| `window` | `title` (a string of at most 128 characters), `draggable`, `closable`, `collapsible` and `collapsed` (booleans, default `false`). |
+| `toggle` | none beyond the [style options](#widget-style). `label` is a string of at most 128 characters, `on` a boolean. |
+| `slider` | `min` (default 0) and `max` (default 1), finite, with `max` above `min`; `step`, 0 or more, default 0 (any value). |
+| `input` | `max`, 1 to 256 characters, default 256; `placeholder`, a string of at most 256 characters shown while `text` is empty; `focus`, a boolean ([focus](#focus)). |
+| `list` | `selected`: the index of the highlighted row, 1 to the number of rows, or `nil`. |
+
+- **Window.** The title bar and frame are the client's. The content box is
+  the part inside them where the pack draws the window's contents. The
+  client does not clip what the pack draws, and draws nothing in the box
+  itself. While `collapsed` only the title bar is drawn and `ui.window`
+  returns `nil`, so the pack draws no contents.
+- **Where a window is.** A `draggable` window the player has dragged stays
+  where it was dropped, while the pack keeps drawing it at the same `x, y`.
+  When the pack draws it at a different `x, y`, it goes there. The client
+  remembers the dropped place per pack and window `id`, on the player's
+  machine (not in [saved data](#saved-data)). It uses the remembered place
+  when the pack first draws that window, after a reload, a restart or
+  another session. The content box is from the place the window is drawn.
+  - The client MUST treat the window `id` as data, never as part of a file
+    path: it keeps a pack's places in one store of its own, or names them by
+    a hash.
+  - It MUST remember at most 64 places per pack, dropping the one dropped
+    longest ago.
+  - It MUST keep part of the title bar of a window at a dropped or
+    remembered place on screen, holding that place to the current HUD when
+    it uses it (the HUD may be smaller than when the place was
+    remembered). A pack that draws its own window off screen hides only its
+    own window.
+- **Slider.** The handle shows `value`, held between `min` and `max` and, with
+  a `step`, at the nearest `min + k × step`. The player drags it.
+- **Text field.** It shows `text`, cut to `max` characters, or `placeholder`
+  when `text` is empty. The player types in it only while it has
+  [focus](#focus).
+- **List.** `items` is a list of rows, each a string or a table
+  `{ text, color, icon }`. `text` is required. `color` is a
+  [colour](#more-options), default `"white"`. `icon` is a pack path of an
+  image, drawn at the row's start, or `nil`. The client draws only the rows
+  that are in view and scrolls the rest. `selected` is highlighted.
+
+A wrong type, a value outside its range, or a list row that is not a string
+or a table with `text` is a runtime error. So is an `icon` that is not one of
+the pack's images. More than 1000 rows, or a `text` longer than 256
+characters, is a `limit` error.
+
+**Sizes.** Each client lays widgets out with its own font, so a pack places
+them by what they return, never by constants: `ui.window`'s content box, and
+the width and height of a toggle, slider and field. The test host's sizes
+are in [Operations](#operations).
+
+### Widget events
+
+`on_ui_event` receives, for the pack's widgets:
+
+| Event | When |
+|---|---|
+| `{ kind = "change", id, value }` | The player switched a toggle (`value` the new boolean), moved a slider (the new number, held to its range and step) or changed a field's text (the new string). |
+| `{ kind = "submit", id, value }` | The player pressed Enter in a focused field. `value` is its text. |
+| `{ kind = "pick", id, index }` | The player clicked a list row. `index` is the row's index, which may be the one already `selected`. |
+| `{ kind = "move", id, x, y }` | The player dropped a dragged window at `x, y`. |
+| `{ kind = "close", id }` | The player clicked a `closable` window's close box. |
+| `{ kind = "collapse", id, value }` | The player clicked a `collapsible` window's title bar: `value` is the new `collapsed`. |
+| `{ kind = "focus", id, value }` | A field gained focus from a click (`value` `true`), or lost it to Esc or a click elsewhere (`false`). |
+
+A list row's event is `pick`, not `select`, which is the
+[ship selection's](#selecting-a-ship). A slider sends `change` as it is
+dragged, at most once a frame, and a field once a frame at most while the
+player types. These events are the player's own input, so during them
+`oss.chat_input` and `oss.capture_keys` are allowed, as during a `click`.
+
+### Focus
+
+Keys go to a pack's text field only while it has focus, and focus never
+takes keys from chat or from flying:
+
+- **Taking focus.** A field takes focus when the player clicks it. A pack
+  can also give its field focus with `focus = true`, but only in the first
+  `on_draw_hud` run after the client delivered a `key` event for one of the
+  pack's bound keys, and never while the chat line is open. The client MUST
+  hold that to a fresh press:
+  - only a key down allows it, and the repeats of a held key count as that
+    one press: they do not allow it again;
+  - the key press that ends a field's focus never allows it, whatever key
+    it is;
+  - digit keys the client delivers while a pack panel has keyboard focus
+    ([Input](#input)) never allow it; nor does a key held by a
+    [key capture](#menu-keys-and-key-capture). Anywhere else
+  `focus = true` does nothing. No widget event allows it, nor a `click` on a
+  button: not `focus`, `submit`, `change`, `pick` or any other. So a field
+  the player has just left, by Enter, Esc or a click elsewhere, cannot take
+  focus again until the player presses one of the pack's bound keys or
+  clicks the field. A pack cannot take focus while the player is doing
+  something else, nor keep it from them.
+- **One focus.** At most one field, among all packs, has focus. When a field
+  takes it, the chat line closes (its text is kept), and a key capture any
+  pack holds ends, with no `release` event, as `oss.chat_input` ends it.
+  While a field has focus, `oss.capture_keys()` returns `false`.
+- **The keys.** A focused field takes the keys the client's chat line takes
+  while it is open: the keys that type, and the line's editing keys. Enter
+  submits and Esc gives focus back. Every other key works as usual, flying
+  and firing among them. The pack never receives `key` events for what is
+  typed in its field, only `change` and `submit`.
+- **Giving it back.** Focus ends on Enter (after `submit`), on Esc, on a
+  click anywhere else, when the pack stops drawing the field, when the pack
+  stops, when the player leaves the arena, when `oss.chat_input` opens the
+  chat line, and when the client opens one of its own menus. On Esc and a click elsewhere the pack receives
+  `{ kind = "focus", id, value = false }`.
+- **Seen as the pack's.** The client MUST outline the focused field and show
+  the pack's name beside it, so the player can tell a pack's field from the
+  chat line. The outline and the name are the client's: the widget's
+  `alpha`, `color` and `font` do not apply to them.
+
+A pack never sees what is typed in the chat line, nor any key while it has
+no focused field, beyond its bound keys and capture.
+
+### Widget style
+
+Widgets take these [API 2 options](#more-options): `color`, the accent the
+client draws the widget's frame, handle and highlight in; `alpha`; and `font`
+and `font_advance` for its text. Every other option is ignored on a widget,
+motion and `rotate` among them, so a widget is always where the player
+clicks it.
+
+### Widget limits
+
+- Each widget is one drawing call toward the cap of 1000.
+- At most 64 widgets, of which at most 8 windows, in one hook call. More is
+  a `limit` error.
+- A list draws only its visible rows, so 1000 rows cost no more to draw than
+  a screenful.
+- Events come only from the player's own clicks, drags and typing, at most
+  one `change` per widget per frame.
+
 ## Input
 
 `on_ui_event(ev)` receives:
@@ -621,7 +802,8 @@ for effects round ships and names, such as a glow under a name. The
 - `{ kind = "select", pid = pid }` when the [selection](#selecting-a-ship)
   changes, and
 - `{ kind = "release", reason = why }` when the client ended the pack's
-  [key capture](#menu-keys-and-key-capture).
+  [key capture](#menu-keys-and-key-capture), and
+- in API 2, the events of the pack's [widgets](#widgets-api-2).
 
 A pack asks for a key with `oss.bind_key(name)`, usually in `on_load`. Key
 names are these, case-sensitive:
@@ -639,7 +821,11 @@ names are these, case-sensitive:
 (returns `false` for) any key bound to firing, steering, thrust, chat or the
 client's menus, and the player MAY rebind a pack's keys. Every key that types
 in the chat line (letters, digits, `Space`, the keypad's digits and
-operators) is chat's, and the client MUST refuse it too. So in practice a pack binds the function keys and the
+operators) is chat's, and the client MUST refuse it too. The client MUST
+also always refuse `"Esc"`, `"Enter"`, `"Tab"`, `"Shift"`, `"Ctrl"` and
+`"Alt"`, whatever the player's own bindings: they close, send, move between
+and modify the client's own lines and menus, and they end a
+[text field's focus](#focus). So in practice a pack binds the function keys and the
 editing keys, and tries a few in turn: `bind_key('F8') or bind_key('F9')`. While a pack panel has
 keyboard focus, the client MAY also deliver digit keys. Packs never receive
 events for keys they were refused: they cannot take fire, steering or chat.
@@ -686,7 +872,8 @@ game keys. Every other key, flying and firing among them, works as usual.
   or `click` input to `on_ui_event`, as for [`oss.chat_input`](#the-chat-line).
   Called anywhere else it is a `runtime` error.
 - It returns `false`, and changes nothing, when another pack holds the
-  capture. Calling it again while holding it returns `true`.
+  capture, or while a pack's [text field has focus](#focus). Calling it
+  again while holding it returns `true`.
 
 The capture ends when:
 
@@ -909,7 +1096,7 @@ The [`run`](lua-sandbox.md#operations) operation with `profile` `"client"`.
 | `visible_players` | The list `oss.visible_players()` returns, with only the fields this page lists. |
 | `arena_name` | What `oss.arena_name()` returns. |
 | `sounds` | The pack's sound paths. |
-| `reserved_keys` | Keys `oss.bind_key` refuses. |
+| `reserved_keys` | Keys `oss.bind_key` refuses, besides `Esc`, `Enter`, `Tab`, `Shift`, `Ctrl` and `Alt`, which it always refuses. |
 | `store` | Optional: the pack's saved data at start, an object of strings and numbers. Absent means empty. |
 | `commands` | Optional: the list `oss.commands()` returns at start, in its order. Absent means empty. |
 | `walls` | Optional: a list of `[tx, ty]` tiles that stop a ship. Absent or `null` means the host has no map. |
@@ -925,6 +1112,8 @@ The [`run`](lua-sandbox.md#operations) operation with `profile` `"client"`.
 | `balls` | Optional, API 2: the list `oss.balls()` returns. Absent means empty. |
 | `scores` | Optional, API 2: what `oss.scores()` returns. Absent means `{ "teams": {} }`. |
 | `hidden` | Optional, API 2: things the test client knows but does not show, a list of `{ "kind": "player" \| "flag" \| "ball", ... }` with the fields of that kind's entry. None of them may appear in any result: a hidden player is not in `visible_players()`, and its position and ship are nowhere, though its `players` entry (the stat box) stays. |
+| `windows` | Optional, API 2: the window places the client remembers at start, an object of window `id` to `[x, y]`. Absent means none. |
+| `chat_open` | Optional, API 2, default `false`: whether the chat line is open at start. A field's click closes it and `oss.chat_input` opens it. |
 | `settings` | Optional: the [pack settings](#pack-settings) the client holds at start, `{ "revision", "entries", "can_configure" }` with `entries` an object of key to value. Absent or `null` means none held. |
 
 The load step runs the main chunk, then `on_load`, then `on_arena_enter` with
@@ -953,6 +1142,22 @@ besides `print`:
   `oss.burst` that returned `true`, every member filled in with its default,
   pairs as two-number lists, `count` rounded down and colours normalised as
   above.
+- [Widgets](#widgets-api-2) are `ui` effects too, each with `style` and
+  `null` for absent options:
+  - `"window"`: `id, x, y, w, h, title, draggable, closable, collapsible,
+    collapsed`, with `x, y` where the window is drawn (a remembered or
+    dropped place, or the pack's) and the booleans filled in;
+  - `"toggle"`: `id, x, y, label, on`;
+  - `"slider"`: `id, x, y, w, value, min, max, step`, with `value` held to
+    the range and step and the rest filled in;
+  - `"input"`: `id, x, y, w, text, max, placeholder, focused`, with `text`
+    cut to `max` characters and `focused` whether the field has focus once
+    drawn;
+  - `"list"`: `id, x, y, w, h, items, selected`, with each row an object
+    `{ text, color, icon }`, `color` normalised as above (default
+    `"white"`).
+
+  A widget's `style` holds only the [widget style](#widget-style) options.
 - `{ "chat_input": { "text" } }`
 - `{ "configure": { "base", "changes" } }` when `oss.configure` sends a
   request: the revision held, and an object of key to the new value, or
@@ -964,7 +1169,24 @@ besides `print`:
 
 A `call` step to `on_ui_event` whose argument has `kind` `"key"` or `"click"`
 is the host delivering that input, so `oss.chat_input` is allowed during it.
-Any other call, and any call the script makes itself, is not.
+Any other call, and any call the script makes itself, is not. A `call` step
+to `on_ui_event` with `kind` `"key"`, for a key the pack has bound (with
+`oss.bind_key`, or as its menu key while no capture is held), `down`
+`true`, and that key not already down from an earlier step without a step
+with `down` `false` between (a repeat), is the one input that allows
+`focus = true`: the next `call` step to `on_draw_hud` may give a field
+focus. No other step allows it, `click`, `widget` and `focus` steps among
+them.
+
+**The test host's widget sizes.** A window's title bar is 16 units tall and
+its frame 4 wide, so its content box is `x + 4, y + 20, w − 8, h − 24`, a
+size below 0 being 0. A toggle is `24 + text_width(label)` wide and 16 tall,
+a slider `w` wide and 16 tall, and a field `w` wide and 20 tall. The host
+holds a dropped or remembered window place to the HUD of the last
+`on_draw_hud` call: `x` between `32 − w` and `width − 32`, and `y` between 0
+and `height − 16`. A widget takes no clicks, so `widget` and `focus` steps
+on it deliver nothing, when its `alpha` is below 0.05 or it is past half of
+that HUD's area ([the player's way past](#widgets-api-2)).
 
 A drawing context in a step's arguments, `{ "ui": {...} }`, has `width`,
 `height` and `scale`, and for `from_world` `camera_x`, `camera_y` and `zoom`:
@@ -1018,6 +1240,29 @@ effects.
   request waiting, `status` being `"ok"` or a reason, or `"timeout"`. With a
   request waiting, the host calls `on_configured` (`true`, or `false` and
   the reason) and allows a new request; otherwise nothing is delivered.
+- `{ "game": "widget", "data": { "id", "action", ... } }` (API 2): the
+  player used the widget `id` that the pack's last `on_draw_hud` run drew.
+  The host calls `on_ui_event` with the event below. If no widget of that
+  `id` was drawn, the action does not fit it, or it changes nothing, nothing
+  is delivered.
+
+  | `action` | Widget | Event |
+  |---|---|---|
+  | `"switch"` | toggle | `change`, the opposite of `on`. |
+  | `"slide"`, with `value` | slider | `change`, `value` held to the range and step; nothing if that is the value drawn. |
+  | `"type"`, with `text` | field with focus | `change`, `text` with control characters removed and cut to `max`; nothing if that is the text drawn. |
+  | `"enter"` | field with focus | `submit` with the text drawn; the field loses focus. |
+  | `"pick"`, with `index` | list | `pick`, for an `index` from 1 to the number of rows. |
+  | `"drop"`, with `x` and `y` | `draggable` window | `move` with the place held to the HUD; the window is drawn there, and remembered, until the pack draws it at a different `x, y`. |
+  | `"close"` | `closable` window | `close`. |
+  | `"collapse"` | `collapsible` window | `collapse`, the opposite of `collapsed`. |
+- `{ "game": "focus", "data": { "id" } }` (API 2): the player clicked the
+  field `id` that the last `on_draw_hud` run drew. It takes focus, closing
+  the chat line and ending a key capture (with the `release_keys` effect),
+  and the host calls `on_ui_event` with `{ kind = "focus", id, value = true }`.
+  With `id` `null` the player pressed Esc or clicked elsewhere: a field with
+  focus loses it, and the host calls `on_ui_event` with `value = false`.
+  Otherwise nothing is delivered.
 - `{ "game": "chat", "data": { "kind", "from", "text" } }`. `kind` is any of
   the client's message kinds: `"public"`, `"team"`, `"freq"`, `"arena"`,
   `"private"`, `"remote"`, `"channel"` or `"moderator"`. `from` is a player
@@ -1077,12 +1322,34 @@ effects.
 - API 2 runs no code of the pack's on the GPU: no shaders and no blend
   modes beyond normal and add. A pack cannot hang or probe the player's
   graphics driver.
+- [Widgets](#widgets-api-2) add no way to see anything: the pack holds
+  every value they show. Their input is held to the rules for keys:
+  - a field has keys only while it has focus;
+  - it takes focus from the player's click on it, or from the pack right
+    after a fresh press of one of the pack's bound keys, never while the
+    chat line is open. No pack can bind the keys that end focus (Esc and
+    Enter) nor Tab, Shift, Ctrl or Alt, a held key's repeats count once, and
+    the press that ends focus never counts, so a pack cannot take focus back
+    from a player who left its field;
+  - it gives focus back on Enter, Esc or a click elsewhere;
+  - it takes only the keys the chat line takes, so flying and firing go on;
+  - it is outlined and named for its pack, so a pack cannot pass its field
+    off as the chat line.
+
+  A pack never receives what the player types in chat. Window places are
+  kept on the player's machine apart from the pack's saved data, so they
+  reveal nothing to the zone. They are keyed by data, never by path, at
+  most 64 a pack, and held to the screen. Widgets cannot keep clicks from
+  the game: transparent ones take none, a pack's widgets take clicks over
+  at most half the HUD, and the player can hide them all. The widget caps
+  bound the work of a runaway hook.
 - The hex colours an API 2 pack draws are not the player's palette. A pack
   that shows the game's meanings (teams, warnings) in its own colours can mislead a
   player who changed the palette; packs SHOULD use names for those.
 
 ## Changes
 
+- **0.12.0**: [Widgets (API 2)](#widgets-api-2): `ui.window`, `ui.toggle`, `ui.slider`, `ui.input` and `ui.list` on the HUD context, their events (`change`, `submit`, `pick`, `move`, `close`, `collapse`, `focus`), [focus](#focus) and its rules (`focus = true` only after a fresh press of a bound key; `Esc`, `Enter`, `Tab`, `Shift`, `Ctrl` and `Alt` can never be bound), window places (data keys, 64 a pack, held to the screen), the player's way past widgets (transparent widgets, and those past half the HUD, take no clicks; a key or option hides them all), the [widget style](#widget-style) and [limits](#widget-limits); `oss.capture_keys` returns `false` while a field has focus; the host's `windows` and `chat_open`, the widget `ui` effects and the `widget` and `focus` game steps.
 - **0.11.1**: [What a pack can see](#what-a-pack-can-see): `oss.players()` follows the stat box's current view (its order, only the numbers it draws, empty while hidden or showing no player rows); a radar dot in `visible_players()` has no `ship`; a ball whose carrier is not drawn on screen is not listed. Vectors `radar-dot-no-ship`, `players-view-numbers` and `ball-hidden-carrier`.
 - **0.11.0**: [Game state (API 2)](#game-state-api-2): the rules for [what a pack can see](#what-a-pack-can-see), each value with where the client shows it; `oss.players`, `oss.flags`, `oss.balls`, `oss.scores`; `on_screen`, `rotation` and `label` in `visible_players()`; `oss.me().flags`; `on_goal` and `on_flag_victory`; [the under layer](#the-under-layer) (`on_draw_under`, `layer = "under"`); the host's `players`, `flags`, `balls`, `scores` and `hidden`, and the `goal` and `flag_victory` game steps.
 - **0.10.0**: [Graphics (API 2)](#graphics-api-2), for packs with `api_version = 2`. It adds:

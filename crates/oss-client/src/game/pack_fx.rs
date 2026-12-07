@@ -57,6 +57,7 @@ pub fn anchor(op: &DrawOp) -> (f64, f64) {
         | DrawOp::Image { x, y, .. }
         | DrawOp::Rect { x, y, .. } => (*x, *y),
         DrawOp::Line { x1, y1, .. } => (*x1, *y1),
+        DrawOp::Widget(w) => w.kind.at(),
     }
 }
 

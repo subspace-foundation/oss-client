@@ -128,6 +128,16 @@ impl Script<ClientApi> {
     }
 
     /// `disabled`.
+    pub fn widget(&mut self, _id: &str, _action: &crate::widgets::Action, _now_ms: u64) -> Outcome {
+        self.not_run()
+    }
+
+    /// `disabled`.
+    pub fn focus(&mut self, _id: Option<&str>, _now_ms: u64) -> Outcome {
+        self.not_run()
+    }
+
+    /// `disabled`.
     pub fn game(&mut self, _ev: &GameEvent, _now_ms: u64) -> Outcome {
         self.not_run()
     }

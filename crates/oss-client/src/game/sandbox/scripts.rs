@@ -269,6 +269,7 @@ impl Sandbox {
         if !self.pack_host.any() {
             return strokes;
         }
+        let strokes = self.route_field_keys(strokes);
         let mut kept = Vec::with_capacity(strokes.len());
         for stroke in strokes {
             // A pack holding the key capture takes the keys that type, held
@@ -326,6 +327,43 @@ impl Sandbox {
             kept.push(stroke);
         }
         kept
+    }
+
+    /// While a pack's text field has focus it takes the keys the chat line
+    /// takes: what types, Backspace, Enter (submit) and Esc (focus back).
+    /// The rest, flying and firing among them, are returned. What is typed
+    /// in one frame reaches the pack as one change.
+    fn route_field_keys(&mut self, strokes: Vec<Stroke>) -> Vec<Stroke> {
+        let (kept, out) = self.pack_host.field_keys(strokes);
+        self.pack_requests(out);
+        kept
+    }
+
+    /// A press at UI `(x, y)` on a pack's widget. Returns whether one took
+    /// it; a press elsewhere takes focus from a pack's text field.
+    pub(super) fn press_widget(&mut self, x: f32, y: f32) -> bool {
+        let (taken, out) = self.pack_host.widget_press(x, y);
+        self.pack_requests(out);
+        taken
+    }
+
+    /// The pointer, each frame: a held window or slider follows it, and a
+    /// release drops or folds a window.
+    pub fn pointer(&mut self, at: Option<(f32, f32)>, released: bool) {
+        let Some((x, y)) = at else {
+            return;
+        };
+        let out = if released {
+            self.pack_host.widget_release(x, y)
+        } else {
+            self.pack_host.widget_motion(x, y)
+        };
+        self.pack_requests(out);
+    }
+
+    /// The wheel over a pack's list scrolls it. Returns whether one took it.
+    pub fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
+        self.pack_host.widget_wheel(x, y, lines)
     }
 
     /// What decides what packs see, from the game as it is now.
@@ -566,12 +604,15 @@ impl Sandbox {
             net.flush();
         }
         // The client's own menus and dialogs take the keyboard back.
-        if (self.menu || self.help_open || self.pack_list.open || self.news_open)
-            && self.pack_host.capture_held()
-        {
+        let client_menu = self.menu || self.help_open || self.pack_list.open || self.news_open;
+        if client_menu && self.pack_host.capture_held() {
             let out = self.pack_host.release_capture();
             self.pack_requests(out);
         }
+        if client_menu {
+            self.pack_host.drop_focus();
+        }
+        self.pack_host.set_chat_open(!self.chat.input.is_empty());
         let arena = self.pack_arena_name();
         let out = self.pack_host.tick(
             dt as f64,

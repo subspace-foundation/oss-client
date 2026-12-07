@@ -1,5 +1,5 @@
 ---@meta
--- lua-client-api 0.11.1
+-- lua-client-api 0.12.0
 --
 -- The client pack API, for editors: stubs for the Lua language server
 -- (LuaLS) that give completion and hover docs. The client provides the real
@@ -434,6 +434,117 @@ function Draw.image_size(asset) end
 ---@return number y
 function Draw.from_world(x, y) end
 
+-- Widgets (API 2) -----------------------------------------------------------
+
+--- API 2, HUD only: a window with a title bar the player may drag, close or
+--- fold. Returns its content box, or `nil` while collapsed. `id` is 1-64
+--- bytes, unique in the hook call.
+---@param id string
+---@param x number
+---@param y number
+---@param w number
+---@param h number
+---@param opts? oss.WindowOptions
+---@return number? x
+---@return number? y
+---@return number? w
+---@return number? h
+function Draw.window(id, x, y, w, h, opts) end
+
+--- API 2, HUD only: a switch with a label, showing `on`. The player's switch
+--- arrives as a `change` event; the pack draws the new value.
+---@param id string
+---@param x number
+---@param y number
+---@param label string at most 128 characters
+---@param on boolean
+---@param opts? oss.ToggleOptions
+---@return number w
+---@return number h
+function Draw.toggle(id, x, y, label, on, opts) end
+
+--- API 2, HUD only: a bar with a handle showing `value`, held to its range
+--- and step.
+---@param id string
+---@param x number
+---@param y number
+---@param w number
+---@param value number
+---@param opts? oss.SliderOptions
+---@return number w
+---@return number h
+function Draw.slider(id, x, y, w, value, opts) end
+
+--- API 2, HUD only: a one-line text field showing `text`. Keys reach it only
+--- while it has focus.
+---@param id string
+---@param x number
+---@param y number
+---@param w number
+---@param text string at most 256 characters
+---@param opts? oss.InputOptions
+---@return number w
+---@return number h
+function Draw.input(id, x, y, w, text, opts) end
+
+--- API 2, HUD only: a list of rows that scrolls; a click on a row arrives
+--- as a `pick` event.
+---@param id string
+---@param x number
+---@param y number
+---@param w number
+---@param h number
+---@param items (string|oss.ListRow)[] at most 1000
+---@param opts? oss.ListOptions
+function Draw.list(id, x, y, w, h, items, opts) end
+
+---@class oss.ListRow
+---@field text string at most 256 characters
+---@field color? oss.Color|string default `"white"`
+---@field icon? string one of the pack's images, drawn at the row's start
+
+---@class oss.WindowOptions
+---@field title? string at most 128 characters
+---@field draggable? boolean the player may drag it; the client keeps where it was dropped
+---@field closable? boolean a close box, which sends `close`
+---@field collapsible? boolean a click on the title bar sends `collapse`
+---@field collapsed? boolean only the title bar is drawn
+---@field color? oss.Color|string the accent: frame, handle and highlight
+---@field alpha? number 0-1; below 0.05 it takes no clicks
+---@field font? string a grid font, by pack path
+---@field font_advance? number
+
+---@class oss.ToggleOptions
+---@field color? oss.Color|string the accent: frame, handle and highlight
+---@field alpha? number 0-1; below 0.05 it takes no clicks
+---@field font? string a grid font, by pack path
+---@field font_advance? number
+
+---@class oss.SliderOptions
+---@field min? number default 0
+---@field max? number default 1, above `min`
+---@field step? number 0 or more, default 0 (any value)
+---@field color? oss.Color|string the accent: frame, handle and highlight
+---@field alpha? number 0-1; below 0.05 it takes no clicks
+---@field font? string a grid font, by pack path
+---@field font_advance? number
+
+---@class oss.InputOptions
+---@field max? integer 1-256 characters, default 256
+---@field placeholder? string shown while `text` is empty
+---@field focus? boolean takes focus only in the first `on_draw_hud` after one of the pack's bound keys is pressed, never while chat is open
+---@field color? oss.Color|string the accent: frame, handle and highlight
+---@field alpha? number 0-1; below 0.05 it takes no clicks
+---@field font? string a grid font, by pack path
+---@field font_advance? number
+
+---@class oss.ListOptions
+---@field selected? integer the highlighted row, 1 to the number of rows
+---@field color? oss.Color|string the accent: frame, handle and highlight
+---@field alpha? number 0-1; below 0.05 it takes no clicks
+---@field font? string a grid font, by pack path
+---@field font_advance? number
+
 --- API 2 options every drawing function takes. An API 1 pack's are ignored.
 ---@class oss.Style
 ---@field alpha? number 0-1, default 1: multiplied into the opacity
@@ -507,12 +618,16 @@ function Draw.from_world(x, y) end
 
 --- `{ kind = "key", key = name, down = true|false }` for a key bound to the
 --- pack, or `{ kind = "click", id = button_id }` for a click on one of its
---- buttons.
+--- buttons. API 2 adds the widget events.
 ---@class oss.UiEvent
----@field kind "key"|"click"|"select"|"release"
+---@field kind "key"|"click"|"select"|"release"|"change"|"submit"|"pick"|"move"|"close"|"collapse"|"focus"
 ---@field key? oss.Key for `"key"`
 ---@field down? boolean for `"key"`
----@field id? string for `"click"`: the button's `id`
+---@field id? string for `"click"`: the button's `id`; for a widget event, the widget's
+---@field value? boolean|number|string `"change"`: the new value; `"submit"`: the text; `"collapse"`: the new `collapsed`; `"focus"`: gained or lost
+---@field index? integer for `"pick"`: the row, 1 first
+---@field x? number for `"move"`: where the window was dropped
+---@field y? number for `"move"`
 ---@field pid? integer for `"select"`: the selected player, `nil` when cleared
 ---@field reason? "esc"|"idle"|"typing"|"client" for `"release"`: why the client ended the capture
 

@@ -554,6 +554,10 @@ pub fn describe_draw(op: &DrawOp) -> String {
             };
             format!("image({asset:?}, {}, {}{size})", num(*x), num(*y))
         }
+        DrawOp::Widget(w) => {
+            let (x, y) = w.kind.at();
+            format!("{}({:?}, {}, {})", w.kind.op(), w.id, num(x), num(y))
+        }
     }
 }
 

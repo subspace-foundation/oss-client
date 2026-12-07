@@ -335,7 +335,9 @@ and `from_world` do not count toward the 1000 drawing calls per hook.
 `oss.bind_key` takes the key names the API lists (`F1` to `F12`, `A` to `Z`, `0` to `9`,
 `Numpad 0` to `Numpad 9` and the keypad's operators and Enter, the arrows, `Insert`,
 `Delete`, `Home`, `End`, `PgUp`, `PgDn`, `Space`, `Enter`, `Tab`, `Backspace`, `Esc`,
-`Shift`, `Ctrl`, `Alt`), spelled exactly, and refuses the keys chat typing uses. A pack
+`Shift`, `Ctrl`, `Alt`), spelled exactly, and refuses the keys chat typing uses. It
+always refuses `Esc`, `Enter`, `Tab`, `Shift`, `Ctrl` and `Alt`, so in practice a pack binds
+function and editing keys: `oss.bind_key('F8') or oss.bind_key('F9')`. A pack
 that starts or is reloaded while the player is in an arena gets `on_arena_enter(name)`
 right after `on_load`, so it needs no separate start-up path.
 
@@ -410,6 +412,61 @@ says where each value is shown.
   map and before ships, shots and names, and `oss.burst{layer = "under"}`
   puts particles there: glows that sit beneath a ship or a name instead of
   over it.
+
+## Widgets (API 2)
+
+An API 2 pack can draw controls on the HUD that the client runs: windows,
+toggles, sliders, text fields and lists. They exist on the HUD context only
+(`on_draw_hud`). The spec's "Widgets (API 2)" section has every option.
+
+```lua
+local feed, size, name = true, 20, ''
+
+function on_draw_hud(ui)
+  local x, y = ui.window('settings', 40, 40, 220, 120,
+    { title = 'Kill feed', draggable = true, closable = true })
+  if not x then return end -- collapsed
+  local _, h = ui.toggle('feed', x, y, 'Show the feed', feed)
+  ui.slider('size', x, y + h + 6, 140, size, { min = 10, max = 30, step = 1 })
+  ui.input('name', x, y + h + 30, 140, name, { placeholder = 'Filter by name' })
+end
+
+function on_ui_event(ev)
+  if ev.kind == 'change' and ev.id == 'feed' then feed = ev.value end
+  if ev.kind == 'change' and ev.id == 'size' then size = ev.value end
+  if ev.kind == 'change' and ev.id == 'name' then name = ev.value end
+end
+```
+
+- **The pack holds every value.** A widget shows what the pack draws it
+  with. The player's change arrives as an event (`change`, `submit`,
+  `pick`, `move`, `close`, `collapse`, `focus`) and the pack draws the new
+  value next time. A pack that ignores the event keeps the old value.
+- **Place things by what the calls return**, never by constants: each client
+  uses its own font. `ui.window` returns its content box (or `nil` while
+  collapsed); `toggle`, `slider` and `input` return their width and height.
+- **Windows.** The player may drag a `draggable` window. It stays where it
+  was dropped while the pack keeps drawing it at the same `x, y`, and the
+  client remembers the place for the pack and window `id`, held on screen.
+  Drawing it at a different `x, y` moves it there.
+- **Text fields and focus.** A field takes keys only while it has focus. The
+  player gives it focus with a click. A pack can give it focus with
+  `focus = true` only in the first `on_draw_hud` after the player pressed
+  one of the pack's bound keys, and never while the chat line is open. Enter
+  submits and gives focus back; Esc or a click elsewhere gives it back. The
+  focused field takes only the keys the chat line would: flying and firing
+  keys still fly and fire. The client outlines it and shows the pack's name
+  beside it. A pack never sees what the player types in the chat line.
+- **The player's way past.** A widget drawn with `alpha` below 0.05 takes no
+  clicks, nor do a pack's widgets past half of the HUD's area. One key
+  (Ctrl+H by default, `hide_pack_widgets` in the settings) hides every
+  pack's widgets.
+- **Style.** Widgets take `color` (the accent), `alpha`, `font` and
+  `font_advance`. Motion, `rotate` and the rest are ignored, so a widget is
+  always where it is clicked.
+- **Limits.** At most 64 widgets, 8 of them windows, in one hook call, each
+  counting as one of the 1000 drawing calls. A list holds at most 1000 rows
+  and draws only the ones in view.
 
 ## The selected ship and the chat line
 

@@ -29,6 +29,7 @@ use oss_sim::World;
 use oss_sim::map::{is_solid_id, tile};
 
 use super::pack_fx::{self, Fx, Look};
+use super::pack_ui::{self, Paints};
 use super::start_spots::Rect;
 use super::view::{Canvas, color};
 use crate::gfx::{QuadLook, Region, Renderer, TextureId};
@@ -241,6 +242,8 @@ struct Running {
     written: Option<Instant>,
 }
 
+mod widgets;
+
 /// A pack image uploaded to the GPU, with its width and height.
 type Image = (TextureId, u32, u32);
 
@@ -293,6 +296,18 @@ pub(super) struct Packs {
     sizes: HashMap<String, usize>,
     /// When the pack holding the key capture last got a key down.
     capture_key_at: u64,
+    /// A press on a widget the player is still holding (API 2).
+    held: Option<widgets::Held>,
+    /// Lists' scrolls, by pack id and list id.
+    scrolls: HashMap<(String, String), f32>,
+    /// The player hid every pack's widgets.
+    widgets_hidden: bool,
+    /// The chat line is open.
+    chat_open: bool,
+    /// Window places kept for this run only (no `data_root`), by pack.
+    places_memory: HashMap<String, oss_sandbox::widgets::Places>,
+    /// Which packs had a focused field before the HUD hooks ran.
+    focus_before: Vec<bool>,
 }
 
 /// How often a pack's saved data is written while it keeps changing.
@@ -351,6 +366,12 @@ impl Default for Packs {
             memory: HashMap::new(),
             sizes: HashMap::new(),
             capture_key_at: 0,
+            held: None,
+            scrolls: HashMap::new(),
+            widgets_hidden: false,
+            chat_open: false,
+            places_memory: HashMap::new(),
+            focus_before: Vec::new(),
         }
     }
 }
@@ -429,6 +450,7 @@ impl Packs {
                 .flat_map(|p| p.api.menu_keys())
                 .collect(),
             no_letter_menu_key: !letter_key,
+            windows: self.read_places(&pack.manifest.pack_id),
             ..Default::default()
         });
         let now = self.now();
@@ -836,6 +858,11 @@ impl Packs {
                 && p.api.menu_keys().iter().any(|k| k == name);
             if p.script.is_running() && (p.api.is_bound(name) || menu) {
                 taken = true;
+                // The client delivers only a key's first press, never its
+                // repeats, so each one is fresh.
+                if down {
+                    p.api.key_released(name);
+                }
                 let o = p.script.ui_event(
                     &UiEvent::Key {
                         key: name.to_string(),
@@ -954,6 +981,8 @@ impl Packs {
         }) else {
             return (false, out);
         };
+        // A digit for a pack panel never lets a field take focus.
+        let allowed = p.api.focus_allowed();
         let o = p.script.ui_event(
             &UiEvent::Key {
                 key: digit.to_string(),
@@ -961,6 +990,7 @@ impl Packs {
             },
             now,
         );
+        p.api.set_focus_allowed(allowed);
         p.take(&o, now, &mut out, &mut self.console);
         (true, out)
     }
@@ -1175,8 +1205,11 @@ impl Packs {
     /// The player entered (`Some(name)`) or left (`None`) an arena. After
     /// leaving one, packs get no walls until [`Packs::map_loaded`].
     pub fn arena(&mut self, entered: Option<&str>) -> Vec<Request> {
-        // Leaving an arena (or entering another) ends a key capture.
+        // Leaving an arena (or entering another) ends a key capture, and a
+        // field's focus.
         let mut out = self.release_capture();
+        self.drop_focus();
+        self.held = None;
         self.arena = entered.map(String::from);
         if entered.is_none() {
             self.between_maps = true;
@@ -1216,6 +1249,9 @@ impl Packs {
         let now = self.now();
         let mut out = Vec::new();
         let slot = pack_fx::slot(layer);
+        if layer == Layer::Hud {
+            self.before_hud();
+        }
         for p in &mut self.list {
             if !p.script.is_running() {
                 p.hud.clear();
@@ -1256,6 +1292,9 @@ impl Packs {
             p.redraw = due;
             p.redraw[slot] = false;
         }
+        if layer == Layer::Hud {
+            self.after_hud();
+        }
         out
     }
 
@@ -1280,6 +1319,8 @@ impl Packs {
         let full_area = graphics::AREA_SCREENS * sw as f64 * sh as f64;
         let images = &mut self.images;
         let console = &mut self.console;
+        let (held, scrolls, hidden) = (&self.held, &self.scrolls, self.widgets_hidden);
+        let caret = (clock * 2.0) as i64 % 2 == 0;
         for p in &mut self.list {
             let (ops, styles) = match layer {
                 Layer::Hud => {
@@ -1305,10 +1346,30 @@ impl Packs {
             };
             for (i, op) in ops.iter().enumerate() {
                 let style = styles.get(i).and_then(|s| s.as_deref());
+                if let DrawOp::Widget(w) = op {
+                    // Widgets take no motion: always where the player
+                    // clicks them.
+                    if !hidden {
+                        let w = widgets::drawn(w, widgets::dragged(held, &p.pack_id, &w.id));
+                        let scroll = scrolls
+                            .get(&(p.pack_id.clone(), w.id.clone()))
+                            .copied()
+                            .unwrap_or(0.0);
+                        c.widget(images, r, &w, style, scroll, caret);
+                    }
+                    continue;
+                }
                 let look = looks.get(i).copied().unwrap_or(Look::PLAIN);
                 c.op(images, r, &mut p.buttons, op, style, look);
             }
             r.set_look(None);
+            if layer == Layer::Hud
+                && !hidden
+                && let Some(f) = p.api.focused()
+                && let Some(w) = p.api.widgets().iter().find(|w| w.id == f)
+            {
+                pack_ui::focus_mark(ui, r, w, &p.name);
+            }
             if p.api2 {
                 c.particles(images, r, &p.fx);
                 r.set_look(None);
@@ -1399,6 +1460,64 @@ impl Draw<'_> {
             alpha: look.alpha as f32,
             add: look.blend == Blend::Add,
         })
+    }
+
+    /// One of a pack's widgets ([`pack_ui`]), with its list's icons.
+    fn widget(
+        &self,
+        images: &mut HashMap<(String, String), Option<Image>>,
+        r: &mut Renderer,
+        w: &oss_sandbox::widgets::Widget,
+        style: Option<&Style>,
+        scroll: f32,
+        caret: bool,
+    ) {
+        let ui = self.ui;
+        let accent = match w.accent {
+            Some(Paint::Name(c)) => rgba(ui, Some(c)),
+            Some(Paint::Hex(h)) => rgba_hex(h),
+            None => WIDGET_ACCENT,
+        };
+        let row = |row: &oss_sandbox::widgets::Row| match row.color {
+            Paint::Name(c) => (font_row(Some(c)), None),
+            Paint::Hex(h) => (color::WHITE, Some(rgba_hex(h))),
+        };
+        pack_ui::draw(
+            r,
+            w,
+            style,
+            &Paints {
+                ui,
+                accent,
+                row: &row,
+                scroll,
+                caret,
+            },
+        );
+        if let oss_sandbox::widgets::Kind::List { rows, .. } = &w.kind {
+            let alpha = style.and_then(|s| s.alpha).unwrap_or(1.0) as f32;
+            for (k, row) in rows.iter().enumerate() {
+                let (Some(icon), Some((ix, iy))) = (&row.icon, pack_ui::icon_at(w, k, scroll))
+                else {
+                    continue;
+                };
+                let Some((tex, iw, ih)) = self.texture(images, r, icon) else {
+                    continue;
+                };
+                r.set_look(Some(QuadLook {
+                    alpha,
+                    ..QuadLook::IDENTITY
+                }));
+                let region = Region {
+                    x: 0,
+                    y: 0,
+                    w: iw,
+                    h: ih,
+                };
+                ui.ui_tex(r, tex, region, ix, iy, Some((10.0, 10.0)), [1.0; 4]);
+            }
+            r.set_look(None);
+        }
     }
 
     /// A shape's colour: its hex `color`, else its name in the palette.
@@ -1571,6 +1690,8 @@ impl Draw<'_> {
                     buttons.push((Rect::new(x, y, w, h), id.clone()));
                 }
             }
+            // Drawn by `widget`, never here.
+            DrawOp::Widget(_) => {}
             DrawOp::Image { asset, x, y, w, h } => {
                 let (x, y) = self.at(*x, *y);
                 let Some((tex, iw, ih)) = self.texture(images, r, asset) else {
@@ -1674,6 +1795,9 @@ impl Drop for Packs {
         self.flush_saved();
     }
 }
+
+/// A widget's accent when the pack gives none.
+const WIDGET_ACCENT: [f32; 4] = [0.45, 0.65, 1.0, 1.0];
 
 /// How wide each character of the HUD font is, in HUD units: what a pack's
 /// `ui.text_width` measures with.
@@ -3841,5 +3965,124 @@ mod tests {
         packs.menu_key("V");
         packs.arena(None);
         assert!(!packs.capture_held());
+    }
+
+    const WIDGETS: &str = "oss.bind_key('F8')
+local text, on = '', false
+function on_ui_event(ev)
+  print(ev.kind .. ' ' .. tostring(ev.id) .. ' ' .. tostring(ev.value))
+  if ev.kind == 'change' and ev.id == 'name' then text = ev.value end
+  if ev.kind == 'change' and ev.id == 't' then on = ev.value end
+end
+function on_draw_hud(ui)
+  ui.window('w', 300, 100, 200, 120, { title = 'Pack', draggable = true })
+  ui.toggle('t', 10, 10, 'Feed', on)
+  ui.input('name', 10, 40, 120, text, { focus = true })
+end";
+
+    fn widget_packs() -> Packs {
+        let mut packs = Packs::default();
+        let mut pack = script_pack(WIDGETS);
+        pack.manifest.api_version = 2;
+        packs.start(&pack, 0, reserved());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        packs
+    }
+
+    fn typed(s: &str) -> Vec<crate::game::input::Stroke> {
+        use winit::keyboard::KeyCode;
+        s.chars()
+            .map(|c| crate::game::input::Stroke::press(KeyCode::KeyX).typing(c))
+            .collect()
+    }
+
+    fn key(code: winit::keyboard::KeyCode) -> crate::game::input::Stroke {
+        crate::game::input::Stroke::press(code)
+    }
+
+    /// A toggle, a text field and a window, used with the mouse and keys.
+    #[test]
+    fn widgets_work_with_the_mouse_and_the_keys() {
+        use winit::keyboard::KeyCode;
+        let mut packs = widget_packs();
+        assert!(packs.widget_press(12.0, 15.0).0, "the toggle");
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert!(packs.widget_press(20.0, 45.0).0, "the field");
+        assert!(packs.field_focused());
+        let (kept, _) = packs.field_keys(typed("Ace"));
+        assert!(kept.is_empty(), "the field takes what types");
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        // Flying keys still fly.
+        let (kept, _) = packs.field_keys(vec![key(KeyCode::ArrowUp), key(KeyCode::Enter)]);
+        assert_eq!(kept.len(), 1);
+        assert!(!packs.field_focused(), "Enter gives focus back");
+        // A drag by the title bar moves the window; its place is kept.
+        assert!(packs.widget_press(310.0, 105.0).0);
+        packs.widget_motion(360.0, 150.0);
+        packs.widget_release(410.0, 205.0);
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        let w = packs.list[0].api.widgets();
+        assert_eq!(w[0].kind.at(), (400.0, 200.0));
+        assert_eq!(
+            packs.places_memory["test.script"].get("w"),
+            Some((400.0, 200.0))
+        );
+        assert_eq!(
+            packs.console_text(),
+            [
+                "[Test] change t true",
+                "[Test] focus name true",
+                "[Test] change name Ace",
+                "[Test] submit name Ace",
+                "[Test] move w nil",
+            ]
+        );
+    }
+
+    /// lua-client-api "Focus": typing in the chat line with a pack's field
+    /// on screen never reaches the pack, and `focus = true` gives it no
+    /// focus while the line is open, even after its bound key. Once the line
+    /// is closed, a fresh press of that key lets the field take focus.
+    #[test]
+    fn typing_in_chat_never_reaches_a_pack() {
+        use winit::keyboard::KeyCode;
+        let mut packs = widget_packs();
+        packs.set_chat_open(true);
+        assert!(packs.key("F8", true).0);
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert!(!packs.field_focused());
+        let mut strokes = typed("hello there");
+        strokes.push(key(KeyCode::Backspace));
+        strokes.push(key(KeyCode::Enter));
+        let (kept, out) = packs.field_keys(strokes.clone());
+        assert_eq!(kept, strokes, "every key goes on to the chat line");
+        assert!(out.is_empty());
+        for letter in ["H", "E", "L", "O"] {
+            assert!(!packs.key(letter, true).0, "letters are chat's");
+        }
+        assert_eq!(packs.console_text(), ["[Test] key nil nil"]);
+
+        packs.set_chat_open(false);
+        assert!(packs.key("F8", true).0);
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert!(packs.field_focused(), "a fresh press of a bound key");
+        packs.field_keys(vec![key(KeyCode::Escape)]);
+        assert!(!packs.field_focused());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert!(!packs.field_focused(), "Esc cannot be taken back");
+    }
+
+    /// The player's way past: hidden widgets take no clicks and keep no
+    /// focus.
+    #[test]
+    fn hidden_widgets_take_no_input() {
+        let mut packs = widget_packs();
+        packs.widget_press(20.0, 45.0);
+        assert!(packs.field_focused());
+        packs.set_widgets_hidden(true);
+        assert!(!packs.field_focused());
+        assert!(!packs.widget_press(12.0, 15.0).0);
+        packs.set_widgets_hidden(false);
+        assert!(packs.widget_press(12.0, 15.0).0);
     }
 }

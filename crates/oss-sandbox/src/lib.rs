@@ -24,6 +24,7 @@ pub mod graphics;
 mod guards;
 pub mod store;
 mod value;
+pub mod widgets;
 
 #[cfg(feature = "lua")]
 use std::cell::{Cell, RefCell};
@@ -298,6 +299,9 @@ pub enum DrawOp {
         y2: f64,
         color: Option<Color>,
     },
+    /// API 2: one of `ui.window`, `ui.toggle`, `ui.slider`, `ui.input` and
+    /// `ui.list` ([`widgets`]), on the HUD.
+    Widget(Box<widgets::Widget>),
 }
 
 /// Something a call asked the host to do, in order.

@@ -16,6 +16,7 @@ pub mod netgraph;
 pub mod online;
 pub mod pack_fx;
 pub mod pack_list;
+pub mod pack_ui;
 pub mod packs;
 pub mod palette;
 pub mod playout;
