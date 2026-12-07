@@ -8,7 +8,8 @@
 #   template and example packs    client stubs
 #   crates/oss-pack/luals/check/client   client stubs (calls the whole API)
 #   crates/oss-pack/luals/check/server   server stubs (calls the whole API)
-#   crates/oss-pack/luals/check/bad      client stubs; must have 4 problems
+#   crates/oss-pack/luals/check/bad      client stubs; must have a problem on
+#                                        each line with a `bad:` comment, no other
 #
 # Usage: scripts/luals-check.sh <lua-language-server>
 set -euo pipefail
@@ -51,11 +52,17 @@ if [ "$failed" = 0 ]; then
 	printf 'FAIL  check-bad: the language server found nothing wrong with it\n'
 	saved=1
 else
-	# the language server colours its output
-	n=$(sed $'s/\033\\[[0-9;]*m//g' "$work/bad.txt" | grep -c -E '\[(Warning|Error)\]' || true)
-	printf 'ok    check-bad (fails as it must: %s problems)\n' "$n"
-	if [ "$n" -lt 4 ]; then
-		printf 'FAIL  check-bad: expected 4 problems\n'
+	# The lines the language server found a problem on (it colours its
+	# output), against the lines marked as bad: the same set, every run.
+	found=$(sed $'s/\033\\[[0-9;]*m//g' "$work/bad.txt" |
+		sed -n -E 's#^.*/check-bad/scripts/main\.lua:([0-9]+):[0-9]+ \[(Warning|Error)\].*#\1#p' |
+		sort -nu | tr '\n' ' ')
+	want=$(grep -n -- '-- bad:' "$stubs/check/bad/scripts/main.lua" | cut -d: -f1 |
+		sort -nu | tr '\n' ' ')
+	if [ "$found" = "$want" ]; then
+		printf 'ok    check-bad (fails as it must, on lines %s)\n' "$found"
+	else
+		printf 'FAIL  check-bad: problems on lines [%s], expected on lines [%s]\n' "$found" "$want"
 		cat "$work/bad.txt"
 		saved=1
 	fi
