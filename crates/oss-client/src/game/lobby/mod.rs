@@ -934,7 +934,7 @@ impl Lobby {
             f.x(974.0),
             f.y(64.0),
             FAINT,
-            "Saved on this computer.",
+            kept_line(login.remember),
         );
         let field_box = |lobby: &mut Self,
                          r: &mut Renderer,
@@ -1280,6 +1280,17 @@ fn bars(r: &mut Renderer, atlas: TextureId, white: Region, f: Frame, x: f32, y: 
     }
 }
 
+/// What this computer keeps of the form, under the Pilot heading. The name,
+/// zone, arena and ship go to `login.ini` when a zone is played; the password
+/// is kept (in the system's password store) only while Remember is ticked.
+fn kept_line(remember: bool) -> &'static str {
+    if remember {
+        "Name, zone and password saved here."
+    } else {
+        "Name and zone saved here, not the password."
+    }
+}
+
 /// A count with thousands grouped: 1,284.
 fn group(n: u32) -> String {
     let s = n.to_string();
@@ -1295,6 +1306,28 @@ fn group(n: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn ping_is_coloured_by_how_far_the_zone_is() {
+        assert_eq!(ping_colour(None), FAINT, "not answered yet");
+        for (ms, want) in [
+            (0, GOOD),
+            (38, GOOD),
+            (100, GOOD),
+            (101, FAIR),
+            (250, FAIR),
+            (251, POOR),
+            (2000, POOR),
+        ] {
+            assert_eq!(ping_colour(Some(ms)), want, "{ms} ms");
+        }
+    }
+
+    #[test]
+    fn the_kept_line_says_whether_the_password_is_kept() {
+        assert!(kept_line(true).contains("and password saved"));
+        assert!(kept_line(false).contains("not the password"));
+    }
     use super::*;
 
     #[test]

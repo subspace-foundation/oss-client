@@ -451,6 +451,19 @@ mod tests {
     }
 
     #[test]
+    fn the_pilot_panels_kept_line_fits_the_panel() {
+        let s = sets(1.0);
+        for remember in [true, false] {
+            let line = super::super::kept_line(remember);
+            let w = layout(&s[&Style::Small], line)
+                .last()
+                .map_or(0.0, |(p, g)| p + g.advance);
+            // The panel's inside: 304 wide, less 18 either side.
+            assert!(w <= 268.0, "{line:?} is {w} wide");
+        }
+    }
+
+    #[test]
     fn heavier_wider_and_bigger_styles_set_wider() {
         let s = sets(1.0);
         let w = |style: Style, t: &str| {

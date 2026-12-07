@@ -447,12 +447,31 @@ pub struct Making {
     #[cfg(not(target_arch = "wasm32"))]
     done: std::sync::mpsc::Receiver<Vec<f32>>,
     #[cfg(target_arch = "wasm32")]
-    composer: Option<Box<Composer>>,
-    /// A loop with no slice-at-a-time maker, made in one go when first asked.
-    /// The browser build never shows the start-up screen, where the ambience
-    /// plays, so this is not expected to run there.
-    #[cfg(target_arch = "wasm32")]
-    whole: Option<Track>,
+    slicer: Option<Slicer>,
+}
+
+/// A track's slice-at-a-time maker, for a browser.
+#[cfg(target_arch = "wasm32")]
+enum Slicer {
+    NightShift(Box<Composer>),
+    Shipyard(Box<crate::ambience::Shipyard>),
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Slicer {
+    fn work(&mut self, budget: usize) -> bool {
+        match self {
+            Slicer::NightShift(c) => c.work(budget),
+            Slicer::Shipyard(s) => s.work(budget),
+        }
+    }
+
+    fn finish(self) -> Vec<f32> {
+        match self {
+            Slicer::NightShift(c) => c.finish(),
+            Slicer::Shipyard(s) => s.finish(),
+        }
+    }
 }
 
 impl Making {
@@ -473,15 +492,12 @@ impl Making {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            Some(match track {
-                Track::NightShift => Self {
-                    composer: Some(Box::new(Composer::new())),
-                    whole: None,
-                },
-                other => Self {
-                    composer: None,
-                    whole: Some(other),
-                },
+            let slicer = match track {
+                Track::NightShift => Slicer::NightShift(Box::default()),
+                Track::Shipyard => Slicer::Shipyard(Box::default()),
+            };
+            Some(Self {
+                slicer: Some(slicer),
             })
         }
     }
@@ -495,14 +511,11 @@ impl Making {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            if let Some(track) = self.whole.take() {
-                return Some(track.make().into());
-            }
             let began = web_time::Instant::now();
-            let c = self.composer.as_mut()?;
+            let c = self.slicer.as_mut()?;
             loop {
                 if c.work(8192) {
-                    return self.composer.take().map(|c| c.finish().into());
+                    return self.slicer.take().map(|c| c.finish().into());
                 }
                 if began.elapsed().as_secs_f32() > 0.004 {
                     return None;
