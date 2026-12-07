@@ -23,6 +23,8 @@ use oss_sandbox::client::{
 use oss_sandbox::store::Store;
 use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome, Release};
 use oss_session::pack::Pack;
+use oss_sim::World;
+use oss_sim::map::{is_solid_id, tile};
 
 use super::start_spots::Rect;
 use super::view::{Canvas, color};
@@ -244,6 +246,13 @@ pub(super) struct Packs {
     selected: Option<i64>,
     /// The map's fixed walls, for the map load they were built from.
     base_walls: Option<(u64, Walls)>,
+    /// Maps loaded since the game began: the game is built with its first
+    /// (load 0), online as well as offline, and each arena entered after
+    /// that is one more.
+    map_loads: u64,
+    /// Between leaving an arena and its successor's map being in: the
+    /// game's world still holds the old map then, so packs get no walls.
+    between_maps: bool,
     /// The map's walls as they are now, for `oss.is_wall`; `None` before
     /// the client has a map.
     walls: Option<Walls>,
@@ -295,6 +304,8 @@ impl Default for Packs {
             view: None,
             selected: None,
             base_walls: None,
+            map_loads: 0,
+            between_maps: false,
             walls: None,
             data_root: None,
             zone: "offline".to_string(),
@@ -1013,17 +1024,56 @@ impl Packs {
         self.walls = Some(base.with_changes(now));
     }
 
+    /// Sets the walls packs see from the game's `world`, with the doors and
+    /// bricks as team `freq` meets them now; none between arenas (see
+    /// [`Packs::map_loaded`]).
+    pub fn set_walls_from(&mut self, world: &World, freq: u16) {
+        let map_load = (!self.between_maps).then_some(self.map_loads);
+        let changing = map_load.map(|load| {
+            let tiles = world
+                .doors()
+                .iter()
+                .map(|&(x, y, _)| (x, y))
+                .chain(world.bricks().map(|(&t, _)| t));
+            let now = tiles
+                .filter_map(|(x, y)| {
+                    let t = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
+                    Some((t, world.solid_for(x, y, freq)))
+                })
+                .collect();
+            (load, now)
+        });
+        self.set_walls(changing, || {
+            Walls::from_fn(|x, y| {
+                let id = world.map.get(x as i32, y as i32);
+                // Doors and bricks change; they are given as they are now.
+                !matches!(id, 162..=169 | tile::FLAG | tile::BRICK) && is_solid_id(id)
+            })
+        });
+    }
+
     pub fn wants_commands(&self) -> bool {
         self.list
             .iter()
             .any(|p| p.script.is_running() && p.api.commands_read())
     }
 
-    /// The player entered (`Some(name)`) or left (`None`) an arena.
+    /// The new arena's map is in the game's world, after the player left
+    /// the last arena: packs see its walls from now on.
+    pub fn map_loaded(&mut self) {
+        self.map_loads += 1;
+        self.between_maps = false;
+    }
+
+    /// The player entered (`Some(name)`) or left (`None`) an arena. After
+    /// leaving one, packs get no walls until [`Packs::map_loaded`].
     pub fn arena(&mut self, entered: Option<&str>) -> Vec<Request> {
         // Leaving an arena (or entering another) ends a key capture.
         let mut out = self.release_capture();
         self.arena = entered.map(String::from);
+        if entered.is_none() {
+            self.between_maps = true;
+        }
         let now = self.now();
         for p in &mut self.list {
             let o = match entered {
@@ -2419,6 +2469,60 @@ mod tests {
             hud_text(&mut packs).contains(&format!("gate 1/{}", west.len() - 1)),
             "skipping the gates doesn't finish"
         );
+    }
+
+    /// Time Trial's "inside a wall" check as the game runs it online: the
+    /// packs are started after the game is built with the arena's map, and
+    /// are never told `on_arena_enter` (the pack takes the arena from
+    /// `oss.arena_name()`). They see that map's walls from the first tick,
+    /// so a course with a gate in a wall is "for another map". After an
+    /// arena change they see no walls until the new map is in, so the check
+    /// does not judge the new arena's course by the old arena's map.
+    #[test]
+    fn time_trial_finds_a_gate_in_a_wall_online() {
+        use oss_sim::{ArenaSettings, TileMap, World};
+        let world = |walls: &[(u16, u16)]| {
+            let (map, _) = TileMap::from_entries(walls.iter().map(|&(x, y)| (x, y, 1)));
+            World::new(map, ArenaSettings::sandbox(), 1)
+        };
+        // The `scf` course's third gate is at (8576, 5360): tile (536, 335).
+        let walled = world(&[(536, 335)]);
+        let open = world(&[]);
+        let mut packs = Packs::default();
+        packs.start(&load_example("time-trial"), 4, reserved());
+        let r = reserved();
+        let me = at(7968.0, 7800.0);
+        let tick = |packs: &mut Packs, w: &World| {
+            packs.set_walls_from(w, 0);
+            packs.tick(
+                0.5,
+                Some(me.clone()),
+                std::slice::from_ref(&me),
+                Some("scf"),
+                &r,
+            );
+            hud_text(packs)
+        };
+        let text = tick(&mut packs, &walled);
+        assert!(text.contains(&"another map".to_owned()), "{text:?}");
+        assert!(
+            packs
+                .console_text()
+                .iter()
+                .any(|l| l.contains("8576,5360") && l.contains("inside a wall")),
+            "{:?}",
+            packs.console_text()
+        );
+
+        // To another arena with the same name's course: until its map is
+        // in, the old map's walls are not given and nothing is decided.
+        packs.arena(None);
+        let text = tick(&mut packs, &walled);
+        assert!(text.contains(&"Fly through START".to_owned()), "{text:?}");
+        packs.map_loaded();
+        let text = tick(&mut packs, &open);
+        assert!(text.contains(&"Fly through START".to_owned()), "{text:?}");
+        assert!(!text.contains(&"another map".to_owned()), "{text:?}");
     }
 
     /// A hill `STATE` (spec page `hill`): ring at 7936,6752 radius 160,

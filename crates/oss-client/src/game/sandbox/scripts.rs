@@ -8,10 +8,9 @@ use std::time::{Duration, SystemTime};
 use web_time::Instant;
 
 use oss_sandbox::Layer;
-use oss_sandbox::client::{ChatKind, Command, GameEvent, Player, Screen, Walls};
+use oss_sandbox::client::{ChatKind, Command, GameEvent, Player, Screen};
 use oss_session::chat_type;
 use oss_sim::fixed::{ENERGY_SCALE, VEL_SCALE};
-use oss_sim::map::{is_solid_id, tile};
 use oss_sim::toggle;
 
 use super::{HEARING_RANGE, Sandbox};
@@ -340,36 +339,13 @@ impl Sandbox {
     }
 
     /// Gives the packs the map's walls as the player's own collision sees
-    /// them now, once the client has the arena's map.
+    /// them now (none while changing arenas: [`packs::Packs::map_loaded`]).
     fn pack_walls(&mut self) {
-        let has_map = self.net.is_none() || self.map_loads > 0;
         let freq = self
             .world
             .ship_index(self.me_id)
             .map_or(0, |i| self.world.ships[i].freq);
-        let changing = has_map.then(|| {
-            let world = &self.world;
-            let tiles = world
-                .doors()
-                .iter()
-                .map(|&(x, y, _)| (x, y))
-                .chain(world.bricks().map(|(&t, _)| t));
-            let now = tiles
-                .filter_map(|(x, y)| {
-                    let t = (u16::try_from(x).ok()?, u16::try_from(y).ok()?);
-                    Some((t, world.solid_for(x, y, freq)))
-                })
-                .collect();
-            (self.map_loads, now)
-        });
-        let world = &self.world;
-        self.pack_host.set_walls(changing, || {
-            Walls::from_fn(|x, y| {
-                let id = world.map.get(x as i32, y as i32);
-                // Doors and bricks change; they are given as they are now.
-                !matches!(id, 162..=169 | tile::FLAG | tile::BRICK) && is_solid_id(id)
-            })
-        });
+        self.pack_host.set_walls_from(&self.world, freq);
     }
 
     /// What packs may see of a ship: what the game draws of it anyway.

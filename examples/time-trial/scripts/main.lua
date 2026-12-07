@@ -301,7 +301,7 @@ local function through_gate(x, y)
     return
   end
   local g = gate(course, nextg)
-  if not crosses(last_x, last_y, x, y, g[1], g[2], g[3]) then return end
+  if not g or not crosses(last_x, last_y, x, y, g[1], g[2], g[3]) then return end
   if nextg == finish_index(course) then
     finish_lap()
   else
@@ -326,7 +326,9 @@ local function check_fit()
       for i = 1, #c.gates + (c.finish and 1 or 0) do all[i] = gate(c, i) end
       for _, g in ipairs(all) do
         local wall = oss.is_wall(g[1], g[2])
-        if wall == nil then return end -- no map yet: try again next tick
+        -- No map yet (the game is loading it, or changing arena): try
+        -- again next tick.
+        if wall == nil then return end
         if wall then
           c.fits = false
           print('Time Trial: gate at ' .. g[1] .. ',' .. g[2] .. ' of '
@@ -629,14 +631,16 @@ function on_draw_hud(ui)
       draw_starts(ui, zoom)
     end
     local g = gate(course, nextg)
-    local gx, gy = ui.from_world(g[1], g[2])
-    if not on_screen(ui, gx, gy, 0) then
-      local me = oss.me()
-      local dist = 0
-      if me and me.x then
-        dist = math.sqrt((g[1] - me.x) ^ 2 + (g[2] - me.y) ^ 2)
+    if g then
+      local gx, gy = ui.from_world(g[1], g[2])
+      if not on_screen(ui, gx, gy, 0) then
+        local me = oss.me()
+        local dist = 0
+        if me and me.x then
+          dist = math.sqrt((g[1] - me.x) ^ 2 + (g[2] - me.y) ^ 2)
+        end
+        edge_arrow(ui, gx, gy, dist, 'yellow')
       end
-      edge_arrow(ui, gx, gy, dist, 'yellow')
     end
     if running then
       local hx, hy, hr = ghost_at(lap)

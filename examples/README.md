@@ -13,7 +13,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Big Ship](big-ship) | `example.big-ship` | 1.0.0 | `ca081921b7af909b87b43a91469e163faa42cd0a34620bb50eb1bb5af5d0e52d` |
 | [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.0 | `751b8331799e15a58bdfe7c5fdad43eb130b77aee668be02d79c1bd2650f1d84` |
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
-| [Time Trial](time-trial) | `foundation.time-trial` | 1.1.0 | `2a46f5929ff02e90504f5a99f952104ad0fa1a1ee36e33a9ef549306e875bb8b` |
+| [Time Trial](time-trial) | `foundation.time-trial` | 1.1.1 | `2839a6b6773d7d4dfdc3460f7bc6e23dc92538683ce7861fb626bc6bcd6dd396` |
 | [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
