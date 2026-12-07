@@ -516,6 +516,37 @@ frames may be at most 64 pixels. The [ship kit](../tools/ship-kit) writes one wi
 ship is drawn level. `oss-pack validate` says which. Roll is drawing only and changes
 nothing in the game.
 
+### Skins
+
+A skin changes how one player's ship looks to everyone in the arena, and nothing else: the
+ship keeps its radius, physics and settings (spec page `ship-visual`, "Skins"). The zone
+decides who wears which skin and tells clients with `SHIP_VISUAL`; oss-server's `skins` module
+does it from the zone's `[Skins]` settings. A skin is a sheet with `skin_ships`, the ships
+(0 Warbird to 7 Shark) that may wear it, and usually a `name`:
+
+```toml
+[[ship_sheet]]
+id = 1
+asset = "assets/ships/ember.png"            # 360 x 144
+roll_asset = "assets/ships/ember-roll.png"  # optional
+skin_ships = [0]
+name = "Ember"
+```
+
+So that a skin can't hide or disguise a ship, every client checks it before drawing it:
+
+- its frames are the stock 36 x 36 pixels;
+- every frame, of the roll image too, has at least 200 opaque pixels (alpha 128 or more),
+  whose centre is at most 5 pixels from the frame's centre;
+- it is drawn only on a ship it lists, and only while that ship has its stock radius.
+
+A sheet that breaks a rule is drawn stock (a roll image that breaks one is drawn level), and
+`oss-pack validate` says why. A skinned ship's name, team colour, radar dot and everything
+else are drawn as for the stock ship. Players who would rather not see skins turn on "Stock
+ships only" in the Video settings (`stock_ships` under `[effects]`). The
+[ship kit](../tools/ship-kit) writes skins with `--pack ... --skin-ships warbird`, and checks
+the rules as it does; `examples/skins` has three.
+
 ## Lighting
 
 A pack with a `[lighting]` table turns on the client's lighting in the zone that offers it:

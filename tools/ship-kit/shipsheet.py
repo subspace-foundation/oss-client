@@ -22,6 +22,12 @@ roll angles, ROLL_ANGLES in order (left 45, 36, 27, 18, 9, then right 9 to
 45), each a block of the 40 headings in the layout above, the blocks stacked
 top to bottom: 10 columns by 40 rows of frames. The flat ship is not in it;
 it is the main sheet.
+
+A skin (spec page `ship-visual`, "Skins") is a sheet a zone gives one player
+without changing the ship. Its frames are the stock 36 x 36 pixels, and every
+frame (of its roll sheet too) has at least SKIN_MIN_OPAQUE opaque pixels whose
+centre is at most SKIN_MAX_OFFSET pixels from the frame's centre, so a skin
+can't hide a ship or move where it seems to be.
 """
 import hashlib
 import os
@@ -431,18 +437,103 @@ def _toml_str(s):
 # ship-visual, "Roll images").
 ROLL_FRAME_MAX = 64
 
+# Skin sheets (spec page ship-visual, "Skins").
+SKIN_FRAME = 36
+SKIN_MIN_OPAQUE = 200
+SKIN_MAX_OFFSET = 5.0
+SHIP_NAMES = ("warbird", "javelin", "spider", "leviathan", "terrier", "weasel",
+              "lancaster", "shark")
+
+
+def parse_ships(text):
+    """Ships 0-7 from names or numbers 0-7, separated by spaces or commas:
+    'warbird javelin' or '0,1'."""
+    ships = []
+    for word in text.replace(",", " ").split():
+        w = word.lower()
+        if w in SHIP_NAMES:
+            s = SHIP_NAMES.index(w)
+        elif w.isdigit() and int(w) < 8:
+            s = int(w)
+        else:
+            raise ValueError(f"{word!r} is not a ship: use a name (warbird ... shark) or 0-7")
+        if s not in ships:
+            ships.append(s)
+    if not ships:
+        raise ValueError("no ships given")
+    return ships
+
+
+def frame_stats(image, fw, fh):
+    """(fewest opaque pixels in any frame, largest distance of any frame's
+    opaque centre from the frame's centre) for an RGBA image cut into fw x fh
+    frames; opaque is alpha 128 or more, and a pixel counts at its centre."""
+    h, w = image.shape[:2]
+    if w % fw or h % fh:
+        raise ValueError(f"{w}x{h} is not a whole number of {fw}x{fh} frames")
+    alpha = image[..., 3] >= 128
+    ys, xs = np.mgrid[0:fh, 0:fw] + 0.5
+    fewest, furthest = None, 0.0
+    for top in range(0, h, fh):
+        for left in range(0, w, fw):
+            a = alpha[top:top + fh, left:left + fw]
+            n = int(a.sum())
+            fewest = n if fewest is None else min(fewest, n)
+            if n == 0:
+                furthest = float("inf")
+                continue
+            off = float(np.hypot(xs[a].mean() - fw / 2, ys[a].mean() - fh / 2))
+            furthest = max(furthest, off)
+    return fewest, furthest
+
+
+def skin_problems(sheet, roll=None):
+    """Why `sheet` (and its roll sheet) can't be a skin, as sentences; empty
+    when it can."""
+    fh, fw = sheet.shape[0] // ROWS, sheet.shape[1] // COLUMNS
+    if (fw, fh) != (SKIN_FRAME, SKIN_FRAME) or sheet.shape[:2] != (fh * ROWS, fw * COLUMNS):
+        return [f"a skin needs {SKIN_FRAME} x {SKIN_FRAME} frames (a 360 x 144 sheet); "
+                f"this one is {sheet.shape[1]} x {sheet.shape[0]}"]
+    out = []
+    for what, image in (("sheet", sheet), ("roll sheet", roll)):
+        if image is None:
+            continue
+        fewest, furthest = frame_stats(image, fw, fh)
+        if fewest < SKIN_MIN_OPAQUE:
+            out.append(f"the {what} has a frame with {fewest} opaque pixels; a skin needs "
+                       f"{SKIN_MIN_OPAQUE} in every frame (try a larger --fill)")
+        if furthest > SKIN_MAX_OFFSET:
+            out.append(f"the {what} has a frame whose ship is {furthest:.1f} px off centre; a "
+                       f"skin may be at most {SKIN_MAX_OFFSET:g}")
+    return out
+
 
 def write_pack(pack_dir, pack_id, sheets, name=None, version="1.0.0",
                description=None, authors=("Open SubSpace contributors",),
                license_id=None):
     """Writes an asset-only pack folder: manifest.toml with one [[ship_sheet]]
     per sheet and the [files] SHA-256 table, plus assets/ships/<file>.png.
-    `sheets` is a list of (id, file_stem, uint8 sheet) or (id, file_stem,
-    sheet, roll sheet or None); a roll sheet is written as
-    assets/ships/<file>-roll.png and named by the sheet's roll_asset.
-    `oss-pack pack <pack_dir>` then makes the zip a zone serves."""
-    sheets = [tuple(s) + (None,) * (4 - len(s)) for s in sheets]
-    for sid, stem, sheet, roll in sheets:
+    `sheets` is a list of (id, file_stem, uint8 sheet), (id, file_stem,
+    sheet, roll sheet or None) or (id, file_stem, sheet, roll sheet or None,
+    extras); a roll sheet is written as assets/ships/<file>-roll.png and named
+    by the sheet's roll_asset. `extras` is a dict that may hold `name` (1-32
+    characters) and `skin_ships` (ships 0-7: the sheet is a skin, and must
+    keep the skin rules). `oss-pack pack <pack_dir>` then makes the zip a zone
+    serves."""
+    sheets = [tuple(s) + (None,) * (5 - len(s)) for s in sheets]
+    for sid, stem, sheet, roll, extras in sheets:
+        extras = extras or {}
+        sheet_name = extras.get("name")
+        if sheet_name is not None and not 1 <= len(sheet_name) <= 32:
+            raise ValueError(f"sheet {sid}: a name has 1-32 characters")
+        ships = extras.get("skin_ships")
+        if ships is not None:
+            if not ships or len(set(ships)) != len(ships) or any(
+                    not isinstance(s, int) or not 0 <= s <= 7 for s in ships):
+                raise ValueError(f"sheet {sid}: skin_ships is a list of distinct ships 0-7")
+            problems = skin_problems(sheet, roll)
+            if problems:
+                raise ValueError(f"sheet {sid}: " + "; ".join(problems))
         if not 1 <= sid <= 65535:
             raise ValueError(f"sheet id {sid} is outside 1-65535")
         if not stem or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789._-" for c in stem):
@@ -463,7 +554,8 @@ def write_pack(pack_dir, pack_id, sheets, name=None, version="1.0.0",
             f.write(data)
         files[rel] = hashlib.sha256(data).hexdigest()
 
-    for sid, stem, sheet, roll in sheets:
+    for sid, stem, sheet, roll, extras in sheets:
+        extras = extras or {}
         rel = f"assets/ships/{stem}.png"
         put(rel, sheet)
         fh, fw = sheet.shape[0] // ROWS, sheet.shape[1] // COLUMNS
@@ -473,6 +565,10 @@ def write_pack(pack_dir, pack_id, sheets, name=None, version="1.0.0",
             roll_rel = f"assets/ships/{stem}-roll.png"
             put(roll_rel, roll)
             block += f"roll_asset = {_toml_str(roll_rel)}\n"
+        if extras.get("skin_ships") is not None:
+            block += "skin_ships = [" + ", ".join(str(s) for s in extras["skin_ships"]) + "]\n"
+        if extras.get("name") is not None:
+            block += f"name = {_toml_str(extras['name'])}\n"
         blocks.append(block)
     name = name or pack_id
     description = description or f"Ship sheets made with the ship kit: {len(sheets)} sheet(s)."

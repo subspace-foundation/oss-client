@@ -90,6 +90,9 @@ pub struct PackSheet {
     pub frame_height: u32,
     /// The sheet's roll image (10 × 40 frames of the same size), if usable.
     pub roll: Option<Image>,
+    /// For a skin sheet, the ships that may wear it (spec page `ship-visual`,
+    /// "Skins"); `None` for a sheet that is not a skin.
+    pub skin: Option<Vec<u8>>,
 }
 
 /// Sheets an LVZ file can replace, by file name without extension (lowercase),
@@ -467,6 +470,7 @@ mod tests {
                 frame_width: 56,
                 frame_height: 56,
                 roll: None,
+                skin: None,
             },
         );
         packs.insert(
@@ -476,6 +480,7 @@ mod tests {
                 frame_width: (ATLAS_SIZE + 10) / 10,
                 frame_height: 10,
                 roll: None,
+                skin: None,
             },
         );
         let (art, _, _) = load_full(&dirs, None, &HashMap::new(), &packs).expect("atlas");
@@ -552,6 +557,40 @@ mod tests {
         assert!(art.ship_rolls.iter().all(Option::is_none));
     }
 
+    /// The example skins pack: three Warbird skins with roll images, all
+    /// usable, and all of them fit the atlas beside the stock ships.
+    #[test]
+    fn example_skins_join_the_atlas() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let pack = oss_session::pack::load_local(&root.join("examples/skins"))
+            .expect("the example pack loads");
+        let sheets = pack.ship_sheets();
+        assert!(sheets.invalid.is_empty());
+        assert_eq!(sheets.valid.len(), 3);
+        let mut packs = HashMap::new();
+        for sheet in &sheets.valid {
+            assert_eq!(sheet.skin.as_deref(), Some(&[0u8][..]), "Warbird skins");
+            assert_eq!((sheet.frame_width, sheet.frame_height), (36, 36));
+            let roll = sheet.roll_asset.as_ref().expect("a roll image");
+            packs.insert(
+                (3, sheet.id),
+                PackSheet {
+                    image: decode_image(&pack.files[&sheet.asset]).expect("a PNG"),
+                    frame_width: 36,
+                    frame_height: 36,
+                    roll: Some(decode_image(&pack.files[roll]).expect("a PNG")),
+                    skin: sheet.skin.clone(),
+                },
+            );
+        }
+        let (art, _, _) = load_full(&bundled(), None, &HashMap::new(), &packs).expect("atlas");
+        for id in 1..=3 {
+            let level = art.pack_ship(3, id, 7).expect("in the atlas");
+            let rolled = art.pack_ship_rolled(3, id, 7, 4).expect("rolled");
+            assert_ne!(level, rolled, "skin {id} has roll frames");
+        }
+    }
+
     /// A pack sheet's roll image goes into the atlas a block at a time, at
     /// the largest frames a roll image may have, beside the stock roll files.
     #[test]
@@ -575,6 +614,7 @@ mod tests {
                 frame_width: fw,
                 frame_height: fh,
                 roll: Some(roll),
+                skin: None,
             },
         );
         packs.insert(
@@ -584,6 +624,7 @@ mod tests {
                 frame_width: 36,
                 frame_height: 36,
                 roll: None,
+                skin: None,
             },
         );
         let (art, size, pixels) =

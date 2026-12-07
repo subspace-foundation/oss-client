@@ -1,0 +1,222 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "ship-visual",
+  "spec_version": "0.3.0",
+  "description": "Whether a client draws a player's sheet or the stock sprite.",
+  "cases": [
+    {
+      "id": "choose-no-sheet",
+      "description": "No usable sheet: stock.",
+      "section": "drawing-a-skin",
+      "op": "choose_sprite",
+      "input": {
+        "ship": 0,
+        "radius": 14,
+        "stock_radius": 14,
+        "sheet": null
+      },
+      "expect": {
+        "ok": {
+          "draw": "stock"
+        }
+      }
+    },
+    {
+      "id": "choose-skin",
+      "description": "Stock radius and a skin for this ship: the skin.",
+      "section": "drawing-a-skin",
+      "op": "choose_sprite",
+      "input": {
+        "ship": 0,
+        "radius": 14,
+        "stock_radius": 14,
+        "sheet": {
+          "id": 2,
+          "frame_width": 36,
+          "frame_height": 36,
+          "roll": false,
+          "skin": [
+            0
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "draw": "sheet"
+        }
+      }
+    },
+    {
+      "id": "choose-skin-other-ship",
+      "description": "A skin for the Warbird on a Javelin: stock.",
+      "section": "drawing-a-skin",
+      "op": "choose_sprite",
+      "input": {
+        "ship": 1,
+        "radius": 14,
+        "stock_radius": 14,
+        "sheet": {
+          "id": 2,
+          "frame_width": 36,
+          "frame_height": 36,
+          "roll": false,
+          "skin": [
+            0
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "draw": "stock"
+        }
+      }
+    },
+    {
+      "id": "choose-skin-several-ships",
+      "description": "A skin listing several ships.",
+      "section": "drawing-a-skin",
+      "op": "choose_sprite",
+      "input": {
+        "ship": 3,
+        "radius": 16,
+        "stock_radius": 16,
+        "sheet": {
+          "id": 2,
+          "frame_width": 36,
+          "frame_height": 36,
+          "roll": false,
+          "skin": [
+            0,
+            3
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "draw": "sheet"
+        }
+      }
+    },
+    {
+      "id": "choose-not-a-skin-stock-radius",
+      "description": "A sheet that is not a skin, with the stock radius: stock.",
+      "section": "drawing-a-skin",
+      "op": "choose_sprite",
+      "input": {
+        "ship": 0,
+        "radius": 14,
+        "stock_radius": 14,
+        "sheet": {
+          "id": 1,
+          "frame_width": 56,
+          "frame_height": 56,
+          "roll": false,
+          "skin": null
+        }
+      },
+      "expect": {
+        "ok": {
+          "draw": "stock"
+        }
+      }
+    },
+    {
+      "id": "choose-big-hull",
+      "description": "A non-stock radius draws the sheet: a larger hull, not a skin.",
+      "section": "drawing-a-skin",
+      "op": "choose_sprite",
+      "input": {
+        "ship": 1,
+        "radius": 28,
+        "stock_radius": 14,
+        "sheet": {
+          "id": 1,
+          "frame_width": 56,
+          "frame_height": 56,
+          "roll": false,
+          "skin": null
+        }
+      },
+      "expect": {
+        "ok": {
+          "draw": "sheet"
+        }
+      }
+    },
+    {
+      "id": "choose-show-stock",
+      "description": "The viewer asked for stock ships: skins are drawn stock.",
+      "section": "drawing-a-skin",
+      "op": "choose_sprite",
+      "input": {
+        "ship": 0,
+        "radius": 14,
+        "stock_radius": 14,
+        "sheet": {
+          "id": 2,
+          "frame_width": 36,
+          "frame_height": 36,
+          "roll": false,
+          "skin": [
+            0
+          ]
+        },
+        "show_stock": true
+      },
+      "expect": {
+        "ok": {
+          "draw": "stock"
+        }
+      }
+    },
+    {
+      "id": "choose-show-stock-big-hull",
+      "description": "Stock ships still draws a larger hull's sheet.",
+      "section": "drawing-a-skin",
+      "op": "choose_sprite",
+      "input": {
+        "ship": 1,
+        "radius": 28,
+        "stock_radius": 14,
+        "sheet": {
+          "id": 1,
+          "frame_width": 56,
+          "frame_height": 56,
+          "roll": false,
+          "skin": null
+        },
+        "show_stock": true
+      },
+      "expect": {
+        "ok": {
+          "draw": "sheet"
+        }
+      }
+    },
+    {
+      "id": "choose-arena-radius",
+      "description": "The arena's Ship:Radius is the stock radius: a skin there.",
+      "section": "drawing-a-skin",
+      "op": "choose_sprite",
+      "input": {
+        "ship": 4,
+        "radius": 20,
+        "stock_radius": 20,
+        "sheet": {
+          "id": 2,
+          "frame_width": 36,
+          "frame_height": 36,
+          "roll": false,
+          "skin": [
+            4
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "draw": "sheet"
+        }
+      }
+    }
+  ]
+}

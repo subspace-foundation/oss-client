@@ -1,13 +1,13 @@
 //! Runs the vendored ship-visual conformance vectors
 //! (`tests/vectors/ship-visual`, see its README for their source):
-//! `resolve` against `oss_session::visual` and `load_sheets` against
-//! `oss_session::pack`.
+//! `resolve` against `oss_session::visual`, and `load_sheets` and
+//! `choose_sprite` against `oss_session::pack`.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use oss_proto::ext::{Frame, Message, Via};
-use oss_session::pack::{self, SheetDecl};
+use oss_session::pack::{self, FrameStats, SheetDecl};
 use oss_session::visual::ShipVisuals;
 use serde_json::{Value, json};
 
@@ -82,7 +82,7 @@ fn resolve_vectors() {
 #[test]
 fn load_sheets_vectors() {
     let cases = cases("sheets.json");
-    assert_eq!(cases.len(), 30);
+    assert_eq!(cases.len(), 41);
     for c in cases {
         let id = c["id"].as_str().unwrap();
         let input = &c["input"];
@@ -101,6 +101,11 @@ fn load_sheets_vectors() {
                     .get("roll_asset")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                skin_ships: t.get("skin_ships").map(|v| {
+                    v.as_array()
+                        .and_then(|a| a.iter().map(Value::as_i64).collect())
+                }),
+                name: t.get("name").map(|v| v.as_str().map(str::to_string)),
             })
             .collect();
         let images: BTreeMap<String, (u32, u32)> = input["images"]
@@ -117,11 +122,18 @@ fn load_sheets_vectors() {
                 )
             })
             .collect();
-        let got = pack::load_sheets(&decls, |p| images.get(p).copied());
+        let stats = |p: &str, _fw: u32, _fh: u32| {
+            let v = &input["images"][p];
+            Some(FrameStats {
+                min_opaque: v.get("min_opaque")?.as_u64()? as u32,
+                max_offset: v.get("max_offset")?.as_f64()?,
+            })
+        };
+        let got = pack::load_sheets(&decls, |p| images.get(p).copied(), stats);
         let got = json!({
             "valid": got.valid.iter().map(|s| json!({
                 "id": s.id, "frame_width": s.frame_width, "frame_height": s.frame_height,
-                "roll": s.roll_asset.is_some()
+                "roll": s.roll_asset.is_some(), "skin": s.skin
             })).collect::<Vec<_>>(),
             "invalid": got.invalid,
         });
@@ -151,10 +163,60 @@ asset = "assets/hull.png"
 "#;
     let m = pack::validate_manifest(text, 1, 1).expect("the pack stays valid");
     assert_eq!(m.ship_sheets.len(), 2);
-    let sheets = pack::load_sheets(&m.ship_sheets, |p| {
-        (p == "assets/hull.png").then_some((480, 192))
-    });
+    let sheets = pack::load_sheets(
+        &m.ship_sheets,
+        |p| (p == "assets/hull.png").then_some((480, 192)),
+        |_, _, _| None,
+    );
     assert_eq!(sheets.valid.len(), 1);
     assert_eq!(sheets.valid[0].id, 7);
     assert_eq!(sheets.invalid, [1]);
+}
+
+#[test]
+fn choose_sprite_vectors() {
+    let cases = cases("choose.json");
+    assert_eq!(cases.len(), 9);
+    for c in cases {
+        let id = c["id"].as_str().unwrap();
+        let input = &c["input"];
+        let skin: Option<Vec<u8>> = input["sheet"]["skin"]
+            .as_array()
+            .map(|a| a.iter().map(|v| v.as_u64().unwrap() as u8).collect());
+        let sheet = (!input["sheet"].is_null()).then_some(skin.as_deref());
+        let draws = pack::draws_sheet(
+            input["ship"].as_u64().unwrap() as u8,
+            input["radius"].as_i64().unwrap() as i32,
+            input["stock_radius"].as_i64().unwrap() as i32,
+            sheet,
+            input["show_stock"].as_bool().unwrap_or(false),
+        );
+        let got = json!({"draw": if draws { "sheet" } else { "stock" }});
+        assert_eq!(got, c["expect"]["ok"], "{id}");
+    }
+}
+
+/// A skin sheet's pixel figures are measured on the decoded image: frames
+/// with too few opaque pixels, or off centre, break the rules.
+#[test]
+fn frame_stats_measure_each_frame() {
+    // Two 4 x 4 frames side by side: the left one has its top-left 2 x 2
+    // opaque, the right one is empty.
+    let (w, h) = (8u32, 4u32);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        rgba[((y * w + x) * 4 + 3) as usize] = 255;
+    }
+    let s = pack::frame_stats(&rgba, w, h, 4, 4).unwrap();
+    assert_eq!(s.min_opaque, 0);
+    assert!(s.max_offset.is_infinite());
+    let left = pack::frame_stats(&rgba[..], w, h, 8, 4).unwrap();
+    assert_eq!(left.min_opaque, 4);
+    // Opaque centre (1, 1), frame centre (4, 2).
+    assert!((left.max_offset - 10f64.sqrt()).abs() < 1e-9);
+    assert_eq!(pack::frame_stats(&rgba, w, h, 3, 4), None);
+    // Alpha below 128 is not opaque.
+    let mut faint = rgba.clone();
+    faint[3] = 127;
+    assert_eq!(pack::frame_stats(&faint, w, h, 8, 4).unwrap().min_opaque, 3);
 }

@@ -112,6 +112,18 @@ pub fn validate(path: &Path) -> Result<Pack, Problem> {
     pack::load_local(path).map_err(|e| locate(path, &e))
 }
 
+/// Ship names for ships 0–7, as `skin_ships` numbers them.
+const SHIP_NAMES: [&str; 8] = [
+    "Warbird",
+    "Javelin",
+    "Spider",
+    "Leviathan",
+    "Terrier",
+    "Weasel",
+    "Lancaster",
+    "Shark",
+];
+
 /// One line per `[[ship_sheet]]` (spec page `ship-visual`), in manifest
 /// order: what a usable sheet holds, or that a sheet breaks the page's rules.
 /// An invalid sheet doesn't make the pack invalid; the client draws the
@@ -121,22 +133,42 @@ pub fn ship_sheet_notes(pack: &Pack) -> Vec<String> {
     let mut valid = sheets.valid.iter();
     (0..pack.manifest.ship_sheets.len())
         .map(|i| {
+            let decl = &pack.manifest.ship_sheets[i];
             if sheets.invalid.contains(&i) {
+                let skin = if decl.skin_ships.is_some() {
+                    "; as a skin (skin_ships), also a list of ships 0 to 7, 36x36 frames, and in every frame at least 200 opaque pixels centred within 5 pixels"
+                } else {
+                    ""
+                };
                 format!(
-                    "ship sheet {} is invalid and won't be drawn: it needs an id from 1 to 65535 used once, a PNG under assets/ listed in [files], and 10 x 4 frames of 8 to 1024 pixels",
+                    "ship sheet {} is invalid and won't be drawn: it needs an id from 1 to 65535 used once, a PNG under assets/ listed in [files], 10 x 4 frames of 8 to 1024 pixels, and a name of 1 to 32 characters if any{skin}",
                     i + 1
                 )
             } else {
                 valid.next().map_or_else(String::new, |v| {
-                    let roll = match (&v.roll_asset, &pack.manifest.ship_sheets[i].roll_asset) {
+                    let roll = match (&v.roll_asset, &decl.roll_asset) {
                         (Some(r), _) => format!(", roll image {r}"),
+                        (None, Some(r)) if v.skin.is_some() => format!(
+                            "; roll image {r} won't be drawn: it needs a PNG under assets/ listed in [files], 10 x 40 frames of the sheet's size, and in every frame at least 200 opaque pixels centred within 5 pixels"
+                        ),
                         (None, Some(r)) => format!(
                             "; roll image {r} won't be drawn: it needs a PNG under assets/ listed in [files], 10 x 40 frames of the sheet's size, and frames of at most 64 pixels"
                         ),
                         (None, None) => String::new(),
                     };
+                    let name = v
+                        .name
+                        .as_ref()
+                        .map_or_else(String::new, |n| format!(" \"{n}\""));
+                    let skin = v.skin.as_ref().map_or_else(String::new, |ships| {
+                        let names: Vec<&str> = ships
+                            .iter()
+                            .map(|&s| SHIP_NAMES[usize::from(s) % 8])
+                            .collect();
+                        format!(", a skin for {}", names.join(", "))
+                    });
                     format!(
-                        "ship sheet id {}: {}, 40 frames of {}x{}{roll}",
+                        "ship sheet id {}{name}: {}, 40 frames of {}x{}{skin}{roll}",
                         v.id, v.asset, v.frame_width, v.frame_height
                     )
                 })
