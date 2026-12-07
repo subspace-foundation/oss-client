@@ -137,6 +137,21 @@ impl Script<ClientApi> {
         self.not_run()
     }
 
+    /// The pack sees the settings from now on; `disabled`.
+    pub fn settings_arrived(
+        &mut self,
+        settings: Option<crate::client::PackSettings>,
+        _now_ms: u64,
+    ) -> Outcome {
+        self.api.update(|s| s.settings = settings);
+        self.not_run()
+    }
+
+    /// `disabled`.
+    pub fn configured(&mut self, _status: &str, _now_ms: u64) -> Outcome {
+        self.not_run()
+    }
+
     /// `disabled`.
     pub fn tick(&mut self, _dt: f64, _now_ms: u64) -> Outcome {
         self.not_run()

@@ -10,11 +10,27 @@
 -- your best lap you are. Your best lap flies beside you as a ghost. Dying, changing ship or leaving the arena ends the
 -- lap. Best times and the ghost are kept on your machine, per zone.
 --
--- The course comes from courses.lua, by arena name. Home opens the course
--- editor: Insert puts a gate where your ship is, Delete takes the last one
--- off, End saves the course (and prints it, ready for courses.lua). Saving an
--- empty course goes back to the zone's.
+-- The courses come from, first to last: the player's own (the editor's), the
+-- zone's (its pack settings, which staff set up in game), and courses.lua by
+-- arena name. Home opens the course editor: Insert puts a gate where your
+-- ship is, Delete takes the last one off, End saves the course for you alone
+-- (and prints it, ready for courses.lua). Saving an empty course goes back to
+-- the zone's.
+--
+-- Zone staff also get Setup (PgUp, or F8 if PgUp is taken), bound only once
+-- the zone allows them, so everyone else keeps both keys: the same keys lay
+-- a course for everyone in the arena, saved in the zone's settings for this
+-- pack. Setup edits the zone course you are at (the one whose START is
+-- nearest), even while you race a course of your own, or lays a new one;
+-- saving an empty one removes it. A client or a zone without pack settings
+-- just has no zone courses.
 local COURSES = require('courses')
+
+-- Pack settings (client API 0.9.0), or nil in a client without them. The
+-- editor stubs do not list them yet.
+---@diagnostic disable: undefined-field
+local zone_settings, can_configure, configure = oss.settings, oss.can_configure, oss.configure
+---@diagnostic enable: undefined-field
 
 local SEGMENTS = 28        -- sides of a drawn ring
 local SAMPLE = 0.125       -- seconds between ghost samples (8 a second)
@@ -46,9 +62,13 @@ local last_ship
 local delta, delta_left = nil, 0
 local banner, banner_color, banner_left = nil, 'white', 0
 
--- The editor.
+-- The editor, and Setup (the editor for the zone's courses).
 local editing = false
+local setup = false
+local setup_key            -- the zone settings key Setup saves to
+local setup_name           -- the name Setup saves the course under
 local draft = {}
+local reload_due = false   -- the zone's courses changed during a lap
 
 ---------------------------------------------------------------- saved data
 
@@ -138,6 +158,36 @@ local function decode_course(s)
   return gates
 end
 
+-- A short checksum of s, six hex digits: a zone course's best lap is kept
+-- under it, so moving its gates starts a new best.
+local function checksum(s)
+  local h = 5381
+  for i = 1, #s do
+    h = (h * 33 + s:byte(i)) % 16777216
+  end
+  return string.format('%06x', h)
+end
+
+-- A zone course as it is kept in the zone's settings (key "course.N"):
+-- "v1|name|x,y,r;x,y,r;...|x,y,r", the last part the finish gate or empty.
+-- The version comes first so a later one can change the rest; a value this
+-- version does not read is skipped.
+local function encode_zone(name, gates)
+  return 'v1|' .. name .. '|' .. encode_course(gates) .. '|'
+end
+
+local function decode_zone(v)
+  local parts = split(v, '|')
+  if parts[1] ~= 'v1' or #parts < 3 then return nil end
+  return decode_course(parts[3]), parts[2] ~= '' and parts[2] or nil, decode_course(parts[4])[1]
+end
+
+-- The number in a zone course key, or nil.
+local function zone_number(k)
+  if k:sub(1, 7) ~= 'course.' then return nil end
+  return tonumber(k:sub(8))
+end
+
 -- A course from courses.lua (or the editor) as this pack keeps it.
 local function make_course(c, id)
   local n = #c.gates + (c.finish and 1 or 0)
@@ -148,15 +198,43 @@ local function make_course(c, id)
   }
 end
 
+-- The zone's courses for this arena, from its settings, by number.
+local function zone_courses()
+  local settings = zone_settings and zone_settings()
+  local out = {}
+  if not settings then return out end
+  local keys = {}
+  for k in pairs(settings) do
+    if zone_number(k) then keys[#keys + 1] = k end
+  end
+  table.sort(keys, function(a, b) return zone_number(a) < zone_number(b) end)
+  for _, k in ipairs(keys) do
+    local gates, name, finish = decode_zone(settings[k])
+    if gates then
+      local c = make_course({ name = name or ('Course ' .. zone_number(k)), gates = gates, finish = finish },
+        '@' .. k .. '#' .. checksum(settings[k]))
+      if c then
+        c.zone_key = k
+        out[#out + 1] = c
+      end
+    end
+  end
+  return out
+end
+
 -- The courses for this arena: the player's own if they saved one, else the
--- zone's from courses.lua. An arena's entry there is one course ({ name,
--- gates, ... }) or a list of them.
+-- zone's from its settings, else those in courses.lua. An arena's entry there
+-- is one course ({ name, gates, ... }) or a list of them.
 local function load_course()
   courses, course, fits = {}, nil, nil
+  reload_due = false
   if not arena then return end
   local own = decode_course(oss.load(key('course')))
+  local zone = zone_courses()
   if #own >= 2 then
     courses[1] = make_course({ name = 'Your course', gates = own, own = true })
+  elseif #zone > 0 then
+    courses = zone
   else
     local entry = COURSES[arena] or COURSES[arena:lower()]
     if entry and entry.gates then
@@ -351,17 +429,97 @@ function on_load()
   end
 end
 
+-- Binds the Setup key once the zone lets this player set up its courses.
+-- There is no unbinding: a player who loses the right keeps the key, which
+-- then only says so.
+local function bind_setup()
+  if KEYS.setup or not can_configure or not can_configure() then return end
+  for _, k in ipairs({ 'PgUp', 'F8' }) do
+    if oss.bind_key(k) then
+      KEYS.setup = k
+      return
+    end
+  end
+end
+
+-- Whether the zone lets this player set up its courses.
+local function may_setup()
+  return KEYS.setup ~= nil and can_configure ~= nil and can_configure()
+end
+
+-- The zone course Setup edits: the raced one if it is the zone's, else the
+-- zone course whose START is nearest the player (there may be a course of
+-- their own raced instead), or nil for a new one.
+local function setup_target()
+  if course and course.zone_key then return course end
+  local me = oss.me()
+  local pick, d2 = nil, nil
+  for _, c in ipairs(zone_courses()) do
+    local g = c.gates[1]
+    local d = (me and me.x) and ((g[1] - me.x) ^ 2 + (g[2] - me.y) ^ 2) or 0
+    if not d2 or d < d2 then pick, d2 = c, d end
+  end
+  return pick
+end
+
+-- The first zone course key with no course.
+local function free_zone_key()
+  local settings = zone_settings() or {}
+  local n = 1
+  while settings['course.' .. n] do n = n + 1 end
+  return 'course.' .. n
+end
+
+-- Says in the log which zone courses this arena has, if any.
+local function report_zone_courses()
+  local n = #zone_courses()
+  if n > 0 then
+    print('Time Trial: the zone has ' .. n .. ' course(s) here: ' .. (course and course.name or '?')
+      .. ', ' .. (course and #course.gates or 0) .. ' gates')
+  end
+end
+
 function on_arena_enter(name)
   arena = name
   stop()
-  editing, draft = false, {}
+  editing, setup, draft = false, false, {}
   last_x = nil
+  bind_setup()
   load_course()
+  -- Settings that came with the arena entry arrive before this hook.
+  report_zone_courses()
 end
 
 function on_arena_leave()
   arena, course, courses = nil, nil, {}
+  editing, setup = false, false
   stop()
+end
+
+-- The zone's settings arrived or changed: its courses may have, and so may
+-- whether this player may set them up.
+function on_settings()
+  bind_setup()
+  if setup and not may_setup() then
+    setup = false
+    show('Setup closed: the zone no longer allows it', 'red', 3)
+  end
+  if running then
+    reload_due = true -- after this lap
+  else
+    load_course()
+  end
+  report_zone_courses()
+end
+
+function on_configured(ok, reason)
+  if ok then
+    show('Saved for the zone', 'green', 3)
+    print('Time Trial: zone course saved')
+  else
+    show('Not saved: ' .. tostring(reason), 'red', 4)
+    print('Time Trial: zone course not saved (' .. tostring(reason) .. ')')
+  end
 end
 
 function on_tick(dt)
@@ -373,6 +531,7 @@ function on_tick(dt)
   end
   banner_left = math.max(0, banner_left - dt)
   delta_left = math.max(0, delta_left - dt)
+  if reload_due and not running then load_course() end
   check_fit()
   local me = oss.me()
   if not me or me.ship == 8 or not me.x or me.alive == false or me.ship ~= last_ship then
@@ -392,7 +551,7 @@ function on_tick(dt)
       samples[#samples + 1] = encode_sample(me.x, me.y, me.rotation or 0)
     end
   end
-  if course and fits ~= false and not editing and last_x then
+  if course and fits ~= false and not editing and not setup and last_x then
     through_gate(me.x, me.y)
   end
   last_x, last_y = me.x, me.y
@@ -400,8 +559,31 @@ end
 
 function on_ui_event(ev)
   if ev.kind ~= 'key' or not ev.down then return end
+  if ev.key == KEYS.setup then
+    stop()
+    draft = {}
+    if setup then
+      setup = false
+      return
+    end
+    if not may_setup() then
+      show('Only zone staff can set up courses here', 'red', 3)
+      return
+    end
+    editing, setup = false, true
+    local target = setup_target()
+    if target then
+      setup_key, setup_name = target.zone_key, target.name
+      for i, g in ipairs(target.gates) do draft[i] = { g[1], g[2], g[3] } end
+    else
+      setup_key = free_zone_key()
+      setup_name = 'Course ' .. zone_number(setup_key)
+    end
+    return
+  end
   if ev.key == KEYS.edit then
     editing = not editing
+    setup = false
     stop()
     draft = {}
     if editing and course then
@@ -409,12 +591,27 @@ function on_ui_event(ev)
     end
     return
   end
-  if not editing then return end
+  if not editing and not setup then return end
   local me = oss.me()
   if ev.key == KEYS.add and me and me.x then
     draft[#draft + 1] = { math.floor(me.x), math.floor(me.y), #draft == 0 and 128 or 112 }
   elseif ev.key == KEYS.remove then
     draft[#draft] = nil
+  elseif ev.key == KEYS.save and setup then
+    setup = false
+    local held = (zone_settings() or {})[setup_key]
+    if #draft < 2 and not held then
+      show('Nothing to save', 'white', 2)
+      return
+    end
+    local value = #draft >= 2 and encode_zone(setup_name, draft) or false
+    local ok, why = configure({ [setup_key] = value })
+    if ok then
+      show(value and 'Saving for the zone...' or 'Removing from the zone...', 'yellow', 10)
+    else
+      show('Not saved: ' .. tostring(why), 'red', 4)
+      print('Time Trial: zone course not saved (' .. tostring(why) .. ')')
+    end
   elseif ev.key == KEYS.save then
     if #draft >= 2 then
       oss.save(key('course'), encode_course(draft))
@@ -583,6 +780,12 @@ local function panel(ui)
   local y = 44
   ui.panel(x, y, w, 64, { title = course and course.name or 'Time Trial' })
   local cx = x + w / 2
+  if setup then
+    ui.text(cx, y + 18, 'Zone setup: ' .. #draft .. ' gates', { color = 'yellow', align = 'center' })
+    ui.text(cx, y + 32, (KEYS.add or '?') .. ' add  ' .. (KEYS.remove or '?') .. ' remove', { align = 'center' })
+    ui.text(cx, y + 46, (KEYS.save or '?') .. ' save  ' .. (KEYS.setup or '?') .. ' cancel', { align = 'center' })
+    return
+  end
   if editing then
     ui.text(cx, y + 18, 'Course editor: ' .. #draft .. ' gates', { color = 'yellow', align = 'center' })
     ui.text(cx, y + 32, (KEYS.add or '?') .. ' add  ' .. (KEYS.remove or '?') .. ' remove', { align = 'center' })
@@ -592,6 +795,9 @@ local function panel(ui)
   if not course then
     ui.text(cx, y + 24, 'No course in this arena', { align = 'center' })
     ui.text(cx, y + 40, (KEYS.edit or 'Home') .. ' lays one', { color = 'yellow', align = 'center' })
+    if may_setup() then
+      ui.text(cx, y + 54, KEYS.setup .. ' sets one up for the zone', { align = 'center' })
+    end
     return
   end
   if fits == false then
@@ -622,7 +828,7 @@ function on_draw_hud(ui)
   local x0 = ui.from_world(0, 0)
   local x1 = ui.from_world(1000, 0)
   local zoom = (x1 - x0) / 1000
-  if editing then
+  if editing or setup then
     draw_gates(ui, zoom, draft, nil, true, false)
   elseif course and fits ~= false then
     if running or #raceable() <= 1 then
@@ -653,7 +859,7 @@ function on_draw_hud(ui)
       end
     end
   end
-  if course or editing then panel(ui) end
+  if course or editing or setup then panel(ui) end
   if banner_left > 0 and banner then
     local w = ui.text_width(banner) + 24
     local bx = math.floor((ui.width - w) / 2)

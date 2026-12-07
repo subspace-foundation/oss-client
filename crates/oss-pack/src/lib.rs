@@ -524,6 +524,10 @@ fn describe(o: &Out) -> String {
         Out::Played { asset, .. } => format!("plays {asset}"),
         Out::Print { line, .. } => format!("prints: {line}"),
         Out::ChatLine { text, .. } => format!("fills the chat line: {text}"),
+        Out::Configure { changes, .. } => format!(
+            "configures the zone's settings: {}",
+            changes.keys().cloned().collect::<Vec<_>>().join(" ")
+        ),
         Out::Error { message, .. } => format!("error: {message}"),
         Out::Drew { layer, ops, .. } => {
             let hook = match layer {

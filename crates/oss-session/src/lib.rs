@@ -17,6 +17,7 @@ pub mod machine;
 pub mod map;
 pub mod netstats;
 pub mod pack;
+pub mod pack_settings;
 pub mod replay;
 pub mod security;
 pub mod sim;
@@ -309,6 +310,7 @@ impl Default for SessionConfig {
                 ship_visual: true,
                 commands: true,
                 pack_list: true,
+                pack_settings: true,
                 ..ext::Capabilities::default()
             }),
         }
@@ -743,6 +745,24 @@ pub enum SessionEvent {
     /// The zone's command list arrived or went stale: read it with
     /// [`Session::commands`] and [`Session::commands_current`].
     Commands,
+    /// The zone's settings for the pack at `pack_idx` in this arena arrived
+    /// (`SETTINGS`): read them with [`Session::pack_settings`]. Only with
+    /// `pack_settings` granted. They are dropped, without an event, on
+    /// entering another arena ([`SessionEvent::EnteredArena`]) and when the
+    /// connection closes.
+    PackSettings {
+        pack_idx: u16,
+    },
+    /// A change sent with [`Session::configure_pack`] ended: `status` is
+    /// `"ok"`, the zone's reason (`"denied"`, `"stale"`, `"too_large"`,
+    /// `"invalid"`, `"unavailable"`, `"busy"`), `"timeout"` when no answer
+    /// came within [`pack_settings::ANSWER_TIMEOUT_MS`], or `"unavailable"`
+    /// when the player left the arena first. After `"ok"` the new settings
+    /// have already arrived.
+    PackConfigured {
+        pack_idx: u16,
+        status: &'static str,
+    },
     /// Opaque data for the granted pack at `pack_idx` (`DATA`).
     ExtData {
         pack_idx: u16,
@@ -887,6 +907,8 @@ pub struct Session {
     sent_log: Vec<Vec<u8>>,
     /// The zone's command list ([`commands`]).
     commands: commands::Held,
+    /// The zone's settings for each pack in this arena ([`pack_settings`]).
+    pack_settings: pack_settings::State,
     /// Where downloaded packs are kept ([`Session::set_pack_cache`]).
     pack_cache: Option<pack::PackCache>,
     /// Hashes asked for with `PACK_WANT` and not yet answered.
@@ -1021,6 +1043,7 @@ impl Session {
             #[cfg(test)]
             sent_log: Vec::new(),
             commands: Default::default(),
+            pack_settings: Default::default(),
             pack_cache: None,
             packs_wanted: Default::default(),
             packs_failed: Default::default(),
@@ -1254,6 +1277,17 @@ impl Session {
         self.conn.tick(now_ms);
         self.drain_net(now_ms);
         self.pack_list_timeout(now_ms);
+        self.pack_settings_timeout(now_ms);
+    }
+
+    /// Ends the pack settings changes whose answer is overdue.
+    fn pack_settings_timeout(&mut self, now_ms: u64) {
+        for pack_idx in self.pack_settings.overdue(now_ms) {
+            self.events.push_back(SessionEvent::PackConfigured {
+                pack_idx,
+                status: "timeout",
+            });
+        }
     }
 
     /// Packs anything queued into datagrams now (call after sending game packets).
@@ -1429,6 +1463,7 @@ impl Session {
                 }
                 NetEvent::Disconnected(reason) => {
                     self.state = State::Closed;
+                    self.drop_pack_settings();
                     self.events.push_back(SessionEvent::Closed(reason));
                 }
                 NetEvent::SizedIncomingCancelled => self.on_transfer_cancelled(),
@@ -1608,6 +1643,7 @@ impl Session {
                 self.visuals.clear();
                 self.entering_done = false;
                 self.last_position_ticks = None;
+                self.drop_pack_settings();
                 self.events
                     .push_back(SessionEvent::EnteredArena { pid: p.pid });
             }
@@ -2094,6 +2130,26 @@ impl Session {
             ext::Message::CmdListChanged(body) if granted.grant.caps.commands => {
                 self.on_cmd_list_changed(&body);
                 return;
+            }
+            ext::Message::Settings(body) if granted.grant.caps.pack_settings => {
+                let packs = &granted.packs;
+                let arrived = self
+                    .pack_settings
+                    .on_settings(&body, |idx| packs.iter().any(|p| p.pack_idx == idx));
+                match arrived {
+                    pack_settings::Arrived::Settings(pack_idx) => {
+                        SessionEvent::PackSettings { pack_idx }
+                    }
+                    _ => return,
+                }
+            }
+            ext::Message::SettingsResult(body) if granted.grant.caps.pack_settings => {
+                match self.pack_settings.on_result(&body) {
+                    pack_settings::Arrived::Answer(pack_idx, status) => {
+                        SessionEvent::PackConfigured { pack_idx, status }
+                    }
+                    _ => return,
+                }
             }
             ext::Message::TileLayer(bytes) if granted.grant.caps.tile_layer => {
                 SessionEvent::TileLayer(bytes)
@@ -2731,6 +2787,82 @@ impl Session {
             return;
         }
         self.request_news();
+    }
+
+    /// The zone's settings for the pack at `pack_idx` in this arena, once
+    /// they arrived ([`SessionEvent::PackSettings`]).
+    pub fn pack_settings(&self, pack_idx: u16) -> Option<&pack_settings::Held> {
+        self.pack_settings.get(pack_idx)
+    }
+
+    /// Whether a change of the pack at `pack_idx` waits for the zone's
+    /// answer.
+    pub fn pack_configure_waiting(&self, pack_idx: u16) -> bool {
+        self.pack_settings.is_waiting(pack_idx)
+    }
+
+    /// Asks the zone to change the settings of the pack at `pack_idx`, made
+    /// against the settings held: `changes` maps a key to its new value, or
+    /// to an empty value to delete it. The change goes in `SETTINGS_SET`
+    /// chunks, reliably, and ends with [`SessionEvent::PackConfigured`]. The
+    /// zone checks every change itself; this checks only what the session
+    /// knows, and sends nothing when it fails.
+    pub fn configure_pack(
+        &mut self,
+        pack_idx: u16,
+        changes: &pack_settings::Entries,
+    ) -> Result<(), pack_settings::ConfigureError> {
+        use pack_settings::ConfigureError;
+        let Some(max_frame) = self
+            .ext_grant
+            .as_ref()
+            .filter(|g| g.grant.caps.pack_settings)
+            .map(|g| g.grant.max_frame)
+        else {
+            return Err(ConfigureError::Unavailable);
+        };
+        if self.playback {
+            return Err(ConfigureError::Unavailable);
+        }
+        let held = self.pack_settings.check(pack_idx, changes)?;
+        let (epoch, base) = (held.epoch, held.revision);
+        let request = self.pack_settings.start(pack_idx, self.last_now_ms);
+        let frames: Result<Vec<Vec<u8>>, ext::ExtError> = ext::settings::split_set(
+            pack_idx, request, epoch, base, changes, max_frame,
+        )
+        .and_then(|bodies| {
+            bodies
+                .into_iter()
+                .map(|b| {
+                    ext::Frame::control(ext::Message::SettingsSet(b))
+                        .encode(ext::Via::Datagram { max_frame })
+                })
+                .collect()
+        });
+        match frames {
+            Ok(frames) => {
+                for f in frames {
+                    self.send_bytes(&f, true);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                log::debug!("pack settings change for pack_idx {pack_idx} not sent: {e}");
+                self.pack_settings.cancel(pack_idx);
+                Err(ConfigureError::Invalid)
+            }
+        }
+    }
+
+    /// Drops the pack settings held; a change still waiting ends as
+    /// `"unavailable"`.
+    fn drop_pack_settings(&mut self) {
+        for pack_idx in self.pack_settings.clear() {
+            self.events.push_back(SessionEvent::PackConfigured {
+                pack_idx,
+                status: "unavailable",
+            });
+        }
     }
 
     /// Sends a pack's `DATA` payload on `pack_idx`, reliably. Nothing is sent,
@@ -5625,6 +5757,191 @@ mod tests {
         assert_eq!(drained(&mut s), [], "a second CAPS_ACK is ignored");
     }
 
+    fn settings_session() -> Session {
+        granted(ext::Capabilities {
+            pack_settings: true,
+            ..ext::Capabilities::default()
+        })
+    }
+
+    fn settings_frames(revision: u32, can_write: bool, entries: &[(&str, String)]) -> Vec<Vec<u8>> {
+        let entries: pack_settings::Entries = entries
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
+            .collect();
+        ext::settings::split_settings(0, 1, revision, can_write, &entries, 480)
+            .unwrap()
+            .into_iter()
+            .map(|b| {
+                ext::Frame::control(ext::Message::Settings(b))
+                    .encode(ext::Via::DATAGRAM)
+                    .unwrap()
+            })
+            .collect()
+    }
+
+    fn result_frame(request: u8, status: ext::settings::Status, revision: u32) -> Vec<u8> {
+        let mut body = Vec::new();
+        ext::settings::SettingsResult {
+            pack_idx: 0,
+            request,
+            status,
+            revision,
+        }
+        .encode(&mut body)
+        .unwrap();
+        ext::Frame::control(ext::Message::SettingsResult(body))
+            .encode(ext::Via::DATAGRAM)
+            .unwrap()
+    }
+
+    /// The `SETTINGS_SET` bodies among `packets`.
+    fn settings_sets(packets: &[Vec<u8>]) -> Vec<ext::settings::SettingsSet> {
+        packets
+            .iter()
+            .filter_map(|d| ext::Frame::decode(d, ext::Via::DATAGRAM).ok())
+            .filter_map(|f| match f.message {
+                ext::Message::SettingsSet(b) => ext::settings::SettingsSet::decode(&b).ok(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn pack_settings_arrive_in_chunks_and_a_change_is_answered() {
+        let mut s = settings_session();
+        assert!(s.pack_settings(0).is_none());
+        let long = "1,2,3;".repeat(150);
+        let frames = settings_frames(4, true, &[("course.1", long.clone())]);
+        assert!(frames.len() > 1);
+        for f in &frames {
+            s.handle_packet(0, f);
+        }
+        assert_eq!(
+            drained(&mut s),
+            [SessionEvent::PackSettings { pack_idx: 0 }]
+        );
+        let held = s.pack_settings(0).unwrap();
+        assert_eq!((held.revision, held.can_write), (4, true));
+        assert_eq!(held.entries["course.1"], long.as_bytes());
+
+        // A change longer than a frame goes in several SETTINGS_SET.
+        let change: pack_settings::Entries = [
+            ("course.1".to_string(), Vec::new()),
+            ("course.2".to_string(), long.as_bytes().to_vec()),
+        ]
+        .into();
+        sent(&mut s);
+        s.configure_pack(0, &change).unwrap();
+        let sets = settings_sets(&sent(&mut s));
+        assert!(sets.len() > 1);
+        assert!(sets.iter().all(|x| x.header() == sets[0].header()));
+        let (_, request, epoch, base) = sets[0].header();
+        assert_eq!((epoch, base), (1, 4));
+        let mut list = Vec::new();
+        for x in &sets {
+            list.extend_from_slice(&x.chunk.data);
+        }
+        assert_eq!(
+            ext::settings::decode_list(ext::settings::ListKind::Changes, &list).unwrap(),
+            change
+        );
+        assert_eq!(
+            s.configure_pack(0, &change),
+            Err(pack_settings::ConfigureError::Busy)
+        );
+
+        // The new settings, then the answer.
+        for f in settings_frames(5, true, &[("course.2", long.clone())]) {
+            s.handle_packet(0, &f);
+        }
+        s.handle_packet(0, &result_frame(request, ext::settings::Status::Ok, 5));
+        assert_eq!(
+            drained(&mut s),
+            [
+                SessionEvent::PackSettings { pack_idx: 0 },
+                SessionEvent::PackConfigured {
+                    pack_idx: 0,
+                    status: "ok"
+                }
+            ]
+        );
+        assert!(!s.pack_configure_waiting(0));
+    }
+
+    #[test]
+    fn a_pack_settings_change_times_out_or_ends_on_leaving_the_arena() {
+        let mut s = settings_session();
+        for f in settings_frames(1, true, &[]) {
+            s.handle_packet(0, &f);
+        }
+        drained(&mut s);
+        let change: pack_settings::Entries = [("mode".to_string(), b"2".to_vec())].into();
+        // The test session never connects, so its transport would give up
+        // on a tick: drive the clock and the timeout directly.
+        s.last_now_ms = 1_000;
+        s.configure_pack(0, &change).unwrap();
+        s.pack_settings_timeout(1_000 + pack_settings::ANSWER_TIMEOUT_MS - 10);
+        let early = drained(&mut s);
+        assert!(
+            early
+                .iter()
+                .all(|e| !matches!(e, SessionEvent::PackConfigured { .. })),
+            "{early:?}"
+        );
+        s.pack_settings_timeout(1_000 + pack_settings::ANSWER_TIMEOUT_MS);
+        assert!(drained(&mut s).contains(&SessionEvent::PackConfigured {
+            pack_idx: 0,
+            status: "timeout"
+        }));
+
+        s.configure_pack(0, &change).unwrap();
+        s.handle_packet(0, &[0x01, 0x07, 0x00]);
+        let events = drained(&mut s);
+        assert_eq!(
+            events[..2],
+            [
+                SessionEvent::PackConfigured {
+                    pack_idx: 0,
+                    status: "unavailable"
+                },
+                SessionEvent::EnteredArena { pid: 7 }
+            ]
+        );
+        assert!(s.pack_settings(0).is_none());
+        assert_eq!(
+            s.configure_pack(0, &change),
+            Err(pack_settings::ConfigureError::Unavailable)
+        );
+    }
+
+    #[test]
+    fn pack_settings_need_the_grant_and_write_permission() {
+        let mut s = granted(ext::Capabilities {
+            commands: true,
+            ..ext::Capabilities::default()
+        });
+        for f in settings_frames(1, true, &[]) {
+            s.handle_packet(0, &f);
+        }
+        assert!(drained(&mut s).is_empty());
+        assert!(s.pack_settings(0).is_none());
+
+        let mut s = settings_session();
+        for f in settings_frames(1, false, &[("mode", "1".into())]) {
+            s.handle_packet(0, &f);
+        }
+        drained(&mut s);
+        let change: pack_settings::Entries = [("mode".to_string(), b"2".to_vec())].into();
+        assert_eq!(
+            s.configure_pack(0, &change),
+            Err(pack_settings::ConfigureError::Denied)
+        );
+        // An answer nobody waits for is ignored.
+        s.handle_packet(0, &result_frame(1, ext::settings::Status::Ok, 2));
+        assert!(drained(&mut s).is_empty());
+    }
+
     /// The offer is the protocol plus exactly the configured capabilities,
     /// and `None` offers nothing.
     #[test]
@@ -5642,9 +5959,10 @@ mod tests {
                 ship_visual: true,
                 commands: true,
                 pack_list: true,
+                pack_settings: true,
                 ..Default::default()
             },
-            "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands and pack_list, which the session implements"
+            "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands, pack_list and pack_settings, which the session implements"
         );
         assert!(offer.packs.is_empty());
         s.offer_extensions();

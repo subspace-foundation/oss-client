@@ -34,6 +34,84 @@ pub const MAX_DRAW_TEXT: usize = 256;
 /// The longest text `oss.chat_input` puts in the chat line, in bytes.
 pub const MAX_CHAT_INPUT: usize = 250;
 
+/// The longest pack settings key, in bytes
+/// ([pack settings](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/pack-settings.md)).
+pub const MAX_SETTINGS_KEY: usize = 32;
+/// The longest pack settings value, in bytes.
+pub const MAX_SETTINGS_VALUE: usize = 8192;
+/// The most keys a pack's settings hold.
+pub const MAX_SETTINGS_KEYS: usize = 64;
+/// The most bytes of keys and values a pack's settings hold.
+pub const MAX_SETTINGS_BYTES: usize = 16384;
+/// How long the host waits for the zone's answer to `oss.configure`, in
+/// milliseconds of host time, before it answers `"timeout"`.
+pub const CONFIGURE_TIMEOUT_MS: u64 = 10_000;
+
+/// The zone's settings for the pack in this arena, as the client holds them
+/// (`oss.settings()`, `oss.can_configure()`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PackSettings {
+    /// The zone's revision of them.
+    pub revision: u32,
+    /// Key to value. Values are bytes; the zone never reads them.
+    pub entries: BTreeMap<String, Vec<u8>>,
+    /// Whether the zone lets this player change them.
+    pub can_configure: bool,
+}
+
+/// Whether `key` is a pack settings key: 1 to 32 bytes of `a`-`z`, `0`-`9`,
+/// `.`, `_` and `-`.
+pub fn valid_settings_key(key: &[u8]) -> bool {
+    (1..=MAX_SETTINGS_KEY).contains(&key.len())
+        && key
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-_".contains(b))
+}
+
+/// Why `oss.configure` sends nothing, in the order the reasons are checked;
+/// `None` when the change can be sent. `changes` maps a key to its new value,
+/// or `None` to delete it.
+pub fn configure_refusal(
+    held: Option<&PackSettings>,
+    waiting: bool,
+    changes: &BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+) -> Option<&'static str> {
+    let Some(held) = held else {
+        return Some("unavailable");
+    };
+    if !held.can_configure {
+        return Some("denied");
+    }
+    if waiting {
+        return Some("busy");
+    }
+    if changes.is_empty() || !changes.keys().all(|k| valid_settings_key(k)) {
+        return Some("invalid");
+    }
+    if changes
+        .values()
+        .any(|v| v.as_ref().is_some_and(|v| v.len() > MAX_SETTINGS_VALUE))
+    {
+        return Some("too_large");
+    }
+    let mut after: BTreeMap<&[u8], &[u8]> = held
+        .entries
+        .iter()
+        .map(|(k, v)| (k.as_bytes(), v.as_slice()))
+        .collect();
+    for (k, v) in changes {
+        match v {
+            Some(v) => after.insert(k, v),
+            None => after.remove(k.as_slice()),
+        };
+    }
+    let bytes: usize = after.iter().map(|(k, v)| k.len() + v.len()).sum();
+    if after.len() > MAX_SETTINGS_KEYS || bytes > MAX_SETTINGS_BYTES {
+        return Some("too_large");
+    }
+    None
+}
+
 /// What `oss.me()` and `oss.visible_players()` return for one player. A field
 /// is `None` when the client does not know it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -358,6 +436,10 @@ pub struct ClientState {
     /// `oss.bind_menu_key` refuses every letter: the pack is one the zone
     /// requires, or the player turned its letter key off.
     pub no_letter_menu_key: bool,
+    /// The zone's settings for the pack in this arena, once they arrived.
+    /// The host changes them with [`Script::settings_arrived`] so the pack
+    /// is told.
+    pub settings: Option<PackSettings>,
 }
 
 /// Whether `oss.read` may return the pack file at `path`: a file under
@@ -409,6 +491,8 @@ struct Inner {
     menu_keys: BTreeSet<String>,
     /// The pack holds the key capture.
     capture: bool,
+    /// An `oss.configure` request has no answer yet.
+    configure_waiting: bool,
 }
 
 /// The client profile. Cloning shares the state, so a host can keep a handle
@@ -449,6 +533,16 @@ impl ClientApi {
     /// the host should keep it current.
     pub fn commands_read(&self) -> bool {
         self.0.borrow().commands_read
+    }
+
+    /// Whether an `oss.configure` request is waiting for the zone's answer.
+    pub fn configure_waiting(&self) -> bool {
+        self.0.borrow().configure_waiting
+    }
+
+    /// The pack settings the pack sees.
+    pub fn settings(&self) -> Option<PackSettings> {
+        self.0.borrow().state.settings.clone()
     }
 
     /// How many bytes the pack's saved data counts toward the cap.
@@ -854,6 +948,85 @@ impl Api for ClientApi {
                     h.effect(Effect::ReleaseKeys);
                 }
                 Ok(true)
+            })?,
+        )?;
+
+        let inner = self.0.clone();
+        oss.raw_set(
+            "settings",
+            lua.create_function(move |lua, ()| {
+                let Some(held) = inner.borrow().state.settings.clone() else {
+                    return Ok(None);
+                };
+                let t = lua.create_table_with_capacity(0, held.entries.len())?;
+                for (k, v) in &held.entries {
+                    t.raw_set(k.as_str(), lua.create_string(v)?)?;
+                }
+                Ok(Some(t))
+            })?,
+        )?;
+
+        let inner = self.0.clone();
+        oss.raw_set(
+            "can_configure",
+            lua.create_function(move |_, ()| {
+                Ok(inner
+                    .borrow()
+                    .state
+                    .settings
+                    .as_ref()
+                    .is_some_and(|s| s.can_configure))
+            })?,
+        )?;
+
+        let (inner, h) = (self.0.clone(), host.clone());
+        oss.raw_set(
+            "configure",
+            lua.create_function(move |lua, changes: LuaValue| {
+                let LuaValue::Table(t) = changes else {
+                    return Err(mlua::Error::runtime(
+                        "oss.configure: changes must be a table",
+                    ));
+                };
+                let mut list = BTreeMap::new();
+                for pair in t.pairs::<LuaValue, LuaValue>() {
+                    let (k, v) = pair?;
+                    let LuaValue::String(k) = k else {
+                        return Err(mlua::Error::runtime(
+                            "oss.configure: a key must be a string",
+                        ));
+                    };
+                    let v = match v {
+                        LuaValue::String(v) if v.as_bytes().is_empty() => None,
+                        LuaValue::String(v) => Some(v.as_bytes().to_vec()),
+                        LuaValue::Boolean(false) => None,
+                        _ => {
+                            return Err(mlua::Error::runtime(
+                                "oss.configure: a value must be a string or false",
+                            ));
+                        }
+                    };
+                    list.insert(k.as_bytes().to_vec(), v);
+                }
+                let mut i = inner.borrow_mut();
+                if let Some(reason) =
+                    configure_refusal(i.state.settings.as_ref(), i.configure_waiting, &list)
+                {
+                    return Ok(MultiValue::from_vec(vec![
+                        LuaValue::Boolean(false),
+                        LuaValue::String(lua.create_string(reason)?),
+                    ]));
+                }
+                let base = i.state.settings.as_ref().map_or(0, |s| s.revision);
+                i.configure_waiting = true;
+                drop(i);
+                // Every key passed the key rule, so it is ASCII.
+                let changes = list
+                    .into_iter()
+                    .map(|(k, v)| (String::from_utf8_lossy(&k).into_owned(), v))
+                    .collect();
+                h.effect(Effect::Configure { base, changes });
+                Ok(MultiValue::from_vec(vec![LuaValue::Boolean(true)]))
             })?,
         )?;
 
@@ -1292,6 +1465,51 @@ impl Script<ClientApi> {
             }
             Ok(MultiValue::from_vec(vec![LuaValue::Table(t)]))
         })
+    }
+
+    /// Settings from the zone arrived (`Some`), or the client dropped them
+    /// on leaving the arena (`None`). The pack sees them from now on. New
+    /// settings that differ from those held (revision, entries or
+    /// `can_configure`) call `on_settings()`. Dropping them while an
+    /// `oss.configure` request waits ends the wait with
+    /// `on_configured(false, "unavailable")`. Otherwise nothing is delivered
+    /// (empty values).
+    pub fn settings_arrived(&mut self, settings: Option<PackSettings>, now_ms: u64) -> Outcome {
+        let inner = self.api().0.clone();
+        let mut i = inner.borrow_mut();
+        let changed = settings.is_some() && i.state.settings != settings;
+        let dropped = settings.is_none();
+        i.state.settings = settings;
+        let ended = dropped && std::mem::take(&mut i.configure_waiting);
+        drop(i);
+        if changed {
+            self.call("on_settings", &[], now_ms)
+        } else if ended {
+            self.call(
+                "on_configured",
+                &[Value::Bool(false), Value::str("unavailable")],
+                now_ms,
+            )
+        } else {
+            Outcome::values(Vec::new())
+        }
+    }
+
+    /// The zone answered the waiting `oss.configure` request: `status` is
+    /// `"ok"` or a reason, or `"timeout"` when the host gave up waiting
+    /// ([`CONFIGURE_TIMEOUT_MS`]). Calls `on_configured(true)` or
+    /// `on_configured(false, status)` and allows a new request. With no
+    /// request waiting, nothing is delivered (empty values).
+    pub fn configured(&mut self, status: &str, now_ms: u64) -> Outcome {
+        if !std::mem::take(&mut self.api().0.borrow_mut().configure_waiting) {
+            return Outcome::values(Vec::new());
+        }
+        let args = if status == "ok" {
+            vec![Value::Bool(true)]
+        } else {
+            vec![Value::Bool(false), Value::str(status)]
+        };
+        self.call("on_configured", &args, now_ms)
     }
 
     /// Calls `on_commands()`: what `oss.commands()` returns has changed.

@@ -1,5 +1,5 @@
      52 LoggedIn
-     59 ExtGranted { grant: Grant { ext_protocol: 1, caps: Capabilities { positions_ext: false, tile_layer: false, ship_visual: false, compress: [], max_datagram: None, transport: [], login_token: false, position_rate: None, commands: false, personal_packs: [], pack_list: false }, max_frame: 480 }, packs: [] }
+     59 ExtGranted { grant: Grant { ext_protocol: 1, caps: Capabilities { positions_ext: false, tile_layer: false, ship_visual: false, compress: [], max_datagram: None, transport: [], login_token: false, position_rate: None, commands: false, personal_packs: [], pack_list: false, pack_settings: false }, max_frame: 480 }, packs: [] }
      90 EnteredArena { pid: 0 }
      90 Settings
      90 PlayerEntered(0)
