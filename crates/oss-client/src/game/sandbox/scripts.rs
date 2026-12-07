@@ -219,6 +219,23 @@ impl Sandbox {
                 }
                 Request::Message { text, color } => self.message(text, color),
                 Request::ChatInput(text) => self.chat.fill(&text),
+                Request::Configure { pack_idx, changes } => {
+                    let sent = match self.net.as_mut() {
+                        Some(n) => {
+                            let r = n.session.configure_pack(pack_idx, &changes);
+                            if r.is_ok() {
+                                n.flush();
+                            }
+                            r.map_err(|e| e.name())
+                        }
+                        None => Err("unavailable"),
+                    };
+                    if let Err(reason) = sent {
+                        log::debug!("pack settings change on {pack_idx} not sent: {reason}");
+                        let out = self.pack_host.configured(pack_idx, reason);
+                        self.pack_requests(out);
+                    }
+                }
             }
         }
     }
@@ -419,6 +436,22 @@ impl Sandbox {
             from,
             text: text.to_string(),
         });
+    }
+
+    /// The zone's settings for the pack at `pack_idx` arrived: the pack sees
+    /// them, and `on_settings` runs.
+    pub(super) fn pack_settings(&mut self, pack_idx: u16) {
+        let Some(net) = self.net.as_ref() else { return };
+        let Some(held) = net.session.pack_settings(pack_idx) else {
+            return;
+        };
+        let settings = oss_sandbox::client::PackSettings {
+            revision: held.revision,
+            entries: held.entries.clone(),
+            can_configure: held.can_write,
+        };
+        let out = self.pack_host.settings(Some(pack_idx), Some(settings));
+        self.pack_requests(out);
     }
 
     /// The zone's command list changed (or arrived from the cache): the

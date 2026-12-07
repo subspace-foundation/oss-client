@@ -13,6 +13,9 @@ ship selection and `oss.chat_input`):
 capture, `oss.read`) is from spec commit `76a7f71`
 (subspace-extensions#57).
 
+`lua-client-api/settings.json` (the client API page at 0.9.0: pack
+settings) is from spec commit `bd107a2` (subspace-extensions#68).
+
 `source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.
 The server module API vectors (`lua-server-api/`) are not vendored: the client
 has no server profile. All of it is synthetic test data made for the spec.

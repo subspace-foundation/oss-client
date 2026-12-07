@@ -302,6 +302,14 @@ pub enum Effect {
     /// The pack's key capture ended (`oss.release_keys`, `oss.chat_input`, or
     /// the client ended it).
     ReleaseKeys,
+    /// `oss.configure`: ask the zone to change the pack's settings in this
+    /// arena, against the settings held at revision `base`. A key maps to its
+    /// new value, or `None` to delete it. The host sends the request and
+    /// later answers it with `Script::configured`.
+    Configure {
+        base: u32,
+        changes: std::collections::BTreeMap<String, Option<Vec<u8>>>,
+    },
 }
 
 /// Why the client ended a pack's key capture: the `reason` of the

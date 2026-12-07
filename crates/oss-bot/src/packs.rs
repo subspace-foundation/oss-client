@@ -9,13 +9,15 @@
 //! as [`Out::Drew`] when it changes, and no sound card, so a sound is a log
 //! line naming it. The pack sees the player and the players in view that the
 //! host gives it ([`BotPacks::set_view`]). Sends go out on the pack's own
-//! `pack_idx`.
+//! `pack_idx`. The zone's settings for a pack reach it with
+//! [`BotPacks::settings`], and its `oss.configure` requests come back as
+//! [`Out::Configure`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use oss_sandbox::client::{
-    ClientApi, ClientState, Command, Pack as Script, Player, Screen, UiEvent,
+    ClientApi, ClientState, Command, Pack as Script, PackSettings, Player, Screen, UiEvent,
 };
 use oss_sandbox::{DrawOp, Effect, ErrorClass, Layer, Limits, Outcome};
 use oss_session::pack::Pack;
@@ -40,6 +42,14 @@ pub enum Out {
     /// Text the pack put in the chat line (`oss.chat_input`); a bot has none,
     /// so it is only logged.
     ChatLine { pack: String, text: String },
+    /// `oss.configure`: a change of the pack's settings for the zone. Values
+    /// are the new ones, an empty one deleting the key. Answer it with
+    /// [`BotPacks::configured`].
+    Configure {
+        pack: String,
+        pack_idx: u16,
+        changes: BTreeMap<String, Vec<u8>>,
+    },
     /// A call that failed, or the pack stopping.
     Error { pack: String, message: String },
     /// What a draw hook drew, when it differs from the last time.
@@ -70,6 +80,8 @@ pub struct BotPacks {
     visible: Vec<Player>,
     arena: Option<String>,
     commands: Vec<Command>,
+    /// The zone's settings for each `pack_idx` in this arena.
+    settings: BTreeMap<u16, PackSettings>,
 }
 
 impl Default for BotPacks {
@@ -81,6 +93,7 @@ impl Default for BotPacks {
             visible: Vec::new(),
             arena: None,
             commands: Vec::new(),
+            settings: BTreeMap::new(),
         }
     }
 }
@@ -124,6 +137,7 @@ impl BotPacks {
             visible_players: self.visible.clone(),
             arena_name: self.arena.clone(),
             commands: self.commands.clone(),
+            settings: self.settings.get(&pack_idx).cloned(),
             files: pack
                 .files
                 .iter()
@@ -164,6 +178,44 @@ impl BotPacks {
             p.api.update(|s| s.commands.clone_from(&self.commands));
             if p.script.is_running() {
                 let o = p.script.commands_changed(now);
+                p.take(&o, &mut out);
+            }
+        }
+        out
+    }
+
+    /// The zone's settings for the pack at `pack_idx` arrived (`Some`), or
+    /// the bot dropped every pack's (`None`: it entered another arena). A
+    /// running pack is told as the client API says: `on_settings` for new
+    /// settings, `on_configured(false, "unavailable")` for a change still
+    /// waiting when they are dropped.
+    pub fn settings(&mut self, pack_idx: Option<u16>, settings: Option<PackSettings>) -> Vec<Out> {
+        match (pack_idx, &settings) {
+            (Some(idx), Some(s)) => {
+                self.settings.insert(idx, s.clone());
+            }
+            _ => self.settings.clear(),
+        }
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            if pack_idx.is_some_and(|idx| idx != p.api.pack_idx()) {
+                continue;
+            }
+            let o = p.script.settings_arrived(settings.clone(), now);
+            p.take(&o, &mut out);
+        }
+        out
+    }
+
+    /// The zone answered the pack at `pack_idx`'s change: `"ok"` or a reason
+    /// (`on_configured`).
+    pub fn configured(&mut self, pack_idx: u16, status: &str) -> Vec<Out> {
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            if p.api.pack_idx() == pack_idx && p.script.is_running() {
+                let o = p.script.configured(status, now);
                 p.take(&o, &mut out);
             }
         }
@@ -390,6 +442,16 @@ impl Running {
                 Effect::ChatInput(text) if !hard => out.push(Out::ChatLine {
                     pack: self.pack_id.clone(),
                     text: text.clone(),
+                }),
+                // Sent even after a hard failure: the pack waits for an
+                // answer, and the zone's is the one it gets.
+                Effect::Configure { changes, .. } => out.push(Out::Configure {
+                    pack: self.pack_id.clone(),
+                    pack_idx: self.api.pack_idx(),
+                    changes: changes
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone().unwrap_or_default()))
+                        .collect(),
                 }),
                 _ => {}
             }

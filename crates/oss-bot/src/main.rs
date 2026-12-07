@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
 use oss_bot::probe::{self, Manoeuvre, PHASE_TICKS, Trace};
-use oss_sandbox::client::Player as PackPlayer;
+use oss_sandbox::client::{PackSettings, Player as PackPlayer};
 use oss_session::map::{MapCache, default_cache_dir};
 use oss_session::pack::Pack;
 use oss_session::pack::PackCache;
@@ -437,7 +437,39 @@ impl Bot {
                 SessionEvent::LoggedIn => self.log("logged in"),
                 SessionEvent::EnteredArena { pid } => {
                     self.probe.line(format_args!("me,{pid}"));
-                    self.log(format_args!("entering arena as pid {pid}"))
+                    self.log(format_args!("entering arena as pid {pid}"));
+                    // The session dropped the last arena's pack settings.
+                    let out = self.packs.settings(None, None);
+                    self.carry(out);
+                }
+                SessionEvent::PackSettings { pack_idx } => {
+                    let Some(held) = self.session.pack_settings(pack_idx) else {
+                        continue;
+                    };
+                    let settings = PackSettings {
+                        revision: held.revision,
+                        entries: held.entries.clone(),
+                        can_configure: held.can_write,
+                    };
+                    self.log(format_args!(
+                        "pack settings for pack_idx {pack_idx}: revision {}, {} key(s){}",
+                        settings.revision,
+                        settings.entries.len(),
+                        if settings.can_configure {
+                            ", may configure"
+                        } else {
+                            ""
+                        }
+                    ));
+                    let out = self.packs.settings(Some(pack_idx), Some(settings));
+                    self.carry(out);
+                }
+                SessionEvent::PackConfigured { pack_idx, status } => {
+                    self.log(format_args!(
+                        "pack settings change for pack_idx {pack_idx}: {status}"
+                    ));
+                    let out = self.packs.configured(pack_idx, status);
+                    self.carry(out);
                 }
                 SessionEvent::MapNeeded { name, checksum } => {
                     if cache
@@ -650,6 +682,28 @@ impl Bot {
                             "[{}] pack DATA on {pack_idx}: the zone did not grant it",
                             self.label
                         );
+                    }
+                }
+                Out::Configure {
+                    pack,
+                    pack_idx,
+                    changes,
+                } => {
+                    let keys = changes.keys().cloned().collect::<Vec<_>>().join(" ");
+                    match self.session.configure_pack(pack_idx, &changes) {
+                        Ok(()) => log::info!(
+                            "[{}] pack {pack} configures the zone's settings: {keys}",
+                            self.label
+                        ),
+                        Err(e) => {
+                            log::warn!(
+                                "[{}] pack {pack} settings change not sent: {}",
+                                self.label,
+                                e.name()
+                            );
+                            let out = self.packs.configured(pack_idx, e.name());
+                            self.carry(out);
+                        }
                     }
                 }
                 Out::Played { pack, asset } => {
