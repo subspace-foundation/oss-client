@@ -13,7 +13,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Big Ship](big-ship) | `example.big-ship` | 1.0.0 | `ca081921b7af909b87b43a91469e163faa42cd0a34620bb50eb1bb5af5d0e52d` |
 | [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.0 | `751b8331799e15a58bdfe7c5fdad43eb130b77aee668be02d79c1bd2650f1d84` |
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
-| [Time Trial](time-trial) | `foundation.time-trial` | 1.0.0 | `8e58fc203ff56f58a2cebb8c839bff6ea6a704e9af9fc314ad2429cbbd5e1cd3` |
+| [Time Trial](time-trial) | `foundation.time-trial` | 1.1.0 | `2a46f5929ff02e90504f5a99f952104ad0fa1a1ee36e33a9ef549306e875bb8b` |
 | [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
@@ -54,7 +54,10 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   and, at each gate, how far ahead (green) or behind (red) of your best lap you are, and your
   best lap flies beside you as a ghost. An arrow at the screen's edge points to the next gate.
   Best times, splits and the ghost are kept per zone with `oss.save`. Courses come by arena
-  name from `scripts/courses.lua` (one is included for the bundled `scf` arena); Home opens a
+  name from `scripts/courses.lua` (one is included for the bundled `scf` arena, and three for
+  Wormhole's `race` arena). An arena may list several courses: every START is drawn and the
+  one you fly through is the one you race, each with its own best. A course may have a finish
+  gate of its own instead of ending back at START. Home opens a
   course editor that lays one by flying it (Insert adds a gate where you are, Delete removes
   the last, End saves it and prints a line ready for `courses.lua`). It needs nothing from a
   zone. Its tones are made by `example-tones.py`.
