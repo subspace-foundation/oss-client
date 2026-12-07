@@ -1,7 +1,7 @@
 ---
 id: lua-client-api
 title: Lua client pack API
-version: 0.10.0
+version: 0.11.0
 status: draft
 ops: [run]
 errors: []
@@ -19,7 +19,8 @@ sandbox.
 ## Compatibility
 
 The API is versioned by the manifest's `api_version`. This page is API 1,
-and API 2 is API 1 plus [Graphics (API 2)](#graphics-api-2). A client refuses
+and API 2 is API 1 plus [Graphics (API 2)](#graphics-api-2) and
+[Game state (API 2)](#game-state-api-2). A client refuses
 a pack written for an API it does not implement
 ([pack format](pack-format.md#compatibility-gates)). Within an API, new
 functions and hooks may be added; existing ones do not change meaning. A
@@ -43,6 +44,7 @@ with its own budget. All are optional.
 | `on_arena_leave()` | The player left the arena. | |
 | `on_tick(dt)` | Every client frame or logic tick. | seconds since the last tick |
 | `on_draw_world(g)` | While the world is drawn, in world pixels. | drawing context |
+| `on_draw_under(g)` | API 2: while the world is drawn, [beneath ships and names](#the-under-layer), in world pixels. | drawing context |
 | `on_draw_hud(ui)` | While the HUD is drawn, in [HUD units](#units). | [drawing context](#drawing) |
 | `on_ui_event(ev)` | [Input](#input) for this pack, the [selection](#selecting-a-ship) changed, or the pack's [key capture](#menu-keys-and-key-capture) ended. | event table |
 | `on_ext(payload)` | `DATA` arrived for this pack. | payload string |
@@ -51,6 +53,8 @@ with its own budget. All are optional.
 | `on_commands()` | What `oss.commands()` returns changed. | |
 | `on_settings()` | What [`oss.settings()` or `oss.can_configure()`](#pack-settings) returns changed. | |
 | `on_configured(ok, reason)` | The zone answered the pack's [`oss.configure`](#pack-settings). | `true`, or `false` and a reason |
+| `on_goal(ev)` | API 2: a goal was [announced](#events-api-2). | `{ freq, pid }` |
+| `on_flag_victory(ev)` | API 2: a team's flag victory was [announced](#events-api-2). | `{ freq, points }` |
 
 An error in `on_load` is reported, and the pack keeps running; a failure in
 the main chunk means the pack never starts. On [reload](lua-sandbox.md#reload)
@@ -94,6 +98,10 @@ its listed values, is a runtime error.
 | `oss.can_configure()` | Whether the zone lets this player change them. |
 | `oss.configure(changes)` | `true` if the change was sent, or `false` and a reason. |
 | `oss.burst(spec)` | API 2: `true` if the [burst](#particles) started. |
+| `oss.players()` | API 2: the arena's [player list](#what-a-pack-can-see), as the stat box shows it. |
+| `oss.flags()` | API 2: the [flags the client draws](#what-a-pack-can-see). |
+| `oss.balls()` | API 2: the [balls the client draws](#what-a-pack-can-see). |
+| `oss.scores()` | API 2: the [scores the client shows](#what-a-pack-can-see). |
 
 A wrong argument type is a runtime error in every function. Client scripts
 have no `server`, `on` or `store` globals; `oss.save` and `oss.load` are
@@ -147,6 +155,7 @@ client.
   | `pid`, `name`, `ship`, `freq` | Who the player is. `ship` 0–7, or 8 for a spectator. |
   | `x`, `y` | Position in [world pixels](#units). |
   | `vx`, `vy` | Velocity in world pixels per second. |
+  | `flags` | API 2: the flags the player carries, as the HUD shows them. |
   | `rotation` | 0–39: 0 points up, each step is 9 degrees clockwise. |
   | `energy`, `bounty` | As the HUD shows them. |
   | `alive` | `false` from the player's death until they respawn, else `true`. |
@@ -472,7 +481,7 @@ not repeat it. It returns `true`, or `false` without error:
 
 | Member | Values | Default |
 |---|---|---|
-| `layer` | `"hud"` or `"world"` | `"hud"` |
+| `layer` | `"hud"`, `"world"` or `"under"` ([the under layer](#the-under-layer)) | `"hud"` |
 | `x`, `y` | Where, in the layer's units ([HUD units](#units) or world pixels). Required. | |
 | `image` | A pack path of an image, or `nil` for a 4 × 4 square. | `nil` |
 | `count` | 1 to 64, then rounded down. | 16 |
@@ -507,6 +516,92 @@ well:
   that frame, and SHOULD tell the pack's author once.
 
 This is not a script error: the area depends on the player's window.
+
+## Game state (API 2)
+
+A pack with `api_version = 2` can read more of the game: the arena's player
+list, more about the players on screen, flags, balls, scores, and two
+announcements. In an API 1 pack none of it exists: the functions are `nil`,
+the hooks are never called, and the added fields are absent.
+
+### What a pack can see
+
+Two rules hold for everything on this page, in API 1 and API 2:
+
+- **Nothing hidden.** A pack sees only what the client is showing this
+  player now: drawn on screen, on the radar, in the stat box or HUD, or
+  written in the chat and message lines. An object the client knows but does
+  not show (off the radar, cloaked or stealthed out of view, in another
+  arena, or present only in the network stream) is absent, not marked.
+  A position is the one the client draws, never one it extrapolates further.
+  Other players' velocity, energy, bounty and items are never given.
+- **No control.** A pack never moves or turns the ship, fires, picks a
+  ship or arena, or presses keys. It gets input only from its bound keys,
+  its key capture and its own buttons, as [Input](#input) says.
+
+Each value below says where the client shows it. A client that does not show
+a value (has no stat box, never draws balls) gives none of it: the list is
+empty, the field `nil`.
+
+| Value | Shown where |
+|---|---|
+| `oss.players()` | The stat box, which lists every player in the arena for every player. |
+| `visible_players()` `on_screen`, `rotation`, `label` | The ship's sprite, its facing and its name label, drawn on screen. |
+| `oss.flags()` | Flags drawn on screen or on the radar, in their owner's colour. |
+| `oss.balls()` | Balls drawn on screen or on the radar, and the ship drawn carrying one. |
+| `oss.scores()` | The scoreboard and timer the client draws for the arena. |
+| `oss.me().flags` | The carried-flags count on the HUD. |
+| `on_goal`, `on_flag_victory` | The arena message the client writes for them. |
+
+**`oss.players()`** returns a list, in the stat box's order, of
+`{ pid, name, freq, kills, deaths, points }` for every player in the arena,
+the player included, spectators too (they are listed in the stat box). It
+carries no ship and no position: a player's ship and place are shown only
+where the client draws them, which `visible_players()` gives.
+
+**`visible_players()`** keeps its API 1 entries and adds, in API 2:
+
+| Field | Value |
+|---|---|
+| `on_screen` | `true` if the ship is drawn on screen, `false` if only on the radar. |
+| `rotation` | 0–39, as for `oss.me()`. Only when `on_screen`: a radar dot has no facing. |
+| `label` | `{ x, y, w, h }` in [HUD units](#units): the box of the name label the client draws under the ship. Only when `on_screen` and the client draws a label. |
+
+**`oss.flags()`** returns `{ id, x, y, freq }` for each flag the client draws
+on screen or on the radar, `freq` being the owner's frequency or `nil` for a
+neutral flag. A flag carried by a ship is not on the map, so it is not
+listed; the player's own count is `oss.me().flags`.
+
+**`oss.balls()`** returns `{ id, x, y, carrier }` for each ball the client
+draws on screen or on the radar. `carrier` is the `pid` of the ship the
+client draws carrying it, if that player is in `visible_players()`, else
+`nil`; a carried ball is at its carrier's drawn position.
+
+**`oss.scores()`** returns `{ teams = { [freq] = score }, timer = seconds }`
+with the team scores the client's scoreboard shows (an empty `teams` when it
+shows none) and the arena timer's remaining seconds when the client shows a
+timer, else `nil`.
+
+Every list holds at most 255 entries. All of these return copies.
+
+### Events (API 2)
+
+- `on_goal(ev)`: a goal the client announces, `{ freq, pid }`: the scoring
+  frequency, and the scorer's `pid` when the announcement names one, else
+  `nil`.
+- `on_flag_victory(ev)`: a flag game won, `{ freq, points }`, as announced.
+
+Like the [game events](#game-events), they carry no positions, and are
+delivered between hook calls in the order the client received them.
+
+### The under layer
+
+`on_draw_under(g)` takes a world context like `on_draw_world`, and is drawn
+after the map and before ships, shots, items and name labels. `oss.burst`
+takes `layer = "under"` for particles drawn there. Whatever a pack draws
+on this layer, a ship or a name drawn over it stays visible: it is the layer
+for effects round ships and names, such as a glow under a name. The
+[area cap](#draw-cost) counts it with the pack's other drawing.
 
 ## Input
 
@@ -818,6 +913,11 @@ The [`run`](lua-sandbox.md#operations) operation with `profile` `"client"`.
 | `api_version` | Optional, default 1: the manifest's `api_version`, 1 or 2. |
 | `images` | Optional: the pack's images, an object of path to `[width, height]` in pixels. Absent means none. |
 | `glyph_width` | Optional, default 8: the test host's font is this many units wide for every character, so `text_width` is it times the number of characters. |
+| `players` | Optional, API 2: the list `oss.players()` returns. Absent means empty. |
+| `flags` | Optional, API 2: the list `oss.flags()` returns. Absent means empty. |
+| `balls` | Optional, API 2: the list `oss.balls()` returns. Absent means empty. |
+| `scores` | Optional, API 2: what `oss.scores()` returns. Absent means `{ "teams": {} }`. |
+| `hidden` | Optional, API 2: things the test client knows but does not show, a list of `{ "kind": "player" \| "flag" \| "ball", ... }` with the fields of that kind's entry. None of them may appear in any result: a hidden player is not in `visible_players()`, and its position and ship are nowhere, though its `players` entry (the stat box) stays. |
 | `settings` | Optional: the [pack settings](#pack-settings) the client holds at start, `{ "revision", "entries", "can_configure" }` with `entries` an object of key to value. Absent or `null` means none held. |
 
 The load step runs the main chunk, then `on_load`, then `on_arena_enter` with
@@ -867,6 +967,11 @@ the world pixel at the centre of the context, and HUD units per world pixel.
 The context passed to `on_draw_world` is a world context, whose
 `from_world` returns its arguments.
 
+In `visible_players`, an entry may carry the API 2 fields `on_screen`,
+`rotation` and `label`. The host gives `rotation` and `label` to an API 2
+pack only for an entry with `on_screen` `true`, and gives an API 1 pack none
+of the three.
+
 The [`game` step](lua-sandbox.md#operations) gives the client a game event,
 as its game code would receive it. The host applies the rules in
 [Game events](#game-events) and [Commands](#commands), and calls `on_kill`,
@@ -877,6 +982,10 @@ effects.
 - `{ "game": "kill", "data": { "killer", "killed", "bounty", "flags" } }`.
   The players are full player tables, `x` and `y` included. The host drops
   the position before calling the hook.
+- `{ "game": "goal", "data": { "freq", "pid" } }` and
+  `{ "game": "flag_victory", "data": { "freq", "points" } }` (API 2): the
+  host calls `on_goal` or `on_flag_victory` in an API 2 pack; in an API 1
+  pack nothing is delivered.
 - `{ "game": "commands", "data": { "commands" } }`: the client's command
   list is now `commands`, in the shape and order `oss.commands()` returns.
   If it differs from the list the host held, the host calls `on_commands`;
@@ -947,7 +1056,12 @@ effects.
   already downloaded and checked.
 - Send and sound quotas, and the drawing cap, bound what a runaway script can
   do inside its budget.
-- API 2 adds no way to see or send anything. Its options only change how the
+- API 2's [game state](#game-state-api-2) is held to the same rule: each
+  value names where the client already shows it, and things the client knows
+  but does not show are absent. A carried ball's position is its carrier's
+  drawn one, so it reveals no hidden ship. Name labels are boxes of what is
+  drawn, so they reveal nothing either.
+- API 2's graphics add no way to see or send anything. Their options only change how the
   pack's own shapes are drawn. Its costs are bounded:
   - the key cap;
   - the particle quota and the cap on live particles;
@@ -962,6 +1076,7 @@ effects.
 
 ## Changes
 
+- **0.11.0**: [Game state (API 2)](#game-state-api-2): the rules for [what a pack can see](#what-a-pack-can-see), each value with where the client shows it; `oss.players`, `oss.flags`, `oss.balls`, `oss.scores`; `on_screen`, `rotation` and `label` in `visible_players()`; `oss.me().flags`; `on_goal` and `on_flag_victory`; [the under layer](#the-under-layer) (`on_draw_under`, `layer = "under"`); the host's `players`, `flags`, `balls`, `scores` and `hidden`, and the `goal` and `flag_victory` game steps.
 - **0.10.0**: [Graphics (API 2)](#graphics-api-2), for packs with `api_version = 2`. It adds:
   - hex colours, `alpha`, `blend`, `rotate`, `scale`, `pivot`, `tint`, image `src` frames and line `width`;
   - [grid fonts](#grid-fonts);

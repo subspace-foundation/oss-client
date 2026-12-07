@@ -162,12 +162,12 @@ impl Particle {
 /// One pack's elements and particles.
 pub struct Fx {
     /// Keyed elements, by layer (world, HUD) and key.
-    elements: [HashMap<String, Element>; 2],
+    elements: [HashMap<String, Element>; LAYERS],
     /// When each layer's hook last drew, for the spin and pulse of shapes
     /// without a key.
-    drawn_at: [f64; 2],
+    drawn_at: [f64; LAYERS],
     /// When each layer was last framed, for its `dt`.
-    framed_at: [Option<f64>; 2],
+    framed_at: [Option<f64>; LAYERS],
     particles: Vec<Particle>,
     rng: u64,
     /// The frame the area budget is for, and what is left of it, in
@@ -177,10 +177,15 @@ pub struct Fx {
     pub capped: bool,
 }
 
-fn slot(layer: Layer) -> usize {
+/// How many drawing layers a pack has: world, HUD and (API 2) under.
+pub const LAYERS: usize = 3;
+
+/// A layer's index in per-layer arrays.
+pub fn slot(layer: Layer) -> usize {
     match layer {
         Layer::World => 0,
         Layer::Hud => 1,
+        Layer::Under => 2,
     }
 }
 
@@ -194,9 +199,9 @@ impl Fx {
     /// No elements or particles; `seed` picks the particles' randomness.
     pub fn new(seed: u64) -> Self {
         Fx {
-            elements: [HashMap::new(), HashMap::new()],
-            drawn_at: [0.0; 2],
-            framed_at: [None; 2],
+            elements: [HashMap::new(), HashMap::new(), HashMap::new()],
+            drawn_at: [0.0; LAYERS],
+            framed_at: [None; LAYERS],
             particles: Vec::new(),
             rng: seed.max(1),
             area: (f64::NAN, 0.0),

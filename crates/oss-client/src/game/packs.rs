@@ -219,6 +219,9 @@ struct Running {
     /// pack.
     hud_style: Vec<Option<Box<Style>>>,
     world_style: Vec<Option<Box<Style>>>,
+    /// API 2's under layer: what `on_draw_under` drew, and its options.
+    under: Vec<DrawOp>,
+    under_style: Vec<Option<Box<Style>>>,
     /// The pack's motion and particles (API 2).
     fx: Fx,
     /// The pack has API 2's graphics.
@@ -229,7 +232,7 @@ struct Running {
     /// Whether the world and HUD draw hooks are due: set by any other call
     /// into the pack (a tick, input, `DATA`), cleared by the draw. Between
     /// those the pack's last drawing is kept.
-    redraw: [bool; 2],
+    redraw: [bool; pack_fx::LAYERS],
     told_disabled: bool,
     /// The player muted it in the Packs menu: its sounds are not played.
     muted: bool,
@@ -298,6 +301,17 @@ const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 /// Tiles whose state changes during play (doors, bricks): whether each
 /// stops a ship now.
 pub type TileStates = BTreeMap<(u16, u16), bool>;
+
+/// API 2's game state, as the client shows it ("Game state (API 2)"):
+/// the stat box's players, and the flags, balls and scores drawn. The host
+/// fills it from what it draws, after its own hiding.
+#[derive(Clone, Debug, Default)]
+pub struct Shown {
+    pub players: Vec<oss_sandbox::client::Listed>,
+    pub flags: Vec<oss_sandbox::client::FlagSeen>,
+    pub balls: Vec<oss_sandbox::client::BallSeen>,
+    pub scores: oss_sandbox::client::Scores,
+}
 
 /// Where the game was last drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -436,11 +450,13 @@ impl Packs {
             world: Vec::new(),
             hud_style: Vec::new(),
             world_style: Vec::new(),
+            under: Vec::new(),
+            under_style: Vec::new(),
             fx: Fx::default(),
             api2: pack.manifest.api_version >= graphics::API_GRAPHICS,
             image_sizes,
             buttons: Vec::new(),
-            redraw: [true; 2],
+            redraw: [true; pack_fx::LAYERS],
             told_disabled: false,
             muted: self.muted.contains(&pack.manifest.pack_id),
             unsaved: None,
@@ -674,8 +690,10 @@ impl Packs {
                 p.told_disabled = false;
                 p.hud.clear();
                 p.world.clear();
+                p.under.clear();
                 p.hud_style.clear();
                 p.world_style.clear();
+                p.under_style.clear();
                 p.fx.clear();
                 p.buttons.clear();
                 p.api2 = pack.manifest.api_version >= graphics::API_GRAPHICS;
@@ -763,6 +781,7 @@ impl Packs {
         dt: f64,
         me: Option<Player>,
         visible: &[Player],
+        shown: Shown,
         arena: Option<&str>,
         reserved: &BTreeSet<String>,
     ) -> Vec<Request> {
@@ -780,6 +799,10 @@ impl Packs {
             p.api.update(|s| {
                 s.me.clone_from(&me);
                 s.visible_players = visible.to_vec();
+                s.players.clone_from(&shown.players);
+                s.flags.clone_from(&shown.flags);
+                s.balls.clone_from(&shown.balls);
+                s.scores.clone_from(&shown.scores);
                 s.arena_name = arena.map(String::from);
                 s.reserved_keys.clone_from(reserved);
                 s.walls.clone_from(&self.walls);
@@ -1192,16 +1215,15 @@ impl Packs {
     pub fn draw_hooks(&mut self, layer: Layer, screen: Screen) -> Vec<Request> {
         let now = self.now();
         let mut out = Vec::new();
-        let slot = match layer {
-            Layer::World => 0,
-            Layer::Hud => 1,
-        };
+        let slot = pack_fx::slot(layer);
         for p in &mut self.list {
             if !p.script.is_running() {
                 p.hud.clear();
                 p.world.clear();
+                p.under.clear();
                 p.hud_style.clear();
                 p.world_style.clear();
+                p.under_style.clear();
                 continue;
             }
             if !p.redraw[slot] {
@@ -1226,6 +1248,7 @@ impl Packs {
             match layer {
                 Layer::Hud => (p.hud, p.hud_style) = (ops, styles),
                 Layer::World => (p.world, p.world_style) = (ops, styles),
+                Layer::Under => (p.under, p.under_style) = (ops, styles),
             }
             // The draw itself does not make the other layer due.
             let due = p.redraw;
@@ -1264,6 +1287,7 @@ impl Packs {
                     (&p.hud, &p.hud_style)
                 }
                 Layer::World => (&p.world, &p.world_style),
+                Layer::Under => (&p.under, &p.under_style),
             };
             let looks = if p.api2 {
                 r.set_area_budget(Some(p.fx.area_left(frame, full_area)));
@@ -1324,7 +1348,7 @@ impl Draw<'_> {
     fn at(&self, x: f64, y: f64) -> (f32, f32) {
         match self.layer {
             Layer::Hud => (x as f32, y as f32),
-            Layer::World => self.world.world_to(self.ui, x as f32, y as f32),
+            Layer::World | Layer::Under => self.world.world_to(self.ui, x as f32, y as f32),
         }
     }
 
@@ -1759,7 +1783,7 @@ impl Running {
     /// Turns a call's outcome into requests: sends, sounds, script log lines,
     /// errors and, once, why the pack stopped.
     fn take(&mut self, o: &Outcome, now: u64, out: &mut Vec<Request>, console: &mut Console) {
-        self.redraw = [true; 2];
+        self.redraw = [true; pack_fx::LAYERS];
         let failed_hard = matches!(o.error(), Some(ErrorClass::Budget | ErrorClass::Memory));
         for e in &o.effects {
             match e {
@@ -1900,7 +1924,7 @@ mod tests {
     use oss_session::pack::{Manifest, Pack};
     use oss_sim::{ArenaSettings, ShipInput, TileMap, World};
 
-    use super::{Packs, Request, always_reserved};
+    use super::{Packs, Request, Shown, always_reserved};
 
     const SCREEN: Screen = Screen::new(640.0, 480.0, 1.0);
 
@@ -2055,7 +2079,7 @@ mod tests {
         let mut said = Vec::new();
         let mut sends = 0;
         for _ in 0..10 {
-            let out = packs.tick(0.01, None, &[], None, &reserved());
+            let out = packs.tick(0.01, None, &[], Shown::default(), None, &reserved());
             sends += out
                 .iter()
                 .filter(|r| matches!(r, Request::Send { .. }))
@@ -2202,7 +2226,7 @@ mod tests {
         let mut packs = Packs::default();
         let src = "local function inner() error('boom') end\nfunction on_tick() inner() end";
         packs.start(&script_pack(src), 3, reserved());
-        packs.tick(0.01, None, &[], None, &reserved());
+        packs.tick(0.01, None, &[], Shown::default(), None, &reserved());
         let console = packs.console_text();
         assert!(
             console
@@ -2256,7 +2280,7 @@ mod tests {
         let mut packs = Packs::default();
         packs.start(&script_pack(src), 3, reserved());
         let tick = |packs: &mut Packs| {
-            packs.tick(0.05, None, &[], None, &reserved());
+            packs.tick(0.05, None, &[], Shown::default(), None, &reserved());
             packs.console_text().last().cloned().unwrap_or_default()
         };
         assert!(tick(&mut packs).ends_with("nil nil"));
@@ -2272,6 +2296,90 @@ mod tests {
         assert_eq!(built.get(), 1, "the same map is not built again");
         packs.set_walls(None, build);
         assert!(tick(&mut packs).ends_with("nil nil"));
+    }
+
+    /// API 2's game state reaches an API 2 pack as the host gave it, and an
+    /// API 1 pack sees none of it: no functions, no added fields, no under
+    /// layer and no announcements.
+    #[test]
+    fn game_state_reaches_api_2_packs_only() {
+        use oss_sandbox::client::{BallSeen, FlagSeen, GameEvent, Listed, Scores};
+        let src = "function on_tick()\n  local o = oss.visible_players()[1]\n  if not oss.players then print('v1 ' .. tostring(o.on_screen) .. ' ' .. tostring(oss.me().flags)) return end\n  local p, f, b, s = oss.players(), oss.flags(), oss.balls(), oss.scores()\n  print(#p .. ' ' .. p[1].name .. ' ' .. p[1].kills .. ' ' .. f[1].id .. ' ' .. tostring(f[1].freq) .. ' ' .. b[1].carrier .. ' ' .. s.teams[1] .. ' ' .. oss.me().flags .. ' ' .. tostring(o.on_screen) .. ' ' .. o.rotation .. ' ' .. o.label.w)\nend\nfunction on_draw_under(g) g.rect(0, 0, 4, 4, { fill = true }) end\nfunction on_goal(ev) print('goal ' .. ev.freq) end\nfunction on_flag_victory(ev) print('won ' .. ev.points) end";
+        let pack = |api: u8| {
+            let mut p = script_pack(src);
+            p.manifest.api_version = api;
+            p
+        };
+        let shown = || Shown {
+            players: vec![Listed {
+                pid: 1,
+                name: "Pilot One".into(),
+                freq: 0,
+                kills: 4,
+                deaths: 1,
+                points: 1200,
+            }],
+            flags: vec![FlagSeen {
+                id: 2,
+                x: 8200.0,
+                y: 8200.0,
+                freq: None,
+            }],
+            balls: vec![BallSeen {
+                id: 0,
+                x: 8300.0,
+                y: 8100.0,
+                carrier: Some(2),
+            }],
+            scores: Scores {
+                teams: [(1, 3)].into(),
+                timer: None,
+            },
+        };
+        let me = oss_sandbox::client::Player {
+            flags: Some(2),
+            ..player(1, 1)
+        };
+        let other = oss_sandbox::client::Player {
+            on_screen: Some(true),
+            rotation: Some(12),
+            label: Some([10.0, 20.0, 72.0, 12.0]),
+            ..player(2, 1)
+        };
+        for api in [2, 1] {
+            let mut packs = Packs::default();
+            packs.start(&pack(api), 3, reserved());
+            packs.tick(
+                0.05,
+                Some(me.clone()),
+                std::slice::from_ref(&other),
+                shown(),
+                None,
+                &reserved(),
+            );
+            packs.draw_hooks(Layer::Under, SCREEN);
+            packs.game(&GameEvent::Goal { freq: 1, pid: None });
+            packs.game(&GameEvent::FlagVictory {
+                freq: 0,
+                points: 5000,
+            });
+            let got = packs.console_text();
+            let tail: Vec<&str> = got.iter().rev().take(3).rev().map(|l| l.as_str()).collect();
+            if api == 2 {
+                assert!(
+                    tail[0].ends_with("1 Pilot One 4 2 nil 2 3 2 true 12 72"),
+                    "{tail:?}"
+                );
+                assert!(
+                    tail[1].ends_with("goal 1") && tail[2].ends_with("won 5000"),
+                    "{tail:?}"
+                );
+                assert_eq!(packs.list[0].under.len(), 1, "on_draw_under drew");
+            } else {
+                assert!(got.last().unwrap().ends_with("v1 nil nil"), "{got:?}");
+                assert!(packs.list[0].under.is_empty(), "no under layer in API 1");
+            }
+        }
     }
 
     /// The player's own state reaches `oss.me()`; other players never carry
@@ -2293,7 +2401,14 @@ mod tests {
             energy: Some(900),
             ..player(2, 1)
         };
-        packs.tick(0.05, Some(me), &[other], None, &reserved());
+        packs.tick(
+            0.05,
+            Some(me),
+            &[other],
+            Shown::default(),
+            None,
+            &reserved(),
+        );
         let got = packs.console_text();
         assert!(
             got.last().unwrap().ends_with("12.5 10 1500 true nil nil"),
@@ -2332,7 +2447,7 @@ mod tests {
         let src = "function on_tick() oss.chat_input('hi') end";
         let mut packs = Packs::default();
         packs.start(&script_pack(src), 3, reserved());
-        let out = packs.tick(0.05, None, &[], None, &reserved());
+        let out = packs.tick(0.05, None, &[], Shown::default(), None, &reserved());
         assert!(!out.iter().any(|r| matches!(r, Request::ChatInput(_))));
         assert!(
             packs
@@ -2534,12 +2649,26 @@ mod tests {
         packs.arena(Some("Arena One"));
         let me = player(1, 0);
         let seen = [player(1, 0), player(2, 3), player(3, 8)];
-        packs.tick(75.4, Some(me), &seen, Some("Arena One"), &reserved());
+        packs.tick(
+            75.4,
+            Some(me),
+            &seen,
+            Shown::default(),
+            Some("Arena One"),
+            &reserved(),
+        );
         assert_eq!(
             hud_text(&mut packs),
             ["Arena One", "Here 1:15", "2 in view"]
         );
-        packs.tick(3600.0, None, &[], Some("Arena One"), &reserved());
+        packs.tick(
+            3600.0,
+            None,
+            &[],
+            Shown::default(),
+            Some("Arena One"),
+            &reserved(),
+        );
         assert_eq!(hud_text(&mut packs)[1], "Here 1:01:15");
         // A new arena starts the clock again.
         packs.arena(Some("Arena Two"));
@@ -2569,7 +2698,14 @@ mod tests {
         let r = reserved();
         let spec = player(1, 8);
         let tick = |packs: &mut Packs, dt: f64, me: &oss_sandbox::client::Player, seen: &[_]| {
-            sounds(&packs.tick(dt, Some(me.clone()), seen, Some("Arena One"), &r))
+            sounds(&packs.tick(
+                dt,
+                Some(me.clone()),
+                seen,
+                Shown::default(),
+                Some("Arena One"),
+                &r,
+            ))
         };
         // Players already in view on arrival make no blip.
         assert!(tick(&mut packs, 0.1, &spec, &[spec.clone(), player(2, 0)]).is_empty());
@@ -2628,7 +2764,14 @@ mod tests {
         ];
         let r = reserved();
         let go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
-            sounds(&packs.tick(dt, Some(me.clone()), &[me], Some("scf"), &r))
+            sounds(&packs.tick(
+                dt,
+                Some(me.clone()),
+                &[me],
+                Shown::default(),
+                Some("scf"),
+                &r,
+            ))
         };
         // The first tick in a ship only notes the ship, the second the place.
         assert!(go(&mut packs, 0.5, at(7968.0, 7800.0)).is_empty());
@@ -2701,7 +2844,14 @@ mod tests {
         let course = "v1|Hall Run|7968,7520,80;8576,6800,80;7376,6800,80|";
         packs.settings(Some(4), Some(zone(2, course, true)));
         let go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
-            sounds(&packs.tick(dt, Some(me.clone()), &[me], Some("scf"), &free))
+            sounds(&packs.tick(
+                dt,
+                Some(me.clone()),
+                &[me],
+                Shown::default(),
+                Some("scf"),
+                &free,
+            ))
         };
         go(&mut packs, 0.5, at(7968.0, 7800.0));
         go(&mut packs, 0.5, at(7968.0, 7800.0));
@@ -2788,7 +2938,14 @@ mod tests {
         packs.settings(Some(4), Some(zone(false)));
         packs.arena(Some("scf"));
         let go = |packs: &mut Packs, me: oss_sandbox::client::Player| {
-            packs.tick(0.5, Some(me.clone()), &[me], Some("scf"), &free);
+            packs.tick(
+                0.5,
+                Some(me.clone()),
+                &[me],
+                Shown::default(),
+                Some("scf"),
+                &free,
+            );
         };
         go(&mut packs, at(7968.0, 7800.0));
         // Not staff: neither key is taken.
@@ -2870,7 +3027,14 @@ mod tests {
         packs.arena(Some("scf"));
         let r = reserved();
         let go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
-            packs.tick(dt, Some(me.clone()), &[me], Some("scf"), &r);
+            packs.tick(
+                dt,
+                Some(me.clone()),
+                &[me],
+                Shown::default(),
+                Some("scf"),
+                &r,
+            );
         };
         go(&mut packs, 0.5, at(7968.0, 7800.0));
         go(&mut packs, 0.5, at(7968.0, 7800.0));
@@ -2949,7 +3113,14 @@ mod tests {
         packs.arena(Some("race"));
         let r = reserved();
         let go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
-            sounds(&packs.tick(dt, Some(me.clone()), &[me], Some("race"), &r))
+            sounds(&packs.tick(
+                dt,
+                Some(me.clone()),
+                &[me],
+                Shown::default(),
+                Some("race"),
+                &r,
+            ))
         };
         let hub = (8192.0, 7200.0);
         go(&mut packs, 0.5, at(hub.0, hub.1));
@@ -3037,6 +3208,7 @@ mod tests {
                 0.5,
                 Some(me.clone()),
                 std::slice::from_ref(&me),
+                Shown::default(),
                 Some("scf"),
                 &r,
             );
@@ -3090,6 +3262,7 @@ mod tests {
             0.1,
             Some(me.clone()),
             std::slice::from_ref(&me),
+            Shown::default(),
             Some("scf"),
             &r,
         );
@@ -3133,6 +3306,7 @@ mod tests {
             6.0,
             Some(me.clone()),
             std::slice::from_ref(&me),
+            Shown::default(),
             Some("scf"),
             &r,
         );
@@ -3171,6 +3345,7 @@ mod tests {
                 dt,
                 Some(player(1, 1)),
                 &[player(1, 1)],
+                Shown::default(),
                 Some("Arena One"),
                 &reserved(),
             );
@@ -3263,6 +3438,7 @@ mod tests {
             0.02,
             Some(me.clone()),
             std::slice::from_ref(&me),
+            Shown::default(),
             Some("0"),
             &reserved(),
         );
@@ -3314,6 +3490,7 @@ mod tests {
                 0.01,
                 Some(me.clone()),
                 std::slice::from_ref(&me),
+                Shown::default(),
                 Some("0"),
                 &reserved(),
             );
@@ -3393,7 +3570,14 @@ mod tests {
         let mut packs = started_voice_menu();
         packs.menu_key("V");
         packs.started -= std::time::Duration::from_millis(super::CAPTURE_IDLE_MS + 100);
-        packs.tick(1.0, None, &[], Some("Arena One"), &reserved());
+        packs.tick(
+            1.0,
+            None,
+            &[],
+            Shown::default(),
+            Some("Arena One"),
+            &reserved(),
+        );
         assert!(!packs.capture_held());
         assert!(hud_text(&mut packs).is_empty());
     }
@@ -3472,7 +3656,14 @@ mod tests {
         packs.key("F5", true);
         packs.click(1.0, 1.0);
         packs.started -= std::time::Duration::from_millis(600);
-        packs.tick(1.0, None, &[], Some("Arena One"), &reserved());
+        packs.tick(
+            1.0,
+            None,
+            &[],
+            Shown::default(),
+            Some("Arena One"),
+            &reserved(),
+        );
         assert!(!packs.capture_held());
     }
 
@@ -3484,7 +3675,14 @@ mod tests {
         packs.started -= std::time::Duration::from_millis(super::CAPTURE_IDLE_MS - 500);
         packs.captured_key("G");
         packs.started -= std::time::Duration::from_millis(600);
-        packs.tick(1.0, None, &[], Some("Arena One"), &reserved());
+        packs.tick(
+            1.0,
+            None,
+            &[],
+            Shown::default(),
+            Some("Arena One"),
+            &reserved(),
+        );
         assert!(packs.capture_held());
     }
 

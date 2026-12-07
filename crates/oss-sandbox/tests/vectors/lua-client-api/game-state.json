@@ -1,0 +1,4468 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.11.0",
+  "description": "Game state for API 2 packs: the player list, on-screen fields, flags, balls, scores, announcements and the under layer, and that hidden things never appear.",
+  "cases": [
+    {
+      "id": "v1-has-no-game-state",
+      "description": "In an API 1 pack the API 2 game-state functions are nil, visible_players has no on_screen, rotation or label, and me has no flags.",
+      "section": "game-state-api-2",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local function f(v) if v == nil then return '-' end return tostring(v) end\nlocal function row(t, keys) local o = {} for i, k in ipairs(keys) do o[i] = f(t[k]) end return table.concat(o, ',') end\nlocal function rows(list, keys) local o = {} for i, t in ipairs(list) do o[i] = row(t, keys) end return table.concat(o, ';') end\nfunction probe()\n  local v = oss.visible_players()[2]\n  return oss.players == nil, oss.flags == nil, oss.balls == nil, oss.scores == nil,\n    f(v.on_screen) .. f(v.rotation) .. f(v.label), f(oss.me().flags)\nend",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 1,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192,
+            "flags": 2
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ],
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "freq": 0,
+              "kills": 4,
+              "deaths": 1,
+              "points": 1200
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "freq": 1,
+              "kills": 2,
+              "deaths": 3,
+              "points": 640
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "freq": 1,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 4,
+              "name": "Pilot Four",
+              "freq": 8025,
+              "kills": 0,
+              "deaths": 0,
+              "points": 15
+            }
+          ],
+          "flags": [
+            {
+              "id": 0,
+              "x": 8000,
+              "y": 8000,
+              "freq": 0
+            },
+            {
+              "id": 2,
+              "x": 9000,
+              "y": 7000,
+              "freq": null
+            }
+          ],
+          "balls": [
+            {
+              "id": 0,
+              "x": 8300,
+              "y": 8100,
+              "carrier": 2
+            },
+            {
+              "id": 1,
+              "x": 7000,
+              "y": 9000,
+              "carrier": null
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true,
+                true,
+                true,
+                true,
+                "---",
+                "-"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v1-gets-no-announcements",
+      "description": "In an API 1 pack the goal and flag_victory steps deliver nothing.",
+      "section": "events-api-2",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_goal(ev) print('goal') end\nfunction on_flag_victory(ev) print('won') end",
+        "steps": [
+          {
+            "game": "goal",
+            "data": {
+              "freq": 1,
+              "pid": 2
+            }
+          },
+          {
+            "game": "flag_victory",
+            "data": {
+              "freq": 0,
+              "points": 5000
+            }
+          }
+        ],
+        "host": {
+          "api_version": 1,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "players-list",
+      "description": "oss.players() lists every player in the stat box's order, spectators included, with only the listed fields: no ship and no position.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local function f(v) if v == nil then return '-' end return tostring(v) end\nlocal function row(t, keys) local o = {} for i, k in ipairs(keys) do o[i] = f(t[k]) end return table.concat(o, ',') end\nlocal function rows(list, keys) local o = {} for i, t in ipairs(list) do o[i] = row(t, keys) end return table.concat(o, ';') end\nfunction probe()\n  local p = oss.players()\n  return #p, rows(p, { 'pid', 'name', 'freq', 'kills', 'deaths', 'points', 'ship', 'x', 'y' })\nend",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ],
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "freq": 0,
+              "kills": 4,
+              "deaths": 1,
+              "points": 1200,
+              "ship": 1,
+              "x": 1,
+              "y": 1,
+              "energy": 900
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "freq": 1,
+              "kills": 2,
+              "deaths": 3,
+              "points": 640,
+              "ship": 1,
+              "x": 1,
+              "y": 1,
+              "energy": 900
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "freq": 1,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0,
+              "ship": 1,
+              "x": 1,
+              "y": 1,
+              "energy": 900
+            },
+            {
+              "pid": 4,
+              "name": "Pilot Four",
+              "freq": 8025,
+              "kills": 0,
+              "deaths": 0,
+              "points": 15,
+              "ship": 1,
+              "x": 1,
+              "y": 1,
+              "energy": 900
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                4,
+                "1,Pilot One,0,4,1,1200,-,-,-;2,Pilot Two,1,2,3,640,-,-,-;3,Pilot Three,1,0,0,0,-,-,-;4,Pilot Four,8025,0,0,15,-,-,-"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "players-empty",
+      "description": "With no player list, oss.players() is an empty list.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function probe() return #oss.players() end",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                0
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "players-cap",
+      "description": "Every list holds at most 255 entries.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function probe() return #oss.players() end",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ],
+          "players": [
+            {
+              "pid": 0,
+              "name": "P0",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 1,
+              "name": "P1",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 2,
+              "name": "P2",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 3,
+              "name": "P3",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 4,
+              "name": "P4",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 5,
+              "name": "P5",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 6,
+              "name": "P6",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 7,
+              "name": "P7",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 8,
+              "name": "P8",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 9,
+              "name": "P9",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 10,
+              "name": "P10",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 11,
+              "name": "P11",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 12,
+              "name": "P12",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 13,
+              "name": "P13",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 14,
+              "name": "P14",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 15,
+              "name": "P15",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 16,
+              "name": "P16",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 17,
+              "name": "P17",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 18,
+              "name": "P18",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 19,
+              "name": "P19",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 20,
+              "name": "P20",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 21,
+              "name": "P21",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 22,
+              "name": "P22",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 23,
+              "name": "P23",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 24,
+              "name": "P24",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 25,
+              "name": "P25",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 26,
+              "name": "P26",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 27,
+              "name": "P27",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 28,
+              "name": "P28",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 29,
+              "name": "P29",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 30,
+              "name": "P30",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 31,
+              "name": "P31",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 32,
+              "name": "P32",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 33,
+              "name": "P33",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 34,
+              "name": "P34",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 35,
+              "name": "P35",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 36,
+              "name": "P36",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 37,
+              "name": "P37",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 38,
+              "name": "P38",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 39,
+              "name": "P39",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 40,
+              "name": "P40",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 41,
+              "name": "P41",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 42,
+              "name": "P42",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 43,
+              "name": "P43",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 44,
+              "name": "P44",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 45,
+              "name": "P45",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 46,
+              "name": "P46",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 47,
+              "name": "P47",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 48,
+              "name": "P48",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 49,
+              "name": "P49",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 50,
+              "name": "P50",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 51,
+              "name": "P51",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 52,
+              "name": "P52",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 53,
+              "name": "P53",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 54,
+              "name": "P54",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 55,
+              "name": "P55",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 56,
+              "name": "P56",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 57,
+              "name": "P57",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 58,
+              "name": "P58",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 59,
+              "name": "P59",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 60,
+              "name": "P60",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 61,
+              "name": "P61",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 62,
+              "name": "P62",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 63,
+              "name": "P63",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 64,
+              "name": "P64",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 65,
+              "name": "P65",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 66,
+              "name": "P66",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 67,
+              "name": "P67",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 68,
+              "name": "P68",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 69,
+              "name": "P69",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 70,
+              "name": "P70",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 71,
+              "name": "P71",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 72,
+              "name": "P72",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 73,
+              "name": "P73",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 74,
+              "name": "P74",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 75,
+              "name": "P75",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 76,
+              "name": "P76",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 77,
+              "name": "P77",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 78,
+              "name": "P78",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 79,
+              "name": "P79",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 80,
+              "name": "P80",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 81,
+              "name": "P81",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 82,
+              "name": "P82",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 83,
+              "name": "P83",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 84,
+              "name": "P84",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 85,
+              "name": "P85",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 86,
+              "name": "P86",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 87,
+              "name": "P87",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 88,
+              "name": "P88",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 89,
+              "name": "P89",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 90,
+              "name": "P90",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 91,
+              "name": "P91",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 92,
+              "name": "P92",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 93,
+              "name": "P93",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 94,
+              "name": "P94",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 95,
+              "name": "P95",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 96,
+              "name": "P96",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 97,
+              "name": "P97",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 98,
+              "name": "P98",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 99,
+              "name": "P99",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 100,
+              "name": "P100",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 101,
+              "name": "P101",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 102,
+              "name": "P102",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 103,
+              "name": "P103",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 104,
+              "name": "P104",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 105,
+              "name": "P105",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 106,
+              "name": "P106",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 107,
+              "name": "P107",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 108,
+              "name": "P108",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 109,
+              "name": "P109",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 110,
+              "name": "P110",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 111,
+              "name": "P111",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 112,
+              "name": "P112",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 113,
+              "name": "P113",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 114,
+              "name": "P114",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 115,
+              "name": "P115",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 116,
+              "name": "P116",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 117,
+              "name": "P117",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 118,
+              "name": "P118",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 119,
+              "name": "P119",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 120,
+              "name": "P120",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 121,
+              "name": "P121",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 122,
+              "name": "P122",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 123,
+              "name": "P123",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 124,
+              "name": "P124",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 125,
+              "name": "P125",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 126,
+              "name": "P126",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 127,
+              "name": "P127",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 128,
+              "name": "P128",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 129,
+              "name": "P129",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 130,
+              "name": "P130",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 131,
+              "name": "P131",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 132,
+              "name": "P132",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 133,
+              "name": "P133",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 134,
+              "name": "P134",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 135,
+              "name": "P135",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 136,
+              "name": "P136",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 137,
+              "name": "P137",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 138,
+              "name": "P138",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 139,
+              "name": "P139",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 140,
+              "name": "P140",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 141,
+              "name": "P141",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 142,
+              "name": "P142",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 143,
+              "name": "P143",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 144,
+              "name": "P144",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 145,
+              "name": "P145",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 146,
+              "name": "P146",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 147,
+              "name": "P147",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 148,
+              "name": "P148",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 149,
+              "name": "P149",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 150,
+              "name": "P150",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 151,
+              "name": "P151",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 152,
+              "name": "P152",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 153,
+              "name": "P153",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 154,
+              "name": "P154",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 155,
+              "name": "P155",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 156,
+              "name": "P156",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 157,
+              "name": "P157",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 158,
+              "name": "P158",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 159,
+              "name": "P159",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 160,
+              "name": "P160",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 161,
+              "name": "P161",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 162,
+              "name": "P162",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 163,
+              "name": "P163",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 164,
+              "name": "P164",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 165,
+              "name": "P165",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 166,
+              "name": "P166",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 167,
+              "name": "P167",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 168,
+              "name": "P168",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 169,
+              "name": "P169",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 170,
+              "name": "P170",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 171,
+              "name": "P171",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 172,
+              "name": "P172",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 173,
+              "name": "P173",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 174,
+              "name": "P174",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 175,
+              "name": "P175",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 176,
+              "name": "P176",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 177,
+              "name": "P177",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 178,
+              "name": "P178",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 179,
+              "name": "P179",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 180,
+              "name": "P180",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 181,
+              "name": "P181",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 182,
+              "name": "P182",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 183,
+              "name": "P183",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 184,
+              "name": "P184",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 185,
+              "name": "P185",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 186,
+              "name": "P186",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 187,
+              "name": "P187",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 188,
+              "name": "P188",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 189,
+              "name": "P189",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 190,
+              "name": "P190",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 191,
+              "name": "P191",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 192,
+              "name": "P192",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 193,
+              "name": "P193",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 194,
+              "name": "P194",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 195,
+              "name": "P195",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 196,
+              "name": "P196",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 197,
+              "name": "P197",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 198,
+              "name": "P198",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 199,
+              "name": "P199",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 200,
+              "name": "P200",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 201,
+              "name": "P201",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 202,
+              "name": "P202",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 203,
+              "name": "P203",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 204,
+              "name": "P204",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 205,
+              "name": "P205",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 206,
+              "name": "P206",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 207,
+              "name": "P207",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 208,
+              "name": "P208",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 209,
+              "name": "P209",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 210,
+              "name": "P210",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 211,
+              "name": "P211",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 212,
+              "name": "P212",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 213,
+              "name": "P213",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 214,
+              "name": "P214",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 215,
+              "name": "P215",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 216,
+              "name": "P216",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 217,
+              "name": "P217",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 218,
+              "name": "P218",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 219,
+              "name": "P219",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 220,
+              "name": "P220",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 221,
+              "name": "P221",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 222,
+              "name": "P222",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 223,
+              "name": "P223",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 224,
+              "name": "P224",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 225,
+              "name": "P225",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 226,
+              "name": "P226",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 227,
+              "name": "P227",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 228,
+              "name": "P228",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 229,
+              "name": "P229",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 230,
+              "name": "P230",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 231,
+              "name": "P231",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 232,
+              "name": "P232",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 233,
+              "name": "P233",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 234,
+              "name": "P234",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 235,
+              "name": "P235",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 236,
+              "name": "P236",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 237,
+              "name": "P237",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 238,
+              "name": "P238",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 239,
+              "name": "P239",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 240,
+              "name": "P240",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 241,
+              "name": "P241",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 242,
+              "name": "P242",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 243,
+              "name": "P243",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 244,
+              "name": "P244",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 245,
+              "name": "P245",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 246,
+              "name": "P246",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 247,
+              "name": "P247",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 248,
+              "name": "P248",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 249,
+              "name": "P249",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 250,
+              "name": "P250",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 251,
+              "name": "P251",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 252,
+              "name": "P252",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 253,
+              "name": "P253",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 254,
+              "name": "P254",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 255,
+              "name": "P255",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 256,
+              "name": "P256",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 257,
+              "name": "P257",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 258,
+              "name": "P258",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 259,
+              "name": "P259",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 260,
+              "name": "P260",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 261,
+              "name": "P261",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 262,
+              "name": "P262",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 263,
+              "name": "P263",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 264,
+              "name": "P264",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 265,
+              "name": "P265",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 266,
+              "name": "P266",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 267,
+              "name": "P267",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 268,
+              "name": "P268",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 269,
+              "name": "P269",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 270,
+              "name": "P270",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 271,
+              "name": "P271",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 272,
+              "name": "P272",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 273,
+              "name": "P273",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 274,
+              "name": "P274",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 275,
+              "name": "P275",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 276,
+              "name": "P276",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 277,
+              "name": "P277",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 278,
+              "name": "P278",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 279,
+              "name": "P279",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 280,
+              "name": "P280",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 281,
+              "name": "P281",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 282,
+              "name": "P282",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 283,
+              "name": "P283",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 284,
+              "name": "P284",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 285,
+              "name": "P285",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 286,
+              "name": "P286",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 287,
+              "name": "P287",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 288,
+              "name": "P288",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 289,
+              "name": "P289",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 290,
+              "name": "P290",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 291,
+              "name": "P291",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 292,
+              "name": "P292",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 293,
+              "name": "P293",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 294,
+              "name": "P294",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 295,
+              "name": "P295",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 296,
+              "name": "P296",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 297,
+              "name": "P297",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 298,
+              "name": "P298",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 299,
+              "name": "P299",
+              "freq": 0,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                255
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "visible-on-screen-fields",
+      "description": "In API 2, visible_players() adds on_screen; rotation and label only for ships drawn on screen, never for a radar dot.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local function f(v) if v == nil then return '-' end return tostring(v) end\nlocal function row(t, keys) local o = {} for i, k in ipairs(keys) do o[i] = f(t[k]) end return table.concat(o, ',') end\nlocal function rows(list, keys) local o = {} for i, t in ipairs(list) do o[i] = row(t, keys) end return table.concat(o, ';') end\nfunction probe()\n  local o = {}\n  for i, v in ipairs(oss.visible_players()) do\n    local l = v.label\n    o[i] = v.pid .. ':' .. f(v.on_screen) .. ':' .. f(v.rotation) .. ':' .. (l and (l.x .. ',' .. l.y .. ',' .. l.w .. ',' .. l.h) or '-')\n  end\n  return table.concat(o, ' ')\nend",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "1:true:10:620,420,72,12 2:true:25:660,395,72,12 3:false:-:-"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "flags-shown",
+      "description": "oss.flags() lists the flags the client draws, with the owner's freq or nil for a neutral flag.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local function f(v) if v == nil then return '-' end return tostring(v) end\nlocal function row(t, keys) local o = {} for i, k in ipairs(keys) do o[i] = f(t[k]) end return table.concat(o, ',') end\nlocal function rows(list, keys) local o = {} for i, t in ipairs(list) do o[i] = row(t, keys) end return table.concat(o, ';') end\nfunction probe() local l = oss.flags() return #l, rows(l, { 'id', 'x', 'y', 'freq' }) end",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ],
+          "flags": [
+            {
+              "id": 0,
+              "x": 8000,
+              "y": 8000,
+              "freq": 0
+            },
+            {
+              "id": 2,
+              "x": 9000,
+              "y": 7000,
+              "freq": null
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                2,
+                "0,8000,8000,0;2,9000,7000,-"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "me-flags",
+      "description": "oss.me().flags is the carried-flags count the HUD shows.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local function f(v) if v == nil then return '-' end return tostring(v) end\nlocal function row(t, keys) local o = {} for i, k in ipairs(keys) do o[i] = f(t[k]) end return table.concat(o, ',') end\nlocal function rows(list, keys) local o = {} for i, t in ipairs(list) do o[i] = row(t, keys) end return table.concat(o, ';') end\nfunction probe() return f(oss.me().flags) end",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192,
+            "flags": 3
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "3"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "balls-shown",
+      "description": "oss.balls() lists the balls the client draws; carrier is a pid only when the client draws that ship carrying it.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local function f(v) if v == nil then return '-' end return tostring(v) end\nlocal function row(t, keys) local o = {} for i, k in ipairs(keys) do o[i] = f(t[k]) end return table.concat(o, ',') end\nlocal function rows(list, keys) local o = {} for i, t in ipairs(list) do o[i] = row(t, keys) end return table.concat(o, ';') end\nfunction probe() local l = oss.balls() return #l, rows(l, { 'id', 'x', 'y', 'carrier' }) end",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ],
+          "balls": [
+            {
+              "id": 0,
+              "x": 8300,
+              "y": 8100,
+              "carrier": 2
+            },
+            {
+              "id": 1,
+              "x": 7000,
+              "y": 9000,
+              "carrier": null
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                2,
+                "0,8300,8100,2;1,7000,9000,-"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "scores-shown",
+      "description": "oss.scores() gives the team scores and timer the client shows.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function probe()\n  local s = oss.scores()\n  return s.teams[0], s.teams[1], s.timer\nend",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ],
+          "scores": {
+            "teams": {
+              "0": 3,
+              "1": 1
+            },
+            "timer": 95
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                3,
+                1,
+                95
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "scores-none",
+      "description": "With no scoreboard, oss.scores() has empty teams and no timer.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function probe() local s = oss.scores() return next(s.teams) == nil, s.timer == nil end",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true,
+                true
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "hidden-never-appears",
+      "description": "Things the client knows but does not show are absent from every result: a cloaked ship, a flag and a ball off the radar. The cloaked player is still in the stat-box list, with no position.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local function f(v) if v == nil then return '-' end return tostring(v) end\nlocal function row(t, keys) local o = {} for i, k in ipairs(keys) do o[i] = f(t[k]) end return table.concat(o, ',') end\nlocal function rows(list, keys) local o = {} for i, t in ipairs(list) do o[i] = row(t, keys) end return table.concat(o, ';') end\nfunction probe()\n  local seen = {}\n  for _, v in ipairs(oss.visible_players()) do seen[#seen + 1] = 'p' .. v.pid end\n  for _, v in ipairs(oss.flags()) do seen[#seen + 1] = 'f' .. v.id end\n  for _, v in ipairs(oss.balls()) do seen[#seen + 1] = 'b' .. v.id end\n  local four\n  for _, p in ipairs(oss.players()) do if p.pid == 4 then four = row(p, { 'name', 'x', 'y', 'ship' }) end end\n  return table.concat(seen, ' '), four\nend",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ],
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "freq": 0,
+              "kills": 4,
+              "deaths": 1,
+              "points": 1200
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "freq": 1,
+              "kills": 2,
+              "deaths": 3,
+              "points": 640
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "freq": 1,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 4,
+              "name": "Pilot Four",
+              "freq": 8025,
+              "kills": 0,
+              "deaths": 0,
+              "points": 15
+            }
+          ],
+          "flags": [
+            {
+              "id": 0,
+              "x": 8000,
+              "y": 8000,
+              "freq": 0
+            },
+            {
+              "id": 2,
+              "x": 9000,
+              "y": 7000,
+              "freq": null
+            }
+          ],
+          "balls": [
+            {
+              "id": 0,
+              "x": 8300,
+              "y": 8100,
+              "carrier": 2
+            },
+            {
+              "id": 1,
+              "x": 7000,
+              "y": 9000,
+              "carrier": null
+            }
+          ],
+          "hidden": [
+            {
+              "kind": "player",
+              "pid": 4,
+              "name": "Pilot Four",
+              "ship": 6,
+              "freq": 8025,
+              "x": 8250,
+              "y": 8250
+            },
+            {
+              "kind": "flag",
+              "id": 5,
+              "x": 1000,
+              "y": 1000,
+              "freq": 1
+            },
+            {
+              "kind": "ball",
+              "id": 3,
+              "x": 15000,
+              "y": 15000,
+              "carrier": null
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "p1 p2 p3 f0 f2 b0 b1",
+                "Pilot Four,-,-,-"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "copies",
+      "description": "The game-state lists are copies: changing one changes nothing in the client.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function probe()\n  oss.flags()[1].x = 0\n  oss.players()[1].name = 'x'\n  return oss.flags()[1].x, oss.players()[1].name\nend",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ],
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "freq": 0,
+              "kills": 4,
+              "deaths": 1,
+              "points": 1200
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "freq": 1,
+              "kills": 2,
+              "deaths": 3,
+              "points": 640
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "freq": 1,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 4,
+              "name": "Pilot Four",
+              "freq": 8025,
+              "kills": 0,
+              "deaths": 0,
+              "points": 15
+            }
+          ],
+          "flags": [
+            {
+              "id": 0,
+              "x": 8000,
+              "y": 8000,
+              "freq": 0
+            },
+            {
+              "id": 2,
+              "x": 9000,
+              "y": 7000,
+              "freq": null
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                8000,
+                "Pilot One"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "on-goal",
+      "description": "A goal reaches on_goal with the scoring freq and the scorer, and no position.",
+      "section": "events-api-2",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local function f(v) if v == nil then return '-' end return tostring(v) end\nlocal function row(t, keys) local o = {} for i, k in ipairs(keys) do o[i] = f(t[k]) end return table.concat(o, ',') end\nlocal function rows(list, keys) local o = {} for i, t in ipairs(list) do o[i] = row(t, keys) end return table.concat(o, ';') end\nfunction on_goal(ev) print(f(ev.freq) .. ' ' .. f(ev.pid) .. ' ' .. f(ev.x)) end",
+        "steps": [
+          {
+            "game": "goal",
+            "data": {
+              "freq": 1,
+              "pid": 2
+            }
+          },
+          {
+            "game": "goal",
+            "data": {
+              "freq": 0,
+              "pid": null
+            }
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "1 2 -"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "0 - -"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "on-flag-victory",
+      "description": "A flag victory reaches on_flag_victory with the freq and the points.",
+      "section": "events-api-2",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_flag_victory(ev) print(ev.freq .. ' ' .. ev.points) end",
+        "steps": [
+          {
+            "game": "flag_victory",
+            "data": {
+              "freq": 0,
+              "points": 5000
+            }
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "0 5000"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "under-layer-draws",
+      "description": "on_draw_under takes a world context and draws like on_draw_world.",
+      "section": "the-under-layer",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_under(g)\n  local x, y = g.from_world(100, 200)\n  g.rect(x, y, 10, 10, { fill = true, color = '#ff800080' })\nend",
+        "steps": [
+          {
+            "call": "on_draw_under",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 100,
+                    "y": 200,
+                    "w": 10,
+                    "h": 10,
+                    "color": "#ff800080",
+                    "fill": true,
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "under-layer-burst",
+      "description": "oss.burst takes layer = 'under'.",
+      "section": "the-under-layer",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function probe() return oss.burst({ layer = 'under', x = 5, y = 6, count = 3 }) end",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "burst": {
+                    "layer": "under",
+                    "x": 5,
+                    "y": 6,
+                    "image": null,
+                    "count": 3,
+                    "speed": [
+                      50,
+                      150
+                    ],
+                    "angle": [
+                      0,
+                      6.283185307179586
+                    ],
+                    "life": [
+                      0.5,
+                      1
+                    ],
+                    "scale": [
+                      1,
+                      1
+                    ],
+                    "alpha": [
+                      1,
+                      0
+                    ],
+                    "color": "white",
+                    "blend": "normal",
+                    "drag": 0,
+                    "gravity": 0
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "burst-bad-layer",
+      "description": "A burst layer other than hud, world or under is a runtime error.",
+      "section": "particles",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function probe() return oss.burst({ layer = 'sky', x = 0, y = 0 }) end",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

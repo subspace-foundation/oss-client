@@ -42,7 +42,34 @@ function on_tick(dt)
   for _, c in ipairs(oss.commands()) do
     log[#log + 1] = c.name .. c.args .. c.summary .. c.category .. c.help .. c.targets[1]
   end
+  -- API 2's game state.
+  if me then log[#log + 1] = tostring(me.flags) end
+  for _, p in ipairs(oss.visible_players()) do
+    if p.on_screen and p.label then
+      log[#log + 1] = tostring(p.rotation) .. p.label.x .. p.label.y .. p.label.w .. p.label.h
+    end
+  end
+  for _, p in ipairs(oss.players()) do
+    log[#log + 1] = p.pid .. p.name .. p.freq .. p.kills .. p.deaths .. p.points
+  end
+  for _, f in ipairs(oss.flags()) do log[#log + 1] = f.id .. f.x .. f.y .. tostring(f.freq) end
+  for _, b in ipairs(oss.balls()) do log[#log + 1] = b.id .. b.x .. b.y .. tostring(b.carrier) end
+  local s = oss.scores()
+  for freq, score in pairs(s.teams) do log[#log + 1] = freq .. score .. tostring(s.timer) end
 end
+
+---@param g oss.Draw
+function on_draw_under(g)
+  local x, y = g.from_world(10, 20)
+  g.rect(x - 8, y - 8, 16, 16, { color = '#40c0ff60', fill = true, blend = 'add' })
+  oss.burst({ x = x, y = y, count = 4, layer = 'under' })
+end
+
+---@param ev oss.GoalEvent
+function on_goal(ev) log[#log + 1] = ev.freq .. tostring(ev.pid) end
+
+---@param ev oss.FlagVictoryEvent
+function on_flag_victory(ev) log[#log + 1] = ev.freq .. ev.points end
 
 ---@param g oss.Draw
 function on_draw_world(g)

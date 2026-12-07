@@ -62,7 +62,7 @@ pub struct Entry {
 }
 
 impl Entry {
-    fn points(&self) -> i64 {
+    pub fn points(&self) -> i64 {
         self.kill_points as i64 + self.flag_points as i64
     }
 }
@@ -399,6 +399,14 @@ fn frequency(l: &mut Layout, order: &[&Entry], my_freq: i16, selected: Option<i1
         }
     }
     width
+}
+
+/// Every player in the order of the default (Names) view, as packs' API 2
+/// `oss.players()` lists them: the player first, then their team, then
+/// everyone else, each by name. Spectators are listed like anyone else.
+pub fn listing(me: i16, players: &[Entry]) -> Vec<&Entry> {
+    let my_freq = players.iter().find(|p| p.pid == me).map_or(0, |p| p.freq);
+    sorted(View::Names, me, my_freq, players)
 }
 
 /// Continuum's orders: you first, then your team by name, then everyone else by name

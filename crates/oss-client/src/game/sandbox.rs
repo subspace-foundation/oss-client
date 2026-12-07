@@ -1896,6 +1896,7 @@ impl Sandbox {
                         format!("Team {freq} won the flag game: {points} points"),
                         color::GREEN,
                     );
+                    self.pack_flag_victory(freq, points);
                 }
                 SessionEvent::TurfFlags(owners) => self.flags.turf(&owners),
                 SessionEvent::FlagReward(rewards) => {
@@ -1976,6 +1977,7 @@ impl Sandbox {
                         color::GREEN,
                     );
                     self.sound("goal", 1.0, None);
+                    self.pack_goal(freq);
                 }
                 SessionEvent::Bricks(bricks) => {
                     if bricks.is_empty() {
@@ -3089,6 +3091,9 @@ impl Sandbox {
         if lit {
             r.begin_world(self.lighting_caps.shares());
         }
+        view::draw_map(self, &c, &ui, r);
+        // API 2 packs' under layer: over the map, under ships and names.
+        self.draw_packs(oss_sandbox::Layer::Under, &c, &ui, r);
         view::draw_world(self, &c, &ui, r, alpha);
         if lit {
             r.end_world();

@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use oss_sandbox::client::{
-    ChatKind, ClientApi, ClientState, Command, GameEvent, PackSettings, Player, Screen, UiEvent,
-    Walls,
+    BallSeen, ChatKind, ClientApi, ClientState, Command, FlagSeen, GameEvent, Listed, PackSettings,
+    Player, Scores, Screen, UiEvent, Walls,
 };
 use oss_sandbox::graphics::{Motion, Style, hex_text};
 use oss_sandbox::store::{Saved, Store};
@@ -86,7 +86,7 @@ fn effect_json(e: &Effect) -> Json {
             json!({ "sound": { "asset": asset, "volume": volume, "x": pos.map(|p| p.0), "y": pos.map(|p| p.1) } })
         }
         Effect::Burst(b) => json!({ "burst": {
-            "layer": match b.layer { Layer::Hud => "hud", Layer::World => "world" },
+            "layer": b.layer.name(),
             "x": b.x, "y": b.y, "image": b.image, "count": b.count,
             "speed": [b.speed.0, b.speed.1], "angle": [b.angle.0, b.angle.1], "life": [b.life.0, b.life.1],
             "scale": [b.scale.0, b.scale.1], "alpha": [b.alpha.0, b.alpha.1],
@@ -236,6 +236,68 @@ fn player(j: &Json) -> Player {
         energy: j["energy"].as_i64(),
         bounty: j["bounty"].as_i64(),
         alive: j["alive"].as_bool(),
+        on_screen: j["on_screen"].as_bool(),
+        label: j["label"].is_object().then(|| {
+            let n = |k: &str| j["label"][k].as_f64().unwrap();
+            [n("x"), n("y"), n("w"), n("h")]
+        }),
+        flags: j["flags"].as_i64(),
+    }
+}
+
+/// The host's `players`: the stat box's list.
+fn listed(j: &Json) -> Vec<Listed> {
+    j.as_array()
+        .into_iter()
+        .flatten()
+        .map(|p| Listed {
+            pid: p["pid"].as_i64().unwrap(),
+            name: p["name"].as_str().unwrap().to_string(),
+            freq: p["freq"].as_i64().unwrap(),
+            kills: p["kills"].as_i64().unwrap(),
+            deaths: p["deaths"].as_i64().unwrap(),
+            points: p["points"].as_i64().unwrap(),
+        })
+        .collect()
+}
+
+/// The host's `flags` and `balls`: what the client draws.
+fn flags_seen(j: &Json) -> Vec<FlagSeen> {
+    j.as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| FlagSeen {
+            id: f["id"].as_i64().unwrap(),
+            x: f["x"].as_f64().unwrap(),
+            y: f["y"].as_f64().unwrap(),
+            freq: f["freq"].as_i64(),
+        })
+        .collect()
+}
+
+fn balls_seen(j: &Json) -> Vec<BallSeen> {
+    j.as_array()
+        .into_iter()
+        .flatten()
+        .map(|b| BallSeen {
+            id: b["id"].as_i64().unwrap(),
+            x: b["x"].as_f64().unwrap(),
+            y: b["y"].as_f64().unwrap(),
+            carrier: b["carrier"].as_i64(),
+        })
+        .collect()
+}
+
+/// The host's `scores`; absent is `{ "teams": {} }`.
+fn scores(j: &Json) -> Scores {
+    Scores {
+        teams: j["teams"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.parse().unwrap(), v.as_i64().unwrap()))
+            .collect(),
+        timer: j["timer"].as_f64(),
     }
 }
 
@@ -362,6 +424,14 @@ fn client_api(host: &Json) -> ClientApi {
                     .collect()
             })
             .unwrap_or_default(),
+        // The host's `hidden` list is what the test client knows but does
+        // not show: it is never put in the state, as a client filters it out
+        // before a pack can see it. The expected results check that none of
+        // it appears; the client's own filter is tested in oss-client.
+        players: listed(&host["players"]),
+        flags: flags_seen(&host["flags"]),
+        balls: balls_seen(&host["balls"]),
+        scores: scores(&host["scores"]),
     })
 }
 
@@ -406,6 +476,14 @@ fn game_event(kind: &str, d: &Json) -> GameEvent {
             from: d["from"].is_object().then(|| player(&d["from"])),
             text: d["text"].as_str().unwrap().to_string(),
         },
+        "goal" => GameEvent::Goal {
+            freq: d["freq"].as_i64().unwrap(),
+            pid: d["pid"].as_i64(),
+        },
+        "flag_victory" => GameEvent::FlagVictory {
+            freq: d["freq"].as_i64().unwrap(),
+            points: d["points"].as_i64().unwrap(),
+        },
         k => panic!("game event {k:?}"),
     }
 }
@@ -425,10 +503,10 @@ impl Runner for Script<ClientApi> {
                     ui["scale"].as_f64().unwrap(),
                 )
             };
-            let layer = if name == "on_draw_world" {
-                Layer::World
-            } else {
-                Layer::Hud
+            let layer = match name {
+                "on_draw_world" => Layer::World,
+                "on_draw_under" => Layer::Under,
+                _ => Layer::Hud,
             };
             return self.draw(layer, screen, now);
         }
@@ -609,5 +687,6 @@ fn client_pack_api() {
         "lua-client-api/menu-keys.json",
         "lua-client-api/settings.json",
         "lua-client-api/graphics-2.json",
+        "lua-client-api/game-state.json",
     ]);
 }
