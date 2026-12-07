@@ -11,6 +11,7 @@ Usage: scripts/example-art.py
 Then run `oss-pack pack examples/<pack>` to refresh [files] and the zip.
 """
 import math
+import sys
 import os
 import struct
 import zlib
@@ -327,12 +328,208 @@ def name_fx(root):
     arcs(os.path.join(img, "arc.png"), 96, 16, 4, 7)
 
 
-PACKS = {"neon-hud": neon_hud, "name-fx": name_fx}
+def reticle(path, size):
+    """A gunsight: a thin ring with four ticks pointing in, and a dot."""
+    c = (size - 1) / 2
+    r = size / 2 - 3
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            dx, dy = x - c, y - c
+            d = math.hypot(dx, dy)
+            a = max(0.0, 1 - abs(d - r) / 1.4)
+            # Ticks: on the axes, from the ring a quarter of the way in.
+            if (abs(dx) < 1.2 or abs(dy) < 1.2) and r * 0.62 < d < r:
+                a = max(a, 1 - min(abs(dx), abs(dy)) / 1.2)
+            a = max(a, max(0.0, 1 - d / 2.2))
+            row.append(white(a))
+        rows.append(row)
+    png(path, size, size, rows)
+
+
+def chevron(path, size):
+    """An arrowhead pointing up, for markers at the screen's edge."""
+    c = (size - 1) / 2
+    segs = [(c, 2, 2, size - 4), (c, 2, size - 3, size - 4),
+            (2, size - 4, c, size * 0.62), (size - 3, size - 4, c, size * 0.62)]
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            d = min(_seg(x, y, *s) for s in segs)
+            inside = _in_tri(x, y, (c, 2), (2, size - 4), (c, size * 0.62)) or _in_tri(
+                x, y, (c, 2), (size - 3, size - 4), (c, size * 0.62))
+            row.append(white(max(0.55 if inside else 0.0, 1 - d / 1.3)))
+        rows.append(row)
+    png(path, size, size, rows)
+
+
+def _in_tri(px, py, a, b, c):
+    def side(p, q, r):
+        return (p[0] - r[0]) * (q[1] - r[1]) - (q[0] - r[0]) * (p[1] - r[1])
+    d1, d2, d3 = side((px, py), a, b), side((px, py), b, c), side((px, py), c, a)
+    neg = d1 < 0 or d2 < 0 or d3 < 0
+    pos = d1 > 0 or d2 > 0 or d3 > 0
+    return not (neg and pos)
+
+
+def pennant(path, w, h):
+    """A flag on a pole: a pole at the left and a cloth with a wave in it."""
+    rows = []
+    for y in range(h):
+        row = []
+        for x in range(w):
+            a = 0.0
+            if 1 <= x <= 2:
+                a = 1.0
+            elif x > 2:
+                wave = math.sin(x / w * math.pi * 1.5) * h * 0.06
+                top, bottom = 1 + wave, h * 0.58 + wave - (x / w) * h * 0.12
+                if top <= y <= bottom:
+                    a = 0.9 - 0.25 * (x / w)
+            row.append(white(a))
+        rows.append(row)
+    png(path, w, h, rows)
+
+
+def orb(path, size):
+    """A ball: a bright rim, a softer body and a highlight up and left."""
+    c = (size - 1) / 2
+    r = size / 2 - 1
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            d = math.hypot(x - c, y - c)
+            body = 0.55 if d <= r else 0.0
+            rim = max(0.0, 1 - abs(d - r + 0.8) / 1.2)
+            hi = max(0.0, 1 - math.hypot(x - c + r * 0.35, y - c + r * 0.35) / (r * 0.35))
+            row.append(white(min(1.0, max(body, rim) + hi * 0.45)))
+        rows.append(row)
+    png(path, size, size, rows)
+
+
+def thin_ring(path, size, thick):
+    """An even ring with soft edges: a shock wave to grow and fade."""
+    c = (size - 1) / 2
+    r = size / 2 - thick - 1
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            d = math.hypot(x - c, y - c)
+            row.append(white(max(0.0, 1 - abs(d - r) / thick) ** 1.5))
+        rows.append(row)
+    png(path, size, size, rows)
+
+
+def bubble(path, size):
+    """A shield bubble: a bright rim, a faint hexagon mesh that is strongest
+    near the rim, and a clear middle."""
+    c = (size - 1) / 2
+    r = size / 2 - 2
+    cell = size / 9
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            dx, dy = x - c, y - c
+            d = math.hypot(dx, dy)
+            if d > r + 1.5:
+                row.append(white(0))
+                continue
+            rim = max(0.0, 1 - abs(d - r) / 2.0)
+            # Distance to the nearest edge of a hexagon grid.
+            q = (dx * math.sqrt(3) / 3 - dy / 3) / cell
+            s_ = dy * 2 / 3 / cell
+            cx_, cz = q, s_
+            cy_ = -cx_ - cz
+            rx, ry, rz = round(cx_), round(cy_), round(cz)
+            ddx, ddy, ddz = abs(rx - cx_), abs(ry - cy_), abs(rz - cz)
+            if ddx > ddy and ddx > ddz:
+                rx = -ry - rz
+            elif ddy > ddz:
+                ry = -rx - rz
+            else:
+                rz = -rx - ry
+            edge = max(abs(rx - cx_), abs(ry - cy_), abs(rz - cz))
+            mesh = max(0.0, (edge - 0.42) / 0.08) if edge > 0.42 else 0.0
+            depth = (d / r) ** 3
+            fill = 0.10 * (d / r) ** 2
+            row.append(white(min(1.0, rim + mesh * 0.5 * depth + fill)))
+        rows.append(row)
+    png(path, size, size, rows)
+
+
+def bar(path, w, h):
+    """A rounded bar, brighter along its top: a meter's fill, tinted."""
+    rows = []
+    for y in range(h):
+        row = []
+        for x in range(w):
+            edge = min(x + 0.5, w - x - 0.5, y + 0.5, h - y - 0.5)
+            a = min(1.0, edge / 1.5) * (1.0 - 0.45 * y / h)
+            row.append(white(a))
+        rows.append(row)
+    png(path, w, h, rows)
+
+
+def control_deck(root):
+    grid_font(os.path.join(root, "assets/fonts/display.png"), 2, 12, 16)
+    img = os.path.join(root, "assets/img")
+    reticle(os.path.join(img, "reticle.png"), 96)
+    chevron(os.path.join(img, "arrow.png"), 24)
+    glow(os.path.join(img, "glow.png"), 64)
+    bar(os.path.join(img, "bar.png"), 64, 12)
+
+
+def arena_board(root):
+    grid_font(os.path.join(root, "assets/fonts/display.png"), 2, 12, 16)
+    img = os.path.join(root, "assets/img")
+    glow(os.path.join(img, "glow.png"), 64)
+    bar(os.path.join(img, "bar.png"), 64, 12)
+    chevron(os.path.join(img, "arrow.png"), 24)
+    pennant(os.path.join(img, "flag.png"), 20, 24)
+    orb(os.path.join(img, "ball.png"), 20)
+    bar_glow(os.path.join(img, "streak.png"), 256, 64)
+
+
+def fireworks(root):
+    grid_font(os.path.join(root, "assets/fonts/display.png"), 2, 12, 16)
+    img = os.path.join(root, "assets/img")
+    glow(os.path.join(img, "glow.png"), 64)
+    glow(os.path.join(img, "spark.png"), 12)
+    star(os.path.join(img, "star.png"), 24, 4)
+    thin_ring(os.path.join(img, "shock.png"), 128, 3)
+    bubble(os.path.join(img, "bubble.png"), 128)
+    puff(os.path.join(img, "puff.png"), 24, 3)
+
+
+def soundtrack(root):
+    grid_font(os.path.join(root, "assets/fonts/display.png"), 2, 12, 16)
+    img = os.path.join(root, "assets/img")
+    bar(os.path.join(img, "bar.png"), 12, 64)
+
+
+def round_hud(root):
+    grid_font(os.path.join(root, "assets/fonts/display.png"), 2, 12, 16)
+    img = os.path.join(root, "assets/img")
+    bar(os.path.join(img, "bar.png"), 64, 12)
+    bar_glow(os.path.join(img, "streak.png"), 256, 64)
+
+
+PACKS = {"neon-hud": neon_hud, "name-fx": name_fx, "control-deck": control_deck,
+         "arena-board": arena_board, "fireworks": fireworks, "soundtrack": soundtrack,
+         "round-hud": round_hud}
 
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
+    only = sys.argv[1:]
     for name, make in PACKS.items():
+        if only and name not in only:
+            continue
         make(os.path.join(here, "..", "examples", name))
         print("wrote", name)
 

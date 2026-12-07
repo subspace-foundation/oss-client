@@ -1,0 +1,17 @@
+pack_id = "foundation.round-hud"
+version = "1.0.0"
+api_version = 2
+name = "Round HUD"
+description = "Timed rounds with a countdown, a round clock, team score bars and a winner banner, or the zone's own timer and scores when it shows them. A game-mode HUD made by a pack (API 2)."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[files]
+"assets/fonts/display.png" = "e1238fbcc4e35c65274cf6a4d1e6c780eaf00a73f72f0d2a8fcad69dbb7eb890"
+"assets/img/bar.png" = "f75e73a15ed5bdaad5dd2a5143fda06bf8f9cf58c76764954bcb0189cc5b5e94"
+"assets/img/streak.png" = "509ef10bd0c3f9d5a2476ac352b086287055238f5a95242cccc0f627ede64bf6"
+"scripts/main.lua" = "adcb5730341dd45cad646102f73406a79cfdf5d576e103e9366ca61056a9725e"
+"sounds/end.wav" = "462b0571b4a9f79b824390ad0764c4a4835bc5472c61d8afda8853fe0d300cdc"
+"sounds/go.wav" = "bd476f4afef2e946dc86fd6d6983a0f4aba60344266a64cb1157de30f02b5486"
+"sounds/point.wav" = "7e60f10b545682391c173769880946c231706955cc2fa519aaa63b80e860f35b"
+"sounds/tick.wav" = "be2dd548409a8cec10048b4badc2842b90602fee01bc8a63a661349ed3b0c66d"
