@@ -19,6 +19,7 @@
 //! ```
 
 pub mod client;
+pub mod graphics;
 #[cfg(feature = "lua")]
 mod guards;
 pub mod store;
@@ -293,8 +294,15 @@ pub enum Effect {
         volume: f64,
         pos: Option<(f64, f64)>,
     },
-    /// A drawing call.
-    Draw { layer: Layer, op: DrawOp },
+    /// A drawing call. `style` holds an API 2 pack's options for it (empty
+    /// when it gave none); an API 1 pack's draws have none.
+    Draw {
+        layer: Layer,
+        op: DrawOp,
+        style: Option<Box<graphics::Style>>,
+    },
+    /// `oss.burst` (API 2): particles for the client to run.
+    Burst(Box<graphics::Burst>),
     /// `oss.chat_input`: put this text in the player's chat line, unsent.
     ChatInput(String),
     /// `oss.capture_keys`: the pack now holds the keys that type.

@@ -244,6 +244,7 @@ impl Stub {
             aliases: BTreeMap::new(),
             events: BTreeMap::new(),
         };
+        let mut parents: BTreeMap<String, String> = BTreeMap::new();
         let mut i = 0;
         while i < lines.len() {
             let l = lines[i];
@@ -285,7 +286,15 @@ impl Stub {
                             .to_string()
                     })
                     .collect();
-                stub.classes.insert(class.trim().to_string(), fields);
+                // `---@class Name: Parent` inherits Parent's fields.
+                let (name, parent) = match class.split_once(':') {
+                    Some((n, p)) => (n.trim(), Some(p.trim().to_string())),
+                    None => (class.trim(), None),
+                };
+                stub.classes.insert(name.to_string(), fields);
+                if let Some(p) = parent {
+                    parents.insert(name.to_string(), p);
+                }
             } else if let Some(alias) = l.strip_prefix("---@alias ") {
                 let values = lines[i + 1..]
                     .iter()
@@ -317,6 +326,20 @@ impl Stub {
                 stub.events.insert(ev.to_string(), handler_args(f));
             }
             i += 1;
+        }
+        // Each class's fields include its ancestors'.
+        let own = stub.classes.clone();
+        for (name, fields) in &mut stub.classes {
+            let mut at = parents.get(name);
+            while let Some(p) = at {
+                fields.extend(
+                    own.get(p)
+                        .unwrap_or_else(|| panic!("no ---@class {p}"))
+                        .iter()
+                        .cloned(),
+                );
+                at = parents.get(p);
+            }
         }
         stub
     }
@@ -445,15 +468,40 @@ fn the_client_stub_matches_the_spec() {
         .collect();
     assert_eq!(stub.fields("oss.Draw"), &draw_fields);
 
-    // Drawing options: one class per function, `oss.<Function>Options`.
+    // Drawing options: one class per function, `oss.<Function>Options`,
+    // `text_width` as `oss.TextWidthOptions`.
+    let class_of = |f: &str| {
+        let camel: String = f
+            .split('_')
+            .map(|w| w[..1].to_uppercase() + &w[1..])
+            .collect();
+        format!("oss.{camel}Options")
+    };
     let mut options: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for row in spec.table_after("| Function | Option | Values |") {
         let f = cell_names(&row[0]).remove(0);
-        let class = format!("oss.{}{}Options", f[..1].to_uppercase(), &f[1..]);
         options
-            .entry(class)
+            .entry(class_of(&f))
             .or_default()
             .extend(cell_names(&row[1]));
+    }
+    // API 2's options: each on the functions it names, or on every drawing
+    // function for `all`.
+    for row in spec.table_after("| Option | On | Values |") {
+        let option = cell_names(&row[0]).remove(0);
+        let on = if row[1].trim() == "all" {
+            ["panel", "text", "button", "image", "rect", "line"]
+                .map(String::from)
+                .to_vec()
+        } else {
+            cell_names(&row[1])
+        };
+        for f in on {
+            options
+                .entry(class_of(&f))
+                .or_default()
+                .insert(option.clone());
+        }
     }
     let stub_options: BTreeMap<String, BTreeSet<String>> = stub
         .classes
@@ -467,7 +515,7 @@ fn the_client_stub_matches_the_spec() {
         if let Some(f) = name.strip_prefix("Draw.")
             && args.last().is_some_and(|a| a == "opts?")
         {
-            let class = format!("oss.{}{}Options", f[..1].to_uppercase(), &f[1..]);
+            let class = class_of(f);
             assert!(options.contains_key(&class), "{name} has no {class}");
         }
     }

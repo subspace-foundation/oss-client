@@ -14,6 +14,9 @@ use std::sync::Arc;
 use mlua::{Lua, MultiValue, Table, Value as LuaValue};
 
 use crate::Script;
+use crate::graphics;
+#[cfg(feature = "lua")]
+use crate::graphics::{Blend, Burst, Motion, Paint, Pulse, Style, Takes};
 #[cfg(feature = "lua")]
 use crate::store::Saved;
 use crate::store::Store;
@@ -440,6 +443,19 @@ pub struct ClientState {
     /// The host changes them with [`Script::settings_arrived`] so the pack
     /// is told.
     pub settings: Option<PackSettings>,
+    /// The manifest's `api_version`: 2 or more gives the pack the
+    /// [graphics](crate::graphics) of API 2. 0 is taken as 1.
+    pub api_version: u8,
+    /// The pack's images and their sizes in pixels, by pack path: what
+    /// `ui.image_size`, grid fonts and `oss.burst` know of them.
+    pub images: BTreeMap<String, (u32, u32)>,
+}
+
+impl ClientState {
+    /// Whether the pack has API 2's graphics.
+    pub fn graphics(&self) -> bool {
+        self.api_version >= graphics::API_GRAPHICS
+    }
 }
 
 /// Whether `oss.read` may return the pack file at `path`: a file under
@@ -478,7 +494,10 @@ struct Inner {
     bound_keys: BTreeSet<String>,
     sends: (u64, u32),
     sounds: (u64, u32),
+    bursts: (u64, u32),
     draw: Option<(u64, u32)>,
+    /// The keys drawn in this hook call (API 2).
+    keys: BTreeSet<String>,
     generation: u64,
     /// The script has called `oss.commands()`.
     commands_read: bool,
@@ -643,15 +662,310 @@ fn opt_field(opts: &LuaValue, key: &str) -> mlua::Result<Option<String>> {
 
 #[cfg(feature = "lua")]
 /// A colour option: one of the colour names.
-fn opt_color(opts: &LuaValue) -> mlua::Result<Option<Color>> {
+fn opt_color(opts: &LuaValue, api2: bool) -> mlua::Result<Option<Color>> {
     let Some(name) = opt_field(opts, "color")? else {
         return Ok(None);
     };
+    if api2 {
+        return match Paint::parse(&name) {
+            Some(Paint::Name(c)) => Ok(Some(c)),
+            Some(Paint::Hex(_)) => Ok(None),
+            None => Err(mlua::Error::runtime(
+                "opts.color must be a colour name or #rrggbb or #rrggbbaa",
+            )),
+        };
+    }
     Color::NAMES
         .iter()
         .find(|(n, _)| *n == name)
         .map(|(_, c)| Some(*c))
         .ok_or_else(|| mlua::Error::runtime("opts.color must be white, yellow, green, blue or red"))
+}
+
+#[cfg(feature = "lua")]
+fn bad(what: &str, rule: &str) -> mlua::Error {
+    mlua::Error::runtime(format!("{what} must be {rule}"))
+}
+
+#[cfg(feature = "lua")]
+/// A finite number from `lo` to `hi`, or nil.
+fn ranged(v: &LuaValue, what: &str, lo: f64, hi: f64) -> mlua::Result<Option<f64>> {
+    if v.is_nil() {
+        return Ok(None);
+    }
+    let n = number(v, what)?;
+    if !n.is_finite() || n < lo || n > hi {
+        return Err(bad(what, &format!("from {lo} to {hi}")));
+    }
+    Ok(Some(n))
+}
+
+#[cfg(feature = "lua")]
+/// A list of exactly `n` numbers, each finite, or nil.
+fn numbers(v: &LuaValue, what: &str, n: usize) -> mlua::Result<Option<Vec<f64>>> {
+    let t = match v {
+        LuaValue::Nil => return Ok(None),
+        LuaValue::Table(t) => t,
+        _ => return Err(bad(what, &format!("a list of {n} numbers"))),
+    };
+    if t.raw_len() != n {
+        return Err(bad(what, &format!("a list of {n} numbers")));
+    }
+    let mut out = Vec::with_capacity(n);
+    for i in 1..=n {
+        let x = number(&t.raw_get::<LuaValue>(i)?, what)?;
+        if !x.is_finite() {
+            return Err(bad(what, "finite numbers"));
+        }
+        out.push(x);
+    }
+    Ok(Some(out))
+}
+
+#[cfg(feature = "lua")]
+/// A hex colour, or nil.
+fn hex(v: &LuaValue, what: &str) -> mlua::Result<Option<graphics::Rgba>> {
+    match v {
+        LuaValue::Nil => Ok(None),
+        LuaValue::String(s) => graphics::parse_hex(&s.to_string_lossy())
+            .map(Some)
+            .ok_or_else(|| bad(what, "#rrggbb or #rrggbbaa")),
+        _ => Err(bad(what, "#rrggbb or #rrggbbaa")),
+    }
+}
+
+#[cfg(feature = "lua")]
+fn opt_blend(v: &LuaValue, what: &str) -> mlua::Result<Option<Blend>> {
+    match v {
+        LuaValue::Nil => Ok(None),
+        LuaValue::String(s) => match &*s.to_string_lossy() {
+            "normal" => Ok(Some(Blend::Normal)),
+            "add" => Ok(Some(Blend::Add)),
+            _ => Err(bad(what, "normal or add")),
+        },
+        _ => Err(bad(what, "normal or add")),
+    }
+}
+
+#[cfg(feature = "lua")]
+/// The `from` table: some of `x`, `y`, `alpha`, `scale` and `rotate`.
+fn opt_from(v: &LuaValue) -> mlua::Result<Option<Motion>> {
+    let t = match v {
+        LuaValue::Nil => return Ok(None),
+        LuaValue::Table(t) => t,
+        _ => return Err(bad("opts.from", "a table")),
+    };
+    let get = |k: &str| t.raw_get::<LuaValue>(k);
+    Ok(Some(Motion {
+        x: ranged(&get("x")?, "opts.from.x", -f64::MAX, f64::MAX)?,
+        y: ranged(&get("y")?, "opts.from.y", -f64::MAX, f64::MAX)?,
+        alpha: ranged(&get("alpha")?, "opts.from.alpha", 0.0, 1.0)?,
+        scale: ranged(&get("scale")?, "opts.from.scale", 0.0, graphics::MAX_SCALE)?,
+        rotate: ranged(&get("rotate")?, "opts.from.rotate", -f64::MAX, f64::MAX)?,
+    }))
+}
+
+#[cfg(feature = "lua")]
+fn opt_pulse(v: &LuaValue) -> mlua::Result<Option<Pulse>> {
+    let t = match v {
+        LuaValue::Nil => return Ok(None),
+        LuaValue::Table(t) => t,
+        _ => return Err(bad("opts.pulse", "a table")),
+    };
+    let get = |k: &str| t.raw_get::<LuaValue>(k);
+    let rate = ranged(&get("rate")?, "opts.pulse.rate", 0.05, 20.0)?
+        .ok_or_else(|| bad("opts.pulse", "a table with a rate"))?;
+    let alpha = ranged(&get("alpha")?, "opts.pulse.alpha", 0.0, 1.0)?;
+    let scale = ranged(&get("scale")?, "opts.pulse.scale", 0.0, graphics::MAX_SCALE)?;
+    if alpha.is_none() && scale.is_none() {
+        return Err(bad("opts.pulse", "a table with alpha or scale"));
+    }
+    Ok(Some(Pulse { rate, alpha, scale }))
+}
+
+#[cfg(feature = "lua")]
+/// An API 2 pack's options for a call to `function`: only the ones it takes.
+/// `images` are the pack's images, for `font`.
+fn style(
+    opts: &LuaValue,
+    function: &str,
+    images: &BTreeMap<String, (u32, u32)>,
+) -> mlua::Result<Style> {
+    let takes = Takes::of(function);
+    let get = |k: &str| option(opts, k);
+    let any = -f64::MAX;
+    let mut s = Style {
+        alpha: ranged(&get("alpha")?, "opts.alpha", 0.0, 1.0)?,
+        blend: opt_blend(&get("blend")?, "opts.blend")?,
+        key: match get("key")? {
+            LuaValue::Nil => None,
+            LuaValue::String(k) => {
+                let b = k.as_bytes();
+                if b.is_empty() || b.len() > graphics::MAX_KEY_BYTES {
+                    return Err(bad("opts.key", "1 to 64 bytes"));
+                }
+                Some(String::from_utf8_lossy(&b).into_owned())
+            }
+            _ => return Err(bad("opts.key", "a string")),
+        },
+        ease: ranged(&get("ease")?, "opts.ease", 0.0, 2.0)?,
+        from: opt_from(&get("from")?)?,
+        spin: ranged(&get("spin")?, "opts.spin", -50.0, 50.0)?,
+        pulse: opt_pulse(&get("pulse")?)?,
+        ..Style::default()
+    };
+    if takes.color
+        && let LuaValue::String(c) = get("color")?
+        && let Some(Paint::Hex(rgba)) = Paint::parse(&c.to_string_lossy())
+    {
+        s.color = Some(rgba);
+    }
+    if takes.transform {
+        s.rotate = ranged(&get("rotate")?, "opts.rotate", any, f64::MAX)?;
+        s.scale = ranged(&get("scale")?, "opts.scale", 0.0, graphics::MAX_SCALE)?;
+        s.pivot = numbers(&get("pivot")?, "opts.pivot", 2)?.map(|p| (p[0], p[1]));
+    }
+    if takes.image {
+        s.tint = hex(&get("tint")?, "opts.tint")?;
+        if let Some(r) = numbers(&get("src")?, "opts.src", 4)? {
+            if r[0] < 0.0 || r[1] < 0.0 || r[2] <= 0.0 || r[3] <= 0.0 {
+                return Err(bad(
+                    "opts.src",
+                    "{x, y, w, h} with x, y at least 0 and w, h above 0",
+                ));
+            }
+            s.src = Some([r[0], r[1], r[2], r[3]]);
+        }
+    }
+    if takes.font {
+        let (font, advance) = font_options(opts, images)?;
+        s.font = font;
+        s.font_advance = advance;
+    }
+    if takes.width {
+        s.width = ranged(&get("width")?, "opts.width", 1.0, 8.0)?;
+    }
+    Ok(s)
+}
+
+#[cfg(feature = "lua")]
+/// `font` (one of the pack's images) and `font_advance`.
+fn font_options(
+    opts: &LuaValue,
+    images: &BTreeMap<String, (u32, u32)>,
+) -> mlua::Result<(Option<String>, Option<f64>)> {
+    let font = opt_field(opts, "font")?;
+    if let Some(f) = &font
+        && !images.contains_key(f)
+    {
+        return Err(mlua::Error::runtime(format!(
+            "opts.font: {f} is not one of the pack's images"
+        )));
+    }
+    let advance = ranged(
+        &option(opts, "font_advance")?,
+        "opts.font_advance",
+        1.0,
+        256.0,
+    )?;
+    Ok((font, advance))
+}
+
+#[cfg(feature = "lua")]
+/// A `{min, max}` or `{start, end}` member of a burst: two numbers, or one
+/// meaning both, each from `lo` to `hi`.
+fn pair(v: &LuaValue, what: &str, lo: f64, hi: f64) -> mlua::Result<Option<(f64, f64)>> {
+    let (a, b) = match v {
+        LuaValue::Nil => return Ok(None),
+        LuaValue::Table(_) => {
+            let p = numbers(v, what, 2)?.unwrap_or_default();
+            (p[0], p[1])
+        }
+        v => {
+            let n = number(v, what)?;
+            (n, n)
+        }
+    };
+    for n in [a, b] {
+        if !n.is_finite() || n < lo || n > hi {
+            return Err(bad(what, &format!("from {lo} to {hi}")));
+        }
+    }
+    Ok(Some((a, b)))
+}
+
+#[cfg(feature = "lua")]
+/// `oss.burst`'s table, checked, with defaults filled in. `None` for an
+/// `image` the pack does not have.
+fn burst(spec: &LuaValue, images: &BTreeMap<String, (u32, u32)>) -> mlua::Result<Option<Burst>> {
+    let LuaValue::Table(t) = spec else {
+        return Err(bad("oss.burst", "given a table"));
+    };
+    let get = |k: &str| t.raw_get::<LuaValue>(k);
+    let layer = match get("layer")? {
+        LuaValue::Nil => Layer::Hud,
+        LuaValue::String(l) if &*l.to_string_lossy() == "hud" => Layer::Hud,
+        LuaValue::String(l) if &*l.to_string_lossy() == "world" => Layer::World,
+        _ => return Err(bad("oss.burst: layer", "hud or world")),
+    };
+    let any = f64::MAX;
+    let x = ranged(&get("x")?, "oss.burst: x", -any, any)?
+        .ok_or_else(|| bad("oss.burst: x", "a number"))?;
+    let y = ranged(&get("y")?, "oss.burst: y", -any, any)?
+        .ok_or_else(|| bad("oss.burst: y", "a number"))?;
+    let mut b = Burst::at(layer, x, y);
+    if let Some(n) = ranged(
+        &get("count")?,
+        "oss.burst: count",
+        1.0,
+        graphics::MAX_BURST as f64,
+    )? {
+        b.count = n.floor() as u32;
+    }
+    if let Some(p) = pair(&get("speed")?, "oss.burst: speed", 0.0, 2000.0)? {
+        b.speed = p;
+    }
+    if let Some(p) = pair(&get("angle")?, "oss.burst: angle", -any, any)? {
+        b.angle = p;
+    }
+    if let Some(p) = pair(&get("life")?, "oss.burst: life", 0.05, 5.0)? {
+        b.life = p;
+    }
+    if let Some(p) = pair(&get("scale")?, "oss.burst: scale", 0.0, graphics::MAX_SCALE)? {
+        b.scale = p;
+    }
+    if let Some(p) = pair(&get("alpha")?, "oss.burst: alpha", 0.0, 1.0)? {
+        b.alpha = p;
+    }
+    match get("color")? {
+        LuaValue::Nil => {}
+        LuaValue::String(c) => {
+            b.color = Paint::parse(&c.to_string_lossy())
+                .ok_or_else(|| bad("oss.burst: color", "a colour name or a hex colour"))?;
+        }
+        _ => return Err(bad("oss.burst: color", "a colour name or a hex colour")),
+    }
+    if let Some(bl) = opt_blend(&get("blend")?, "oss.burst: blend")? {
+        b.blend = bl;
+    }
+    if let Some(d) = ranged(&get("drag")?, "oss.burst: drag", 0.0, 20.0)? {
+        b.drag = d;
+    }
+    if let Some(g) = ranged(&get("gravity")?, "oss.burst: gravity", -2000.0, 2000.0)? {
+        b.gravity = g;
+    }
+    match get("image")? {
+        LuaValue::Nil => {}
+        LuaValue::String(i) => {
+            let i = i.to_string_lossy();
+            if !images.contains_key(&*i) {
+                return Ok(None);
+            }
+            b.image = Some(i.to_string());
+        }
+        _ => return Err(bad("oss.burst: image", "a pack path")),
+    }
+    Ok(Some(b))
 }
 
 #[cfg(feature = "lua")]
@@ -754,6 +1068,30 @@ impl Api for ClientApi {
                 Ok(true)
             })?,
         )?;
+
+        if self.0.borrow().state.graphics() {
+            let (inner, h) = (self.0.clone(), host.clone());
+            oss.raw_set(
+                "burst",
+                lua.create_function(move |_, spec: LuaValue| {
+                    let mut i = inner.borrow_mut();
+                    let Some(b) = burst(&spec, &i.state.images)? else {
+                        return Ok(false);
+                    };
+                    let second = h.now_ms() / 1000;
+                    if i.bursts.0 != second {
+                        i.bursts = (second, 0);
+                    }
+                    if i.bursts.1 >= graphics::BURSTS_PER_SECOND {
+                        return Ok(false);
+                    }
+                    i.bursts.1 += 1;
+                    drop(i);
+                    h.effect(Effect::Burst(Box::new(b)));
+                    Ok(true)
+                })?,
+            )?;
+        }
 
         let (inner, h) = (self.0.clone(), host.clone());
         oss.raw_set(
@@ -1162,78 +1500,105 @@ fn draw_context(
     layer: Layer,
     screen: Screen,
 ) -> mlua::Result<Table> {
-    let generation = {
+    let (generation, api2) = {
         let mut i = inner.borrow_mut();
         i.generation += 1;
         i.draw = Some((i.generation, 0));
-        i.generation
+        i.keys.clear();
+        (i.generation, i.state.graphics())
     };
     let ctx = lua.create_table()?;
     ctx.raw_set("width", screen.width)?;
     ctx.raw_set("height", screen.height)?;
     ctx.raw_set("scale", screen.scale)?;
-    type Build = fn(&MultiValue) -> mlua::Result<DrawOp>;
-    let ops: [(&str, Build); 6] = [
-        ("panel", |a| {
-            Ok(DrawOp::Panel {
-                x: number(&arg(a, 0), "ui.panel: x")?,
-                y: number(&arg(a, 1), "ui.panel: y")?,
-                w: number(&arg(a, 2), "ui.panel: w")?,
-                h: number(&arg(a, 3), "ui.panel: h")?,
-                title: opt_field(&arg(a, 4), "title")?,
-            })
-        }),
-        ("text", |a| {
-            let opts = arg(a, 3);
-            Ok(DrawOp::Text {
-                x: number(&arg(a, 0), "ui.text: x")?,
-                y: number(&arg(a, 1), "ui.text: y")?,
-                text: text(&arg(a, 2), "ui.text: text")?,
-                color: opt_color(&opts)?,
-                align: opt_align(&opts)?,
-            })
-        }),
-        ("button", |a| {
-            Ok(DrawOp::Button {
-                x: number(&arg(a, 0), "ui.button: x")?,
-                y: number(&arg(a, 1), "ui.button: y")?,
-                w: number(&arg(a, 2), "ui.button: w")?,
-                h: number(&arg(a, 3), "ui.button: h")?,
-                label: text(&arg(a, 4), "ui.button: label")?,
-                id: opt_field(&arg(a, 5), "id")?,
-            })
-        }),
-        ("image", |a| {
-            Ok(DrawOp::Image {
-                asset: text(&arg(a, 0), "ui.image: asset")?,
-                x: number(&arg(a, 1), "ui.image: x")?,
-                y: number(&arg(a, 2), "ui.image: y")?,
-                w: opt_number(&arg(a, 3), "ui.image: w")?,
-                h: opt_number(&arg(a, 4), "ui.image: h")?,
-            })
-        }),
-        ("rect", |a| {
-            let opts = arg(a, 4);
-            Ok(DrawOp::Rect {
-                x: number(&arg(a, 0), "ui.rect: x")?,
-                y: number(&arg(a, 1), "ui.rect: y")?,
-                w: number(&arg(a, 2), "ui.rect: w")?,
-                h: number(&arg(a, 3), "ui.rect: h")?,
-                color: opt_color(&opts)?,
-                fill: opt_bool(&opts, "fill")?,
-            })
-        }),
-        ("line", |a| {
-            Ok(DrawOp::Line {
-                x1: number(&arg(a, 0), "ui.line: x1")?,
-                y1: number(&arg(a, 1), "ui.line: y1")?,
-                x2: number(&arg(a, 2), "ui.line: x2")?,
-                y2: number(&arg(a, 3), "ui.line: y2")?,
-                color: opt_color(&arg(a, 4))?,
-            })
-        }),
+    type Build = fn(&MultiValue, bool) -> mlua::Result<DrawOp>;
+    // Each function, how it builds its draw, and which argument holds its
+    // options.
+    let ops: [(&str, Build, usize); 6] = [
+        (
+            "panel",
+            |a, _| {
+                Ok(DrawOp::Panel {
+                    x: number(&arg(a, 0), "ui.panel: x")?,
+                    y: number(&arg(a, 1), "ui.panel: y")?,
+                    w: number(&arg(a, 2), "ui.panel: w")?,
+                    h: number(&arg(a, 3), "ui.panel: h")?,
+                    title: opt_field(&arg(a, 4), "title")?,
+                })
+            },
+            4,
+        ),
+        (
+            "text",
+            |a, api2| {
+                let opts = arg(a, 3);
+                Ok(DrawOp::Text {
+                    x: number(&arg(a, 0), "ui.text: x")?,
+                    y: number(&arg(a, 1), "ui.text: y")?,
+                    text: text(&arg(a, 2), "ui.text: text")?,
+                    color: opt_color(&opts, api2)?,
+                    align: opt_align(&opts)?,
+                })
+            },
+            3,
+        ),
+        (
+            "button",
+            |a, _| {
+                Ok(DrawOp::Button {
+                    x: number(&arg(a, 0), "ui.button: x")?,
+                    y: number(&arg(a, 1), "ui.button: y")?,
+                    w: number(&arg(a, 2), "ui.button: w")?,
+                    h: number(&arg(a, 3), "ui.button: h")?,
+                    label: text(&arg(a, 4), "ui.button: label")?,
+                    id: opt_field(&arg(a, 5), "id")?,
+                })
+            },
+            5,
+        ),
+        (
+            "image",
+            |a, _| {
+                Ok(DrawOp::Image {
+                    asset: text(&arg(a, 0), "ui.image: asset")?,
+                    x: number(&arg(a, 1), "ui.image: x")?,
+                    y: number(&arg(a, 2), "ui.image: y")?,
+                    w: opt_number(&arg(a, 3), "ui.image: w")?,
+                    h: opt_number(&arg(a, 4), "ui.image: h")?,
+                })
+            },
+            5,
+        ),
+        (
+            "rect",
+            |a, api2| {
+                let opts = arg(a, 4);
+                Ok(DrawOp::Rect {
+                    x: number(&arg(a, 0), "ui.rect: x")?,
+                    y: number(&arg(a, 1), "ui.rect: y")?,
+                    w: number(&arg(a, 2), "ui.rect: w")?,
+                    h: number(&arg(a, 3), "ui.rect: h")?,
+                    color: opt_color(&opts, api2)?,
+                    fill: opt_bool(&opts, "fill")?,
+                })
+            },
+            4,
+        ),
+        (
+            "line",
+            |a, api2| {
+                Ok(DrawOp::Line {
+                    x1: number(&arg(a, 0), "ui.line: x1")?,
+                    y1: number(&arg(a, 1), "ui.line: y1")?,
+                    x2: number(&arg(a, 2), "ui.line: x2")?,
+                    y2: number(&arg(a, 3), "ui.line: y2")?,
+                    color: opt_color(&arg(a, 4), api2)?,
+                })
+            },
+            4,
+        ),
     ];
-    for (name, build) in ops {
+    for (name, build, opts_at) in ops {
         let (inner, host) = (inner.clone(), host.clone());
         ctx.raw_set(
             name,
@@ -1256,10 +1621,29 @@ fn draw_context(
                         }
                     }
                 }
-                host.effect(Effect::Draw {
-                    layer,
-                    op: build(&args)?,
-                });
+                let op = build(&args, api2)?;
+                let style = if api2 {
+                    let mut i = inner.borrow_mut();
+                    let st = style(&arg(&args, opts_at), name, &i.state.images)?;
+                    if let Some(k) = &st.key {
+                        if i.keys.contains(k) {
+                            return Err(mlua::Error::runtime(format!(
+                                "the key {k} is drawn twice in one hook"
+                            )));
+                        }
+                        if i.keys.len() >= graphics::MAX_KEYS {
+                            return Err(limit(format!(
+                                "more than {} keyed shapes in one hook",
+                                graphics::MAX_KEYS
+                            )));
+                        }
+                        i.keys.insert(k.clone());
+                    }
+                    Some(Box::new(st))
+                } else {
+                    None
+                };
+                host.effect(Effect::Draw { layer, op, style });
                 Ok(())
             })?,
         )?;
@@ -1284,17 +1668,59 @@ fn draw_context(
         Layer::World => 1.0,
     };
     let check = live.clone();
-    ctx.raw_set(
-        "text_width",
-        lua.create_function(move |_, s: LuaValue| {
+    ctx.raw_set("text_width", {
+        let inner = inner.clone();
+        lua.create_function(move |_, (s, opts): (LuaValue, LuaValue)| {
             check()?;
             let LuaValue::String(s) = s else {
                 return Err(mlua::Error::runtime("ui.text_width: text must be a string"));
             };
-            let chars = String::from_utf8_lossy(&s.as_bytes()).chars().count();
-            Ok(chars as f64 * screen.glyph_width * per_unit)
-        })?,
-    )?;
+            let chars = String::from_utf8_lossy(&s.as_bytes()).chars().count() as f64;
+            if !api2 {
+                return Ok(chars * screen.glyph_width * per_unit);
+            }
+            // API 2: a grid font's advance, and the scale.
+            let i = inner.borrow();
+            let (font, advance) = font_options(&opts, &i.state.images)?;
+            let scale = ranged(
+                &option(&opts, "scale")?,
+                "opts.scale",
+                0.0,
+                graphics::MAX_SCALE,
+            )?
+            .unwrap_or(1.0);
+            let advance = match (advance, font) {
+                (Some(a), _) => a,
+                (None, Some(f)) => graphics::font_cell(i.state.images[&f]).0 as f64,
+                (None, None) => screen.glyph_width,
+            };
+            Ok(chars * advance * scale * per_unit)
+        })?
+    })?;
+    if api2 {
+        let inner = inner.clone();
+        let check = live.clone();
+        ctx.raw_set(
+            "image_size",
+            lua.create_function(move |_, asset: LuaValue| {
+                check()?;
+                let LuaValue::String(a) = asset else {
+                    return Err(mlua::Error::runtime(
+                        "ui.image_size: the asset must be a string",
+                    ));
+                };
+                Ok(
+                    match inner.borrow().state.images.get(&*a.to_string_lossy()) {
+                        Some(&(w, h)) => MultiValue::from_vec(vec![
+                            LuaValue::Integer(w as mlua::Integer),
+                            LuaValue::Integer(h as mlua::Integer),
+                        ]),
+                        None => MultiValue::from_vec(vec![LuaValue::Nil]),
+                    },
+                )
+            })?,
+        )?;
+    }
     ctx.raw_set(
         "from_world",
         lua.create_function(move |_, (x, y): (LuaValue, LuaValue)| {

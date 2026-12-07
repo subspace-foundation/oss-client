@@ -22,9 +22,9 @@ use sha2::{Digest, Sha256};
 
 use crate::store::{BlobStore, FolderStore, Stored};
 
-/// The pack script API this client implements. No script runtime exists yet;
-/// 1 is the first version, and the lowest a pack may ask for.
-pub const API_VERSION: u8 = 1;
+/// The pack script API this client implements: 2, API 1 plus the graphics
+/// of `lua-client-api` "Graphics (API 2)". A pack asks for 1 or 2.
+pub const API_VERSION: u8 = 2;
 /// Largest archive, in bytes (`too_large`).
 pub const MAX_ARCHIVE: usize = 4 * 1024 * 1024;
 /// Most files in a pack, `manifest.toml` included (`too_many_files`).

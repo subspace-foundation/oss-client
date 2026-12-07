@@ -339,6 +339,46 @@ and `from_world` do not count toward the 1000 drawing calls per hook.
 that starts or is reloaded while the player is in an arena gets `on_arena_enter(name)`
 right after `on_load`, so it needs no separate start-up path.
 
+## Graphics (API 2)
+
+A pack whose manifest says `api_version = 2` can look like a modern game rather
+than the 1998 HUD. Everything below is drawn by the client every frame from
+what the hook drew, so the script still runs only on ticks and events. The
+spec's "Graphics (API 2)" section has every option and range.
+
+- **Colour and glow.** `color = "#ffb040"` (or `"#rrggbbaa"`) on text, rects and
+  lines. `alpha = 0.6` on anything. `blend = "add"` adds a shape to what is beneath
+  it, so a soft image over the dark field becomes a glow. Keep the colour
+  names for meaning (your team, other teams, warnings): they follow the
+  player's palette.
+- **Rotation and scale.** `rotate` (radians, clockwise), `scale` (0 to 16)
+  and `pivot = {px, py}` (fractions of the shape's box; default the centre)
+  on images, rects, panels and text.
+- **Sprite sheets.** `ui.image(asset, x, y, w, h, {src = {x, y, w, h}})`
+  draws part of an image. `tint` multiplies a colour in, and
+  `ui.image_size(asset)` gives an image's size.
+- **Your own font.** `font = "fonts/display.png"` on `ui.text`: an image of
+  16 × 6 cells holding the characters 32 to 127 in order. Draw the font in
+  white and colour it with `color`. `ui.text_width(text, {font = ..., scale = ...})`
+  measures with it.
+- **Motion.** Give a shape a `key` and the client keeps it as an element:
+  - `ease = 0.25` glides it to wherever the next hook run draws it;
+  - `from = {x = ..., alpha = 0}` is where a new element starts, so it
+    slides or fades in;
+  - `spin` turns it continuously;
+  - `pulse = {rate = 2, alpha = 0.4}` makes it breathe.
+
+  To fade an element out, keep drawing it at `alpha = 0` with `ease`.
+- **Particles.** `oss.burst{x = ..., y = ..., image = "img/spark.png", count = 40,
+  speed = {60, 220}, life = {0.4, 0.9}, alpha = {1, 0}, blend = "add"}` from any
+  hook. `layer = "world"` places it in world pixels. A pack may start 8 bursts a
+  second and have 512 particles alive.
+
+The client also caps each pack's drawing at four screens of area a frame, so
+big scales and stacked glows cannot slow the game. `oss-pack validate`
+accepts `api_version = 2`; a client that only knows API 1 refuses such a pack,
+so offer a v2 pack where the zone's players run a current client.
+
 ## The selected ship and the chat line
 
 A click on a ship the game shows, on screen or on the radar, selects it; a click on
@@ -464,7 +504,7 @@ The [Lighting](../examples/lighting) example writes out the client's own look.
 
 The checks enforce the spec's limits. A pack is at most 4 MiB zipped and 16 MiB unpacked,
 with at most 256 files and no script over 256 KiB. `api_version` must be one the client
-supports (1 today). The pack-format page of the extension spec has every field and rule;
+supports (1 or 2 today). The pack-format page of the extension spec has every field and rule;
 `validate` tells you which one a pack breaks.
 
 While it runs, a script gets the spec's sandbox budget: about 100 000 instructions per call

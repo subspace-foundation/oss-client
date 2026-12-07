@@ -1,7 +1,7 @@
 ---
 id: lua-client-api
 title: Lua client pack API
-version: 0.6.0
+version: 0.10.0
 status: draft
 ops: [run]
 errors: []
@@ -18,10 +18,12 @@ sandbox.
 
 ## Compatibility
 
-The API is versioned by the manifest's `api_version` (this page is API 1),
-and a client refuses a pack written for a newer API
-([pack format](pack-format.md#compatibility-gates)). Within API 1, new
-functions and hooks may be added; existing ones do not change meaning.
+The API is versioned by the manifest's `api_version`. This page is API 1,
+and API 2 is API 1 plus [Graphics (API 2)](#graphics-api-2). A client refuses
+a pack written for an API it does not implement
+([pack format](pack-format.md#compatibility-gates)). Within an API, new
+functions and hooks may be added; existing ones do not change meaning. A
+client that implements API 2 runs API 1 packs exactly as API 1 says.
 
 The script is a view and a request: it draws, plays sounds and asks the server
 for things. The server decides everything that affects play. A script never
@@ -42,11 +44,13 @@ with its own budget. All are optional.
 | `on_tick(dt)` | Every client frame or logic tick. | seconds since the last tick |
 | `on_draw_world(g)` | While the world is drawn, in world pixels. | drawing context |
 | `on_draw_hud(ui)` | While the HUD is drawn, in [HUD units](#units). | [drawing context](#drawing) |
-| `on_ui_event(ev)` | [Input](#input) for this pack. | event table |
+| `on_ui_event(ev)` | [Input](#input) for this pack, the [selection](#selecting-a-ship) changed, or the pack's [key capture](#menu-keys-and-key-capture) ended. | event table |
 | `on_ext(payload)` | `DATA` arrived for this pack. | payload string |
 | `on_kill(ev)` | A player in the arena was killed. | [kill event](#game-events) |
 | `on_chat(ev)` | A chat message the player can see. | [chat event](#game-events) |
 | `on_commands()` | What `oss.commands()` returns changed. | |
+| `on_settings()` | What [`oss.settings()` or `oss.can_configure()`](#pack-settings) returns changed. | |
+| `on_configured(ok, reason)` | The zone answered the pack's [`oss.configure`](#pack-settings). | `true`, or `false` and a reason |
 
 An error in `on_load` is reported, and the pack keeps running; a failure in
 the main chunk means the pack never starts. On [reload](lua-sandbox.md#reload)
@@ -76,10 +80,20 @@ its listed values, is a runtime error.
 | `oss.visible_players()` | A list of visible players. |
 | `oss.arena_name()` | The arena name, or `nil`. |
 | `oss.commands()` | The zone's [commands](#commands) the player may use. |
+| `oss.selected()` | The [selected](#selecting-a-ship) player's `pid`, or `nil`. |
+| `oss.chat_input(text)` | `true`: `text` is now in the [chat line](#the-chat-line), unsent. |
 | `oss.is_wall(x, y)` | Whether the map stops a ship at a world pixel, or `nil`. |
 | `oss.bind_key(key)` | `true` if the key is now bound to the pack. |
+| `oss.bind_menu_key(key)` | `true` if the key now [opens the pack's menu](#menu-keys-and-key-capture). |
+| `oss.capture_keys()` | `true` if the pack now [holds the keyboard's letters](#menu-keys-and-key-capture). |
+| `oss.release_keys()` | `true` if the pack held the capture and gave it back. |
+| `oss.read(asset)` | The text of one of the pack's [data files](#reading-the-packs-files), or `nil`. |
 | `oss.save(key, value)` | `true` if saved, `false` if over the size cap. |
 | `oss.load(key)` | The saved value, or `nil`. |
+| `oss.settings()` | The zone's [settings](#pack-settings) for this pack in this arena, or `nil`. |
+| `oss.can_configure()` | Whether the zone lets this player change them. |
+| `oss.configure(changes)` | `true` if the change was sent, or `false` and a reason. |
+| `oss.burst(spec)` | API 2: `true` if the [burst](#particles) started. |
 
 A wrong argument type is a runtime error in every function. Client scripts
 have no `server`, `on` or `store` globals; `oss.save` and `oss.load` are
@@ -108,6 +122,15 @@ the sound's pack path. `volume` defaults to 1 and is clamped to 0–1. `x` and
 `y`, when given, place the sound in the world in pixels; otherwise it plays
 without position. It returns `false`, without error, for a path the pack does
 not contain, and after 8 sounds in a second of host time.
+
+### Reading the pack's files
+
+`oss.read(asset)` returns the content of one of the pack's own files as a
+string: a file under `assets/` whose extension is `txt` or `json`. For any
+other path, or a file the pack does not contain, it returns `nil`. A pack
+keeps tables (a phrase list, a layout) as data files this way instead of as
+Lua source. It reads only its own pack. A non-string `asset` is a runtime
+error.
 
 ### Game state
 
@@ -233,11 +256,12 @@ world context `g` of `on_draw_world`, in world pixels with the game's camera.
 | `ui.panel(x, y, w, h, opts?)` | A panel. |
 | `ui.text(x, y, text, opts?)` | Text. |
 | `ui.button(x, y, w, h, label, opts?)` | A button. |
-| `ui.image(asset, x, y, w?, h?)` | One of the pack's images. |
+| `ui.image(asset, x, y, w?, h?, opts?)` | One of the pack's images. `opts` is [API 2](#more-options). |
 | `ui.rect(x, y, w, h, opts?)` | A rectangle, outlined or filled. |
 | `ui.line(x1, y1, x2, y2, opts?)` | A straight line, one unit wide. |
-| `ui.text_width(text)` | The width `text` takes when drawn, in the context's units. It counts characters (UTF-8), not bytes. |
+| `ui.text_width(text, opts?)` | The width `text` takes when drawn, in the context's units. It counts characters (UTF-8), not bytes. `opts` is [API 2](#more-options). |
 | `ui.from_world(x, y)` | Where world pixel (`x`, `y`) is on this context: two numbers. |
+| `ui.image_size(asset)` | API 2: an image's width and height in pixels, or `nil` ([more options](#more-options)). |
 
 The options, all optional:
 
@@ -289,15 +313,200 @@ Colour names are the game's text colours:
 | `"blue"` | Other teams. |
 | `"red"` | Warnings. |
 
-The client draws them in its own palette, which a player may change. A pack
-names a colour, never an RGB value.
+The client draws them in its own palette, which a player may change. In API 1
+a pack names a colour, never an RGB value; API 2 adds
+[hex colours](#more-options) for a pack's own art.
 
 - A context is valid only during the hook it was passed to. Using a saved
   context later is a runtime error.
 - At most 1000 drawing calls per hook call; more is a `limit` error.
   `text_width` and `from_world` draw nothing and do not count.
 - Drawing is immediate: what the hook draws this frame is what is shown this
-  frame.
+  frame, except for the [motion](#motion) an API 2 pack asks the client for.
+
+## Graphics (API 2)
+
+A pack whose manifest says `api_version = 2` gets everything on this page,
+plus the drawing below. It adds:
+
+- colour of the pack's own choosing, and opacity;
+- rotation and scale;
+- sprite-sheet frames;
+- an additive glow;
+- motion the client runs every frame;
+- particles;
+- fonts made from the pack's own images.
+
+A client that implements this section supports API 2. A client that does not
+refuses the pack ([pack format](pack-format.md#compatibility-gates)).
+
+**In an API 1 pack** none of this exists:
+- an option this section adds is [ignored](#hooks), as any unknown option is;
+- a colour that is not a name is still a runtime error;
+- `oss.burst` and `ui.image_size` are `nil`.
+
+The script's budgets do not change. Everything that moves between hook runs is
+run by the client, from what the hook drew, at no cost to the script.
+
+### More options
+
+In API 2, these options are added to the [drawing](#drawing) functions. All
+are optional. `ui.image` takes them as a sixth argument:
+`ui.image(asset, x, y, w?, h?, opts?)`. `ui.text_width` takes `font`, `font_advance` and
+`scale` as a second argument: `ui.text_width(text, opts?)`.
+
+| Option | On | Values |
+|---|---|---|
+| `color` | `text`, `rect`, `line` | A [colour name](#colours), or `"#rrggbb"` or `"#rrggbbaa"` in hex digits (either case). |
+| `alpha` | all | 0 to 1, default 1: multiplied into the shape's opacity. |
+| `blend` | all | `"normal"` (default) or `"add"`: the shape's colour, times its opacity, is added to what is beneath it. |
+| `rotate` | `panel`, `text`, `image`, `rect` | Radians, any finite number; positive turns clockwise on screen. Default 0. |
+| `scale` | `panel`, `text`, `image`, `rect`, `text_width` | 0 to 16, default 1. |
+| `pivot` | `panel`, `text`, `image`, `rect` | `{px, py}`, finite numbers: the point that `rotate` and `scale` keep still, as a fraction of the shape's box. Default `{0.5, 0.5}`, its centre. |
+| `tint` | `image` | A hex colour as for `color`: multiplied into the image's pixels. Default white. |
+| `src` | `image` | `{x, y, w, h}` in the image's pixels, `x` and `y` at least 0, `w` and `h` above 0: draw only that part of the image. |
+| `font` | `text`, `text_width` | A pack path of an image that is a [grid font](#grid-fonts). |
+| `font_advance` | `text`, `text_width` | 1 to 256: the units a character moves the next one, at scale 1. Default: the grid cell's width. |
+| `width` | `line` | 1 to 8, default 1: the line's width in the context's units. |
+| `key` | all | A string of 1 to 64 bytes naming the shape as [the same element](#motion) from one hook run to the next. |
+| `ease` | all | 0 to 2 seconds, default 0: how the [element](#motion) moves to new values. |
+| `from` | all | A table of some of `x`, `y`, `alpha`, `scale` and `rotate` (values as above; `x` and `y` finite): where a new [element](#motion) starts. |
+| `spin` | all | Radians a second, −50 to 50, default 0: the client keeps turning the [element](#motion). |
+| `pulse` | all | `{rate = r, alpha = a, scale = s}`. `rate` is 0.05 to 20 cycles a second and is required, with `alpha` or `scale` or both: the [element](#motion) swings between its own value and these. |
+
+A wrong type, or a value outside its range, is a runtime error. That includes:
+- a `pivot` or `src` that is not a list of 2 or 4 numbers;
+- `pulse` without `rate`, or with neither `alpha` nor `scale`.
+
+An option given to a function it is not listed for is ignored.
+
+**The shape's box.** Here is the box of each shape. `rotate`, `scale` and
+`pivot` apply to that box, and to everything inside it:
+
+| Shape | Box |
+|---|---|
+| `panel` | `x`, `y`, `w`, `h`. |
+| `rect` | `x`, `y`, `w`, `h`. |
+| `image` | `x`, `y`, `w`, `h`. `w` and `h` default to the size of `src`, or of the whole image. |
+| `text` | Its left edge after `align`, its top `y`, as wide as `text_width` (without `scale`) and as tall as the font's line. |
+
+`scale` on text grows it about the pivot like any shape. A pack that wants big
+text at a point uses `pivot = {0, 0}`, or the alignment's own edge.
+
+`ui.text_width(text, opts)` with `scale` returns the scaled width.
+`ui.image_size(asset)` returns the width and height of one of the pack's
+images in pixels, or `nil` for a path that is not one. Neither one draws or
+counts toward the cap.
+
+**Colour.** A hex colour is drawn as given. The player's palette changes the
+names, never hex colours. A pack still uses names where colour means
+something in the game, such as the player's team, other teams and warnings, so
+the meaning follows the player's palette.
+
+### Grid fonts
+
+A grid font is one of the pack's images laid out as 16 columns and 6 rows of
+equal cells, holding the characters 32 to 127 in order: cell `c − 32`, left to
+right, then top to bottom. The cell is the image's width divided by 16 and
+its height divided by 6, rounded down. It is also the font's line height.
+
+`text` with `font` draws each character's cell. `font_advance` sets how far
+each character moves the next; the default is the cell's width.
+- A character outside 32 to 126 draws cell `?` (63).
+- `color` (default white), `alpha` and `blend` multiply into the cell's pixels,
+  so a font drawn in white can be drawn in any colour.
+
+`text_width(text, {font = f})` is the number of characters (UTF-8) times the
+advance, times `scale`.
+
+`font` naming a path that is not one of the pack's images is a runtime error,
+both on `text` and on `text_width`.
+
+### Motion
+
+A hook runs on ticks and events, not every frame. The client redraws what the
+hook drew last. For motion between hook runs, a pack draws where things
+should be and gives the shape a `key`. The client then runs the motion every
+frame:
+
+- **The element.** A shape with a `key` is an element. The same `key` drawn
+  in the next run of the same hook is the same element.
+  - Each hook call may use a key once: a second shape with the same key is a
+    runtime error.
+  - At most 256 shapes may have a key in one hook call; more is a `limit`
+    error.
+  - An element that a hook run does not draw again is gone.
+- **`ease`.** The client draws each element at shown values of `x`, `y`,
+  `alpha`, `scale` and `rotate`. When the hook draws new values, the shown
+  ones move toward them each frame:
+  `shown += (drawn − shown) × (1 − e^(−3·dt / ease))`, where `dt` is the
+  frame's time in seconds. With `ease` 0 they jump. Everything else about
+  the shape is drawn as the hook last drew it at once. That includes its size
+  and its other corner: `x2`, `y2` of a line move by the same offset as
+  `x1`, `y1`.
+- **`from`.** When an element is new, its shown values start at `from`'s
+  members, and at the drawn values for the rest. With `ease` above 0 it then
+  moves in; this is how a banner slides or fades in.
+- **`spin`.** The client adds `spin × t` to the shown rotation. `t` is the
+  seconds since the element was new, or, for a shape without a key, since
+  the hook drew it.
+- **`pulse`.** The client draws the shape's alpha (or scale) as
+  `v + (p − v) × (1 − cos(2π · rate · t)) / 2`. `v` is the shown value, `p`
+  is `pulse`'s, and `t` is as for `spin`.
+
+The client keeps an element's shown values while the pack runs. A pack that
+is reloaded or stops loses its elements, and so does an arena change.
+
+To fade an element out, a pack keeps drawing it at `alpha = 0` with `ease`
+until it is gone.
+
+### Particles
+
+`oss.burst(spec)` asks the client for a burst of particles, which the client
+moves and draws on its own every frame until each one's life ends. It may be
+called from any hook. It does not draw, so a draw hook that runs again does
+not repeat it. It returns `true`, or `false` without error:
+- after 8 bursts in a second of host time, counted as for
+  [sounds](#sound);
+- for an `image` the pack does not have.
+
+| Member | Values | Default |
+|---|---|---|
+| `layer` | `"hud"` or `"world"` | `"hud"` |
+| `x`, `y` | Where, in the layer's units ([HUD units](#units) or world pixels). Required. | |
+| `image` | A pack path of an image, or `nil` for a 4 × 4 square. | `nil` |
+| `count` | 1 to 64, then rounded down. | 16 |
+| `speed` | Units a second, 0 to 2000, picked from `{min, max}` per particle. | `{50, 150}` |
+| `angle` | Radians, picked from `{min, max}`: 0 is right, positive clockwise on screen. | `{0, 2π}` |
+| `life` | Seconds, 0.05 to 5, picked from `{min, max}`. | `{0.5, 1}` |
+| `scale` | 0 to 16, `{start, end}` over the particle's life. | `{1, 1}` |
+| `alpha` | 0 to 1, `{start, end}`. | `{1, 0}` |
+| `color` | A colour, as for `color` above, multiplied into the image. | `"white"` |
+| `blend` | `"normal"` or `"add"`. | `"normal"` |
+| `drag` | 0 to 20: speed falls by `e^(−drag·dt)`. | 0 |
+| `gravity` | −2000 to 2000 units a second squared, downward. | 0 |
+
+A `{min, max}` or `{start, end}` member is a list of two numbers, or a single number meaning both.
+`x` or `y` missing, a wrong type, or a value outside its range is a runtime
+error.
+
+Each frame the client moves each particle: speed falls by the drag,
+`gravity × dt` is added to its downward speed, and the particle moves by its
+speed × `dt`. It is drawn centred on its place, at the image's size (or 4 × 4)
+times its scale. A pack has at most 512 particles alive; a burst that would
+pass that removes the oldest first. A pack cannot read particles back.
+
+### Draw cost
+
+Larger scales, stacked glows and particles cost the GPU more than the
+drawing cap measures. So a client MUST bound each pack's drawing by area as
+well:
+- Each frame, it adds up the screen area of everything the pack draws,
+  particles included.
+- Past four times the screen's area, it draws no more of that pack's shapes
+  that frame, and SHOULD tell the pack's author once.
+
+This is not a script error: the area depends on the player's window.
 
 ## Input
 
@@ -306,7 +515,11 @@ names a colour, never an RGB value.
 - `{ kind = "key", key = name, down = true|false }` for a key bound to the
   pack, and
 - `{ kind = "click", id = button_id }` for a click on one of the pack's
-  buttons.
+  buttons, and
+- `{ kind = "select", pid = pid }` when the [selection](#selecting-a-ship)
+  changes, and
+- `{ kind = "release", reason = why }` when the client ended the pack's
+  [key capture](#menu-keys-and-key-capture).
 
 A pack asks for a key with `oss.bind_key(name)`, usually in `on_load`. Key
 names are these, case-sensitive:
@@ -329,6 +542,128 @@ editing keys, and tries a few in turn: `bind_key('F8') or bind_key('F9')`. While
 keyboard focus, the client MAY also deliver digit keys. Packs never receive
 events for keys they were refused: they cannot take fire, steering or chat.
 
+### Menu keys and key capture
+
+A pack menu driven by letters, such as a voice menu (V, then G for Global,
+then H for "Hi!"), needs two things the rules above keep from packs: a
+letter to open it, and the letters that follow. The client lends them for
+a moment, and the player keeps flying.
+
+**The menu key.** `oss.bind_menu_key(name)` binds a key that opens the
+pack's menu. It takes every name `bind_key` takes, and also the letters `"A"`
+to `"Z"`, one letter per pack. It returns `false` for a name not in the
+[key table](#input), a key the client refuses to `bind_key` other than a
+letter (so never digits, `Space` or the keypad), a letter another pack
+already holds as its menu key, a second letter while the pack holds one
+(the same letter again returns `true`), and any letter when the client
+allows the pack none.
+
+- The client allows a letter only to a pack the player chose: an optional
+  pack, or one the player loaded. It refuses every letter to a pack the zone
+  requires, and to a pack whose letter key the player turned off. Such a
+  pack falls back to a key that does not type (the Voice Menu pack tries
+  `V`, then `F8`).
+
+- A letter menu key is delivered, as `key` events, only while the chat line
+  is empty and no pack holds the capture. Otherwise the letter types, as it
+  always does. So a player can still type a message, and only a message
+  that starts with that letter needs another way in (the pack may offer one:
+  see `oss.chat_input` below).
+- Any other menu key behaves as a key from `bind_key`.
+- The player MAY rebind a pack's menu key, or turn it off, as for any pack
+  key; turning a pack's letter key off is enough to stop a letter menu
+  catching messages.
+
+**The capture.** `oss.capture_keys()` gives the pack the keys that type: from
+then on the client delivers `key` events (down and up) for the letters `"A"`
+to `"Z"`, the digits `"0"` to `"9"`, `"Backspace"` and `"Esc"` to the pack
+alone. They do not type in the chat line, run the player's macros or act as
+game keys. Every other key, flying and firing among them, works as usual.
+
+- It may be called only while the client is delivering the pack's own `key`
+  or `click` input to `on_ui_event`, as for [`oss.chat_input`](#the-chat-line).
+  Called anywhere else it is a `runtime` error.
+- It returns `false`, and changes nothing, when another pack holds the
+  capture. Calling it again while holding it returns `true`.
+
+The capture ends when:
+
+1. the pack calls `oss.release_keys()`, which returns `true` if the pack held
+   it and `false` otherwise (and may be called anywhere);
+2. the pack calls `oss.chat_input`: the line takes the keys back;
+3. the player presses `Esc`: the pack receives that key down, then the
+   capture ends;
+4. **four seconds** of host time pass without a key down delivered to the
+   pack (only the captured keys count: other keys and clicks do not keep a
+   capture alive);
+5. the player presses a key that types and is not captured (`Space`, a
+   punctuation mark, a character from an input method): the player is
+   writing a message;
+6. the player leaves the arena, or the client opens one of its own menus or
+   dialogs;
+7. the pack stops.
+
+In cases 3 to 6 the pack then receives `{ kind = "release", reason = why }`,
+with `why` `"esc"` (case 3), `"idle"` (4), `"typing"` (5) or `"client"` (6),
+so it can close its menu. It never holds the capture past one of these, so a
+stuck pack cannot keep the player's keyboard.
+
+The `esc` and `typing` events are the player's own keys: during them
+`oss.chat_input` is allowed. After a `typing` event the key that ended the
+capture goes on to the chat line, after any text the pack put there, so a
+pack that hands back what it took (`oss.chat_input("vs")`) leaves the line as
+the player typed it ("vs " and on). A pack whose menu key is a letter SHOULD
+do so: when the player types a key that leads nowhere in its menu, and on a
+`typing` release, it hands everything typed since the menu key back to the
+chat line. Then the only message a letter menu can catch is one whose first
+letters spell a whole path to a line (with the Voice Menu pack, "vgo" says
+"Oops!");
+the player can turn the pack's letter key off.
+
+### Selecting a ship
+
+The player can select one ship the client shows. A click on a ship drawn on
+screen or on the radar selects it; a click that hits nothing clears the
+selection. Clicks go first to the client's own interface and to the packs'
+buttons, so a click that one of those takes selects nothing. The client's own
+keyboard selection (the list of players beside the radar, for example) selects
+in the same way.
+
+Only a player in `oss.visible_players()` can be selected: a ship the client
+does not show (cloaked, out of radar range, in another arena) cannot be, so
+selection reveals nothing. When the selected player is no longer shown, the
+selection clears. The player may select their own ship.
+
+- `oss.selected()` returns the selected player's `pid`, or `nil` when nothing
+  is selected.
+- When the selection changes, every pack that defines `on_ui_event` receives
+  `{ kind = "select", pid = pid }`, with `pid` `nil` when the selection
+  cleared. Selecting the player already selected is not a change.
+
+The selection is the client's, one for all packs. A pack cannot set it.
+
+### The chat line
+
+`oss.chat_input(text)` puts `text` in the player's chat line, replacing what
+it held, with the cursor at the end, and opens the line if it was closed. It
+never sends: the player reads the line and presses Enter, or changes it, or
+closes it. It returns `true`.
+
+- It may be called only while the client is delivering the pack's own `key`
+  or `click` input to `on_ui_event` (so only in answer to the player). Called
+  anywhere else, including from a hook that calls `on_ui_event` itself, it is
+  a `runtime` error.
+- It ends the pack's [key capture](#menu-keys-and-key-capture), if it held
+  one, with no `release` event. A letter menu can hand a letter it does not
+  know to the chat line this way, so a player who opened it by mistake while
+  typing loses nothing.
+- `text` is at most 250 bytes; more is a `limit` error.
+- A control character (a byte below `0x20`, or `0x7F`) in `text` is a
+  `runtime` error.
+
+A pack uses it to start a message for the player, such as `:name:` for a
+private message: the player still decides whether it is sent.
+
 ## Saved data
 
 A pack keeps a small key-value store on the player's machine that survives
@@ -349,6 +684,64 @@ name, so a new version of the pack keeps the data.
   crash MAY lose the saves of its last few seconds.
 - The player can see each pack's size and clear its data in the client's
   pack list. The zone never sees the store unless the pack sends it.
+
+## Pack settings
+
+A zone keeps settings for each pack in each arena, which its staff change in
+game and every player running the pack in that arena receives
+([pack settings](pack-settings.md)). A race keeps its gates there, a game its
+ring, a shop its stock. Saved data is the player's own; settings are the
+zone's, the same for everyone in the arena.
+
+- `oss.settings()` returns a table of key to value, both strings, copied: the
+  settings the client holds for this pack in this arena. An empty table means
+  the zone keeps settings but has none for this pack here. `nil` means the
+  client holds none: outside an arena, before the zone's settings arrive
+  after entering, or in a zone (or a client) without settings. A pack that
+  gets `nil` runs on its own defaults and waits for `on_settings`.
+- `oss.can_configure()` returns `true` while the zone says this player may
+  change this pack's settings in this arena, otherwise `false`. Use it to
+  offer a setup mode; the zone checks every change itself.
+- `oss.configure(changes)` asks the zone to change the settings. `changes` is
+  a table of key to a string, which sets the key, or `false` or `""`, which
+  deletes it; keys not named stay as they are, and all the changes are made
+  together or not at all. It returns `true` when the request was sent, or
+  `false` and the first of these reasons that applies, sending nothing:
+  - `"unavailable"`: `oss.settings()` is `nil`;
+  - `"denied"`: `oss.can_configure()` is `false`;
+  - `"busy"`: an earlier `oss.configure` of this pack has no answer yet;
+  - `"invalid"`: `changes` is empty, or a key breaks the
+    [key rule](pack-settings.md#limits) (1–32 bytes of `a`–`z`, `0`–`9`,
+    `.`, `_`, `-`);
+  - `"too_large"`: a value is over 8192 bytes, or the settings after the
+    change would have more than 64 keys or more than 16384 bytes of keys and
+    values.
+
+  A `changes` that is not a table, a key that is not a string, or a value
+  that is not a string or `false`, is a runtime error. The change is made
+  against the settings the client holds: if another change reached the zone
+  first, the zone refuses this one as `"stale"`.
+- `on_configured(ok, reason)` is called once for each request sent: with
+  `true` when the zone made the change, or `false` and the reason: `"denied"`,
+  `"stale"`, `"too_large"`, `"invalid"`, `"unavailable"`, `"busy"`, or
+  `"timeout"` when no answer came within 10 seconds of host time. Leaving the
+  arena ends the wait with `"unavailable"`. After a change is made, the new
+  settings arrive first: `on_settings` is called before `on_configured(true)`.
+  A change that changes nothing (every value already set, every deleted key
+  already absent) is `true` with no new settings. `"stale"` means another
+  change reached the zone first, and the settings it made have already
+  arrived: `oss.settings()` holds them, so a pack can look again and retry.
+- `on_settings()` is called when settings from the zone have arrived and
+  what `oss.settings()` or `oss.can_configure()` returns has changed. It is
+  not called on leaving the arena, where the settings are dropped
+  (`on_arena_leave` tells the pack).
+
+Values are written by the zone's staff through any version of the pack, so a
+pack checks what it reads and skips what it cannot use. Put a format version
+in what you write ([versions](pack-settings.md#versions)).
+
+A client that predates this section has no `oss.settings`: a pack meant to
+run there checks `if oss.settings then` before using it.
 
 ## Lifecycle
 
@@ -418,7 +811,14 @@ The [`run`](lua-sandbox.md#operations) operation with `profile` `"client"`.
 | `store` | Optional: the pack's saved data at start, an object of strings and numbers. Absent means empty. |
 | `commands` | Optional: the list `oss.commands()` returns at start, in its order. Absent means empty. |
 | `walls` | Optional: a list of `[tx, ty]` tiles that stop a ship. Absent or `null` means the host has no map. |
+| `selected` | Optional: the `pid` selected at start, or `null` (absent means `null`). A `pid` not in `visible_players` means `null`. |
+| `files` | Optional: the pack's files `oss.read` can return, an object of path to text. Absent means none. |
+| `menu_keys_taken` | Optional: letters other packs hold as menu keys. Absent means none. |
+| `letter_menu_key` | Optional, default `true`: whether the client allows the pack a letter as its menu key. |
+| `api_version` | Optional, default 1: the manifest's `api_version`, 1 or 2. |
+| `images` | Optional: the pack's images, an object of path to `[width, height]` in pixels. Absent means none. |
 | `glyph_width` | Optional, default 8: the test host's font is this many units wide for every character, so `text_width` is it times the number of characters. |
+| `settings` | Optional: the [pack settings](#pack-settings) the client holds at start, `{ "revision", "entries", "can_configure" }` with `entries` an object of key to value. Absent or `null` means none held. |
 
 The load step runs the main chunk, then `on_load`, then `on_arena_enter` with
 `arena_name` when that is not `null` ([starting inside an arena](#hooks)); its
@@ -433,6 +833,31 @@ besides `print`:
   `"image"` (`asset, x, y, w, h`), `"rect"` (`x, y, w, h, color, fill`) or
   `"line"` (`x1, y1, x2, y2, color`), and `null` for absent options.
   `text_width` and `from_world` draw nothing and give no effect.
+- In an API 2 pack every `ui` effect also has `style`: an object of the
+  [API 2 options](#more-options) given that apply to its function, and no
+  others, normalised. A hex colour, in `color` or `tint`, is lower case
+  `"#rrggbbaa"` (`"ff"` added to six digits); a name stays a name.
+  `pivot` and `src` are lists; `from` and `pulse` are objects of the members
+  given. `count` is not rounded here, since it is no drawing option.
+  `image_size` draws nothing and gives no effect. An API 1 pack's effects
+  have no `style`.
+- `{ "burst": { "layer", "x", "y", "image", "count", "speed", "angle",
+  "life", "scale", "alpha", "color", "blend", "drag", "gravity" } }` for an
+  `oss.burst` that returned `true`, every member filled in with its default,
+  pairs as two-number lists, `count` rounded down and colours normalised as
+  above.
+- `{ "chat_input": { "text" } }`
+- `{ "configure": { "base", "changes" } }` when `oss.configure` sends a
+  request: the revision held, and an object of key to the new value, or
+  `null` for a delete (`false` and `""` alike).
+- `{ "capture_keys": {} }` when `oss.capture_keys` takes the capture, and
+  `{ "release_keys": {} }` when the capture ends by `oss.release_keys`,
+  `oss.chat_input` or the `release` game step. A call that changes nothing
+  (already held, not held) gives no effect.
+
+A `call` step to `on_ui_event` whose argument has `kind` `"key"` or `"click"`
+is the host delivering that input, so `oss.chat_input` is allowed during it.
+Any other call, and any call the script makes itself, is not.
 
 A drawing context in a step's arguments, `{ "ui": {...} }`, has `width`,
 `height` and `scale`, and for `from_world` `camera_x`, `camera_y` and `zoom`:
@@ -456,6 +881,27 @@ effects.
   list is now `commands`, in the shape and order `oss.commands()` returns.
   If it differs from the list the host held, the host calls `on_commands`;
   otherwise nothing is delivered.
+- `{ "game": "select", "data": { "pid" } }`: the player selected the player
+  `pid` (a click or the client's own keyboard selection), or cleared the
+  selection (`null`). A `pid` not in `visible_players` clears it. If the
+  selection changed, the host calls `on_ui_event` with the `select` event;
+  otherwise nothing is delivered.
+- `{ "game": "release", "data": { "reason" } }`: the client ended the pack's
+  key capture, `reason` being `"esc"`, `"idle"`, `"typing"` or `"client"`
+  (absent means `"client"`). If the pack held it, the host ends it and calls
+  `on_ui_event` with the `release` event (during which `oss.chat_input` is
+  allowed for `"esc"` and `"typing"`); otherwise nothing is delivered.
+- `{ "game": "settings", "data": { "settings" } }`: settings from the zone
+  arrived, `settings` in the shape of the host's `settings`, or `null` when
+  the client drops them (leaving the arena). The host holds them from then
+  on. If they are not `null` and differ from what it held (revision,
+  entries or `can_configure`), it calls `on_settings`. If they are `null`
+  and a request is waiting, it ends the wait and calls
+  `on_configured(false, "unavailable")`. Otherwise nothing is delivered.
+- `{ "game": "configured", "data": { "status" } }`: the zone answered the
+  request waiting, `status` being `"ok"` or a reason, or `"timeout"`. With a
+  request waiting, the host calls `on_configured` (`true`, or `false` and
+  the reason) and allows a new request; otherwise nothing is delivered.
 - `{ "game": "chat", "data": { "kind", "from", "text" } }`. `kind` is any of
   the client's message kinds: `"public"`, `"team"`, `"freq"`, `"arena"`,
   `"private"`, `"remote"`, `"channel"` or `"moderator"`. `from` is a player
@@ -478,13 +924,55 @@ effects.
   write to the player's disk.
 - The command list is text from the zone, shown as plain text. A pack can
   read it but never send a command for the player: there is no function that
-  sends chat.
+  sends chat. `oss.chat_input` only fills the chat line, only while the
+  player's own key or click is being handled, and the player still presses
+  Enter.
+- Only a player the client shows can be selected, so the selection reveals
+  no one the client hides (cloaked, out of radar range, in another arena).
 - Reserved keys keep a pack from firing, steering or chatting for the player.
+  A capture takes only letters, digits, Backspace and Esc, ends on Esc, four
+  idle seconds or any other key that types, and is started only by the
+  player's own key or click, so a pack cannot make the player stop flying.
+  A letter menu key works only while the chat line is empty, one letter per
+  pack, only for a pack the player chose, and the player can turn it off.
+  A letter menu does take the letters typed after its key: a pack that hands
+  them back (as it SHOULD) loses no message, except one whose first letters
+  spell a whole path to a line, which says that line instead. A pack that
+  does not hand them back can eat the start of a message that begins with
+  its letter; the player sees the menu open and can turn its letter off.
+- Pack settings come from the zone and are the same for every player in the
+  arena. A pack cannot change them for anyone unless the zone, checking each
+  request, lets this player change them.
+- `oss.read` reads only the pack's own data files, which the player's client
+  already downloaded and checked.
 - Send and sound quotas, and the drawing cap, bound what a runaway script can
   do inside its budget.
+- API 2 adds no way to see or send anything. Its options only change how the
+  pack's own shapes are drawn. Its costs are bounded:
+  - the key cap;
+  - the particle quota and the cap on live particles;
+  - the area cap, the one cap the GPU's work needs, since scale and blending
+    can make a few calls costly.
+- API 2 runs no code of the pack's on the GPU: no shaders and no blend
+  modes beyond normal and add. A pack cannot hang or probe the player's
+  graphics driver.
+- The hex colours an API 2 pack draws are not the player's palette. A pack
+  that shows the game's meanings (teams, warnings) in its own colours can mislead a
+  player who changed the palette; packs SHOULD use names for those.
 
 ## Changes
 
+- **0.10.0**: [Graphics (API 2)](#graphics-api-2), for packs with `api_version = 2`. It adds:
+  - hex colours, `alpha`, `blend`, `rotate`, `scale`, `pivot`, `tint`, image `src` frames and line `width`;
+  - [grid fonts](#grid-fonts);
+  - [motion](#motion) the client runs (`key`, `ease`, `from`, `spin`, `pulse`);
+  - [particles](#particles) (`oss.burst`);
+  - `ui.image_size`;
+  - the [area cap](#draw-cost);
+  - the host's `api_version` and `images`, the `style` member of `ui` effects, and the `burst` effect.
+- **0.9.0**: [pack settings](#pack-settings): `oss.settings`, `oss.can_configure`, `oss.configure`, the `on_settings` and `on_configured` hooks, the host's `settings`, the `configure` effect and the `settings` and `configured` game steps.
+- **0.8.0**: [reading the pack's files](#reading-the-packs-files): `oss.read(asset)` and the host's `files`; [menu keys and key capture](#menu-keys-and-key-capture): `oss.bind_menu_key` (one letter per pack, only for packs the player chose), `oss.capture_keys`, `oss.release_keys`, the `release` event and its `reason` (a key that types ends a capture), the host's `menu_keys_taken` and `letter_menu_key`, the `capture_keys` and `release_keys` effects and the `release` game step; `oss.chat_input` ends a capture.
+- **0.7.0**: [selecting a ship](#selecting-a-ship): `oss.selected()` and the `select` event, the host's `selected` and the `select` game step; [the chat line](#the-chat-line): `oss.chat_input(text)` and its effect.
 - **0.6.0**: [commands](#commands): `oss.commands()` and the `on_commands` hook, the host's `commands` and the `commands` game step.
 - **0.5.0**: [saved data](#saved-data), `oss.save` and `oss.load`; the host passes only the listed player fields; `is_wall` of NaN or infinity is a wall.
 - **0.4.0**: `oss.me()` adds `vx`, `vy`, `rotation`, `energy`, `bounty` and `alive`; `visible_players()` is defined as the players shown on screen or on the radar; `oss.is_wall(x, y)`.
