@@ -209,6 +209,12 @@ pub struct Options {
     /// end as its clock passes them.
     pub send: Vec<(f32, String)>,
     pub mute: bool,
+    /// `--intro` / `--no-intro`: whether the opening title plays before the
+    /// start-up screen. `None` plays it unless the run is scripted (a
+    /// screenshot, `--quit-at`, `--press`, `--click`) or goes straight in.
+    pub intro: Option<bool>,
+    /// `--no-music`: no music on the front end (the game's sounds are unaffected).
+    pub no_music: bool,
     /// Master volume 0-100.
     pub volume: u32,
     /// `--config`: the settings file, if not the default one. It has to exist
@@ -333,6 +339,9 @@ struct Running {
     /// The login form to come back to when the player leaves the game, as it was
     /// when they went in. `None` when the run never passed through it.
     front_end: Option<Login>,
+    /// The opening title and when it began, while it plays over the start-up
+    /// screen (see [`crate::game::intro`]).
+    intro: Option<(crate::game::intro::Intro, web_time::Instant)>,
 }
 
 struct App {
@@ -370,6 +379,15 @@ struct App {
     /// The zone address the window title names now, so the title changes only
     /// when the connection moves to another zone.
     titled: Option<String>,
+    /// The front end's music, while it plays (see [`crate::music`]).
+    music: Option<crate::music::Music>,
+    /// The music's samples, made the first time it plays and kept, so coming
+    /// back to the front end does not make them again.
+    music_loop: Option<Arc<[f32]>>,
+    /// When the music began fading on the way into a zone.
+    music_leaving: Option<web_time::Instant>,
+    /// No music this run: not wanted, or there was nothing to play it on.
+    music_off: bool,
 }
 
 /// The window's title while connected: the zone's name from the zone list when
@@ -478,6 +496,10 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
         vault: crate::game::remember::Vault::probe(),
         zone_names: Vec::new(),
         titled: None,
+        music: None,
+        music_loop: None,
+        music_leaving: None,
+        music_off: false,
     };
     // In a browser the loop runs from the page's own event loop: this
     // returns at once, and an error is told to the page when the loop ends.
@@ -577,6 +599,72 @@ impl App {
         self.input.clear();
         run.window.request_redraw();
         Ok(())
+    }
+
+    /// A run driven by a script -- a screenshot, `--quit-at`, `--press`,
+    /// `--click`, or a form that plays itself -- which the opening title and
+    /// the music would only get in the way of.
+    fn scripted(&self) -> bool {
+        let o = &self.options;
+        o.screenshot.is_some()
+            || o.quit_at.is_some()
+            || !o.press.is_empty()
+            || !o.pointer.is_empty()
+            || o.form_plays_itself
+    }
+
+    /// Whether the opening title plays: `--intro`/`--no-intro` when given, and
+    /// otherwise on every run that is not scripted.
+    fn wants_intro(&self) -> bool {
+        self.options.intro.unwrap_or_else(|| !self.scripted())
+    }
+
+    /// Starts the front end's music, unless it is not wanted or there is no
+    /// output to play it on (then it is not tried again this run).
+    fn start_music(&mut self) {
+        let o = &self.options;
+        let wanted = !o.mute && !o.no_music && (o.intro == Some(true) || !self.scripted());
+        if !wanted || self.music_off || self.music.is_some() {
+            self.music_off |= !wanted;
+            return;
+        }
+        let samples = self
+            .music_loop
+            .get_or_insert_with(|| crate::music::night_shift().into())
+            .clone();
+        self.music = crate::music::Music::start(samples);
+        self.music_leaving = None;
+        if self.music.is_none() {
+            log::info!("music: no output to play it on");
+            self.music_off = true;
+        }
+    }
+
+    /// Keeps the music to the front end: it fades on the way into a zone (or
+    /// the sandbox) and comes back with the start-up screen.
+    fn tend_music(&mut self) {
+        let on_front_end = self
+            .running
+            .as_ref()
+            .is_some_and(|r| matches!(r.screen, Screen::Login(_)));
+        if on_front_end {
+            if self.music_leaving.take().is_some() {
+                self.music = None;
+            }
+            self.start_music();
+            return;
+        }
+        match (&self.music, self.music_leaving) {
+            (Some(m), None) => {
+                m.fade_out(1.5);
+                self.music_leaving = Some(web_time::Instant::now());
+            }
+            (Some(_), Some(at)) if at.elapsed().as_secs_f32() > 2.0 => {
+                self.music = None;
+                self.music_leaving = None;
+            }
+            _ => {}
+        }
     }
 
     fn audio(&self) -> Option<Audio> {
@@ -717,6 +805,9 @@ impl App {
             }
         };
         window.request_redraw();
+        let on_front_end = matches!(screen, Screen::Login(_));
+        let intro = (on_front_end && self.wants_intro())
+            .then(|| (crate::game::intro::Intro::new(), web_time::Instant::now()));
         self.running = Some(Running {
             window,
             renderer,
@@ -727,7 +818,11 @@ impl App {
             captured: false,
             occluded: false,
             last_run: web_time::Instant::now(),
+            intro,
         });
+        if on_front_end {
+            self.start_music();
+        }
     }
 }
 
@@ -965,6 +1060,7 @@ impl App {
                 }
             }
         }
+        self.tend_music();
         let audio_wanted = !self.options.mute;
         let Some(since_start) = self.running.as_ref().map(|r| r.started.elapsed()) else {
             return;
@@ -1053,6 +1149,20 @@ impl App {
         run.last_run = frame_at;
         if self.options.autopilot {
             self.input.autopilot(run.started.elapsed().as_secs_f32());
+        }
+
+        // The opening title has the keyboard and the pointer while it runs:
+        // a key or a click ends it, and goes no further.
+        if let Some((intro, since)) = run.intro.as_mut() {
+            let pressed = !self.input.take_strokes().is_empty();
+            self.input.take_edges();
+            if pressed | std::mem::take(&mut self.clicked) {
+                intro.skip();
+            }
+            if intro.finished(since.elapsed().as_secs_f32()) {
+                intro.release(&mut run.renderer);
+                run.intro = None;
+            }
         }
 
         // Login: wait for a choice.
@@ -1497,6 +1607,16 @@ impl App {
             Screen::Connecting(_) | Screen::Login(_) if !draw => None,
             Screen::Login(ls) => {
                 draw_start_screen(ls, &mut run.renderer, run.scale, cursor);
+                if let Some((intro, since)) = run.intro.as_mut() {
+                    let c = Canvas::new(
+                        &ls.art,
+                        ls.atlas,
+                        run.renderer.size(),
+                        run.scale,
+                        (0.0, 0.0),
+                    );
+                    intro.draw(&mut run.renderer, &c, since.elapsed().as_secs_f32());
+                }
                 None
             }
             Screen::Connecting(conn) => {

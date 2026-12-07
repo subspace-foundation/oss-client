@@ -78,6 +78,11 @@ Options:
   --vsync                   Cap frame rate to the display refresh
   --fullscreen              Borderless fullscreen
   --mute                    No sound
+  --no-intro                Go straight to the start-up screen, without the
+                            opening title
+  --intro                   Play the opening title even in a scripted run
+                            (--screenshot, --press...), which skips it
+  --no-music                No music on the start-up screen
   --settings                Open the settings window at start (sandbox). It
                             reads --press and --click like every other screen:
                             Tab, the arrows, Enter, Ctrl+S (--hold ControlLeft
@@ -198,6 +203,8 @@ fn parse_args(
     let mut autopilot = false;
     let mut send: Vec<(f32, String)> = Vec::new();
     let mut mute = false;
+    let mut intro = None;
+    let mut no_music = false;
     let mut config = None;
     let mut lvz = Vec::new();
     let mut packs = Vec::new();
@@ -295,6 +302,9 @@ fn parse_args(
                 send.push((at, line.to_string()));
             }
             "--mute" => mute = true,
+            "--intro" => intro = Some(true),
+            "--no-intro" => intro = Some(false),
+            "--no-music" => no_music = true,
             "--config" => config = Some(PathBuf::from(value("--config")?)),
             "--lvz" => lvz.push(PathBuf::from(value("--lvz")?)),
             "--pack" => packs.push(PathBuf::from(value("--pack")?)),
@@ -450,6 +460,8 @@ fn parse_args(
             pointer: pointer.clone(),
             send: send.clone(),
             mute,
+            intro,
+            no_music,
             volume: 60,
             config,
             bindings: Default::default(),
@@ -544,6 +556,8 @@ fn parse_args(
         pointer,
         send,
         mute,
+        intro,
+        no_music,
         volume: 60,
         config,
         bindings: Default::default(),

@@ -73,6 +73,7 @@ mod audio;
 mod config;
 mod game;
 mod gfx;
+mod music;
 #[cfg(target_arch = "wasm32")]
 mod web;
 /// Lua in the browser: Rust allocates from the same heap as Luau's C++ (the
