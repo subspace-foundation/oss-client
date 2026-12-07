@@ -120,6 +120,8 @@ pub(super) enum Request {
         at: Option<(f32, f32)>,
         pitch: f32,
         name: Option<String>,
+        /// Decode it as Ogg Vorbis ([`is_ogg`]).
+        ogg: bool,
     },
     /// `oss.stop_sound` (API 2): stop the pack's sound named `name`.
     StopSound { pack: String, name: String },
@@ -148,6 +150,8 @@ pub(super) enum Request {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Track {
     pub data: Vec<u8>,
+    /// Decode it as Ogg Vorbis ([`is_ogg`]).
+    pub ogg: bool,
     pub volume: f32,
     pub looped: bool,
     pub fade: f32,
@@ -176,6 +180,12 @@ fn readable(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
 /// Host milliseconds without a key down after which a pack's key capture
 /// ends by itself.
 pub(super) const CAPTURE_IDLE_MS: u64 = 4000;
+
+/// Whether a pack's sound is decoded as Ogg Vorbis: a `.ogg` file, and only
+/// in an API 2 pack. Anything else is read as WAV, whatever its bytes are.
+fn is_ogg(path: &str, api2: bool) -> bool {
+    api2 && path.to_ascii_lowercase().ends_with(".ogg")
+}
 
 fn is_sound(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
@@ -284,6 +294,9 @@ pub(super) struct Packs {
     /// Pack ids the player muted, so a pack started later is muted from its
     /// first call (`on_load` included).
     muted: BTreeSet<String>,
+    /// Packs muted since the last [`Packs::tick`]: their sounds and music
+    /// stop on it.
+    silenced: Vec<String>,
     /// Frame time not yet given to the packs' `on_tick` (see [`TICK_SECS`]).
     tick_due: f64,
     /// The zone's command list, as `oss.commands()` returns it.
@@ -375,6 +388,7 @@ impl Default for Packs {
             stale: Vec::new(),
             console: Console::default(),
             muted: BTreeSet::new(),
+            silenced: Vec::new(),
             tick_due: 0.0,
             commands: Vec::new(),
             settings: BTreeMap::new(),
@@ -688,10 +702,15 @@ impl Packs {
         }
     }
 
-    /// Plays or silences one pack's sounds, now and after it is started again.
+    /// Plays or silences one pack's sounds, now and after it is started
+    /// again. Muting stops what it is playing, its music too, on the next
+    /// [`Packs::tick`].
     pub fn set_muted(&mut self, pack_id: &str, muted: bool) {
         if muted {
             self.muted.insert(pack_id.to_string());
+            if self.list.iter().any(|p| p.pack_id == pack_id) {
+                self.silenced.push(pack_id.to_string());
+            }
         } else {
             self.muted.remove(pack_id);
         }
@@ -837,13 +856,16 @@ impl Packs {
         arena: Option<&str>,
         reserved: &BTreeSet<String>,
     ) -> Vec<Request> {
+        let mut out: Vec<Request> = std::mem::take(&mut self.silenced)
+            .into_iter()
+            .map(|pack| Request::StopAudio { pack })
+            .collect();
         self.tick_due += dt;
         if self.tick_due < TICK_SECS {
-            return Vec::new();
+            return out;
         }
         let dt = std::mem::take(&mut self.tick_due);
         let now = self.now();
-        let mut out = Vec::new();
         for p in &mut self.list {
             if !p.script.is_running() {
                 continue;
@@ -1967,22 +1989,27 @@ impl Running {
                     at: pos.map(|(x, y)| (x as f32, y as f32)),
                     pitch: opts.as_ref().map_or(1.0, |o| o.pitch as f32),
                     name: opts.as_ref().and_then(|o| o.key.clone()),
+                    ogg: is_ogg(asset, self.api2),
                 }),
                 Effect::StopSound(name) if !failed_hard => out.push(Request::StopSound {
                     pack: self.pack_id.clone(),
                     name: name.clone(),
                 }),
-                Effect::Music(m) if !failed_hard && !self.muted => out.push(Request::Music {
-                    pack: self.pack_id.clone(),
-                    track: m.asset.as_ref().map(|a| Track {
-                        data: self.files.get(a).cloned().unwrap_or_default(),
-                        volume: m.volume as f32,
-                        looped: m.looped,
+                // A muted pack starts no music, but may stop its own.
+                Effect::Music(m) if !failed_hard && (!self.muted || m.asset.is_none()) => {
+                    out.push(Request::Music {
+                        pack: self.pack_id.clone(),
+                        track: m.asset.as_ref().map(|a| Track {
+                            data: self.files.get(a).cloned().unwrap_or_default(),
+                            ogg: is_ogg(a, self.api2),
+                            volume: m.volume as f32,
+                            looped: m.looped,
+                            fade: m.fade as f32,
+                            crossfade: m.crossfade as f32,
+                        }),
                         fade: m.fade as f32,
-                        crossfade: m.crossfade as f32,
-                    }),
-                    fade: m.fade as f32,
-                }),
+                    });
+                }
                 Effect::Burst(b) if !failed_hard => self.fx.burst(b),
                 Effect::ChatInput(text) if !failed_hard => {
                     out.push(Request::ChatInput(text.clone()));
@@ -2236,6 +2263,50 @@ mod tests {
         let out = packs.start(&noisy, 2, reserved());
         assert!(!plays(&out), "{out:?}");
         assert!(packs.any_running("test.script"));
+    }
+
+    /// Muting a pack stops what it plays, its looping music too, and a
+    /// muted pack may still stop its own music, though it starts none.
+    /// Only an API 2 pack's `.ogg` file is decoded as Ogg Vorbis.
+    #[test]
+    fn muting_a_pack_stops_its_music() {
+        let mut packs = Packs::default();
+        let mut pack = script_pack(
+            "local n = 0
+function on_tick()
+  n = n + 1
+  if n == 1 then oss.music('sounds/m.ogg', { loop = true }) end
+  if n == 2 then oss.music(nil) end
+  if n == 3 then oss.music('sounds/m.ogg') end
+end",
+        );
+        pack.manifest.api_version = 2;
+        pack.files.insert("sounds/m.ogg".into(), vec![0; 64]);
+        packs.start(&pack, 0, reserved());
+        let tick =
+            |packs: &mut Packs| packs.tick(1.0, None, &[], Shown::default(), None, &reserved());
+        let out = tick(&mut packs);
+        assert!(
+            matches!(&out[..], [Request::Music { track: Some(t), .. }] if t.ogg && t.looped),
+            "{out:?}"
+        );
+        packs.set_muted("test.script", true);
+        let out = tick(&mut packs);
+        assert!(
+            matches!(&out[..], [Request::StopAudio { pack }, Request::Music { track: None, .. }] if pack == "test.script"),
+            "{out:?}"
+        );
+        assert!(tick(&mut packs).is_empty(), "a muted pack starts no music");
+
+        packs.set_muted("test.script", false);
+        let mut api1 = script_pack("oss.sound('sounds/x.ogg')");
+        api1.files.insert("sounds/x.ogg".into(), vec![0; 64]);
+        let out = packs.start(&api1, 1, reserved());
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, Request::Sound { ogg: false, .. })),
+            "{out:?}"
+        );
     }
 
     /// A script that loops forever is stopped after three overruns and says

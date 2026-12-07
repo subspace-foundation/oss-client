@@ -212,6 +212,7 @@ impl Sandbox {
                     at,
                     pitch,
                     name,
+                    ogg,
                 } => {
                     let (mut gain, mut pan) = (volume, 0.0);
                     // Heard only from where the player can see: a pack
@@ -234,6 +235,7 @@ impl Sandbox {
                             pan,
                             pitch,
                             key: name.as_deref(),
+                            ogg,
                         });
                     }
                 }
@@ -246,6 +248,7 @@ impl Sandbox {
                     if let Some(a) = self.audio.as_mut() {
                         let start = track.map(|t| crate::audio::MusicStart {
                             data: t.data.into(),
+                            ogg: t.ogg,
                             volume: t.volume,
                             looped: t.looped,
                             fade: t.fade,

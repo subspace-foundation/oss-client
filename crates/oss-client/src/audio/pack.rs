@@ -1,7 +1,10 @@
 //! Packs' own sounds and music, within `pack-format`'s "Sound limits".
 //!
-//! A pack's sound (WAV or Ogg Vorbis) is checked against the limits before
-//! any of it is decoded, then decoded whole, at most 10 seconds of it. A
+//! A pack's sound (WAV, or Ogg Vorbis for a `.ogg` file in an API 2 pack) is
+//! checked against the limits before any of it is decoded: for Ogg Vorbis,
+//! that includes the header numbers the decoder would size its tables from,
+//! so a hostile header is refused before it costs memory. Then it is decoded
+//! whole, at most 10 seconds of it. A
 //! longer one is refused, and the decoder stops as soon as it passes the
 //! limit. Music is never decoded whole: a [`Stream`] decodes one Ogg packet
 //! (or reads WAV frames) at a time as it plays, so a track of any length
@@ -64,13 +67,11 @@ fn check(channels: u16, rate: u32) -> Result<(), Refused> {
     Ok(())
 }
 
-fn is_ogg(data: &[u8]) -> bool {
-    data.starts_with(b"OggS")
-}
-
-/// Decodes one of a pack's sounds, WAV or Ogg Vorbis, within the limits.
-pub fn decode_sound(data: &[u8]) -> Result<Sound, Refused> {
-    if is_ogg(data) {
+/// Decodes one of a pack's sounds within the limits: as Ogg Vorbis when
+/// `ogg` (a `.ogg` file in an API 2 pack), otherwise as WAV. What the file
+/// holds does not choose: Ogg data named `.wav` is refused.
+pub fn decode_sound(data: &[u8], ogg: bool) -> Result<Sound, Refused> {
+    if ogg {
         return decode_ogg(data);
     }
     let w = Wave::read(data)?;
@@ -85,6 +86,9 @@ pub fn decode_sound(data: &[u8]) -> Result<Sound, Refused> {
 }
 
 fn ogg_reader<T: AsRef<[u8]>>(data: T) -> Result<OggStreamReader<Cursor<T>>, Refused> {
+    // The decoder sizes what it holds from numbers in the headers, so they
+    // are read and bounded here first.
+    check_headers(data.as_ref())?;
     let r = OggStreamReader::new(Cursor::new(data)).map_err(|e| Refused::Format(e.to_string()))?;
     check(
         u16::from(r.ident_hdr.audio_channels),
@@ -118,6 +122,247 @@ fn decode_ogg(data: &[u8]) -> Result<Sound, Refused> {
         channels,
         samples,
     })
+}
+
+// The codebook limits leave about twenty times what the encoders write: a
+// libvorbis or ffmpeg file, at any rate and quality, has under 12,000
+// entries in all and under 64,000 lookup values.
+
+/// The most entries one Vorbis codebook may have.
+const MAX_BOOK_ENTRIES: u64 = 1 << 16;
+/// The most entries all of a file's codebooks may have together.
+const MAX_ENTRIES: u64 = 1 << 18;
+/// The most vector values (entries × dimensions, or lookup values) one
+/// codebook's lookup table may hold.
+const MAX_BOOK_VALUES: u64 = 1 << 18;
+/// The most vector values all of a file's lookup tables may hold together:
+/// 4 MiB as `f32`.
+const MAX_VALUES: u64 = 1 << 20;
+/// The most comments a file's comment header may list.
+const MAX_COMMENTS: u64 = 1024;
+
+/// Reads an Ogg Vorbis file's three header packets and refuses one whose
+/// numbers would have the decoder hold more than a few megabytes: its
+/// channels and sample rate, its comment counts and lengths, and its
+/// codebooks' sizes. Nothing is allocated from those numbers here.
+fn check_headers(data: &[u8]) -> Result<(), Refused> {
+    let [ident, comment, setup] = header_packets(data)?;
+    let bad = |e: &str| Refused::Format(e.to_string());
+    let is = |p: &[u8], kind: u8| p.len() >= 7 && p[0] == kind && &p[1..7] == b"vorbis";
+    if !is(&ident, 1) || ident.len() < 30 {
+        return Err(bad("no Vorbis identification header"));
+    }
+    let rate = u32::from_le_bytes([ident[12], ident[13], ident[14], ident[15]]);
+    check(u16::from(ident[11]), rate)?;
+    if !is(&comment, 3) {
+        return Err(bad("no Vorbis comment header"));
+    }
+    check_comments(&comment[7..])?;
+    if !is(&setup, 5) {
+        return Err(bad("no Vorbis setup header"));
+    }
+    check_codebooks(&setup[7..])
+}
+
+/// The first three packets of the file: its Vorbis headers. A file whose
+/// pages before them belong to more than one stream, or break a packet
+/// where the next page does not continue it, is refused.
+fn header_packets(data: &[u8]) -> Result<[Vec<u8>; 3], Refused> {
+    let bad = |e: &str| Refused::Format(e.to_string());
+    let mut packets: Vec<Vec<u8>> = Vec::new();
+    let mut cur: Option<Vec<u8>> = None;
+    let mut serial = None;
+    let mut i = 0usize;
+    while packets.len() < 3 {
+        let page = data
+            .get(i..i + 27)
+            .ok_or_else(|| bad("headers cut short"))?;
+        if &page[0..4] != b"OggS" {
+            return Err(bad("not an Ogg page"));
+        }
+        let continued = page[5] & 1 != 0;
+        let this = u32::from_le_bytes([page[14], page[15], page[16], page[17]]);
+        if *serial.get_or_insert(this) != this {
+            return Err(bad("more than one stream before the headers end"));
+        }
+        if continued != cur.is_some() {
+            return Err(bad("a header packet broken across pages"));
+        }
+        let segs = page[26] as usize;
+        let lacing = data
+            .get(i + 27..i + 27 + segs)
+            .ok_or_else(|| bad("headers cut short"))?;
+        let mut at = i + 27 + segs;
+        for &len in lacing {
+            let body = data
+                .get(at..at + len as usize)
+                .ok_or_else(|| bad("headers cut short"))?;
+            at += len as usize;
+            cur.get_or_insert_with(Vec::new).extend_from_slice(body);
+            if len < 255 {
+                packets.extend(cur.take());
+                if packets.len() == 3 {
+                    break;
+                }
+            }
+        }
+        i = at;
+    }
+    let mut it = packets.into_iter();
+    match (it.next(), it.next(), it.next()) {
+        (Some(a), Some(b), Some(c)) => Ok([a, b, c]),
+        _ => Err(bad("headers cut short")),
+    }
+}
+
+/// The comment header after its type and "vorbis": every length must fit in
+/// the packet, and it may list at most [`MAX_COMMENTS`].
+fn check_comments(p: &[u8]) -> Result<(), Refused> {
+    let word = |at: usize| -> Result<usize, Refused> {
+        p.get(at..at.saturating_add(4))
+            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as usize)
+            .ok_or_else(|| Refused::Format("comment header cut short".into()))
+    };
+    // Past a length word and the bytes it counts, if they are in the packet.
+    let past = |at: usize| -> Result<usize, Refused> {
+        (at + 4)
+            .checked_add(word(at)?)
+            .filter(|&end| end <= p.len())
+            .ok_or_else(|| Refused::Limits("a comment longer than its header".into()))
+    };
+    let mut at = past(0)?;
+    let count = word(at)?;
+    if count as u64 > MAX_COMMENTS {
+        return Err(Refused::Limits(format!("{count} comments")));
+    }
+    at += 4;
+    for _ in 0..count {
+        at = past(at)?;
+    }
+    Ok(())
+}
+
+/// Vorbis's bit packing: least significant bit first.
+struct Bits<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl Bits<'_> {
+    fn left(&self) -> u64 {
+        (self.data.len() as u64 * 8).saturating_sub(self.at as u64)
+    }
+
+    fn read(&mut self, n: u32) -> Result<u32, Refused> {
+        if u64::from(n) > self.left() {
+            return Err(Refused::Format("setup header cut short".into()));
+        }
+        let mut v = 0u32;
+        for k in 0..n {
+            let bit = (self.data[self.at / 8] >> (self.at % 8)) & 1;
+            v |= u32::from(bit) << k;
+            self.at += 1;
+        }
+        Ok(v)
+    }
+
+    fn skip(&mut self, n: u64) -> Result<(), Refused> {
+        if n > self.left() {
+            return Err(Refused::Format("setup header cut short".into()));
+        }
+        self.at += n as usize;
+        Ok(())
+    }
+}
+
+/// The bits needed to hold `v`.
+fn ilog(v: u32) -> u32 {
+    32 - v.leading_zeros()
+}
+
+/// The largest `r` with `r^dims <= entries` (the spec's `lookup1_values`).
+fn lookup1_values(entries: u64, dims: u32) -> u64 {
+    let fits = |r: u64| r.checked_pow(dims).is_some_and(|v| v <= entries);
+    let mut r = (entries as f64).powf(1.0 / f64::from(dims)).floor() as u64;
+    while r > 0 && !fits(r) {
+        r -= 1;
+    }
+    while fits(r + 1) {
+        r += 1;
+    }
+    r
+}
+
+/// The setup header's codebooks, after its type and "vorbis": each one's
+/// entries, dimensions and lookup table are bounded before the next is read.
+fn check_codebooks(p: &[u8]) -> Result<(), Refused> {
+    let limits = |e: String| Err(Refused::Limits(e));
+    let mut b = Bits { data: p, at: 0 };
+    let books = b.read(8)? + 1;
+    let (mut entries_all, mut values_all) = (0u64, 0u64);
+    for _ in 0..books {
+        if b.read(24)? != 0x56_4342 {
+            return Err(Refused::Format("bad codebook sync".into()));
+        }
+        let dims = b.read(16)?;
+        let entries = b.read(24)?;
+        if dims == 0 {
+            return limits("a codebook of no dimensions".into());
+        }
+        if u64::from(entries) > MAX_BOOK_ENTRIES {
+            return limits(format!("a codebook of {entries} entries"));
+        }
+        entries_all += u64::from(entries);
+        if entries_all > MAX_ENTRIES {
+            return limits(format!("codebooks of over {MAX_ENTRIES} entries"));
+        }
+        if b.read(1)? == 0 {
+            let sparse = b.read(1)? == 1;
+            for _ in 0..entries {
+                if !sparse || b.read(1)? == 1 {
+                    b.read(5)?;
+                }
+            }
+        } else {
+            let (mut entry, mut length) = (0u32, b.read(5)? + 1);
+            while entry < entries {
+                if length > 32 {
+                    return Err(Refused::Format("a codeword over 32 bits".into()));
+                }
+                entry += b.read(ilog(entries - entry))?;
+                length += 1;
+                if entry > entries {
+                    return Err(Refused::Format("too many codeword lengths".into()));
+                }
+            }
+        }
+        let lookup = b.read(4)?;
+        if lookup == 0 {
+            continue;
+        }
+        if lookup > 2 {
+            return Err(Refused::Format(format!("codebook lookup type {lookup}")));
+        }
+        let vectors = u64::from(entries) * u64::from(dims);
+        let values = if lookup == 1 {
+            lookup1_values(u64::from(entries), dims)
+        } else {
+            vectors
+        };
+        if vectors.max(values) > MAX_BOOK_VALUES {
+            return limits(format!("a codebook of {entries} × {dims} values"));
+        }
+        values_all += vectors.max(values);
+        if values_all > MAX_VALUES {
+            return limits(format!("codebooks of over {MAX_VALUES} values"));
+        }
+        // The minimum and delta, then the value bits and sequence flag.
+        b.skip(64)?;
+        let bits = b.read(4)? + 1;
+        b.read(1)?;
+        b.skip(values * u64::from(bits))?;
+    }
+    Ok(())
 }
 
 /// A WAV file's format and where its samples are, read from its header.
@@ -238,8 +483,14 @@ pub struct Stream {
 impl Stream {
     /// Opens a track for an output at `device_rate`, checking its channels
     /// and sample rate. Nothing of it is decoded yet.
-    pub fn open(data: Arc<[u8]>, looped: bool, device_rate: u32) -> Result<Stream, Refused> {
-        let source = Self::source(&data)?;
+    /// `ogg` is as for [`decode_sound`].
+    pub fn open(
+        data: Arc<[u8]>,
+        ogg: bool,
+        looped: bool,
+        device_rate: u32,
+    ) -> Result<Stream, Refused> {
+        let source = Self::source(&data, ogg)?;
         let (rate, channels) = match &source {
             Source::Ogg(r) => (
                 r.ident_hdr.audio_sample_rate,
@@ -266,8 +517,8 @@ impl Stream {
         Ok(s)
     }
 
-    fn source(data: &Arc<[u8]>) -> Result<Source, Refused> {
-        if is_ogg(data) {
+    fn source(data: &Arc<[u8]>, ogg: bool) -> Result<Source, Refused> {
+        if ogg {
             Ok(Source::Ogg(Box::new(ogg_reader(data.clone())?)))
         } else {
             Ok(Source::Wave {
@@ -337,7 +588,7 @@ impl Stream {
             }
             if self.looped
                 && self.pass > 0
-                && let Ok(s) = Self::source(&self.data)
+                && let Ok(s) = Self::source(&self.data, matches!(self.source, Source::Ogg(_)))
             {
                 self.source = s;
                 self.pass = 0;
@@ -405,35 +656,41 @@ pub(crate) mod tests {
 
     #[test]
     fn a_sound_within_the_limits_decodes() {
-        let s = decode_sound(&wav(2, 22_050, 22_050)).unwrap();
+        let s = decode_sound(&wav(2, 22_050, 22_050), false).unwrap();
         assert_eq!(
             (s.channels, s.sample_rate, s.samples.len()),
             (2, 22_050, 44_100)
         );
         // exactly 10 seconds of 48 kHz stereo is the most there is
-        assert!(decode_sound(&wav(2, 48_000, 480_000)).is_ok());
+        assert!(decode_sound(&wav(2, 48_000, 480_000), false).is_ok());
     }
 
     #[test]
     fn sounds_outside_the_limits_are_refused() {
         assert!(matches!(
-            decode_sound(&wav(3, 22_050, 10)),
+            decode_sound(&wav(3, 22_050, 10), false),
             Err(Refused::Limits(_))
         ));
         assert!(matches!(
-            decode_sound(&wav(1, 96_000, 10)),
+            decode_sound(&wav(1, 96_000, 10), false),
             Err(Refused::Limits(_))
         ));
         assert!(matches!(
-            decode_sound(&wav(1, 4_000, 10)),
+            decode_sound(&wav(1, 4_000, 10), false),
             Err(Refused::Limits(_))
         ));
-        assert_eq!(decode_sound(&wav(1, 8_000, 80_001)), Err(Refused::TooLong));
+        assert_eq!(
+            decode_sound(&wav(1, 8_000, 80_001), false),
+            Err(Refused::TooLong)
+        );
         assert!(matches!(
-            decode_sound(b"OggS not really"),
+            decode_sound(b"OggS not really", true),
             Err(Refused::Format(_))
         ));
-        assert!(matches!(decode_sound(b"junk"), Err(Refused::Format(_))));
+        assert!(matches!(
+            decode_sound(b"junk", false),
+            Err(Refused::Format(_))
+        ));
     }
 
     /// A header that says the data runs far past the file is held to the
@@ -443,7 +700,7 @@ pub(crate) mod tests {
         let mut f = wav(1, 8_000, 100);
         let at = f.len() - 200 - 4;
         f[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-        let s = decode_sound(&f).unwrap();
+        let s = decode_sound(&f, false).unwrap();
         assert_eq!(s.samples.len(), 100);
     }
 
@@ -456,26 +713,26 @@ pub(crate) mod tests {
     /// seconds, or at 96 kHz, is refused, and a damaged one too.
     #[test]
     fn ogg_sounds_decode_within_the_limits() {
-        let s = decode_sound(TONE).unwrap();
+        let s = decode_sound(TONE, true).unwrap();
         assert_eq!((s.channels, s.sample_rate), (2, 8_000));
         let frames = s.samples.len() / 2;
         assert!(
             (7_500..=8_500).contains(&frames),
             "about a second: {frames}"
         );
-        assert_eq!(decode_sound(LONG), Err(Refused::TooLong));
-        assert!(matches!(decode_sound(FAST), Err(Refused::Limits(_))));
+        assert_eq!(decode_sound(LONG, true), Err(Refused::TooLong));
+        assert!(matches!(decode_sound(FAST, true), Err(Refused::Limits(_))));
         let mut cut = TONE.to_vec();
         cut.truncate(TONE.len() / 3);
         cut[200] ^= 0xFF;
-        assert!(decode_sound(&cut).is_err());
+        assert!(decode_sound(&cut, true).is_err());
     }
 
     /// An Ogg track longer than any sound may be still plays as music,
     /// a packet at a time.
     #[test]
     fn ogg_music_streams() {
-        let mut s = Stream::open(LONG.into(), false, 8_000).unwrap();
+        let mut s = Stream::open(LONG.into(), true, false, 8_000).unwrap();
         let mut loud = 0;
         for _ in 0..8_000 * 10 {
             if s.frame()[0].abs() > 0.05 {
@@ -485,7 +742,7 @@ pub(crate) mod tests {
         }
         assert!(loud > 1000, "it plays the tone: {loud}");
         assert!(!s.ended(), "ten seconds in, it has a second to go");
-        assert!(Stream::open(FAST.into(), true, 48_000).is_err());
+        assert!(Stream::open(FAST.into(), true, true, 48_000).is_err());
     }
 
     /// Music streams: a long track holds only a little decoded ahead, plays
@@ -494,23 +751,166 @@ pub(crate) mod tests {
     fn music_streams_and_loops() {
         // a minute of 8 kHz mono: longer than any sound may be
         let data: Arc<[u8]> = wav(1, 8_000, 480_000).into();
-        let mut s = Stream::open(data.clone(), false, 16_000).unwrap();
+        let mut s = Stream::open(data.clone(), false, false, 16_000).unwrap();
         for _ in 0..32_000 {
             s.frame();
             assert!(s.ahead() <= 256, "never more than a block ahead");
         }
         assert!(!s.ended());
         let short: Arc<[u8]> = wav(1, 8_000, 100).into();
-        let mut once = Stream::open(short.clone(), false, 8_000).unwrap();
+        let mut once = Stream::open(short.clone(), false, false, 8_000).unwrap();
         for _ in 0..200 {
             once.frame();
         }
         assert!(once.ended());
-        let mut looped = Stream::open(short, true, 8_000).unwrap();
+        let mut looped = Stream::open(short, false, true, 8_000).unwrap();
         for _ in 0..1000 {
             looped.frame();
         }
         assert!(!looped.ended());
-        assert!(Stream::open(wav(2, 96_000, 10).into(), true, 48_000).is_err());
+        assert!(Stream::open(wav(2, 96_000, 10).into(), false, true, 48_000).is_err());
+    }
+
+    /// What decodes a pack's sound is its name and the pack's API, not its
+    /// bytes: Ogg data named `.wav` (or in an API 1 pack) is not decoded, and
+    /// neither is a WAV file named `.ogg`.
+    #[test]
+    fn the_name_not_the_bytes_picks_the_decoder() {
+        assert!(matches!(decode_sound(TONE, false), Err(Refused::Format(_))));
+        assert!(Stream::open(TONE.into(), false, false, 8_000).is_err());
+        let w = wav(1, 8_000, 100);
+        assert!(matches!(decode_sound(&w, true), Err(Refused::Format(_))));
+        assert!(Stream::open(w.into(), true, false, 8_000).is_err());
+    }
+
+    /// An Ogg file of the given packets, one page each.
+    fn ogg_file(packets: &[Vec<u8>]) -> Vec<u8> {
+        let crc = |d: &[u8]| {
+            let mut c = 0u32;
+            for &b in d {
+                c ^= u32::from(b) << 24;
+                for _ in 0..8 {
+                    c = if c & 0x8000_0000 != 0 {
+                        (c << 1) ^ 0x04C1_1DB7
+                    } else {
+                        c << 1
+                    };
+                }
+            }
+            c
+        };
+        let mut f = Vec::new();
+        for (n, p) in packets.iter().enumerate() {
+            let mut lacing = vec![255u8; p.len() / 255];
+            lacing.push((p.len() % 255) as u8);
+            let mut page = b"OggS\0".to_vec();
+            page.push(if n == 0 { 2 } else { 0 });
+            page.extend_from_slice(&0u64.to_le_bytes());
+            page.extend_from_slice(&7u32.to_le_bytes());
+            page.extend_from_slice(&(n as u32).to_le_bytes());
+            page.extend_from_slice(&0u32.to_le_bytes());
+            page.push(lacing.len() as u8);
+            page.extend_from_slice(&lacing);
+            page.extend_from_slice(p);
+            let c = crc(&page);
+            page[22..26].copy_from_slice(&c.to_le_bytes());
+            f.extend_from_slice(&page);
+        }
+        f
+    }
+
+    fn header(kind: u8, body: &[u8]) -> Vec<u8> {
+        let mut h = vec![kind];
+        h.extend_from_slice(b"vorbis");
+        h.extend_from_slice(body);
+        h
+    }
+
+    /// 8 kHz stereo, blocks of 256 and 2048.
+    fn ident() -> Vec<u8> {
+        let mut b = 0u32.to_le_bytes().to_vec();
+        b.push(2);
+        b.extend_from_slice(&8_000u32.to_le_bytes());
+        b.extend_from_slice(&[0; 12]);
+        b.extend_from_slice(&[0xB8, 1]);
+        header(1, &b)
+    }
+
+    /// A comment header with these numbers, the comments' lengths without
+    /// the comments.
+    fn comments(vendor: u32, count: u32, lens: &[u32]) -> Vec<u8> {
+        let mut b = vendor.to_le_bytes().to_vec();
+        b.extend_from_slice(&count.to_le_bytes());
+        for l in lens {
+            b.extend_from_slice(&l.to_le_bytes());
+        }
+        b.push(1);
+        header(3, &b)
+    }
+
+    /// A setup header of `(value, bits)` fields, packed least significant
+    /// bit first.
+    fn setup(fields: &[(u32, u32)]) -> Vec<u8> {
+        let mut bits = Vec::new();
+        for &(v, n) in fields {
+            bits.extend((0..n).map(|k| (v >> k) & 1 == 1));
+        }
+        let mut b = vec![0u8; bits.len().div_ceil(8)];
+        for (i, &on) in bits.iter().enumerate() {
+            b[i / 8] |= u8::from(on) << (i % 8);
+        }
+        header(5, &b)
+    }
+
+    /// One codebook's start: the book count, the sync, its dimensions and
+    /// entries, unordered and not sparse.
+    fn book(dims: u32, entries: u32) -> Vec<(u32, u32)> {
+        vec![
+            (0, 8),
+            (0x56_4342, 24),
+            (dims, 16),
+            (entries, 24),
+            (0, 1),
+            (0, 1),
+        ]
+    }
+
+    /// Headers whose numbers would have the decoder hold gigabytes are
+    /// refused before it reads them: a huge codebook, a huge lookup table, a
+    /// lookup of no dimensions, and huge comment counts or lengths. Real
+    /// files pass.
+    #[test]
+    fn hostile_vorbis_headers_are_refused_before_decoding() {
+        let ok = comments(0, 0, &[]);
+        let file = |c: &Vec<u8>, s: Vec<u8>| ogg_file(&[ident(), c.clone(), s]);
+        let refused = |f: &[u8]| {
+            assert!(
+                matches!(decode_sound(f, true), Err(Refused::Limits(_))),
+                "{:?}",
+                decode_sound(f, true)
+            );
+            assert!(matches!(
+                Stream::open(f.into(), true, false, 8_000),
+                Err(Refused::Limits(_))
+            ));
+        };
+        // A codebook of 2^24 - 1 entries.
+        refused(&file(&ok, setup(&book(1, (1 << 24) - 1))));
+        // 16 entries of 65,535 dimensions each, with a lookup table.
+        let mut f = book(65_535, 16);
+        f.extend((0..16).map(|_| (4, 5)));
+        f.push((2, 4));
+        refused(&file(&ok, setup(&f)));
+        // No dimensions: the spec's lookup1_values would be endless.
+        refused(&file(&ok, setup(&book(0, 1))));
+        // Comment counts and lengths past the header.
+        let s = setup(&book(1, 1));
+        refused(&file(&comments(0, u32::MAX, &[]), s.clone()));
+        refused(&file(&comments(u32::MAX, 0, &[]), s.clone()));
+        refused(&file(&comments(0, 1, &[u32::MAX]), s));
+        // The test tones pass; FAST is refused only for its 96 kHz rate.
+        assert_eq!(check_headers(TONE), Ok(()));
+        assert_eq!(check_headers(LONG), Ok(()));
+        assert_eq!(check_headers(FAST), Err(Refused::Limits("96000 Hz".into())));
     }
 }

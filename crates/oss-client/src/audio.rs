@@ -265,7 +265,8 @@ enum Command {
         category: Category,
         gain: f32,
         pan: f32,
-        /// Playback rate: 1 as recorded (a pack's `pitch`).
+        /// Playback rate: 1 as recorded (a pack's `pitch`, times its sound's
+        /// rate over the device's).
         rate: f32,
         owner: Option<Owner>,
     },
@@ -397,7 +398,10 @@ impl Mixer {
                     self.voices.push(Voice {
                         samples,
                         pos: 0.0,
-                        rate: rate.clamp(0.5, 2.0),
+                        // A pack's pitch is 0.5 to 2, times its sound's
+                        // rate over the device's; this only keeps a voice
+                        // from standing still or racing.
+                        rate: rate.clamp(1.0 / 64.0, 64.0),
                         category,
                         gain,
                         pan,
@@ -526,6 +530,9 @@ pub struct Audio {
     rate: u32,
     dir: AssetDirs,
     cache: HashMap<String, Option<Samples>>,
+    /// Packs' decoded sounds by cache key (`None`: refused), held as
+    /// [`hold_pack_sound`] keeps them, with the rate each plays at.
+    pack_cache: HashMap<String, Option<(Samples, f32)>>,
     /// The decoded sounds each pack holds, in bytes as 16-bit PCM.
     held: HashMap<String, usize>,
 }
@@ -541,11 +548,15 @@ pub struct PackSound<'a> {
     /// 0.5 to 2: the rate it plays at.
     pub pitch: f32,
     pub key: Option<&'a str>,
+    /// Decode it as Ogg Vorbis: a `.ogg` file in an API 2 pack.
+    pub ogg: bool,
 }
 
 /// A pack's new track ([`Audio::music`]).
 pub struct MusicStart {
     pub data: Arc<[u8]>,
+    /// Decode it as Ogg Vorbis: a `.ogg` file in an API 2 pack.
+    pub ogg: bool,
     pub volume: f32,
     pub looped: bool,
     /// Seconds it rises from silence over.
@@ -603,6 +614,7 @@ impl Audio {
             rate,
             dir: dir.clone(),
             cache: HashMap::new(),
+            pack_cache: HashMap::new(),
             held: HashMap::new(),
         })
     }
@@ -661,34 +673,34 @@ impl Audio {
     /// first time, and held while the pack's decoded sounds stay under its
     /// budget. One the limits refuse plays nothing.
     pub fn play_pack(&mut self, s: &PackSound) {
-        if !self.cache.contains_key(s.cache_key) {
+        if !self.pack_cache.contains_key(s.cache_key) {
             let held = self.held.get(s.pack).copied().unwrap_or(0);
-            let decoded = match pack::decode_sound(s.data) {
+            let decoded = match pack::decode_sound(s.data, s.ogg) {
                 Ok(snd) if held + pack::pcm_bytes(&snd) > pack::MAX_PACK_BYTES => {
                     log::warn!("{}: over the pack's decoded sound budget", s.cache_key);
                     None
                 }
                 Ok(snd) => {
                     *self.held.entry(s.pack.to_string()).or_default() += pack::pcm_bytes(&snd);
-                    Some(to_mono_resampled(&snd, self.rate))
+                    Some(hold_pack_sound(&snd, self.rate))
                 }
                 Err(e) => {
                     log::warn!("{}: {e}", s.cache_key);
                     None
                 }
             };
-            self.cache.insert(s.cache_key.to_string(), decoded);
+            self.pack_cache.insert(s.cache_key.to_string(), decoded);
         }
         if s.gain <= 0.01 {
             return;
         }
-        if let Some(Some(samples)) = self.cache.get(s.cache_key) {
+        if let Some(Some((samples, rate))) = self.pack_cache.get(s.cache_key) {
             let _ = self.tx.send(Command::Play {
                 samples: samples.clone(),
                 category: Category::of_pack(s.pack),
                 gain: s.gain,
                 pan: s.pan.clamp(-1.0, 1.0),
-                rate: s.pitch,
+                rate: s.pitch.clamp(0.5, 2.0) * rate,
                 owner: Some(Owner {
                     pack: s.pack.into(),
                     key: s.key.map(Into::into),
@@ -710,7 +722,7 @@ impl Audio {
     pub fn stop_pack(&mut self, pack: &str) {
         let _ = self.tx.send(Command::StopPack { pack: pack.into() });
         let prefix = format!("pack:{pack}:");
-        self.cache.retain(|k, _| !k.starts_with(&prefix));
+        self.pack_cache.retain(|k, _| !k.starts_with(&prefix));
         self.held.remove(pack);
     }
 
@@ -721,7 +733,7 @@ impl Audio {
         let frames = |secs: f32| (secs.clamp(0.0, 10.0) * self.rate as f32) as u32;
         let (stream, volume, fade, crossfade) = match start {
             Some(m) => {
-                let stream = match Stream::open(m.data, m.looped, self.rate) {
+                let stream = match Stream::open(m.data, m.ogg, m.looped, self.rate) {
                     Ok(s) => Some(Box::new(s)),
                     Err(e) => {
                         log::warn!("{pack}: music {e}");
@@ -785,6 +797,15 @@ const MIN_SOURCE_RATE: u32 = 1000;
 const MAX_SECONDS: u32 = 60;
 
 /// Mixes to mono f32 and linearly resamples to `rate`.
+/// A pack's sound as it is held: mono at its own sample rate, with the rate
+/// it plays at on a `device_rate` output (resampled as it plays). So what a
+/// pack holds is at most twice what its budget counts as 16-bit PCM (a mono
+/// sound's 2 bytes a sample become 4), whatever the device's rate.
+fn hold_pack_sound(snd: &Sound, device_rate: u32) -> (Samples, f32) {
+    let samples = to_mono_resampled(snd, snd.sample_rate);
+    (samples, snd.sample_rate as f32 / device_rate.max(1) as f32)
+}
+
 pub fn to_mono_resampled(snd: &Sound, rate: u32) -> Samples {
     // A file can declare any rate (a pack's sound comes off the network), and
     // the output grows by the ratio: 1 Hz played at 48 kHz is 48 000 times
@@ -816,6 +837,17 @@ pub fn to_mono_resampled(snd: &Sound, rate: u32) -> Samples {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pack's 8 kHz sound is held at 8 kHz, not at the device's 48 kHz
+    /// (six times the memory), and plays at the rate that makes it right.
+    #[test]
+    fn a_pack_sound_is_held_at_its_own_rate() {
+        let snd = oss_assets::decode_wave(&pack::tests::wav(2, 8_000, 8_000)).unwrap();
+        let (held, rate) = hold_pack_sound(&snd, 48_000);
+        assert_eq!(held.len(), 8_000);
+        assert!(held.len() * 4 <= 2 * pack::pcm_bytes(&snd));
+        assert!((rate - 1.0 / 6.0).abs() < 1e-6);
+    }
 
     /// A sound declaring an absurd rate (a pack's file) must not blow up to
     /// gigabytes when resampled: it is played as MIN_SOURCE_RATE, and nothing
@@ -1160,7 +1192,7 @@ mod tests {
         let data: Arc<[u8]> = pack::tests::wav(1, 8_000, 8_000).into();
         tx.send(Command::Music {
             pack: pack.into(),
-            stream: Some(Box::new(Stream::open(data, true, 1000).unwrap())),
+            stream: Some(Box::new(Stream::open(data, false, true, 1000).unwrap())),
             volume: 1.0,
             fade,
             crossfade,
