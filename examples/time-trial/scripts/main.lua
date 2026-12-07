@@ -412,7 +412,8 @@ local function pass_gate(ax, ay, bx, by, from, seen)
     return nil
   end
   local g = gate(course, nextg)
-  local k = g and not seen[g] and crossing(ax, ay, bx, by, g[1], g[2], g[3])
+  if not g or seen[g] then return nil end
+  local k = crossing(ax, ay, bx, by, g[1], g[2], g[3])
   if not k then return nil end
   seen[g] = true
   -- The lap time when the ship passed closest to the gate's centre.
