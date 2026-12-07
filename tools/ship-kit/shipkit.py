@@ -67,13 +67,19 @@ def parse_args(argv):
     p.add_argument("--tilt", type=float, default=0.0,
                    help="tilt the camera this many degrees from straight down, for a slightly "
                         "3D classic look (try 20-30; default 0)")
+    p.add_argument("--camera", default="ortho", choices=("ortho", "perspective"),
+                   help="ortho: flat, every part the same scale (default); perspective: parts "
+                        "nearer the camera look bigger, as the classic Bryce templates rendered, "
+                        "which makes rolls read better")
+    p.add_argument("--fov", type=float, default=30.0,
+                   help="field of view in degrees for --camera perspective (default 30; "
+                        "wider is stronger)")
     p.add_argument("--bank", type=float, default=0.0,
-                   help="roll the ship this many degrees (right wing down) in every frame")
-    p.add_argument("--bank-sheets", action="store_true",
-                   help="also write <out>-bank-left.png and <out>-bank-right.png, rolled by "
-                        "--bank-angle each way")
-    p.add_argument("--bank-angle", type=float, default=25.0,
-                   help="roll for --bank-sheets (default 25)")
+                   help="roll the ship this many degrees in every frame of the main sheet "
+                        "(positive: right wing down; negative: left wing down)")
+    p.add_argument("--roll-sheet", action="store_true",
+                   help="also write <out>-roll.png, the classic roll sheet: 10 roll angles "
+                        "(left 45 to 9, right 9 to 45) of 40 frames each, 10 x 40 frames")
     p.add_argument("--key", type=float, default=3.5, help="key light strength (default 3.5)")
     p.add_argument("--fill-light", type=float, default=0.9, help="fill light strength (default 0.9)")
     p.add_argument("--rim", type=float, default=2.5, help="rim light strength (default 2.5)")
@@ -113,7 +119,7 @@ def parse_args(argv):
     p.add_argument("--make-test-ship", metavar="GLB",
                    help="build the kit's own test fighter, save it as this .glb; renders it "
                         "too if --model is not given")
-    a = p.parse_args(argv)
+    a = p.parse_args(join_signed_values(argv))
     if not a.model and not a.make_test_ship:
         p.error("--model is required")
     if not ss.MIN_FRAME <= a.frame <= ss.MAX_FRAME:
@@ -126,7 +132,24 @@ def parse_args(argv):
         p.error("--frame x --supersample must be at most 8192")
     if not 0 <= a.palette <= 256:
         p.error("--palette must be 0-256")
+    if not 5 <= a.fov <= 120:
+        p.error("--fov must be 5-120")
     return a
+
+
+def join_signed_values(argv):
+    """argparse takes the value in `--nose -y` for an option of its own;
+    rewrite it as `--nose=-y` (same for --up)."""
+    out, i = [], 0
+    while i < len(argv):
+        if argv[i] in ("--nose", "--up") and i + 1 < len(argv) and argv[i + 1].startswith("-") \
+                and argv[i + 1].lower() in ("-x", "-y", "-z"):
+            out.append(f"{argv[i]}={argv[i + 1]}")
+            i += 2
+        else:
+            out.append(argv[i])
+            i += 1
+    return out
 
 
 # --- scene -----------------------------------------------------------------
@@ -268,13 +291,16 @@ def normalise(objs, meshes, args):
     up_rot, up_how = choose_up(pts, args.up)
     pts = pts @ up_rot.T
     nose, nose_how = choose_nose(pts, args.nose)
-    yaw = rotation_to((nose[0], nose[1], 0.0), (0, 1, 0))
+    # Turn about the vertical only. (A shortest-arc rotation between opposite
+    # vectors, as for a nose along -Y, may pick a tilted axis and stand the
+    # ship on its edge.)
+    yaw = np.array(mathutils.Matrix.Rotation(math.atan2(nose[0], nose[1]), 3, "Z"))
     turn = np.array(mathutils.Matrix.Rotation(math.radians(-args.turn), 3, "Z"))
     rot = turn @ yaw @ up_rot
     p = pts @ (turn @ yaw).T
     centre = (p.max(0) + p.min(0)) / 2
     p = p - centre
-    tilted = args.tilt or args.bank or args.bank_sheets
+    tilted = args.tilt or args.bank or args.roll_sheet or args.camera == "perspective"
     radius = np.sqrt((p ** 2).sum(1)).max() if tilted else np.sqrt((p[:, :2] ** 2).sum(1)).max()
     if radius <= 0:
         fail("the model has no size")
@@ -338,17 +364,27 @@ def set_engine(scene, args):
 
 def add_camera(scene, args):
     cam = bpy.data.cameras.new("shipkit_camera")
-    cam.type = "ORTHO"
     # The ship has radius 1 and spins about the centre, so a frame 2/fill
     # wide holds every turn with (1 - fill) to spare.
-    cam.ortho_scale = 2.0 / args.fill
-    cam.clip_start, cam.clip_end = 0.01, 100.0
+    half = 1.0 / args.fill
+    if args.camera == "perspective":
+        cam.type = "PERSP"
+        cam.sensor_fit = "HORIZONTAL"
+        cam.angle = math.radians(args.fov)
+        # Far enough that a part 1 unit nearer the camera (a raised wing)
+        # still fits: the frame is `half` wide at distance - 1.
+        distance = 1.0 + half / math.tan(cam.angle / 2)
+    else:
+        cam.type = "ORTHO"
+        cam.ortho_scale = 2.0 * half
+        distance = 10.0
+    cam.clip_start, cam.clip_end = 0.01, 1000.0
     ob = bpy.data.objects.new("shipkit_camera", cam)
     scene.collection.objects.link(ob)
     t = math.radians(args.tilt)
     # Straight down with screen-up = +Y; a tilt leans the camera back towards
     # the bottom of the screen, so you see a little of each ship's tail side.
-    ob.location = (0.0, -10.0 * math.sin(t), 10.0 * math.cos(t))
+    ob.location = (0.0, -distance * math.sin(t), distance * math.cos(t))
     ob.rotation_euler = (t, 0.0, 0.0)
     scene.camera = ob
 
@@ -487,7 +523,9 @@ def read_render(path):
     return buf.reshape(h, w, 4)[::-1].astype(np.float64)
 
 
-def render_sheet(scene, spin, args, roll_deg, workdir, tag):
+def render_frames(scene, spin, args, roll_deg, workdir, tag):
+    """The 40 headings at one roll angle (positive: right wing down), before
+    palette and outline."""
     frames = []
     for n in range(ss.FRAMES):
         yaw = mathutils.Matrix.Rotation(-math.radians(ss.frame_degrees(n)), 4, "Z")
@@ -499,8 +537,13 @@ def render_sheet(scene, spin, args, roll_deg, workdir, tag):
         big = read_render(path)
         small = ss.downscale(big, args.supersample)
         frames.append(ss.finish_alpha(small, args.alpha, args.alpha_threshold))
-        if n % 10 == 9:
-            log(f"{tag}: {n + 1}/40 frames")
+    log(f"{tag}: 40 frames")
+    return frames
+
+
+def finish_frames(frames, args):
+    """Palette (shared by every frame given, so the main and roll sheets of
+    one ship use the same colours) and outline."""
     if args.palette:
         frames = ss.reduce_palette(frames, args.palette)
     if args.outline:
@@ -640,25 +683,40 @@ def main():
         fail("--tint needs a material named 'tint' or a colour attribute named 'tint' "
              "(see README: Team colours)")
 
-    variants = []  # (tag, tint rgb or None, roll, output path)
+    variants = []  # (tag, tint rgb or None, output path stem)
     if not tints or not args.no_base:
-        variants.append(("base", None, args.bank, out))
+        variants.append(("base", None, out_stem))
     for name, rgb in tints:
-        variants.append((name, rgb, args.bank, f"{out_stem}-{name}.png"))
-    if args.bank_sheets:
-        variants.append(("bank-left", None, args.bank - args.bank_angle, f"{out_stem}-bank-left.png"))
-        variants.append(("bank-right", None, args.bank + args.bank_angle, f"{out_stem}-bank-right.png"))
+        variants.append((name, rgb, f"{out_stem}-{name}"))
 
     workdir = args.keep_renders or tempfile.mkdtemp(prefix="shipkit-")
     os.makedirs(workdir, exist_ok=True)
     written = []
     try:
-        for tag, rgb, roll, path in variants:
+        for tag, rgb, stem_path in variants:
             apply_tint(targets, rgb)
-            frames = render_sheet(scene, spin, args, roll, workdir, tag)
+            frames = render_frames(scene, spin, args, args.bank, workdir, tag)
+            rolls = []
+            if args.roll_sheet:
+                for deg in ss.ROLL_ANGLES:
+                    side = "left" if deg < 0 else "right"
+                    rolls += render_frames(scene, spin, args, deg, workdir,
+                                           f"{tag}-roll-{side}{abs(deg)}")
+            done = finish_frames(frames + rolls, args)
+            frames, rolls = done[: ss.FRAMES], done[ss.FRAMES:]
+            path = stem_path + ".png"
+            if stem_path == out_stem:
+                path = out
             sheet = ss.assemble(frames)
             ss.write_png(path, sheet)
             log(f"wrote {path} ({sheet.shape[1]}x{sheet.shape[0]}, 40 frames of {args.frame})")
+            if rolls:
+                roll_path = stem_path + "-roll.png"
+                roll_sheet = ss.assemble_roll(
+                    [rolls[i * ss.FRAMES:(i + 1) * ss.FRAMES] for i in range(len(ss.ROLL_ANGLES))])
+                ss.write_png(roll_path, roll_sheet)
+                log(f"wrote {roll_path} ({roll_sheet.shape[1]}x{roll_sheet.shape[0]}, "
+                    f"10 rolls x 40 frames of {args.frame})")
             written.append((tag, path, frames, sheet))
     finally:
         if not args.keep_renders:
