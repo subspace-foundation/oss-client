@@ -16,7 +16,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Skins](skins) | `example.skins` | 1.0.0 | `dd4a2567cce42e5d50d97634d41db5e3a1afa5a69b5bb3bfb44826fd0402901c` |
 | [Time Trial](time-trial) | `foundation.time-trial` | 1.2.1 | `bbd4271ee05364a5c2b05efc56912baa2c32e608e80359c2c6153b40e2b91458` |
 | [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
-| [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.0 | `dff77bae16e67dbdf9aa5ffba560b270eb230a1f7e1b82f0996b1427fe04427f` |
+| [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.1 | `352bcef8db24534d7948a6990b31bd9e989c7ea2e03dac91c495d072f921348d` |
 | [Name Effects](name-fx) | `foundation.name-fx` | 1.1.0 | `372cb56294fc4587f4e5be6b32f96a1a41300f738c78976e21698484c6b2b7ef` |
 | [Control Deck](control-deck) | `foundation.control-deck` | 1.0.0 | `5a3ab58ca0b3450641b0b1dbae4820f0e1cdafad8ea6a59ba657372514d1cf5d` |
 | [Arena Board](arena-board) | `foundation.arena-board` | 1.0.1 | `4aa8f1be1d312ec27b79657ed7ae932c8b62c617430873f0e1419218865f06ad` |
@@ -99,9 +99,12 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   tone; sparks in the world where your kill died; an energy ring round your own ship that
   spins, cyan when full and pink and pulsing when low; and stat cards (kills, deaths,
   streak) whose numbers pop when they change. All the motion is run by the client from
-  `key`, `ease`, `from`, `spin`, `pulse` and `oss.burst` ([docs/packs.md](../docs/packs.md),
-  "Graphics (API 2)"). A key (the first free of F9, F10 and F11) plays a pretend kill, to
-  see it without a fight. Its font and images are drawn by
+  `key`, `ease`, `from`, `spin`, `pulse`, `follow` and `oss.burst`
+  ([docs/packs.md](../docs/packs.md), "Graphics (API 2)"). It has no `on_tick`: a timer
+  step four times a second does its upkeep, its draw hooks read no live game state, and the
+  ring follows your ship on the world layer, so its hooks run after a step or an event
+  rather than on every tick and it stays well under the CPU cap, in the browser too. A key
+  (the first free of F9, F10 and F11) plays a pretend kill, to see it without a fight. Its font and images are drawn by
   [scripts/example-art.py](../scripts/example-art.py) and its tones by `example-tones.py`;
   nothing is copied. It needs a client that supports API 2; an older client refuses it.
 - **Name Effects** (a showcase pack, `api_version = 2`, `cosmetic = true`): animated effects
