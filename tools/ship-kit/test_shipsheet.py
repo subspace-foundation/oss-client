@@ -42,6 +42,20 @@ class Layout(unittest.TestCase):
         back = ss.split(sheet)
         self.assertTrue(all((b == f).all() for b, f in zip(back, frames)))
 
+    def test_roll_sheet_matches_classic_roll_files(self):
+        # The classic roll files are 360 x 1440 for 36-pixel frames: 10 roll
+        # angles of 40 headings, left 45 first, right 45 last.
+        self.assertEqual(ss.ROLL_ANGLES, (-45, -36, -27, -18, -9, 9, 18, 27, 36, 45))
+        blocks = [[solid(36, 36, (b * 10 + 1, n, 0)) for n in range(40)] for b in range(10)]
+        sheet = ss.assemble_roll(blocks)
+        self.assertEqual(sheet.shape, (1440, 360, 4))
+        # block 3 (left 18), heading 12: row 3 * 4 + 1, column 2
+        self.assertEqual(sheet[(3 * 4 + 1) * 36, 2 * 36, :2].tolist(), [31, 12])
+        back = ss.split_roll(sheet)
+        self.assertTrue((back[9][39] == blocks[9][39]).all())
+        with self.assertRaises(ValueError):
+            ss.assemble_roll(blocks[:9])
+
     def test_assemble_rejects_bad_input(self):
         with self.assertRaises(ValueError):
             ss.assemble([solid(36, 36, (1, 1, 1))] * 39)

@@ -61,6 +61,7 @@ blender -b --python shipkit.py -- --make-test-ship examples/test-fighter.glb --o
 Any `.glb`, `.gltf`, `.obj`, `.fbx`, `.stl`, `.ply` or `.blend` file. GLB is
 the best choice: it carries colours and textures in one file, and it is what
 text-to-3D tools such as Meshy, Tripo, Rodin or Hunyuan3D give you.
+[TEXT-TO-3D.md](TEXT-TO-3D.md) is a plan for doing that from one command.
 
 Only use models you are allowed to use: your own, or ones with a licence that
 lets you share them (CC0 or CC-BY, for example). A zone sends its packs to
@@ -137,7 +138,9 @@ it guesses wrong:
 | `--frame 36` | Frame size in pixels. 36 is the stock ship size. Bigger ships can use bigger frames (the client takes 8 to 1024), with a matching `Radius`. |
 | `--fill 0.9` | How much of the frame the ship fills (0.3 to 1). |
 | `--tilt 25` | Tilts the camera back from straight down, so you see a little of each side: the classic 3D look. |
-| `--bank 15` | Rolls the ship this many degrees in every frame (right wing down). |
+| `--roll-sheet` | Also writes the roll sheet, `<out>-roll.png`: the ship banking left and right (see [Roll](#roll)). |
+| `--camera perspective` | Parts nearer the camera look bigger, as in the classic renders. A raised wing then reads bigger than a lowered one, which makes rolls easier to see. `--fov 30` sets how strong it is. |
+| `--bank 15` | Rolls the ship this many degrees in every frame of the main sheet (positive: right wing down). |
 | `--palette 24` | Reduces the sheet to 24 colours, shared by every frame: a crisper pixel-art look. |
 | `--outline '#101018'` | A 1-pixel dark outline, so the ship stands out on any background. |
 | `--alpha soft` | Smooth, partly see-through edges instead of crisp ones. |
@@ -169,29 +172,56 @@ fill from the bottom right, and a rim light skims in from the top right to
 pick out edges. The lights stay put while the ship turns, so the lit side is
 always the same side of the screen, as on the classic ships.
 
-**Roll.** The sheet has one frame per heading and nothing else, so the client
-cannot show a ship banking into a turn: it only knows which way the ship
-points. Classic ship sets got their depth from the camera angle and the
-lighting instead, with any bank posed once and baked into every frame. The
-kit does the same: `--tilt` for the camera angle, `--bank` for a fixed roll.
-`--bank-sheets` also writes `-bank-left` and `-bank-right` sheets, rolled
-`--bank-angle` degrees (25 by default) each way, ready for a client or zone
-that can swap sheets while a ship turns.
-
 **Pixels.** Each frame is rendered `--supersample` times bigger and shrunk by
 averaging every block of pixels in linear light, weighted by coverage, so
 edges stay clean without dark fringes. Then each pixel is made fully solid or
 fully clear (`--alpha crisp`, the default).
 
+## Roll
+
+Classic ships bank: when a ship thrusts in a different direction from the
+one it is moving in, it rolls. Next to the flat ships, every classic ship has a
+roll file (`wbroll.bm2` for the Warbird, `jvroll.bm2` for the Javelin, and so
+on), rendered from the same model at 10 roll angles. `--roll-sheet` writes
+that file for your ship, `<out>-roll.png`, in the same layout:
+
+- 10 blocks of the 40 headings, stacked top to bottom: the ship rolled left
+  45, 36, 27, 18 and 9 degrees, then right 9, 18, 27, 36 and 45. Left means
+  the left wing goes down;
+- each block is laid out like the main sheet (10 columns, 4 rows, frame 0
+  nose up, turning clockwise), so the roll sheet is 10 frames wide and 40
+  high: 360 x 1440 for 36-pixel frames, the size of the stock roll files;
+- the flat ship is not repeated: it is the main sheet.
+
+With `--palette`, the main sheet and the roll sheet share one palette.
+
+The classic sets were rendered with a perspective camera, so a wing coming up
+towards the camera looks bigger and the roll is easy to read even at 36
+pixels; `--camera perspective` does the same. Keep some ambient light
+(`--ambient`): a rolled ship should never go dark on one side. Rolling also
+widens the ship, so the kit fits the whole roll in the frame.
+
+This client does not draw roll frames yet, and pack ship sheets
+(`[[ship_sheet]]`) have no roll image, so for now the roll sheet is for
+classic-style ship sets and for when the client and pack format learn roll.
+
 ## Tests
 
-The image code (`shipsheet.py`) has tests that don't need a model:
+The image code (`shipsheet.py`) has tests that don't need a model or
+Blender, only Python with numpy (Blender comes with it):
 
 ```bash
 blender -b --python-exit-code 1 --python test_shipsheet.py
 ```
 
-(or `python3 test_shipsheet.py` if your Python has numpy).
+or, with your own Python:
+
+```bash
+pip install numpy
+python3 test_shipsheet.py
+```
+
+CI runs them the second way.
 
 ## Files
 
@@ -202,3 +232,7 @@ blender -b --python-exit-code 1 --python test_shipsheet.py
   `--make-test-ship`, free to use (CC0).
 - `examples/test-fighter.png`, `test-fighter-red.png`, `test-fighter.gif`:
   what the kit makes from it (`--tint red=#e04040`).
+- `examples/test-fighter-roll.png`: its roll sheet (`--roll-sheet --camera
+  perspective`).
+- `TEXT-TO-3D.md`: a design for typing a prompt and getting a ship, through
+  a text-to-3D service.

@@ -15,6 +15,13 @@ same as the stock ship sheets:
 - PNG with real alpha. Pack sheets are drawn with their alpha; nothing is
   keyed. Opaque pixels are still kept off pure black, so the same sheet also
   works where black is the transparent key (LVZ `shipN` sheets).
+
+The roll sheet is the layout of the classic roll files (`wbroll.bm2`,
+`jvroll.bm2`, ...: 360 x 1440 for 36-pixel frames): the ship banked at 10
+roll angles, ROLL_ANGLES in order (left 45, 36, 27, 18, 9, then right 9 to
+45), each a block of the 40 headings in the layout above, the blocks stacked
+top to bottom: 10 columns by 40 rows of frames. The flat ship is not in it;
+it is the main sheet.
 """
 import hashlib
 import os
@@ -28,6 +35,9 @@ COLUMNS = 10
 ROWS = 4
 DEGREES_PER_FRAME = 360 / FRAMES
 MIN_FRAME, MAX_FRAME = 8, 1024
+# Roll angles of the classic roll files, in their order; negative is a roll
+# to the left (left wing down), positive to the right.
+ROLL_ANGLES = (-45, -36, -27, -18, -9, 9, 18, 27, 36, 45)
 
 
 # --- colour ---------------------------------------------------------------
@@ -199,6 +209,20 @@ def assemble(frames):
         c, r = frame_cell(n)
         sheet[r * h : (r + 1) * h, c * w : (c + 1) * w] = f
     return sheet
+
+
+def assemble_roll(blocks):
+    """10 blocks (one per ROLL_ANGLES entry) of 40 frames -> the roll sheet,
+    (40h, 10w, 4)."""
+    if len(blocks) != len(ROLL_ANGLES):
+        raise ValueError(f"need {len(ROLL_ANGLES)} roll blocks, got {len(blocks)}")
+    return np.concatenate([assemble(b) for b in blocks], axis=0)
+
+
+def split_roll(sheet):
+    """The roll sheet back into its 10 blocks of 40 frames."""
+    h = sheet.shape[0] // len(ROLL_ANGLES)
+    return [split(sheet[i * h : (i + 1) * h]) for i in range(len(ROLL_ANGLES))]
 
 
 def split(sheet):
