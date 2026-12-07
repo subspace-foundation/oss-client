@@ -792,7 +792,7 @@ impl Packs {
 
     /// The console's lines (for tests).
     #[cfg(all(test, feature = "scripts"))]
-    fn console_text(&self) -> Vec<String> {
+    pub(crate) fn console_text(&self) -> Vec<String> {
         self.console.lines().map(|l| l.text.clone()).collect()
     }
 
@@ -4070,6 +4070,57 @@ end";
         assert!(!packs.field_focused());
         packs.draw_hooks(Layer::Hud, SCREEN);
         assert!(!packs.field_focused(), "Esc cannot be taken back");
+    }
+
+    /// A window drawn somewhere new forgets the place the player dropped it
+    /// at, and the stored places forget it too, not only on the next drop.
+    #[test]
+    fn a_forgotten_window_place_is_stored() {
+        let mut packs = Packs::default();
+        let mut pack = script_pack(
+            "oss.bind_key('F8')
+local x = 300
+function on_ui_event(ev) if ev.kind == 'key' and ev.down then x = 50 end end
+function on_draw_hud(ui) ui.window('w', x, 100, 200, 120, { title = 'Pack', draggable = true }) end",
+        );
+        pack.manifest.api_version = 2;
+        packs.start(&pack, 0, reserved());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        packs.widget_press(310.0, 105.0);
+        packs.widget_motion(360.0, 150.0);
+        packs.widget_release(410.0, 205.0);
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert_eq!(
+            packs.places_memory["test.script"].get("w"),
+            Some((400.0, 200.0))
+        );
+        packs.key("F8", true);
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert_eq!(packs.list[0].api.widgets()[0].kind.at(), (50.0, 100.0));
+        assert_eq!(packs.places_memory["test.script"].get("w"), None);
+    }
+
+    /// The wheel scrolls a list under the pointer, and nothing else: over a
+    /// window, or over nothing, it is not a pack's.
+    #[test]
+    fn the_wheel_is_for_lists_only() {
+        let mut packs = Packs::default();
+        let mut pack = script_pack(
+            "local rows = {}
+for i = 1, 40 do rows[i] = 'row ' .. i end
+function on_draw_hud(ui)
+  ui.window('w', 300, 100, 200, 300, { title = 'Pack' })
+  ui.list('l', 310, 130, 180, 100, rows)
+end",
+        );
+        pack.manifest.api_version = 2;
+        packs.start(&pack, 0, reserved());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert!(!packs.widget_wheel(320.0, 300.0, -1.0), "the window's body");
+        assert!(!packs.widget_wheel(50.0, 50.0, -1.0), "nothing");
+        assert_eq!(packs.scroll("test.script", "l"), 0.0);
+        assert!(packs.widget_wheel(320.0, 150.0, -1.0), "the list");
+        assert!(packs.scroll("test.script", "l") > 0.0);
     }
 
     /// The player's way past: hidden widgets take no clicks and keep no

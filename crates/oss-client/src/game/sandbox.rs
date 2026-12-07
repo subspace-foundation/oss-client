@@ -452,6 +452,46 @@ impl Sandbox {
         }
         let (art, atlas_size, atlas_pixels) = art::load(dir, tileset)?;
         let atlas = renderer.create_texture(atlas_size, atlas_size, &atlas_pixels);
+        Ok(Self::assemble(
+            dir, tileset, art, atlas, world, objects, me_id, scale, audio, net,
+        ))
+    }
+
+    /// An offline game on the built-in map with the bundled graphics, and no
+    /// renderer: the atlas is a handle to nothing. For tests that drive the
+    /// game's own input path.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dir = AssetDirs::locate(&oss_assets::AssetSearch {
+            dev_dir: Some(root.join("assets/classic")),
+            ..Default::default()
+        })
+        .expect("the bundled assets");
+        let level = crate::game::default_map::default_map();
+        let level = oss_formats::Level::parse(&level).expect("the built-in map");
+        let (map, objects) = TileMap::from_entries(level.tiles.iter().map(|t| (t.x, t.y, t.tile)));
+        let mut world = World::new(map, ArenaSettings::sandbox(), 1);
+        world.add_ship(0, 0, 0);
+        let (art, _, _) = art::load(&dir, None).expect("the bundled graphics");
+        let atlas = crate::gfx::TextureId::for_test(0);
+        Self::assemble(&dir, None, art, atlas, world, objects, 0, 1, None, None)
+    }
+
+    /// The game, from its graphics already in the renderer's `atlas`.
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        dir: &AssetDirs,
+        tileset: Option<&[u8]>,
+        art: art::Art,
+        atlas: crate::gfx::TextureId,
+        world: World,
+        objects: Vec<MapObject>,
+        me_id: u16,
+        scale: u32,
+        audio: Option<Audio>,
+        net: Option<Online>,
+    ) -> Self {
         // Turf flags sit on the map's flag tiles, numbered in file order.
         let flag_tiles = objects
             .iter()
@@ -555,7 +595,7 @@ impl Sandbox {
         if s.me().is_alive() {
             s.spawn_warp_effect();
         }
-        Ok(s)
+        s
     }
 
     pub(super) fn me_index(&self) -> usize {
@@ -930,6 +970,11 @@ impl Sandbox {
             }
         }
 
+        // A pack's field may have taken focus as the last frame drew, after
+        // the key table last heard whether the player is typing.
+        if self.pack_host.field_focused() {
+            input.retract_typed_edges();
+        }
         let mut edges = input.take_edges();
         let mods = (input.shift(), input.ctrl());
         // With nothing on the chat line a key the game uses is the game's, so its
@@ -937,8 +982,9 @@ impl Sandbox {
         // (nullspace `OnCharacter`). The key that typed each character rides on the
         // same keystroke all the way from the window event, so this holds on any
         // keyboard layout — and only the character goes, never the key, so a key
-        // that is both still does its other job.
-        let typing = !self.chat.input.is_empty();
+        // that is both still does its other job. A pack's focused text field
+        // types the same way, so a letter the player has bound still reaches it.
+        let typing = self.typing();
         let strokes: Vec<Stroke> = input
             .take_strokes()
             .into_iter()
@@ -976,12 +1022,7 @@ impl Sandbox {
         // "Message history (ESC) displays more chat, and you can fly while it
         // is on". The chat line's rule already draws exactly that line between
         // the two kinds of key, so the menu borrows it.
-        input.set_typing(
-            self.menu
-                || !self.chat.input.is_empty()
-                || self.pack_host.capture_held()
-                || self.pack_host.field_focused(),
-        );
+        input.set_typing(self.menu || self.typing() || self.pack_host.capture_held());
         // The help shows the player's own keys, so it reads the live table. Copied
         // only while it is open, which is the only time anything looks at it.
         if self.help_open && self.bindings != input.bindings {
@@ -1542,6 +1583,13 @@ impl Sandbox {
         self.chat.complete_name(&refs, &commands);
     }
 
+    /// Whether the player is typing: the chat line has something on it, or a
+    /// pack's text field has focus. Keys that type are then the line's or the
+    /// field's, not the game's.
+    fn typing(&self) -> bool {
+        !self.chat.input.is_empty() || self.pack_host.field_focused()
+    }
+
     /// Whether `key` would fire a macro, and so belongs to the game rather than to
     /// the chat line while that line is empty.
     fn is_macro_key(&self, key: KeyCode, (shift, ctrl): (bool, bool)) -> bool {
@@ -1554,7 +1602,7 @@ impl Sandbox {
     /// a key that types gives way to the chat line once that line has something on
     /// it, exactly as a binding does.
     fn run_macros(&mut self, strokes: &[Stroke], shift: bool, ctrl: bool) {
-        let typing = !self.chat.input.is_empty();
+        let typing = self.typing();
         // A macro key fires on the key going down, not on the OS repeating it:
         // leaning on one must not send the line thirty times a second.
         let lines: Vec<String> = self
