@@ -39,6 +39,12 @@ pub enum Out {
     Played { pack: String, asset: String },
     /// A line the script printed.
     Print { pack: String, line: String },
+    /// `oss.burst` (API 2): particles a client would draw; a bot has no
+    /// screen, so it is only logged.
+    Burst {
+        pack: String,
+        burst: Box<oss_sandbox::graphics::Burst>,
+    },
     /// Text the pack put in the chat line (`oss.chat_input`); a bot has none,
     /// so it is only logged.
     ChatLine { pack: String, text: String },
@@ -132,6 +138,8 @@ impl BotPacks {
             .collect();
         let api = ClientApi::new(ClientState {
             pack_idx,
+            api_version: pack.manifest.api_version,
+            images: oss_assets::image_sizes(&pack.files),
             sounds,
             me: self.me.clone(),
             visible_players: self.visible.clone(),
@@ -438,6 +446,10 @@ impl Running {
                 Effect::Sound { asset, .. } if !hard => out.push(Out::Played {
                     pack: self.pack_id.clone(),
                     asset: asset.clone(),
+                }),
+                Effect::Burst(b) if !hard => out.push(Out::Burst {
+                    pack: self.pack_id.clone(),
+                    burst: b.clone(),
                 }),
                 Effect::ChatInput(text) if !hard => out.push(Out::ChatLine {
                     pack: self.pack_id.clone(),

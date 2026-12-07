@@ -152,24 +152,6 @@ fn readable(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
 /// ends by itself.
 pub(super) const CAPTURE_IDLE_MS: u64 = 4000;
 
-/// The sizes of a pack's images, for API 2 (`ui.image_size`, grid fonts,
-/// bursts): every file the client can decode as an image.
-fn image_sizes(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, (u32, u32)> {
-    files
-        .iter()
-        .filter(|(p, _)| {
-            let p = p.to_ascii_lowercase();
-            [".png", ".bmp", ".bm2", ".jpg", ".jpeg", ".gif"]
-                .iter()
-                .any(|e| p.ends_with(e))
-        })
-        .filter_map(|(p, data)| {
-            let img = oss_assets::decode_image(data).ok()?;
-            Some((p.clone(), (img.width, img.height)))
-        })
-        .collect()
-}
-
 fn is_sound(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
     p.ends_with(".wav") || p.ends_with(".wa2")
@@ -412,7 +394,7 @@ impl Packs {
             let mut old = self.list.remove(i);
             self.write_saved(&mut old, true);
         }
-        let image_sizes = image_sizes(&pack.files);
+        let image_sizes = oss_assets::image_sizes(&pack.files);
         let api = ClientApi::new(ClientState {
             pack_idx,
             api_version: pack.manifest.api_version,
@@ -697,7 +679,7 @@ impl Packs {
                 p.fx.clear();
                 p.buttons.clear();
                 p.api2 = pack.manifest.api_version >= graphics::API_GRAPHICS;
-                p.image_sizes = image_sizes(&pack.files);
+                p.image_sizes = oss_assets::image_sizes(&pack.files);
                 let sizes = p.image_sizes.clone();
                 p.api.update(|s| {
                     s.sounds = sounds(&pack.files);

@@ -710,6 +710,11 @@ impl Bot {
                     log::info!("[{}] pack {pack} plays {asset}", self.label)
                 }
                 Out::Print { pack, line } => log::info!("[{}] [{pack}] {line}", self.label),
+                Out::Burst { pack, burst } => log::debug!(
+                    "[{}] pack {pack} bursts {} particles",
+                    self.label,
+                    burst.count
+                ),
                 Out::ChatLine { pack, text } => {
                     log::info!("[{}] pack {pack} fills the chat line: {text}", self.label)
                 }

@@ -530,6 +530,17 @@ fn describe(o: &Out) -> String {
         Out::Send { payload, .. } => format!("sends the zone DATA {}", hex_bytes(payload)),
         Out::Played { asset, .. } => format!("plays {asset}"),
         Out::Print { line, .. } => format!("prints: {line}"),
+        Out::Burst { burst: b, .. } => format!(
+            "bursts {} {} at ({}, {}) in the {}",
+            b.count,
+            b.image.as_deref().unwrap_or("squares"),
+            num(b.x),
+            num(b.y),
+            match b.layer {
+                oss_sandbox::Layer::Hud => "HUD",
+                oss_sandbox::Layer::World => "world",
+            }
+        ),
         Out::ChatLine { text, .. } => format!("fills the chat line: {text}"),
         Out::Configure { changes, .. } => format!(
             "configures the zone's settings: {}",
