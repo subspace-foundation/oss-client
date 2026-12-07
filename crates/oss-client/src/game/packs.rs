@@ -18,7 +18,8 @@ use std::path::{Path, PathBuf};
 use web_time::Instant;
 
 use oss_sandbox::client::{
-    ClientApi, ClientState, Command, GameEvent, Pack as Script, Player, Screen, UiEvent, Walls,
+    ClientApi, ClientState, Command, GameEvent, Pack as Script, PackSettings, Player, Screen,
+    UiEvent, Walls,
 };
 use oss_sandbox::store::Store;
 use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome, Release};
@@ -118,6 +119,12 @@ pub(super) enum Request {
     Message { text: String, color: u32 },
     /// `oss.chat_input`: put this text in the chat line, unsent.
     ChatInput(String),
+    /// `oss.configure`: a change of the pack's settings for the zone, an
+    /// empty value deleting the key. Answer it with [`Packs::configured`].
+    Configure {
+        pack_idx: u16,
+        changes: BTreeMap<String, Vec<u8>>,
+    },
 }
 
 /// The audio cache key a pack's sound plays under. `generation` counts the
@@ -237,6 +244,8 @@ pub(super) struct Packs {
     tick_due: f64,
     /// The zone's command list, as `oss.commands()` returns it.
     commands: Vec<Command>,
+    /// The zone's settings for each `pack_idx` in this arena.
+    settings: BTreeMap<u16, PackSettings>,
     /// The arena the player is in, if any: a pack started there is told it
     /// entered it.
     arena: Option<String>,
@@ -300,6 +309,7 @@ impl Default for Packs {
             muted: BTreeSet::new(),
             tick_due: 0.0,
             commands: Vec::new(),
+            settings: BTreeMap::new(),
             arena: None,
             view: None,
             selected: None,
@@ -374,6 +384,7 @@ impl Packs {
             sounds: sounds(&pack.files),
             reserved_keys,
             commands: self.commands.clone(),
+            settings: self.settings.get(&pack_idx).cloned(),
             arena_name: self.arena.clone(),
             walls: self.walls.clone(),
             store: self.read_store(&pack.manifest.pack_id),
@@ -979,6 +990,48 @@ impl Packs {
         self.selected
     }
 
+    /// The zone's settings for the pack at `pack_idx` arrived (`Some`), or
+    /// the client dropped every pack's (`None`: another arena). Packs are
+    /// told as the client API says: `on_settings` for new settings,
+    /// `on_configured(false, "unavailable")` for a change still waiting
+    /// when they are dropped.
+    pub fn settings(
+        &mut self,
+        pack_idx: Option<u16>,
+        settings: Option<PackSettings>,
+    ) -> Vec<Request> {
+        match (pack_idx, &settings) {
+            (Some(idx), Some(s)) => {
+                self.settings.insert(idx, s.clone());
+            }
+            _ => self.settings.clear(),
+        }
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            if pack_idx.is_some_and(|idx| idx != p.api.pack_idx()) {
+                continue;
+            }
+            let o = p.script.settings_arrived(settings.clone(), now);
+            p.take(&o, now, &mut out, &mut self.console);
+        }
+        out
+    }
+
+    /// The zone answered the change of the pack at `pack_idx`: `"ok"` or a
+    /// reason (`on_configured`).
+    pub fn configured(&mut self, pack_idx: u16, status: &str) -> Vec<Request> {
+        let now = self.now();
+        let mut out = Vec::new();
+        for p in &mut self.list {
+            if p.api.pack_idx() == pack_idx && p.script.is_running() {
+                let o = p.script.configured(status, now);
+                p.take(&o, now, &mut out, &mut self.console);
+            }
+        }
+        out
+    }
+
     /// The zone's command list is now `commands`. When that changes what
     /// `oss.commands()` returns, each running pack's `on_commands` runs.
     pub fn set_commands(&mut self, commands: Vec<Command>) -> Vec<Request> {
@@ -1455,6 +1508,15 @@ impl Running {
                 Effect::ChatInput(text) if !failed_hard => {
                     out.push(Request::ChatInput(text.clone()));
                 }
+                // Sent even after a hard failure: the pack waits for an
+                // answer, and the zone's is the one it gets.
+                Effect::Configure { changes, .. } => out.push(Request::Configure {
+                    pack_idx: self.api.pack_idx(),
+                    changes: changes
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone().unwrap_or_default()))
+                        .collect(),
+                }),
                 _ => {}
             }
         }
@@ -2305,6 +2367,95 @@ mod tests {
         };
         go(&mut packs, 0.5, spec);
         assert!(hud_text(&mut packs).contains(&"Lap over".to_owned()));
+    }
+
+    /// Time Trial 1.2.0 races the zone's course (from its pack settings)
+    /// before the one in courses.lua, and a player the zone lets configure
+    /// sets one up in Setup: the course goes to the zone as a change, and
+    /// the zone's answer is shown. A player it does not let is told so.
+    #[test]
+    fn time_trial_races_zone_courses_and_staff_set_them_up() {
+        use oss_sandbox::client::PackSettings;
+        let zone = |revision: u32, value: &str, can_configure: bool| PackSettings {
+            revision,
+            entries: [("course.1".to_string(), value.as_bytes().to_vec())].into(),
+            can_configure,
+        };
+        // Only the keys every client keeps are refused, so the editor's are free.
+        let free = always_reserved();
+        let mut packs = Packs::default();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("scf"));
+        let course = "v1|Hall Run|7968,7520,80;8576,6800,80;7376,6800,80|";
+        packs.settings(Some(4), Some(zone(2, course, true)));
+        let go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
+            sounds(&packs.tick(dt, Some(me.clone()), &[me], Some("scf"), &free))
+        };
+        go(&mut packs, 0.5, at(7968.0, 7800.0));
+        go(&mut packs, 0.5, at(7968.0, 7800.0));
+        assert!(hud_text(&mut packs).contains(&"Hall Run".to_owned()));
+        assert_eq!(
+            go(&mut packs, 0.5, at(7968.0, 7520.0)),
+            ["sounds/start.wav"]
+        );
+        assert_eq!(go(&mut packs, 2.0, at(8576.0, 6800.0)), ["sounds/gate.wav"]);
+        assert_eq!(go(&mut packs, 2.0, at(7376.0, 6800.0)), ["sounds/gate.wav"]);
+        assert_eq!(go(&mut packs, 2.0, at(7968.0, 7520.0)), ["sounds/best.wav"]);
+
+        // Setup edits the zone course the player is at: two gates more, End.
+        let press = |packs: &mut Packs, key: &str| {
+            let (_, mut out) = packs.key(key, true);
+            out.extend(packs.key(key, false).1);
+            out
+        };
+        assert!(press(&mut packs, "PgUp").is_empty());
+        assert!(hud_text(&mut packs).contains(&"Zone setup: 3 gates".to_owned()));
+        go(&mut packs, 0.5, at(7968.0, 4896.0));
+        press(&mut packs, "Insert");
+        let out = press(&mut packs, "End");
+        let want = "v1|Hall Run|7968,7520,80;8576,6800,80;7376,6800,80;7968,4896,112|";
+        let sent: Vec<_> = out
+            .iter()
+            .filter_map(|r| match r {
+                Request::Configure { pack_idx, changes } => Some((*pack_idx, changes.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [(
+                4,
+                [("course.1".to_string(), want.as_bytes().to_vec())].into()
+            )]
+        );
+        // The zone's new settings, then its answer.
+        packs.settings(Some(4), Some(zone(3, want, true)));
+        packs.configured(4, "ok");
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"Saved for the zone".to_owned()), "{text:?}");
+        assert!(
+            text.contains(&"best -:--.--".to_owned()),
+            "a new course has no best yet: {text:?}"
+        );
+
+        // A player the zone does not let configure gets no Setup.
+        packs.settings(Some(4), Some(zone(3, want, false)));
+        press(&mut packs, "PgUp");
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"Only zone staff can set up courses here".to_owned()),
+            "{text:?}"
+        );
+        assert!(
+            !press(&mut packs, "End")
+                .iter()
+                .any(|r| matches!(r, Request::Configure { .. }))
+        );
+
+        // Leaving the arena drops the zone's courses: courses.lua's again.
+        packs.settings(None, None);
+        packs.arena(Some("scf"));
+        assert!(hud_text(&mut packs).contains(&"Spine Loop".to_owned()));
     }
 
     /// A best lap that Time Trial 1.0.0 saved for its one course (under

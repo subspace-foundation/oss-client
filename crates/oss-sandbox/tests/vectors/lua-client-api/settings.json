@@ -1,0 +1,2151 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.9.0",
+  "description": "Pack settings: oss.settings, oss.can_configure, oss.configure, on_settings and on_configured.",
+  "cases": [
+    {
+      "id": "settings-none",
+      "description": "With no settings held, oss.settings() is nil and nothing may be configured.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "return oss.settings(), oss.can_configure()",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "settings-at-start",
+      "description": "Settings held at start, and the right to change them.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "local s = oss.settings()\nreturn s.mode, s['course.1'], oss.can_configure()",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "2",
+              "v1|A|1,2,3;4,5,6",
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "settings-empty",
+      "description": "An empty table: the zone keeps settings, none for this pack here.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 0,
+            "entries": {},
+            "can_configure": false
+          }
+        },
+        "source": "local s = oss.settings()\nreturn type(s), next(s) == nil",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "table",
+              true
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "settings-copy",
+      "description": "oss.settings() returns a copy.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "local s = oss.settings()\ns.mode = '9'\nreturn oss.settings().mode",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "2"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-sends",
+      "description": "A change sets one key and deletes two, with false and with an empty string.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "return oss.configure({ mode = '3', ['course.1'] = false, old = '' })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "configure": {
+                  "base": 3,
+                  "changes": {
+                    "course.1": null,
+                    "mode": "3",
+                    "old": null
+                  }
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-unavailable",
+      "description": "Without settings held, configure sends nothing.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "return oss.configure({ a = '1' })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              "unavailable"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-denied",
+      "description": "Without the right, configure sends nothing.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": false
+          }
+        },
+        "source": "return oss.configure({ a = '1' })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              "denied"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-busy",
+      "description": "A second request before the first is answered is busy.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "local a = oss.configure({ a = '1' })\nreturn a, oss.configure({ b = '2' })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              false,
+              "busy"
+            ],
+            "effects": [
+              {
+                "configure": {
+                  "base": 3,
+                  "changes": {
+                    "a": "1"
+                  }
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-bad-key",
+      "description": "A key outside the key rule is invalid.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "return oss.configure({ Course = '1' })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              "invalid"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-long-key",
+      "description": "A 33-byte key is invalid.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "return oss.configure({ [string.rep('k', 33)] = '1' })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              "invalid"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-empty",
+      "description": "An empty change is invalid.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "return oss.configure({})",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              "invalid"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-value-8192",
+      "description": "A value of 8192 bytes is fine.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "return oss.configure({ v = string.rep('a', 8192) })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "configure": {
+                  "base": 3,
+                  "changes": {
+                    "v": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                  }
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-value-too-large",
+      "description": "A value of 8193 bytes is too_large.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "return oss.configure({ v = string.rep('a', 8193) })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              "too_large"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-total-too-large",
+      "description": "Keys and values over 16384 bytes after the change are too_large.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "return oss.configure({ x = string.rep('a', 8192), y = string.rep('a', 8192) })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              "too_large"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-65th-key",
+      "description": "A 65th key is too_large; replacing a key of a full store is not.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 1,
+            "entries": {
+              "k00": "v",
+              "k01": "v",
+              "k02": "v",
+              "k03": "v",
+              "k04": "v",
+              "k05": "v",
+              "k06": "v",
+              "k07": "v",
+              "k08": "v",
+              "k09": "v",
+              "k10": "v",
+              "k11": "v",
+              "k12": "v",
+              "k13": "v",
+              "k14": "v",
+              "k15": "v",
+              "k16": "v",
+              "k17": "v",
+              "k18": "v",
+              "k19": "v",
+              "k20": "v",
+              "k21": "v",
+              "k22": "v",
+              "k23": "v",
+              "k24": "v",
+              "k25": "v",
+              "k26": "v",
+              "k27": "v",
+              "k28": "v",
+              "k29": "v",
+              "k30": "v",
+              "k31": "v",
+              "k32": "v",
+              "k33": "v",
+              "k34": "v",
+              "k35": "v",
+              "k36": "v",
+              "k37": "v",
+              "k38": "v",
+              "k39": "v",
+              "k40": "v",
+              "k41": "v",
+              "k42": "v",
+              "k43": "v",
+              "k44": "v",
+              "k45": "v",
+              "k46": "v",
+              "k47": "v",
+              "k48": "v",
+              "k49": "v",
+              "k50": "v",
+              "k51": "v",
+              "k52": "v",
+              "k53": "v",
+              "k54": "v",
+              "k55": "v",
+              "k56": "v",
+              "k57": "v",
+              "k58": "v",
+              "k59": "v",
+              "k60": "v",
+              "k61": "v",
+              "k62": "v",
+              "k63": "v"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "local a, r = oss.configure({ new = '1' })\nreturn a, r, oss.configure({ k00 = 'w' })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false,
+              "too_large",
+              true
+            ],
+            "effects": [
+              {
+                "configure": {
+                  "base": 1,
+                  "changes": {
+                    "k00": "w"
+                  }
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-delete-makes-room",
+      "description": "Deleting a key in the same change makes room for a new one.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 1,
+            "entries": {
+              "k00": "v",
+              "k01": "v",
+              "k02": "v",
+              "k03": "v",
+              "k04": "v",
+              "k05": "v",
+              "k06": "v",
+              "k07": "v",
+              "k08": "v",
+              "k09": "v",
+              "k10": "v",
+              "k11": "v",
+              "k12": "v",
+              "k13": "v",
+              "k14": "v",
+              "k15": "v",
+              "k16": "v",
+              "k17": "v",
+              "k18": "v",
+              "k19": "v",
+              "k20": "v",
+              "k21": "v",
+              "k22": "v",
+              "k23": "v",
+              "k24": "v",
+              "k25": "v",
+              "k26": "v",
+              "k27": "v",
+              "k28": "v",
+              "k29": "v",
+              "k30": "v",
+              "k31": "v",
+              "k32": "v",
+              "k33": "v",
+              "k34": "v",
+              "k35": "v",
+              "k36": "v",
+              "k37": "v",
+              "k38": "v",
+              "k39": "v",
+              "k40": "v",
+              "k41": "v",
+              "k42": "v",
+              "k43": "v",
+              "k44": "v",
+              "k45": "v",
+              "k46": "v",
+              "k47": "v",
+              "k48": "v",
+              "k49": "v",
+              "k50": "v",
+              "k51": "v",
+              "k52": "v",
+              "k53": "v",
+              "k54": "v",
+              "k55": "v",
+              "k56": "v",
+              "k57": "v",
+              "k58": "v",
+              "k59": "v",
+              "k60": "v",
+              "k61": "v",
+              "k62": "v",
+              "k63": "v"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "return oss.configure({ new = '1', k00 = false })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "configure": {
+                  "base": 1,
+                  "changes": {
+                    "new": "1",
+                    "k00": null
+                  }
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-not-a-table",
+      "description": "A change that is not a table is a runtime error.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "return oss.configure('mode')",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-number-value",
+      "description": "A number value is a runtime error.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "return oss.configure({ mode = 3 })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-true-value",
+      "description": "true is not a value: a runtime error.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "return oss.configure({ mode = true })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "configure-number-key",
+      "description": "A key that is not a string is a runtime error.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "return oss.configure({ 'a' })",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "settings-arrive",
+      "description": "New settings call on_settings; the same settings again deliver nothing.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "function on_settings()\n  local s = oss.settings()\n  print('settings ' .. tostring(s and s.mode) .. ' ' .. tostring(oss.can_configure()))\nend\nfunction on_configured(ok, reason)\n  print('configured ' .. tostring(ok) .. ' ' .. tostring(reason))\nend\nfunction held() return oss.settings() == nil end\nfunction send(v) return oss.configure({ mode = v }) end",
+        "steps": [
+          {
+            "game": "settings",
+            "data": {
+              "settings": {
+                "revision": 4,
+                "entries": {
+                  "mode": "3"
+                },
+                "can_configure": true
+              }
+            }
+          },
+          {
+            "game": "settings",
+            "data": {
+              "settings": {
+                "revision": 4,
+                "entries": {
+                  "mode": "3"
+                },
+                "can_configure": true
+              }
+            }
+          },
+          {
+            "game": "settings",
+            "data": {
+              "settings": {
+                "revision": 4,
+                "entries": {
+                  "mode": "3"
+                },
+                "can_configure": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "settings 3 true"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "settings 3 false"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "settings-first-arrive",
+      "description": "Settings arriving after entry call on_settings.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ]
+        },
+        "source": "function on_settings()\n  local s = oss.settings()\n  print('settings ' .. tostring(s and s.mode) .. ' ' .. tostring(oss.can_configure()))\nend\nfunction on_configured(ok, reason)\n  print('configured ' .. tostring(ok) .. ' ' .. tostring(reason))\nend\nfunction held() return oss.settings() == nil end\nfunction send(v) return oss.configure({ mode = v }) end",
+        "steps": [
+          {
+            "game": "settings",
+            "data": {
+              "settings": {
+                "revision": 0,
+                "entries": {},
+                "can_configure": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "settings nil false"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "settings-dropped",
+      "description": "Dropping the settings delivers nothing, and oss.settings() is nil again.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "function on_settings()\n  local s = oss.settings()\n  print('settings ' .. tostring(s and s.mode) .. ' ' .. tostring(oss.can_configure()))\nend\nfunction on_configured(ok, reason)\n  print('configured ' .. tostring(ok) .. ' ' .. tostring(reason))\nend\nfunction held() return oss.settings() == nil end\nfunction send(v) return oss.configure({ mode = v }) end",
+        "steps": [
+          {
+            "game": "settings",
+            "data": {
+              "settings": null
+            }
+          },
+          {
+            "call": "held",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "configured-ok",
+      "description": "After the new settings, the answer: on_configured(true). A new request may follow.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "function on_settings()\n  local s = oss.settings()\n  print('settings ' .. tostring(s and s.mode) .. ' ' .. tostring(oss.can_configure()))\nend\nfunction on_configured(ok, reason)\n  print('configured ' .. tostring(ok) .. ' ' .. tostring(reason))\nend\nfunction held() return oss.settings() == nil end\nfunction send(v) return oss.configure({ mode = v }) end",
+        "steps": [
+          {
+            "call": "send",
+            "args": [
+              "3"
+            ]
+          },
+          {
+            "game": "settings",
+            "data": {
+              "settings": {
+                "revision": 4,
+                "entries": {
+                  "mode": "3"
+                },
+                "can_configure": true
+              }
+            }
+          },
+          {
+            "game": "configured",
+            "data": {
+              "status": "ok"
+            }
+          },
+          {
+            "call": "send",
+            "args": [
+              "4"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "configure": {
+                    "base": 3,
+                    "changes": {
+                      "mode": "3"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "settings 3 true"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "configured true nil"
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "configure": {
+                    "base": 4,
+                    "changes": {
+                      "mode": "4"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "configured-stale",
+      "description": "A request answered stale.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "function on_settings()\n  local s = oss.settings()\n  print('settings ' .. tostring(s and s.mode) .. ' ' .. tostring(oss.can_configure()))\nend\nfunction on_configured(ok, reason)\n  print('configured ' .. tostring(ok) .. ' ' .. tostring(reason))\nend\nfunction held() return oss.settings() == nil end\nfunction send(v) return oss.configure({ mode = v }) end",
+        "steps": [
+          {
+            "call": "send",
+            "args": [
+              "3"
+            ]
+          },
+          {
+            "game": "configured",
+            "data": {
+              "status": "stale"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "configure": {
+                    "base": 3,
+                    "changes": {
+                      "mode": "3"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "configured false stale"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "configured-denied",
+      "description": "A request answered denied.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "function on_settings()\n  local s = oss.settings()\n  print('settings ' .. tostring(s and s.mode) .. ' ' .. tostring(oss.can_configure()))\nend\nfunction on_configured(ok, reason)\n  print('configured ' .. tostring(ok) .. ' ' .. tostring(reason))\nend\nfunction held() return oss.settings() == nil end\nfunction send(v) return oss.configure({ mode = v }) end",
+        "steps": [
+          {
+            "call": "send",
+            "args": [
+              "3"
+            ]
+          },
+          {
+            "game": "configured",
+            "data": {
+              "status": "denied"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "configure": {
+                    "base": 3,
+                    "changes": {
+                      "mode": "3"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "configured false denied"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "configured-timeout",
+      "description": "A request answered timeout.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "function on_settings()\n  local s = oss.settings()\n  print('settings ' .. tostring(s and s.mode) .. ' ' .. tostring(oss.can_configure()))\nend\nfunction on_configured(ok, reason)\n  print('configured ' .. tostring(ok) .. ' ' .. tostring(reason))\nend\nfunction held() return oss.settings() == nil end\nfunction send(v) return oss.configure({ mode = v }) end",
+        "steps": [
+          {
+            "call": "send",
+            "args": [
+              "3"
+            ]
+          },
+          {
+            "game": "configured",
+            "data": {
+              "status": "timeout"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "configure": {
+                    "base": 3,
+                    "changes": {
+                      "mode": "3"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "configured false timeout"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "configured-left-arena",
+      "description": "Leaving the arena with a request waiting ends it as unavailable.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "function on_settings()\n  local s = oss.settings()\n  print('settings ' .. tostring(s and s.mode) .. ' ' .. tostring(oss.can_configure()))\nend\nfunction on_configured(ok, reason)\n  print('configured ' .. tostring(ok) .. ' ' .. tostring(reason))\nend\nfunction held() return oss.settings() == nil end\nfunction send(v) return oss.configure({ mode = v }) end",
+        "steps": [
+          {
+            "call": "send",
+            "args": [
+              "3"
+            ]
+          },
+          {
+            "game": "settings",
+            "data": {
+              "settings": null
+            }
+          },
+          {
+            "game": "configured",
+            "data": {
+              "status": "ok"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "configure": {
+                    "base": 3,
+                    "changes": {
+                      "mode": "3"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "configured false unavailable"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "configured-nothing-waiting",
+      "description": "An answer with no request waiting delivers nothing.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "function on_settings()\n  local s = oss.settings()\n  print('settings ' .. tostring(s and s.mode) .. ' ' .. tostring(oss.can_configure()))\nend\nfunction on_configured(ok, reason)\n  print('configured ' .. tostring(ok) .. ' ' .. tostring(reason))\nend\nfunction held() return oss.settings() == nil end\nfunction send(v) return oss.configure({ mode = v }) end",
+        "steps": [
+          {
+            "game": "configured",
+            "data": {
+              "status": "ok"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "configured-once",
+      "description": "Each request is answered once.",
+      "section": "pack-settings",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "settings": {
+            "revision": 3,
+            "entries": {
+              "course.1": "v1|A|1,2,3;4,5,6",
+              "mode": "2"
+            },
+            "can_configure": true
+          }
+        },
+        "source": "function on_settings()\n  local s = oss.settings()\n  print('settings ' .. tostring(s and s.mode) .. ' ' .. tostring(oss.can_configure()))\nend\nfunction on_configured(ok, reason)\n  print('configured ' .. tostring(ok) .. ' ' .. tostring(reason))\nend\nfunction held() return oss.settings() == nil end\nfunction send(v) return oss.configure({ mode = v }) end",
+        "steps": [
+          {
+            "call": "send",
+            "args": [
+              "3"
+            ]
+          },
+          {
+            "game": "configured",
+            "data": {
+              "status": "busy"
+            }
+          },
+          {
+            "game": "configured",
+            "data": {
+              "status": "ok"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "configure": {
+                    "base": 3,
+                    "changes": {
+                      "mode": "3"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "configured false busy"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

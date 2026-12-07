@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use oss_sandbox::client::{
-    ChatKind, ClientApi, ClientState, Command, GameEvent, Player, Screen, UiEvent, Walls,
+    ChatKind, ClientApi, ClientState, Command, GameEvent, PackSettings, Player, Screen, UiEvent,
+    Walls,
 };
 use oss_sandbox::store::{Saved, Store};
 use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Release, Script, Value};
@@ -70,6 +71,13 @@ fn effect_json(e: &Effect) -> Json {
         Effect::ChatInput(text) => json!({ "chat_input": { "text": text } }),
         Effect::CaptureKeys => json!({ "capture_keys": {} }),
         Effect::ReleaseKeys => json!({ "release_keys": {} }),
+        Effect::Configure { base, changes } => json!({ "configure": {
+            "base": base,
+            "changes": changes.iter().map(|(k, v)| (k.clone(), match v {
+                Some(v) => json!(String::from_utf8_lossy(v)),
+                None => Json::Null,
+            })).collect::<serde_json::Map<_, _>>(),
+        }}),
         Effect::Send { pack_idx, payload } => {
             json!({ "send": { "pack_idx": pack_idx, "payload_hex": hex(payload) } })
         }
@@ -152,6 +160,21 @@ fn walls(j: &Json) -> Option<Walls> {
     Some(Walls::from_fn(|x, y| tiles.contains(&(x, y))))
 }
 
+/// Pack settings in the host's shape, or `None` for `null` or absent.
+fn settings(j: &Json) -> Option<PackSettings> {
+    let o = j.as_object()?;
+    Some(PackSettings {
+        revision: o["revision"].as_u64().unwrap() as u32,
+        entries: o["entries"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap().as_bytes().to_vec()))
+            .collect(),
+        can_configure: o["can_configure"].as_bool().unwrap(),
+    })
+}
+
 /// A `commands` list, in the shape `oss.commands()` returns.
 fn commands(j: &Json) -> Vec<Command> {
     let text = |c: &Json, k: &str| c[k].as_str().unwrap_or_default().to_string();
@@ -223,6 +246,7 @@ fn client_api(host: &Json) -> ClientApi {
             .unwrap_or_default(),
         menu_keys_taken: strings("menu_keys_taken"),
         no_letter_menu_key: host["letter_menu_key"].as_bool() == Some(false),
+        settings: settings(&host["settings"]),
     })
 }
 
@@ -332,6 +356,12 @@ impl Runner for Script<ClientApi> {
                 };
             }
             return self.commands_changed(now);
+        }
+        if kind == "settings" {
+            return self.settings_arrived(settings(&data["settings"]), now);
+        }
+        if kind == "configured" {
+            return self.configured(data["status"].as_str().unwrap(), now);
         }
         if kind == "select" {
             return self.select(data["pid"].as_i64(), now);
@@ -462,5 +492,6 @@ fn client_pack_api() {
         "lua-client-api/select.json",
         "lua-client-api/chat-input.json",
         "lua-client-api/menu-keys.json",
+        "lua-client-api/settings.json",
     ]);
 }

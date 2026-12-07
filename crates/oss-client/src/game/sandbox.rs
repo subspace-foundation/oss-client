@@ -2034,6 +2034,11 @@ impl Sandbox {
                     self.pack_commands();
                 }
                 SessionEvent::Commands => self.pack_commands(),
+                SessionEvent::PackSettings { pack_idx } => self.pack_settings(pack_idx),
+                SessionEvent::PackConfigured { pack_idx, status } => {
+                    let out = self.pack_host.configured(pack_idx, status);
+                    self.pack_requests(out);
+                }
                 SessionEvent::PackReady {
                     pack,
                     cached,
@@ -2504,7 +2509,9 @@ impl Sandbox {
         );
         self.arena_change = true;
         self.playout.clear();
-        let out = self.pack_host.arena(None);
+        let mut out = self.pack_host.arena(None);
+        // The session dropped the last arena's pack settings.
+        out.extend(self.pack_host.settings(None, None));
         self.pack_requests(out);
         let new_id = if self.is_replay() {
             self.me_id

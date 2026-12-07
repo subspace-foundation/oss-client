@@ -374,6 +374,31 @@ changes. The text is the zone's, so show it as plain text. A pack cannot run a c
 the player still types it and presses Enter. The `zone-commands` template shows the list
 in a panel.
 
+## Zone settings
+
+A zone that supports pack settings (spec page `pack-settings`; oss-server's `packsettings`
+module) keeps a small table for each pack in each arena that its staff change in game: a
+race's gates, a game's ring, a shop's stock. Every player running the pack in that arena gets
+the same table. Saved data (`oss.save`) is the player's own; settings are the zone's.
+
+- `oss.settings()` returns a copy, key to value (both strings), or `nil` while the client
+  holds none: outside an arena, before the zone's settings arrive, or in a zone or client
+  without them. Run on your own defaults until `on_settings()` runs.
+- `oss.can_configure()` is `true` while the zone lets this player change them. Use it to offer
+  a setup mode; the zone checks every change itself.
+- `oss.configure(changes)` asks the zone to change them: a key to a string sets it, to `false`
+  or `""` deletes it, and keys not named stay. It returns `true`, or `false` and why nothing
+  was sent (`"unavailable"`, `"denied"`, `"busy"`, `"invalid"`, `"too_large"`). Keys are 1 to
+  32 of `a`-`z`, `0`-`9`, `.`, `_` and `-`; a value is at most 8192 bytes, and the table at
+  most 64 keys and 16384 bytes.
+- `on_configured(ok, reason)` gives the zone's answer, or `"timeout"` after 10 seconds. On
+  success the new settings arrive first, with `on_settings()`.
+
+Staff of any version of the pack may have written a value, so check what you read and put a
+format version in it. A client older than this has no `oss.settings`: check
+`if oss.settings then` in a pack meant to run there. Time Trial keeps its zone courses this
+way: see `examples/time-trial`.
+
 ## Ship sheets
 
 A pack can carry larger or different ship sprites for a zone to use (spec page
