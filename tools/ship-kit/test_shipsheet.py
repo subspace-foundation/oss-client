@@ -1,0 +1,195 @@
+"""Tests for shipsheet.py (no Blender needed, only numpy).
+
+    blender -b --python-exit-code 1 --python test_shipsheet.py
+    python3 test_shipsheet.py        # where numpy is installed
+"""
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import numpy as np  # noqa: E402
+
+import shipsheet as ss  # noqa: E402
+
+
+def solid(h, w, rgb, a=255):
+    f = np.zeros((h, w, 4), np.uint8)
+    f[..., :3] = rgb
+    f[..., 3] = a
+    return f
+
+
+class Layout(unittest.TestCase):
+    def test_spec_layout(self):
+        # Spec page ship-visual: frame n at column n % 10, row n // 10,
+        # frame 0 nose up, 9 degrees clockwise per frame.
+        self.assertEqual(ss.frame_cell(0), (0, 0))
+        self.assertEqual(ss.frame_cell(9), (9, 0))
+        self.assertEqual(ss.frame_cell(10), (0, 1))
+        self.assertEqual(ss.frame_cell(39), (9, 3))
+        self.assertEqual(ss.frame_degrees(10), 90)
+        self.assertEqual(ss.frame_degrees(39), 351)
+
+    def test_assemble_places_frames_and_sizes_sheet(self):
+        frames = [solid(36, 36, (n + 1, 0, 0)) for n in range(40)]
+        sheet = ss.assemble(frames)
+        self.assertEqual(sheet.shape, (144, 360, 4))
+        self.assertEqual(sheet[0, 0, 0], 1)
+        self.assertEqual(sheet[36 * 1 + 5, 36 * 3 + 5, 0], 14)  # frame 13
+        self.assertEqual(sheet[143, 359, 0], 40)
+        back = ss.split(sheet)
+        self.assertTrue(all((b == f).all() for b, f in zip(back, frames)))
+
+    def test_assemble_rejects_bad_input(self):
+        with self.assertRaises(ValueError):
+            ss.assemble([solid(36, 36, (1, 1, 1))] * 39)
+        with self.assertRaises(ValueError):
+            ss.assemble([solid(4, 4, (1, 1, 1))] * 40)
+
+
+class Pixels(unittest.TestCase):
+    def test_downscale_weights_by_alpha(self):
+        # Half the block is clear black, half solid white: colour stays
+        # white (no dark fringe), coverage is one half.
+        big = np.zeros((2, 2, 4))
+        big[0, :, :] = [1, 1, 1, 1]
+        out = ss.downscale(big, 2)
+        self.assertAlmostEqual(out[0, 0, 3], 0.5)
+        self.assertAlmostEqual(out[0, 0, 0], 1.0)
+
+    def test_downscale_averages_in_linear_light(self):
+        big = np.zeros((1, 2, 4))
+        big[..., 3] = 1
+        big[0, 0, :3] = 1.0
+        out = ss.downscale(big.reshape(1, 2, 4).repeat(2, 0), 2)
+        # Linear mean 0.5 is sRGB ~0.735, not 0.5.
+        self.assertAlmostEqual(out[0, 0, 0], 0.7354, places=3)
+
+    def test_crisp_alpha_and_no_pure_black(self):
+        f = np.zeros((1, 3, 4))
+        f[0, 0] = [0, 0, 0, 0.9]
+        f[0, 1] = [0.5, 0.5, 0.5, 0.3]
+        f[0, 2] = [0.2, 0.4, 0.6, 0.6]
+        out = ss.finish_alpha(f, "crisp", 0.5)
+        self.assertEqual(out[0, 0].tolist(), [1, 1, 1, 255])
+        self.assertEqual(out[0, 1].tolist(), [0, 0, 0, 0])
+        self.assertEqual(out[0, 2, 3], 255)
+        soft = ss.finish_alpha(f, "soft")
+        self.assertEqual(soft[0, 1, 3], 76)
+
+    def test_palette_is_shared_and_capped(self):
+        rng = np.random.default_rng(1)
+        frames = []
+        for _ in range(3):
+            f = rng.integers(1, 255, (8, 8, 4)).astype(np.uint8)
+            f[..., 3] = 255
+            f[0, 0, 3] = 0
+            f[0, 0, :3] = 0
+            frames.append(f)
+        out = ss.reduce_palette(frames, 6)
+        colours = np.unique(np.concatenate([o[o[..., 3] > 0][:, :3] for o in out]), axis=0)
+        self.assertLessEqual(len(colours), 6)
+        self.assertEqual(out[0][0, 0].tolist(), [0, 0, 0, 0])
+
+    def test_outline(self):
+        f = np.zeros((5, 5, 4), np.uint8)
+        f[2, 2] = [200, 10, 10, 255]
+        out = ss.outline(f, (16, 16, 24))
+        self.assertEqual(out[1, 2].tolist(), [16, 16, 24, 255])
+        self.assertEqual(out[1, 1, 3], 0)
+        self.assertEqual(out[2, 2].tolist(), [200, 10, 10, 255])
+
+
+class Colours(unittest.TestCase):
+    def test_parse(self):
+        self.assertEqual(ss.parse_colour("#ff8000"), (255, 128, 0))
+        self.assertEqual(ss.parse_colour("f80"), (255, 136, 0))
+        self.assertEqual(ss.parse_colour("10,20,30"), (10, 20, 30))
+        self.assertEqual(ss.parse_tint("red=#e04040"), ("red", (224, 64, 64)))
+        self.assertEqual(ss.parse_tint("#4070ff"), ("4070ff", (64, 112, 255)))
+        for bad in ("#12", "red=#zzzzzz", "Bad Name=#ffffff", "1,2"):
+            with self.assertRaises(ValueError):
+                ss.parse_tint(bad)
+
+
+class Files(unittest.TestCase):
+    def test_png_round_trip_and_deterministic(self):
+        rng = np.random.default_rng(2)
+        img = rng.integers(0, 256, (12, 20, 4)).astype(np.uint8)
+        data = ss.png_bytes(img)
+        self.assertEqual(data, ss.png_bytes(img))
+        self.assertTrue((ss.read_png(data) == img).all())
+
+    def test_gif_header_and_frames(self):
+        frames = [solid(8, 8, (200, 100, 50)) for _ in range(40)]
+        data = ss.gif_bytes(frames, scale=2)
+        self.assertEqual(data[:6], b"GIF89a")
+        self.assertEqual(int.from_bytes(data[6:8], "little"), 16)
+        self.assertEqual(data.count(b"\x21\xf9\x04"), 40)
+        self.assertEqual(data[-1:], b"\x3b")
+
+    def test_lzw_decodes(self):
+        # Decode our LZW with a straightforward decoder.
+        idx = [0, 1, 1, 1, 2, 2, 0, 1] * 300 + list(range(256)) * 20
+        blob = ss._lzw(idx, 8)
+        data, i = bytearray(), 0
+        while blob[i]:
+            data += blob[i + 1 : i + 1 + blob[i]]
+            i += 1 + blob[i]
+        self.assertEqual(_unlzw(bytes(data), 8), idx)
+
+    def test_pack_manifest(self):
+        with tempfile.TemporaryDirectory() as d:
+            sheet = ss.assemble([solid(36, 36, (9, 9, 9))] * 40)
+            files = ss.write_pack(d, "ships.test", [(1, "fighter", sheet), (2, "fighter-red", sheet)],
+                                  license_id="CC0-1.0")
+            with open(os.path.join(d, "manifest.toml"), encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn('pack_id = "ships.test"', text)
+            self.assertIn("api_version = 1", text)
+            self.assertEqual(text.count("[[ship_sheet]]"), 2)
+            self.assertIn('asset = "assets/ships/fighter-red.png"', text)
+            self.assertIn("frame_width = 36", text)
+            self.assertEqual(sorted(files), ["assets/ships/fighter-red.png", "assets/ships/fighter.png"])
+            self.assertTrue(os.path.isfile(os.path.join(d, "assets", "ships", "fighter.png")))
+            with self.assertRaises(ValueError):
+                ss.write_pack(d, "x", [(0, "a", sheet)])
+            with self.assertRaises(ValueError):
+                ss.write_pack(d, "x", [(1, "Bad Name", sheet)])
+
+
+def _unlzw(data, min_code):
+    clear, end = 1 << min_code, (1 << min_code) + 1
+    size, pos, out = min_code + 1, 0, []
+    table, prev = None, None
+    bits = int.from_bytes(data, "little")
+    total = len(data) * 8
+    while pos + size <= total:
+        code = (bits >> pos) & ((1 << size) - 1)
+        pos += size
+        if code == clear:
+            table = [[i] for i in range(clear)] + [None, None]
+            size, prev = min_code + 1, None
+            continue
+        if code == end:
+            break
+        if prev is None:
+            entry = table[code]
+        elif code < len(table):
+            entry = table[code]
+            table.append(prev + [entry[0]])
+        else:
+            entry = prev + [prev[0]]
+            table.append(entry)
+        out += entry
+        prev = entry
+        if len(table) == (1 << size) and size < 12:
+            size += 1
+    return out
+
+
+if __name__ == "__main__":
+    result = unittest.main(argv=[sys.argv[0]], exit=False).result
+    sys.exit(0 if result.wasSuccessful() else 1)
