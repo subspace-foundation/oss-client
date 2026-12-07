@@ -417,11 +417,19 @@ struct App {
     titled: Option<String>,
     /// The front end's music, while it plays (see [`crate::music`]).
     music: Option<crate::music::Music>,
-    /// The music's samples, made the first time it plays and kept, so coming
-    /// back to the front end does not make them again.
-    music_loop: Option<Arc<[f32]>>,
-    /// The loop while it is being made.
+    /// Which loop the front end plays: the music or the shipyard ambience.
+    /// The player switches between them on the start-up screen (F4).
+    music_track: crate::music::Track,
+    /// Each track's samples, made the first time it plays and kept, so coming
+    /// back to it does not make them again.
+    music_loops: [Option<Arc<[f32]>>; 2],
+    /// The playing track's loop while it is being made.
     music_making: Option<crate::music::Making>,
+    /// The track switched away from, fading out, and when it began to.
+    music_parting: Option<(crate::music::Music, web_time::Instant)>,
+    /// The player asked to switch tracks this frame ([`Self::switch_track`]
+    /// runs from [`Self::tend_music`], outside the screen's borrow).
+    music_switch: bool,
     /// When the music began fading on the way into a zone.
     music_leaving: Option<web_time::Instant>,
     /// No music this run: not wanted, or there was nothing to play it on.
@@ -536,8 +544,11 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
         zone_names: Vec::new(),
         titled: None,
         music: None,
-        music_loop: None,
+        music_track: crate::music::Track::default(),
+        music_loops: [None, None],
         music_making: None,
+        music_parting: None,
+        music_switch: false,
         music_leaving: None,
         music_off: false,
     };
@@ -664,29 +675,55 @@ impl App {
         if self.music.as_ref().is_some_and(|m| m.given()) {
             return;
         }
-        if self.music_loop.is_none() {
+        let slot = self.music_track.index();
+        if self.music_loops[slot].is_none() {
             let Some(making) = self.music_making.as_mut() else {
-                self.music_making = crate::music::Making::begin();
+                self.music_making = crate::music::Making::begin(self.music_track);
                 if self.music_making.is_none() {
                     self.music = None;
                     self.music_off = true;
                 }
                 return;
             };
-            self.music_loop = making.poll();
-            if self.music_loop.is_some() {
+            self.music_loops[slot] = making.poll();
+            if self.music_loops[slot].is_some() {
                 self.music_making = None;
             }
         }
-        if let (Some(m), Some(samples)) = (self.music.as_mut(), self.music_loop.as_ref()) {
+        if let (Some(m), Some(samples)) = (self.music.as_mut(), self.music_loops[slot].as_ref()) {
             m.give(samples.clone());
-            log::info!("music: playing");
+            log::info!("music: playing {}", self.music_track.title());
         }
+    }
+
+    /// Switches the front end between the music and the shipyard ambience:
+    /// the one playing fades out while the other fades in.
+    fn switch_track(&mut self) {
+        if self.music_off {
+            return;
+        }
+        self.music_track = self.music_track.other();
+        self.music_making = None;
+        if let Some(m) = self.music.take() {
+            m.fade_out(0.8);
+            self.music_parting = Some((m, web_time::Instant::now()));
+        }
+        self.start_music();
     }
 
     /// Keeps the music to the front end: it fades on the way into a zone (or
     /// the sandbox) and comes back with the start-up screen.
     fn tend_music(&mut self) {
+        if std::mem::take(&mut self.music_switch) {
+            self.switch_track();
+        }
+        if self
+            .music_parting
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed().as_secs_f32() > 1.0)
+        {
+            self.music_parting = None;
+        }
         let on_front_end = self
             .running
             .as_ref()
@@ -1305,6 +1342,7 @@ impl App {
                     // stays picked, wherever it moves to.
                     Some(Spot::Order(order)) => ls.browser.set_order(order),
                     Some(Spot::RefreshZones)
+                    | Some(Spot::Track)
                     | Some(Spot::Play)
                     | Some(Spot::Quit)
                     | Some(Spot::Options)
@@ -1321,6 +1359,7 @@ impl App {
                 Some(Spot::Options) => Some(Choice::Options),
                 Some(Spot::Sandbox) => Some(Choice::Sandbox),
                 Some(Spot::RefreshZones) => Some(Choice::RefreshZones),
+                Some(Spot::Track) => Some(Choice::SwitchTrack),
                 _ => ls.login.input(&strokes, self.input.shift()),
             };
             // A waiting Play gives way to the player's next key or click: the
@@ -1383,6 +1422,7 @@ impl App {
                 Some(Choice::Options) => {
                     self.settings = Some(SettingsUi::new(current_config(&self.options)));
                 }
+                Some(Choice::SwitchTrack) => self.music_switch = true,
                 Some(Choice::RefreshZones) => {
                     // Keeps the zones on screen while the directories are asked
                     // again; the line under the list says a refresh is running.
@@ -1692,7 +1732,7 @@ impl App {
                     browser: &ls.browser,
                     cursor,
                     scale: run.scale,
-                    music: self.music.is_some(),
+                    music: self.music.is_some().then_some(self.music_track),
                     art: &ls.art,
                     canvas: &c,
                 };

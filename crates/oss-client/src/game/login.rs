@@ -10,7 +10,7 @@
 //! except on the ship, where Up and Down walk the rows of the ship grid and
 //! reach spectator under it, and step out of the grid at either end.
 //! Left/Right change the ship, Enter plays, F2 opens the options, F3 asks the
-//! directories again, F5 flies the offline sandbox and Esc quits. On a new install,
+//! directories again, F4 switches between the music and the ambience, F5 flies the offline sandbox and Esc quits. On a new install,
 //! with no name typed, Enter flies the sandbox too (see [`Login::first_run`]).
 //! The last zone, name, arena and ship (never the password) are remembered in
 //! `login.ini` beside the settings.
@@ -92,6 +92,8 @@ pub enum Choice {
     Options,
     /// Ask the directory servers again.
     RefreshZones,
+    /// Switch the front end between the music and the shipyard ambience.
+    SwitchTrack,
     Quit,
 }
 
@@ -566,6 +568,7 @@ impl Login {
                 Some(KeyCode::Escape) => return Some(Choice::Quit),
                 Some(KeyCode::F2) => return Some(Choice::Options),
                 Some(KeyCode::F3) => return Some(Choice::RefreshZones),
+                Some(KeyCode::F4) => return Some(Choice::SwitchTrack),
                 Some(KeyCode::F5) => return Some(Choice::Sandbox),
                 Some(KeyCode::Enter | KeyCode::NumpadEnter) => return self.submit(),
                 _ => {}
@@ -1013,6 +1016,10 @@ mod tests {
         assert_eq!(
             l.input(&strokes(&[KeyCode::F3], ""), false),
             Some(Choice::RefreshZones)
+        );
+        assert_eq!(
+            l.input(&strokes(&[KeyCode::F4], ""), false),
+            Some(Choice::SwitchTrack)
         );
         assert_eq!(
             l.input(&strokes(&[KeyCode::Escape], ""), false),

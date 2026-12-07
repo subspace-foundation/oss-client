@@ -118,8 +118,8 @@ pub struct View<'a> {
     pub cursor: Option<(f32, f32)>,
     /// Physical pixels per UI pixel: what [`Spots`] are measured in.
     pub scale: u32,
-    /// Whether the front end's music is playing, for the credit.
-    pub music: bool,
+    /// What the front end is playing, if anything, for the credit.
+    pub music: Option<crate::music::Track>,
     pub art: &'a Art,
     /// The game's own atlas and drawing helpers: the ships, the chat font for
     /// FOUNDATION under the wordmark, and a white texel.
@@ -476,10 +476,18 @@ impl Lobby {
                 );
             }
         }
-        if v.music {
+        // The credit for what is playing, which switches to the other track
+        // when clicked (or with F4).
+        if let Some(track) = v.music {
+            let row = (14.0, 610.0, 182.0, 24.0);
+            spots.add(f.spot_rect(scale, row.0, row.1, row.2, row.3), Spot::Track);
+            let hovered = over(row.0, row.1, row.2, row.3);
             let y = f.y(618.0);
-            let w = t.draw(r, Style::Small, f.x(22.0), y, MUTED, "Night Shift");
-            t.draw(r, Style::Small, f.x(22.0) + w, y, FAINT, ", original score");
+            let title = if hovered { INK } else { MUTED };
+            let w = t.draw(r, Style::Small, f.x(22.0), y, title, track.title());
+            let kind = format!(", {}", track.kind());
+            t.draw(r, Style::Small, f.x(22.0) + w, y, FAINT, &kind);
+            t.draw_right(r, Style::Tiny, f.x(184.0), f.y(619.0), DIM, "F4");
         }
         fill(r, 20.0, 638.0, 176.0, 1.0, alpha(INK, 0.07));
         // The pilot: their ship and their name.
