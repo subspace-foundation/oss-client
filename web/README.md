@@ -84,16 +84,19 @@ game.fire("kill.mine", "");             // a preview event for the pack's hooks
   - `arena` (`arg` the text of an arena message).
 
   The rival and the other player aren't in the arena: they carry only a pid, a name, a ship and a
-  freq. An unknown kind throws.
+  freq, and `oss.visible_players()` doesn't list them. An unknown kind throws.
 - **`globalThis.ossPreviewStats(json)`**, if the page defines it, gets a JSON array about once a
   second, one object per pack:
   - `pack_id`;
   - `draws` (shapes its draw hooks keep), `keyed` (keyed shapes) and `particles` (alive);
-  - `area` (the most it drew in one frame, in screens; the cap is 4);
+  - `area` (the most it drew in one frame, in screens; the cap is 4; always 0 for an API 1 pack,
+    which has no area budget);
   - `sounds` started, script `errors`, and `overruns` (calls that ran out of time or memory);
   - `disabled` (why it stopped, or `null`).
 
-The preview needs the scripts build (the WASI SDK) for anything but a pack without Lua.
+A pack that fails its checks or its script is reported in the game's packs console, not to the
+page: `start_preview` and `reload_pack` return before the game looks at it. The preview needs the
+scripts build (the WASI SDK) for anything but a pack without Lua.
 
 ## Configure
 
