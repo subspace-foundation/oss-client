@@ -17,11 +17,13 @@
 -- (and prints it, ready for courses.lua). Saving an empty course goes back to
 -- the zone's.
 --
--- Zone staff also get Setup (PgUp, or F8 if PgUp is taken): the same keys
--- lay a course for everyone in the arena, saved in the zone's settings for
--- this pack. Setup edits the zone course you are at (the one whose START is
--- nearest), or lays a new one; saving an empty one removes it. A client or a
--- zone without pack settings just has no zone courses.
+-- Zone staff also get Setup (PgUp, or F8 if PgUp is taken), bound only once
+-- the zone allows them, so everyone else keeps both keys: the same keys lay
+-- a course for everyone in the arena, saved in the zone's settings for this
+-- pack. Setup edits the zone course you are at (the one whose START is
+-- nearest), even while you race a course of your own, or lays a new one;
+-- saving an empty one removes it. A client or a zone without pack settings
+-- just has no zone courses.
 local COURSES = require('courses')
 
 -- Pack settings (client API 0.9.0), or nil in a client without them. The
@@ -425,12 +427,17 @@ function on_load()
   for _, k in ipairs({ { 'edit', 'Home' }, { 'add', 'Insert' }, { 'remove', 'Delete' }, { 'save', 'End' } }) do
     if oss.bind_key(k[2]) then KEYS[k[1]] = k[2] end
   end
-  if can_configure then
-    for _, k in ipairs({ 'PgUp', 'F8' }) do
-      if oss.bind_key(k) then
-        KEYS.setup = k
-        break
-      end
+end
+
+-- Binds the Setup key once the zone lets this player set up its courses.
+-- There is no unbinding: a player who loses the right keeps the key, which
+-- then only says so.
+local function bind_setup()
+  if KEYS.setup or not can_configure or not can_configure() then return end
+  for _, k in ipairs({ 'PgUp', 'F8' }) do
+    if oss.bind_key(k) then
+      KEYS.setup = k
+      return
     end
   end
 end
@@ -438,6 +445,21 @@ end
 -- Whether the zone lets this player set up its courses.
 local function may_setup()
   return KEYS.setup ~= nil and can_configure ~= nil and can_configure()
+end
+
+-- The zone course Setup edits: the raced one if it is the zone's, else the
+-- zone course whose START is nearest the player (there may be a course of
+-- their own raced instead), or nil for a new one.
+local function setup_target()
+  if course and course.zone_key then return course end
+  local me = oss.me()
+  local pick, d2 = nil, nil
+  for _, c in ipairs(zone_courses()) do
+    local g = c.gates[1]
+    local d = (me and me.x) and ((g[1] - me.x) ^ 2 + (g[2] - me.y) ^ 2) or 0
+    if not d2 or d < d2 then pick, d2 = c, d end
+  end
+  return pick
 end
 
 -- The first zone course key with no course.
@@ -462,6 +484,7 @@ function on_arena_enter(name)
   stop()
   editing, setup, draft = false, false, {}
   last_x = nil
+  bind_setup()
   load_course()
   -- Settings that came with the arena entry arrive before this hook.
   report_zone_courses()
@@ -473,8 +496,10 @@ function on_arena_leave()
   stop()
 end
 
--- The zone's settings arrived or changed: its courses may have.
+-- The zone's settings arrived or changed: its courses may have, and so may
+-- whether this player may set them up.
 function on_settings()
+  bind_setup()
   if setup and not may_setup() then
     setup = false
     show('Setup closed: the zone no longer allows it', 'red', 3)
@@ -546,9 +571,10 @@ function on_ui_event(ev)
       return
     end
     editing, setup = false, true
-    if course and course.zone_key then
-      setup_key, setup_name = course.zone_key, course.name
-      for i, g in ipairs(course.gates) do draft[i] = { g[1], g[2], g[3] } end
+    local target = setup_target()
+    if target then
+      setup_key, setup_name = target.zone_key, target.name
+      for i, g in ipairs(target.gates) do draft[i] = { g[1], g[2], g[3] } end
     else
       setup_key = free_zone_key()
       setup_name = 'Course ' .. zone_number(setup_key)
