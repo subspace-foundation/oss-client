@@ -255,6 +255,8 @@ impl Config {
         let mut section = String::new();
         // Whether the file binds `spectate` itself; see [`settle_spectate`].
         let mut spectate_listed = false;
+        // And `hide_pack_widgets`; see [`settle_hide_widgets`].
+        let mut hide_listed = false;
         for (n, raw) in text.lines().enumerate() {
             let whole = raw.trim();
             if whole.is_empty() || whole.starts_with(';') || whole.starts_with('#') {
@@ -386,6 +388,7 @@ impl Config {
                 ("keys", action) => match Action::from_name(action) {
                     Some(a) => {
                         spectate_listed |= a == Action::Spectate;
+                        hide_listed |= a == Action::HidePackWidgets;
                         parse_bindings(value).map(|b| c.bindings.set(a, b))
                     }
                     None => Err(format!("unknown action `{action}`")),
@@ -398,6 +401,12 @@ impl Config {
         }
         if !spectate_listed {
             settle_spectate(&mut c.bindings);
+        }
+        if !hide_listed {
+            let macros: Vec<Binding> = c.macros.iter().map(|(b, _)| *b).collect();
+            if let Some(w) = settle_hide_widgets(&mut c.bindings, &macros) {
+                warnings.push(w);
+            }
         }
         (c, warnings)
     }
@@ -584,6 +593,59 @@ fn settle_spectate(bindings: &mut Bindings) {
         .any(|a| bindings.get(a).iter().any(|b| b.key == KeyCode::F11));
     if f11_taken {
         bindings.set(Action::Spectate, Vec::new());
+    }
+}
+
+/// The keys `hide_pack_widgets` may take when the file does not bind it,
+/// in order: its default first.
+const HIDE_WIDGETS_KEYS: [KeyCode; 5] = [
+    KeyCode::KeyH,
+    KeyCode::KeyJ,
+    KeyCode::KeyK,
+    KeyCode::KeyU,
+    KeyCode::KeyY,
+];
+
+/// `hide_pack_widgets` came after players had settings files of their own,
+/// and one of them may already use Ctrl+H, for another action or a macro.
+/// Taken as it stands, one press would then do both.
+///
+/// So for a file with no `hide_pack_widgets` line: the action takes the first
+/// of [`HIDE_WIDGETS_KEYS`] with Ctrl that fires nothing else, and if that is
+/// not Ctrl+H the player is told which key it took. With every one of them
+/// in use it starts unbound, and the player is told that too. A file that
+/// binds the action itself is the player's choice and is left as it is.
+fn settle_hide_widgets(bindings: &mut Bindings, macros: &[Binding]) -> Option<String> {
+    let fires = |b: &Binding, key: KeyCode| b.key == key && b.mods.matches(false, true, key);
+    let free = |key: KeyCode| {
+        !macros.iter().any(|b| fires(b, key))
+            && !Action::ALL
+                .into_iter()
+                .filter(|&a| a != Action::HidePackWidgets)
+                .any(|a| bindings.get(a).iter().any(|b| fires(b, key)))
+    };
+    let pick = HIDE_WIDGETS_KEYS.into_iter().find(|&k| free(k));
+    let hide = |key| Binding {
+        key,
+        mods: Mods::Ctrl,
+    };
+    match pick {
+        Some(KeyCode::KeyH) => None,
+        Some(key) => {
+            bindings.set(Action::HidePackWidgets, vec![hide(key)]);
+            Some(format!(
+                "Ctrl+H is already in use, so hide_pack_widgets is on {}",
+                binding_name(&hide(key))
+            ))
+        }
+        None => {
+            bindings.set(Action::HidePackWidgets, Vec::new());
+            Some(
+                "Ctrl+H and the keys after it are already in use, so hide_pack_widgets \
+                 is unbound: give it a key under [keys]"
+                    .to_string(),
+            )
+        }
     }
 }
 
@@ -959,6 +1021,41 @@ spectate = F10
         assert!(w.is_empty(), "{w:?}");
         assert_eq!(back.bindings.get(Action::Spectate), &[f11(Mods::Any)]);
         assert_eq!(back.bindings.get(Action::Screenshot), &[print]);
+    }
+
+    /// A settings file whose player already uses Ctrl+H, for an action or
+    /// a macro, keeps it: hiding pack widgets falls back to a free key and
+    /// says so, and with none free waits to be given one. One press never
+    /// does two things.
+    #[test]
+    fn hiding_pack_widgets_never_shares_ctrl_h() {
+        let ctrl = |key| Binding {
+            key,
+            mods: Mods::Ctrl,
+        };
+        let hide = |c: &Config| c.bindings.get(Action::HidePackWidgets).to_vec();
+        let (c, w) = Config::parse("[keys]\nthor = F6\n");
+        assert_eq!(hide(&c), [ctrl(KeyCode::KeyH)], "the default");
+        assert!(w.is_empty(), "{w:?}");
+
+        let (c, w) = Config::parse("[keys]\nthor = Ctrl+KeyH\n");
+        assert_eq!(hide(&c), [ctrl(KeyCode::KeyJ)]);
+        assert!(w.iter().any(|w| w.contains("Ctrl+KeyJ")), "{w:?}");
+
+        // A plain H fires with Ctrl held too, and so does a macro.
+        let (c, _) = Config::parse("[keys]\nthor = KeyH\n[macros]\nCtrl+KeyJ = hello\n");
+        assert_eq!(hide(&c), [ctrl(KeyCode::KeyK)]);
+
+        let (c, w) = Config::parse(
+            "[keys]\nthor = Ctrl+KeyH, Ctrl+KeyJ, Ctrl+KeyK\nburst = Ctrl+KeyU, Ctrl+KeyY\n",
+        );
+        assert!(hide(&c).is_empty(), "every key in use");
+        assert!(w.iter().any(|w| w.contains("unbound")), "{w:?}");
+
+        // A file that names the action is taken at its word, clash or not.
+        let (c, w) = Config::parse("[keys]\nthor = Ctrl+KeyH\nhide_pack_widgets = Ctrl+KeyH\n");
+        assert_eq!(hide(&c), [ctrl(KeyCode::KeyH)]);
+        assert!(w.is_empty(), "{w:?}");
     }
 
     #[test]

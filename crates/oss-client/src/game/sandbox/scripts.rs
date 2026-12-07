@@ -362,8 +362,23 @@ impl Sandbox {
     }
 
     /// The wheel over a pack's list scrolls it. Returns whether one took it.
+    /// While a client menu or help page is up the wheel is never a pack's.
     pub fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
-        self.pack_host.widget_wheel(x, y, lines)
+        !self.client_menu_open() && self.pack_host.widget_wheel(x, y, lines)
+    }
+
+    /// Whether one of the client's own menus or pages is up: the menu, help,
+    /// the pack list or the news. They take the keyboard and the wheel back
+    /// from packs.
+    pub(super) fn client_menu_open(&self) -> bool {
+        self.menu || self.help_open || self.pack_list.open || self.news_open
+    }
+
+    /// A click the client took for itself (the arena list, a link) ends a
+    /// pack's field's focus, as a click anywhere else does.
+    pub(super) fn unfocus_fields(&mut self) {
+        let out = self.pack_host.field_escape();
+        self.pack_requests(out);
     }
 
     /// What decides what packs see, from the game as it is now.
@@ -604,7 +619,7 @@ impl Sandbox {
             net.flush();
         }
         // The client's own menus and dialogs take the keyboard back.
-        let client_menu = self.menu || self.help_open || self.pack_list.open || self.news_open;
+        let client_menu = self.client_menu_open();
         if client_menu && self.pack_host.capture_held() {
             let out = self.pack_host.release_capture();
             self.pack_requests(out);
@@ -1615,5 +1630,260 @@ mod tests {
         ] {
             assert!(!reaches(t), "type {t}");
         }
+    }
+}
+
+/// Pack widgets driven through a game session's own input path: keys go in
+/// through [`InputState`] and [`Sandbox::update`], as the window sends them.
+#[cfg(all(test, feature = "scripts"))]
+mod session_tests {
+    use oss_sandbox::Layer;
+    use oss_sandbox::client::Screen;
+    use winit::keyboard::KeyCode;
+
+    use super::Sandbox;
+    use crate::game::input::{Action, Binding, InputState, Mods, Stroke};
+    use crate::game::packs::View;
+
+    const VIEW: View = View {
+        cam: (8192.0, 8192.0),
+        world: (640.0, 400.0),
+        hud: (640.0, 400.0),
+        zoom: 1.0,
+    };
+
+    /// A game with `source` running as a loaded API 2 pack.
+    fn session(source: &str) -> (Sandbox, InputState) {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/voice-menu");
+        let mut pack = oss_session::pack::load_local(&dir).expect("the example pack loads");
+        pack.manifest.pack_id = "test.widgets".into();
+        pack.manifest.name = "Test".into();
+        pack.manifest.api_version = 2;
+        pack.files = std::collections::BTreeMap::from([(
+            "scripts/main.lua".to_string(),
+            source.as_bytes().to_vec(),
+        )]);
+        pack.entry = Some("scripts/main.lua".into());
+        let mut s = Sandbox::for_test();
+        s.pack_pending.push(pack);
+        let mut input = InputState::default();
+        frame(&mut s, &mut input);
+        (s, input)
+    }
+
+    /// One frame: the update, then the packs' HUD hooks as the frame draws
+    /// them.
+    fn frame(s: &mut Sandbox, input: &mut InputState) {
+        s.update(input);
+        s.pack_host.set_view(VIEW);
+        let out = s
+            .pack_host
+            .draw_hooks(Layer::Hud, Screen::new(640.0, 400.0, 1.0));
+        s.pack_requests(out);
+    }
+
+    /// A key pressed and let go, in one frame.
+    fn tap(s: &mut Sandbox, input: &mut InputState, stroke: Stroke) {
+        input.press(stroke);
+        frame(s, input);
+        if let Some(k) = stroke.key {
+            input.release(k);
+        }
+    }
+
+    fn console(s: &Sandbox) -> Vec<String> {
+        s.pack_host.console_text()
+    }
+
+    /// A field that asks for focus once F8, the pack's key, has been
+    /// pressed, and a panel, so digits go to the pack. F9 takes the key
+    /// capture, F10 gives it back.
+    const FIELD: &str = "oss.bind_key('F8') oss.bind_key('F9') oss.bind_key('F10')
+local text, want = '', false
+function on_ui_event(ev)
+  if ev.kind == 'key' and ev.down and ev.key == 'F8' then want = true end
+  if ev.kind == 'key' and ev.down and ev.key == 'F9' then print('capture ' .. tostring(oss.capture_keys())) end
+  if ev.kind == 'key' and ev.down and ev.key == 'F10' then oss.release_keys() end
+  if ev.kind == 'change' and ev.id == 'name' then text = ev.value; print('change ' .. ev.value) end
+  if ev.kind == 'key' and ev.down and ev.key == '1' then print('digit 1') end
+end
+function on_draw_hud(ui)
+  ui.panel(400, 300, 100, 40, { title = 'Panel' })
+  ui.input('name', 10, 40, 120, text, { focus = want })
+end";
+
+    /// The field's own key is what lets `focus = true` work here: the test
+    /// below would prove nothing if it did not.
+    fn focuses_on_f8(s: &mut Sandbox, input: &mut InputState) {
+        tap(s, input, Stroke::press(KeyCode::F8));
+        assert!(s.pack_host.field_focused(), "a fresh press of a bound key");
+    }
+
+    /// A digit sent to a pack's panel never lets the field take focus, even
+    /// with the pack asking for it.
+    #[test]
+    fn a_digit_for_a_pack_panel_never_gives_focus() {
+        let (mut s, mut input) = session(FIELD);
+        focuses_on_f8(&mut s, &mut input);
+        tap(&mut s, &mut input, Stroke::press(KeyCode::Escape));
+        assert!(!s.pack_host.field_focused(), "Esc gave focus back");
+        tap(
+            &mut s,
+            &mut input,
+            Stroke::press(KeyCode::Digit1).typing('1'),
+        );
+        assert!(
+            console(&s).iter().any(|l| l.ends_with("digit 1")),
+            "the panel took it"
+        );
+        assert!(!s.pack_host.field_focused());
+        assert!(s.chat.input.is_empty(), "and it started no chat line");
+    }
+
+    /// A non-empty chat line, typed through the game, blocks `focus = true`,
+    /// even after the pack's own key.
+    #[test]
+    fn a_chat_line_blocks_focus() {
+        let (mut s, mut input) = session(FIELD);
+        tap(&mut s, &mut input, Stroke::text('x'));
+        assert!(!s.chat.input.is_empty(), "the chat line is open");
+        tap(&mut s, &mut input, Stroke::press(KeyCode::F8));
+        assert!(!s.pack_host.field_focused());
+        tap(
+            &mut s,
+            &mut input,
+            Stroke::press(KeyCode::Backspace).typing('\u{8}'),
+        );
+        assert!(s.chat.input.is_empty(), "the line is empty again");
+        focuses_on_f8(&mut s, &mut input);
+    }
+
+    /// A key capture held while a bound key is pressed blocks focus; once it
+    /// is given back, the bound key works.
+    #[test]
+    fn a_held_capture_blocks_focus() {
+        let (mut s, mut input) = session(FIELD);
+        tap(&mut s, &mut input, Stroke::press(KeyCode::F9));
+        assert!(s.pack_host.capture_held(), "{:?}", console(&s));
+        tap(&mut s, &mut input, Stroke::press(KeyCode::F8));
+        assert!(
+            !s.pack_host.field_focused(),
+            "a bound key under the capture"
+        );
+        assert!(s.pack_host.capture_held());
+        tap(&mut s, &mut input, Stroke::press(KeyCode::KeyA).typing('a'));
+        assert!(!s.pack_host.field_focused(), "a captured letter");
+        tap(&mut s, &mut input, Stroke::press(KeyCode::F10));
+        assert!(!s.pack_host.capture_held());
+        focuses_on_f8(&mut s, &mut input);
+    }
+
+    /// A letter the player has bound to a game action still types into a
+    /// focused field, and does not do its game action meanwhile, even as the
+    /// first key after `focus = true` took focus.
+    #[test]
+    fn a_bound_letter_types_into_a_focused_field() {
+        let (mut s, mut input) = session(FIELD);
+        input.bindings.add(
+            Action::HidePackWidgets,
+            Binding {
+                key: KeyCode::KeyA,
+                mods: Mods::None,
+            },
+        );
+        focuses_on_f8(&mut s, &mut input);
+        input.press(Stroke::press(KeyCode::KeyA).typing('a'));
+        input.press(Stroke::press(KeyCode::KeyB).typing('b'));
+        frame(&mut s, &mut input);
+        assert!(!s.pack_host.widgets_hidden(), "A did not hide the widgets");
+        assert!(s.pack_host.field_focused());
+        assert!(
+            console(&s).iter().any(|l| l.ends_with("change ab")),
+            "{:?}",
+            console(&s)
+        );
+        assert!(s.chat.input.is_empty(), "nothing reached the chat line");
+        // With the field left, A is the game's again.
+        input.release(KeyCode::KeyA);
+        tap(&mut s, &mut input, Stroke::press(KeyCode::Escape));
+        tap(&mut s, &mut input, Stroke::press(KeyCode::KeyA).typing('a'));
+        assert!(s.pack_host.widgets_hidden());
+    }
+
+    /// Ctrl+H, pressed through the game, hides every pack's widgets and
+    /// ends a field's focus; pressed again it shows them.
+    #[test]
+    fn ctrl_h_hides_widgets() {
+        let (mut s, mut input) = session(FIELD);
+        focuses_on_f8(&mut s, &mut input);
+        input.press(Stroke::press(KeyCode::ControlLeft));
+        tap(
+            &mut s,
+            &mut input,
+            Stroke::press(KeyCode::KeyH).typing('\u{8}'),
+        );
+        assert!(s.pack_host.widgets_hidden());
+        assert!(!s.pack_host.field_focused());
+        tap(
+            &mut s,
+            &mut input,
+            Stroke::press(KeyCode::KeyH).typing('\u{8}'),
+        );
+        assert!(!s.pack_host.widgets_hidden());
+    }
+
+    /// A click the client takes for itself, on a link in the chat log or on
+    /// the arena list, still ends a field's focus, and the pack is told.
+    #[test]
+    fn a_click_on_a_link_ends_focus() {
+        let (mut s, mut input) = session(FIELD);
+        focuses_on_f8(&mut s, &mut input);
+        s.link_spots.push((
+            crate::game::start_spots::Rect::new(500.0, 10.0, 80.0, 12.0),
+            "https://example.org".into(),
+        ));
+        assert_eq!(s.click(510.0, 15.0), None);
+        assert!(s.link_prompt.is_some(), "the link took the click");
+        assert!(!s.pack_host.field_focused());
+    }
+
+    /// The wheel over a pack's list is the pack's, except while a client
+    /// menu or the help is up.
+    #[test]
+    fn the_wheel_is_never_a_packs_under_a_menu() {
+        let (mut s, _) = session(
+            "local rows = {}
+for i = 1, 40 do rows[i] = 'row ' .. i end
+function on_draw_hud(ui) ui.list('l', 10, 40, 180, 100, rows) end",
+        );
+        s.menu = true;
+        assert!(!s.wheel(20.0, 50.0, -1.0), "the menu");
+        s.menu = false;
+        s.help_open = true;
+        assert!(!s.wheel(20.0, 50.0, -1.0), "the help");
+        s.help_open = false;
+        assert!(s.wheel(20.0, 50.0, -1.0));
+    }
+
+    /// The scene packs see is the game's own: the player's ship, and a
+    /// cloaked, stealthy enemy beside it only with X-radar.
+    #[test]
+    fn the_pack_scene_comes_from_the_game() {
+        let (mut s, _) = session(FIELD);
+        let me = s.world.ship_index(s.me_id).expect("the player's ship");
+        let at = s.world.ships[me].pos;
+        let enemy = s.world.add_ship(2, 3, 1);
+        s.world.ships[enemy].pos = at;
+        s.world.ships[enemy].toggles |= oss_sim::toggle::CLOAK | oss_sim::toggle::STEALTH;
+        let scene = s.pack_scene(Some(me));
+        assert_eq!(scene.ships(), [(me, true)], "the enemy is absent");
+        s.world.ships[me].toggles |= oss_sim::toggle::XRADAR;
+        let scene = s.pack_scene(Some(me));
+        assert_eq!(
+            scene.ships(),
+            [(me, true), (enemy, true)],
+            "X-radar shows it"
+        );
     }
 }

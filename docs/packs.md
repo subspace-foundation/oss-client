@@ -453,14 +453,19 @@ end
   player gives it focus with a click. A pack can give it focus with
   `focus = true` only in the first `on_draw_hud` after the player pressed
   one of the pack's bound keys, and never while the chat line is open. Enter
-  submits and gives focus back; Esc or a click elsewhere gives it back. The
+  submits and gives focus back; Esc or a click elsewhere (the arena list
+  and links in the chat included) gives it back. The
   focused field takes only the keys the chat line would: flying and firing
   keys still fly and fire. The client outlines it and shows the pack's name
   beside it. A pack never sees what the player types in the chat line.
 - **The player's way past.** A widget drawn with `alpha` below 0.05 takes no
   clicks, nor do a pack's widgets past half of the HUD's area. One key
   (Ctrl+H by default, `hide_pack_widgets` in the settings) hides every
-  pack's widgets.
+  pack's widgets. If the player's settings already use Ctrl+H, the key
+  falls back to Ctrl+J, Ctrl+K, Ctrl+U or Ctrl+Y, whichever is free, and the
+  client says which in its log; the help page shows the key in use.
+- **The wheel** scrolls a pack's list only while the pointer is over the
+  list, and never while a client menu or the help is up.
 - **Style.** Widgets take `color` (the accent), `alpha`, `font` and
   `font_advance`. Motion, `rotate` and the rest are ignored, so a widget is
   always where it is clicked.

@@ -244,9 +244,13 @@ pub(super) fn dragged(held: &Option<Held>, pack: &str, id: &str) -> Option<(f32,
 
 impl Packs {
     /// The wheel turned `lines` (up positive) with the pointer at UI
-    /// `(x, y)`: a list under it scrolls. Returns whether a widget took it.
+    /// `(x, y)`: a list under it scrolls. Returns whether one took it; the
+    /// wheel over any other widget, a window among them, is not a pack's.
     pub fn widget_wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
-        let Some((i, w, _)) = self.widget_at(x, y) else {
+        let Some((i, w, _)) = self
+            .widget_at(x, y)
+            .filter(|(_, w, _)| matches!(w.kind, Kind::List { .. }))
+        else {
             return false;
         };
         let key = (self.list[i].pack_id.clone(), w.id.clone());
@@ -422,9 +426,14 @@ impl Packs {
         if self.widgets_hidden {
             self.drop_focus();
         }
+        // A window drawn away from the place the client kept for it forgets
+        // that place, and the stored places must forget it too.
+        for i in 0..self.list.len() {
+            self.keep_places(i);
+        }
     }
 
-    /// Stores pack `i`'s window places if a drop changed them.
+    /// Stores pack `i`'s window places if a drop or a forget changed them.
     fn keep_places(&mut self, i: usize) {
         let p = &self.list[i];
         let Some(places) = p.api.take_window_places() else {

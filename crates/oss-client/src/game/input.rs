@@ -926,6 +926,28 @@ impl InputState {
         self.typing = typing;
     }
 
+    /// Takes back the one-shot actions that keys since the last update fired
+    /// as keys that type. For when something began taking those keys after
+    /// they went down: a pack's text field takes focus as a frame draws,
+    /// after the update that told this table whether the player is typing.
+    pub fn retract_typed_edges(&mut self) {
+        let (shift, ctrl) = (self.shift(), self.ctrl());
+        let pressed: Vec<KeyCode> = self
+            .strokes
+            .iter()
+            .filter_map(|s| s.first_press())
+            .collect();
+        let bindings = &self.bindings;
+        self.edges.retain(|&a| {
+            let mut fired = bindings
+                .get(a)
+                .iter()
+                .filter(|b| pressed.contains(&b.key) && mods_match(b.mods, shift, ctrl, b.key))
+                .peekable();
+            fired.peek().is_none() || fired.any(|b| !yields_to_chat(*b))
+        });
+    }
+
     /// Whether `key` with these modifiers is bound to anything, and so is the
     /// game's rather than a character when the chat line is empty.
     pub fn key_is_bound(&self, key: KeyCode, shift: bool, ctrl: bool) -> bool {

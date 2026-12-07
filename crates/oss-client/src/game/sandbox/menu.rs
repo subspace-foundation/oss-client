@@ -104,10 +104,8 @@ impl Sandbox {
     /// that dismisses the menu wherever it lands would make the ships
     /// unclickable at the edges.
     pub fn click(&mut self, x: f32, y: f32) -> Option<Stroke> {
-        if self.click_arena_list(x, y) {
-            return None;
-        }
-        if self.click_link(x, y) {
+        if self.click_arena_list(x, y) || self.click_link(x, y) {
+            self.unfocus_fields();
             return None;
         }
         if !self.menu {
