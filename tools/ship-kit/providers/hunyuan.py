@@ -16,9 +16,8 @@ import base64
 import json
 import os
 import urllib.error
-import urllib.request
 
-from . import GLB_MAGIC, MAX_DOWNLOAD, USER_AGENT, ProviderError, check_url
+from . import GLB_MAGIC, ProviderError, _open, _request, check_url, save_response
 
 NAME = "hunyuan"
 KIND = "3d"
@@ -30,7 +29,10 @@ DEFAULT_URL = "http://127.0.0.1:8081"
 
 
 def server_url():
-    return os.environ.get(URL_ENV, "").strip().rstrip("/") or DEFAULT_URL
+    """The server's address: this machine only (127.0.0.1 or localhost)."""
+    url = os.environ.get(URL_ENV, "").strip().rstrip("/") or DEFAULT_URL
+    check_url(url, local=True)
+    return url
 
 
 def request_body(image_bytes, options=None):
@@ -47,23 +49,19 @@ def generate(prompt, out_glb, options=None, log=print, image=None):
             "(or draw one first with pixelship.py), or use --provider meshy or tripo")
     with open(image, "rb") as f:
         img = f.read()
-    url = check_url(server_url() + "/generate")
-    req = urllib.request.Request(
-        url, data=json.dumps(request_body(img, options)).encode("utf-8"),
-        headers={"Content-Type": "application/json", "User-Agent": USER_AGENT}, method="POST")
-    log(f"hunyuan: generating on {server_url()} (a few minutes)")
+    base = server_url()
+    req = _request("POST", base + "/generate", local=True,
+                   raw=json.dumps(request_body(img, options)).encode("utf-8"),
+                   content_type="application/json")
+    log(f"hunyuan: generating on {base} (a few minutes)")
     try:
-        with urllib.request.urlopen(req, timeout=1800) as r:
-            data = r.read(MAX_DOWNLOAD + 1)
+        with _open(req, 1800, local=True) as r:
+            return save_response(r, out_glb, NAME, magic=GLB_MAGIC)
     except urllib.error.HTTPError as e:
         raise ProviderError(f"hunyuan answered HTTP {e.code} (its log says why)") from None
+    except ProviderError:
+        raise
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         raise ProviderError(
-            f"could not reach the Hunyuan3D server at {server_url()}: {getattr(e, 'reason', e)} "
+            f"could not reach the Hunyuan3D server at {base}: {getattr(e, 'reason', e)} "
             f"(start its api_server.py, or set {URL_ENV})") from None
-    if len(data) > MAX_DOWNLOAD or not data.startswith(GLB_MAGIC):
-        raise ProviderError("the Hunyuan3D server did not send a GLB (try \"type\": \"glb\")")
-    os.makedirs(os.path.dirname(os.path.abspath(out_glb)), exist_ok=True)
-    with open(out_glb, "wb") as f:
-        f.write(data)
-    return out_glb

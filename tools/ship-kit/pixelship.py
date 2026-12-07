@@ -111,10 +111,29 @@ def stock_noses(path):
 # --- drawing candidates -------------------------------------------------------------
 
 
+MAX_CANDIDATES = 36
+MAX_BATCHES = 5
+MAX_DETAILED = 8
+
+
+def candidate_paths(out, count):
+    stem = os.path.splitext(out)[0]
+    files = [f"{stem}-candidates.png"]
+    for i in range(1, count + 1):
+        files += [f"{stem}-cand-{i}.png", f"{stem}-cand-{i}.json"]
+    return files
+
+
 def draw_candidates(a, words):
     pl = providers.get("pixellab")
+    if not (1 <= a.candidates <= MAX_CANDIDATES and 1 <= a.batches <= MAX_BATCHES
+            and (a.style == "stock" or a.candidates <= MAX_DETAILED)):
+        raise providers.ProviderError(
+            f"at most {MAX_CANDIDATES} candidates, {MAX_BATCHES} batches, or "
+            f"{MAX_DETAILED} detailed calls")
     calls = a.batches if a.style == "stock" else a.candidates
     providers.require_paid(pl, a.paid, calls)
+    providers.refuse_existing(*candidate_paths(candidates_out(a, words), a.candidates))
     rng = random.Random(a.seed)
     drawn = []
     briefs = []
@@ -139,8 +158,12 @@ def draw_candidates(a, words):
     return chosen, briefs
 
 
+def candidates_out(a, words):
+    return os.path.abspath(a.out or slug(words) + ".png")
+
+
 def save_candidates(a, words, chosen, briefs):
-    out = os.path.abspath(a.out or slug(words) + ".png")
+    out = candidates_out(a, words)
     stem = os.path.splitext(out)[0]
     meta = {"service": "pixellab", "style": a.style, "prompt": words, "briefs": briefs,
             "date": datetime.date.today().isoformat()}
@@ -148,7 +171,7 @@ def save_candidates(a, words, chosen, briefs):
     for i, s in enumerate(chosen, 1):
         path = f"{stem}-cand-{i}.png"
         ss.write_png(path, s)
-        with open(f"{stem}-cand-{i}.json", "w", encoding="utf-8") as f:
+        with open(f"{stem}-cand-{i}.json", "x", encoding="utf-8") as f:
             json.dump(meta, f, indent=2)
         paths.append(path)
     sheet = f"{stem}-candidates.png"

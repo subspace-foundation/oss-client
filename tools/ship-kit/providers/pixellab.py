@@ -98,7 +98,10 @@ def draw_stock(description, style_text, refs_png, log=print, seed=None):
             raise ProviderError("pixellab could not draw that; change the brief and try again")
         return None, None
 
-    done = poll(check, NAME, limit=600, log=log)
+    try:
+        done = poll(check, NAME, limit=600, log=log)
+    except ProviderError as e:
+        raise ProviderError(f"{e} (pixellab job {job})") from None
     _usage(done, log)
     images = [_decode(i) for i in ((done.get("last_response") or {}).get("images") or [])]
     if not images:

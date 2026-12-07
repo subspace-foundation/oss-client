@@ -39,11 +39,28 @@ def model_paths(out_stem, count):
     return [f"{out_stem}-{i}.glb" for i in range(1, count + 1)]
 
 
+MAX_CANDIDATES = 8
+
+
 def fetch(prompt, provider_name, count, out_stem, paid=False, raw=False, image=None,
-          options=None, log=print, seed=None):
-    """Asks the service for `count` models and returns their paths. Checks
-    the paid opt-in and the key before sending anything."""
+          options=None, log=print, seed=None, resume=None):
+    """Asks the service for `count` models (1 to MAX_CANDIDATES) and returns
+    their paths. Checks the count, the paid opt-in, the key and that no
+    output file exists yet before sending anything. `resume` is the id of a
+    task created (and paid for) earlier: it is fetched instead, at no charge."""
+    if not 1 <= count <= MAX_CANDIDATES:
+        raise providers.ProviderError(f"candidates must be 1-{MAX_CANDIDATES}")
     p = providers.get(provider_name)
+    if resume:
+        if not hasattr(p, "resume"):
+            raise providers.ProviderError(f"{provider_name} has no tasks to resume")
+        path = model_paths(out_stem, 1)[0]
+        providers.refuse_existing(path)
+        providers.api_key(p.NAME, p.KEY_ENV)
+        log(f"picking up {p.NAME} task {resume}")
+        p.resume(resume, path, log=log)
+        _note(path, p.NAME, prompt or "", "", None, task=resume)
+        return [path]
     if p.KIND != "3d":
         raise providers.ProviderError(
             f"{provider_name} draws 2D sprites; use pixelship.py for it")
@@ -53,10 +70,12 @@ def fetch(prompt, provider_name, count, out_stem, paid=False, raw=False, image=N
         raise providers.ProviderError(f"--image is for --provider hunyuan; {provider_name} takes --prompt")
     providers.require_paid(p, paid, count)
     providers.api_key(p.NAME, p.KEY_ENV)  # fail early, before any call
+    targets = model_paths(out_stem, count)
+    providers.refuse_existing(*targets, *(os.path.splitext(t)[0] + ".json" for t in targets))
     rng = random.Random(seed)
     words = " ".join((prompt or "").split())
     paths = []
-    for i, path in enumerate(model_paths(out_stem, count)):
+    for i, path in enumerate(targets):
         brief = words if i == 0 or raw or not words else words + prompts.variation(rng)
         brief = prompts.brief_3d(brief, raw) if brief else ""
         log(f"asking {p.NAME} for model {i + 1} of {count}")
@@ -64,13 +83,20 @@ def fetch(prompt, provider_name, count, out_stem, paid=False, raw=False, image=N
         if image:
             kw["image"] = image
         p.generate(brief, path, options or {}, **kw)
-        with open(os.path.splitext(path)[0] + ".json", "w", encoding="utf-8") as f:
-            json.dump({"service": p.NAME, "prompt": words, "brief": brief,
-                       "image": os.path.basename(image) if image else None,
-                       "date": datetime.date.today().isoformat()}, f, indent=2)
+        _note(path, p.NAME, words, brief, image)
         log(f"saved {path}")
         paths.append(path)
     return paths
+
+
+def _note(path, service, words, brief, image, task=None):
+    note = {"service": service, "prompt": words, "brief": brief,
+            "image": os.path.basename(image) if image else None,
+            "date": datetime.date.today().isoformat()}
+    if task:
+        note["task"] = task
+    with open(os.path.splitext(path)[0] + ".json", "x", encoding="utf-8") as f:
+        json.dump(note, f, indent=2)
 
 
 def provenance(model_path):
@@ -83,5 +109,5 @@ def provenance(model_path):
             m = json.load(f)
     except (OSError, ValueError):
         return None
-    what = m.get("prompt") or m.get("image") or "a picture"
+    what = m.get("prompt") or m.get("image") or (f"task {m['task']}" if m.get("task") else "a picture")
     return f"A ship rendered from a model made with {m.get('service')} on {m.get('date')} from: {what}"

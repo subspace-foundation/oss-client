@@ -280,9 +280,23 @@ blender -b --python shipkit.py -- --model eggplant-2.glb --out eggplant.png \
   machine (free; set `HUNYUAN3D_URL` if it isn't at `http://127.0.0.1:8081`).
   Its server makes a model from a picture, not from text, so give
   `--image ship.png` instead of `--prompt`. A pixel-art candidate makes a
-  fine picture.
+  fine picture. The server must run on this machine: the kit only talks to
+  `127.0.0.1` or `localhost` over plain http. Everything else must be https
+  to a public address.
 - `--provider-option key=value` adds a field to the service's request, for
   example `--provider-option texture_prompt="matte red paint"` (Meshy).
+
+**If something goes wrong after you paid.** The kit retries status checks
+and downloads when the network or the service hiccups. If it still fails,
+the error gives the task's id. Fetch that task later, at no new charge:
+
+```bash
+blender -b --python shipkit.py -- --provider meshy --resume <task id> --out eggplant.png
+```
+
+The kit never overwrites your files. If `eggplant.glb` (or a candidate's
+file) already exists, it stops before asking the service for anything:
+choose another `--out` or move the old file away.
 
 ### Pixel art: sprites from text
 

@@ -64,6 +64,12 @@ class Fake(BaseHTTPRequestHandler):
         status, payload = queue[0] if len(queue) == 1 else queue.pop(0)
         if callable(payload):
             payload = payload()
+        if status in (301, 302, 307, 308):
+            self.send_response(status)
+            self.send_header("Location", payload)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(data)))
@@ -84,11 +90,13 @@ class Served(unittest.TestCase):
         cls.url = f"http://127.0.0.1:{cls.server.server_address[1]}"
         cls.saved = (meshy.BASE, tripo.BASE, pixellab.BASE)
         meshy.BASE = tripo.BASE = pixellab.BASE = cls.url
+        providers.ALLOW_LOCAL_FOR_TESTS = True  # the fake services live on this machine
 
     @classmethod
     def tearDownClass(cls):
         cls.server.shutdown()
         cls.server.server_close()
+        providers.ALLOW_LOCAL_FOR_TESTS = False
         meshy.BASE, tripo.BASE, pixellab.BASE = cls.saved
 
     def setUp(self):
@@ -140,13 +148,47 @@ class Spending(Served):
         self.assertIn("HTTP 500", str(e.exception))
         self.assertNotIn(FAKE_KEY, str(e.exception))
 
-    def test_only_https_or_this_machine(self):
-        providers.check_url("https://api.example.org/x")
-        providers.check_url("http://127.0.0.1:9/x")
-        providers.check_url("http://localhost:9/x")
-        for bad in ("http://example.org/x", "file:///etc/passwd", "ftp://x/y"):
+    def test_only_https_to_public_hosts(self):
+        providers.ALLOW_LOCAL_FOR_TESTS = False
+        try:
+            providers.check_url("https://api.example.org/x")
+            for bad in ("http://example.org/x", "file:///etc/passwd", "ftp://x/y",
+                        "http://127.0.0.1:9/x", "https://127.0.0.1/x", "https://localhost/x",
+                        "https://10.1.2.3/x", "https://192.168.0.1/x", "https://169.254.169.254/x",
+                        "https://[::1]/x", "https://[fd00::1]/x"):
+                with self.assertRaises(providers.ProviderError, msg=bad):
+                    providers.check_url(bad)
+            # A local model server: this machine only.
+            providers.check_url("http://127.0.0.1:8081/generate", local=True)
+            providers.check_url("http://localhost:8081/generate", local=True)
+            for bad in ("http://192.168.0.5:8081/x", "http://example.org/x", "https://10.0.0.1/x"):
+                with self.assertRaises(providers.ProviderError, msg=bad):
+                    providers.check_url(bad, local=True)
+            os.environ["HUNYUAN3D_URL"] = "http://gpu-box.example.org:8081"
             with self.assertRaises(providers.ProviderError):
-                providers.check_url(bad)
+                hunyuan.server_url()
+        finally:
+            providers.ALLOW_LOCAL_FOR_TESTS = True
+
+    def test_redirects_are_checked(self):
+        os.environ["MESHY_API_KEY"] = FAKE_KEY
+        Fake.routes[("GET", "/openapi/v2/tasks/r")] = [(302, "http://example.org/steal")]
+        with self.assertRaises(providers.ProviderError) as e:
+            providers.http_json("GET", self.url + "/openapi/v2/tasks/r", FAKE_KEY)
+        self.assertIn("refusing", str(e.exception))
+        self.assertEqual(len(Fake.seen), 1)
+
+    def test_key_is_not_forwarded_to_another_host(self):
+        port = self.server.server_address[1]
+        Fake.routes[("GET", "/a")] = [(302, f"http://localhost:{port}/b")]
+        Fake.routes[("GET", "/b")] = [(200, {"ok": True})]
+        Fake.routes[("GET", "/same")] = [(302, "/b")]
+        self.assertEqual(providers.http_json("GET", self.url + "/a", FAKE_KEY), {"ok": True})
+        self.assertEqual(Fake.seen[0][2].get("Authorization"), f"Bearer {FAKE_KEY}")
+        self.assertNotIn("Authorization", Fake.seen[1][2])
+        Fake.seen.clear()
+        providers.http_json("GET", self.url + "/same", FAKE_KEY)
+        self.assertEqual(Fake.seen[1][2].get("Authorization"), f"Bearer {FAKE_KEY}")
 
 
 class ThreeD(Served):
@@ -176,6 +218,85 @@ class ThreeD(Served):
         self.assertEqual((meta["service"], meta["prompt"]), ("meshy", "purple eggplant fighter"))
         self.assertIn("meshy", shipprompt.provenance(paths[0]))
 
+    def test_meshy_polls_are_retried_but_the_paid_create_is_not(self):
+        os.environ["MESHY_API_KEY"] = FAKE_KEY
+        Fake.routes[("POST", "/openapi/v2/text-to-3d")] = [(202, {"id": "t3"})]
+        Fake.routes[("GET", "/openapi/v2/tasks/t3")] = [
+            (503, {"message": "busy"}), (429, {}),
+            (200, lambda: {"status": "SUCCEEDED",
+                           "output": {"model_urls": {"glb": self.url + "/files/m3.glb"}}})]
+        Fake.routes[("GET", "/files/m3.glb")] = [(502, b""), (200, GLB)]
+        logs = []
+        meshy.generate("x", os.path.join(self.tmp, "x.glb"), log=logs.append)
+        self.assertEqual(sum(1 for m, *_ in Fake.seen if m == "POST"), 1)
+        self.assertTrue(any("trying again" in m for m in logs))
+        Fake.seen.clear()
+        Fake.routes[("POST", "/openapi/v2/text-to-3d")] = [(503, {})]
+        with self.assertRaises(providers.ProviderError):
+            meshy.generate("x", os.path.join(self.tmp, "y.glb"), log=lambda m: None)
+        self.assertEqual(len(Fake.seen), 1)
+
+    def test_a_lost_paid_task_can_be_resumed(self):
+        os.environ["MESHY_API_KEY"] = FAKE_KEY
+        Fake.routes[("POST", "/openapi/v2/text-to-3d")] = [(202, {"id": "t9"})]
+        Fake.routes[("GET", "/openapi/v2/tasks/t9")] = [(500, {})]
+        out = os.path.join(self.tmp, "lost")
+        with self.assertRaises(providers.ProviderError) as e:
+            shipprompt.fetch("x", "meshy", 1, out, paid=True, log=lambda m: None)
+        self.assertIn("--resume t9", str(e.exception))
+        self.assertFalse(os.path.exists(out + ".glb"))
+        # Later: the task finished. Resuming needs no --paid and creates nothing.
+        Fake.seen.clear()
+        Fake.routes[("GET", "/openapi/v2/tasks/t9")] = [
+            (200, lambda: {"status": "SUCCEEDED",
+                           "output": {"model_urls": {"glb": self.url + "/files/m9.glb"}}})]
+        Fake.routes[("GET", "/files/m9.glb")] = [(200, GLB)]
+        paths = shipprompt.fetch(None, "meshy", 1, out, resume="t9", log=lambda m: None)
+        self.assertEqual(paths, [out + ".glb"])
+        self.assertFalse(any(m == "POST" for m, *_ in Fake.seen))
+        self.assertIn("task t9", shipprompt.provenance(paths[0]))
+
+    def test_nothing_is_overwritten(self):
+        os.environ["MESHY_API_KEY"] = FAKE_KEY
+        out = os.path.join(self.tmp, "mine")
+        with open(out + "-2.glb", "wb") as f:
+            f.write(b"my own model")
+        with self.assertRaises(providers.ProviderError) as e:
+            shipprompt.fetch("x", "meshy", 2, out, paid=True)
+        self.assertIn("already exists", str(e.exception))
+        self.assertEqual(Fake.seen, [])
+        with open(out + "-2.glb", "rb") as f:
+            self.assertEqual(f.read(), b"my own model")
+        # And at the moment of writing, too.
+        Fake.routes[("GET", "/files/g.glb")] = [(200, GLB)]
+        with self.assertRaises(providers.ProviderError):
+            providers.download(self.url + "/files/g.glb", out + "-2.glb", magic=providers.GLB_MAGIC)
+        with open(out + "-2.glb", "rb") as f:
+            self.assertEqual(f.read(), b"my own model")
+
+    def test_a_bad_download_leaves_no_file(self):
+        Fake.routes[("GET", "/files/bad.glb")] = [(200, b"<html>" + b"x" * 5000)]
+        path = os.path.join(self.tmp, "bad.glb")
+        with self.assertRaises(providers.ProviderError):
+            providers.download(self.url + "/files/bad.glb", path, magic=providers.GLB_MAGIC)
+        self.assertFalse(os.path.exists(path))
+        saved = providers.MAX_DOWNLOAD
+        providers.MAX_DOWNLOAD = 10
+        try:
+            Fake.routes[("GET", "/files/big.glb")] = [(200, GLB + b"\0" * 100)]
+            with self.assertRaises(providers.ProviderError):
+                providers.download(self.url + "/files/big.glb", path, magic=providers.GLB_MAGIC)
+            self.assertFalse(os.path.exists(path))
+        finally:
+            providers.MAX_DOWNLOAD = saved
+
+    def test_candidates_are_capped_in_fetch_itself(self):
+        os.environ["MESHY_API_KEY"] = FAKE_KEY
+        for n in (0, 9):
+            with self.assertRaises(providers.ProviderError):
+                shipprompt.fetch("x", "meshy", n, os.path.join(self.tmp, "c"), paid=True)
+        self.assertEqual(Fake.seen, [])
+
     def test_meshy_failure_is_reported(self):
         os.environ["MESHY_API_KEY"] = FAKE_KEY
         Fake.routes[("POST", "/openapi/v2/text-to-3d")] = [(202, {"id": "t2"})]
@@ -184,6 +305,7 @@ class ThreeD(Served):
         with self.assertRaises(providers.ProviderError) as e:
             meshy.generate("x", os.path.join(self.tmp, "x.glb"), log=lambda m: None)
         self.assertIn("prompt rejected", str(e.exception))
+        self.assertNotIn("--resume", str(e.exception))  # a failed task can't be resumed
 
     def test_tripo_candidates_vary_and_refuse_non_glb(self):
         os.environ["TRIPO_API_KEY"] = FAKE_KEY
@@ -273,6 +395,17 @@ class TwoD(Served):
         self.assertIn("[[ship_sheet]]", manifest)
         self.assertIn("pixellab", manifest)
         self.assertTrue(os.path.exists(os.path.join(self.tmp, "egg.gif")))
+
+    def test_candidates_never_replace_files(self):
+        os.environ["PIXELLAB_API_KEY"] = FAKE_KEY
+        out = os.path.join(self.tmp, "p.png")
+        with open(os.path.join(self.tmp, "p-cand-2.png"), "wb") as f:
+            f.write(b"mine")
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            pixelship.main(["--prompt", "x", "--paid", "--out", out])
+        self.assertIn("already exists", err.getvalue())
+        self.assertEqual(Fake.seen, [])
 
     def test_detailed_style_one_call_per_candidate(self):
         os.environ["PIXELLAB_API_KEY"] = FAKE_KEY

@@ -129,13 +129,15 @@ def parse_args(argv):
     g.add_argument("--candidates", type=int, default=1,
                    help="models to make and preview, to pick one from (default 1)")
     g.add_argument("--image", help="hunyuan: the picture to make the model from")
+    g.add_argument("--resume", metavar="TASK",
+                   help="fetch a meshy or tripo task made earlier (already paid for) by its id")
     g.add_argument("--raw-prompt", action="store_true", help="send the words unchanged")
     g.add_argument("--provider-option", action="append", default=[], metavar="KEY=VALUE",
                    help="an extra field for the service's request (repeatable)")
     a = p.parse_args(join_signed_values(argv))
-    if not a.model and not a.make_test_ship and not a.prompt and not a.image:
+    if not a.model and not a.make_test_ship and not a.prompt and not a.image and not a.resume:
         p.error("--model (or --prompt) is required")
-    if (a.prompt or a.image) and a.model:
+    if (a.prompt or a.image or a.resume) and a.model:
         p.error("give --model or --prompt, not both")
     if not 1 <= a.candidates <= 8:
         p.error("--candidates must be 1-8")
@@ -677,7 +679,7 @@ def main():
         make_test_ship(args.make_test_ship)
         if not args.model:
             args.model = args.make_test_ship
-    if args.prompt or args.image:
+    if args.prompt or args.image or args.resume:
         return from_prompt(args)
     render_model(args, os.path.abspath(args.model))
 
@@ -689,14 +691,16 @@ def from_prompt(args):
     import shipprompt
     import providers
     import sprites
-    name = args.prompt or os.path.splitext(os.path.basename(args.image))[0]
+    name = (args.prompt or (os.path.splitext(os.path.basename(args.image))[0] if args.image
+                            else f"{args.provider}-{args.resume}"))
     out = os.path.abspath(args.out or "".join(
         c if c.isalnum() else "-" for c in name.lower()).strip("-")[:40] + ".png")
     out_stem = os.path.splitext(out)[0]
     try:
         models = shipprompt.fetch(args.prompt, args.provider, args.candidates, out_stem,
                                   paid=args.paid, raw=args.raw_prompt, image=args.image,
-                                  options=shipprompt.parse_options(args.provider_option), log=log)
+                                  options=shipprompt.parse_options(args.provider_option), log=log,
+                                  resume=args.resume)
     except (providers.ProviderError, ValueError, OSError) as e:
         fail(str(e))
     if len(models) == 1:

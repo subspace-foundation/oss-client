@@ -47,8 +47,13 @@ service is a new file with the same shape.
 - never printed, logged or put into an error message;
 - signed download links are not printed either.
 
-The kit only talks over https, except to the local machine, where a model
-server or the tests' fake server runs.
+**Addresses.** The kit only talks over https to public hosts. Addresses on
+this machine or a private network are refused, and that includes download
+links the services return. The one exception is a model server on this
+machine (Hunyuan3D), which may use plain http to 127.0.0.1 or localhost.
+
+Every redirect is checked against the same rule. When a redirect leaves the
+original host, the key is dropped from the request.
 
 **Spending.** A paid service is called only with `--paid`. Without it the kit
 names the service, says roughly what a call costs and how many calls this
@@ -82,6 +87,16 @@ never changes size or wobbles. It samples each frame 8 times bigger and
 averages down in linear light (`shipsheet.downscale`). `sprites.clean` throws
 out images that hold several ships of similar size; small detached bits such
 as an engine glow are allowed.
+
+**Paid tasks are never lost or paid twice.** The request that creates a
+task is sent once and never retried. Status checks and downloads are retried
+with doubling waits on network errors, HTTP 429 and 5xx. If they still fail,
+the error names the task id, and `--resume <id>` fetches it later at no
+charge.
+
+Downloads stream into a new file, with a size cap and a format check. A
+partial or wrong file is removed. Nothing existing is overwritten: the run
+stops before any request if a target file is already there.
 
 **Pick, then build.** Candidates are written as files: GLBs plus their
 renders, or sprite PNGs, with a numbered contact sheet. Building is a
