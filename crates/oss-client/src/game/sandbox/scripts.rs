@@ -8,16 +8,20 @@ use std::time::{Duration, SystemTime};
 use web_time::Instant;
 
 use oss_sandbox::Layer;
-use oss_sandbox::client::{ChatKind, Command, GameEvent, Player, Screen};
+use oss_sandbox::client::{
+    BallSeen, ChatKind, Command, FlagSeen, GameEvent, Listed, Player, Scores, Screen,
+};
 use oss_session::chat_type;
 use oss_sim::fixed::{ENERGY_SCALE, VEL_SCALE};
 use oss_sim::toggle;
 
 use super::{HEARING_RANGE, Sandbox};
-use crate::game::hud;
+use crate::game::balls::BallState;
+use crate::game::flags::NEUTRAL;
 use crate::game::input::{Action, InputState, Stroke, key_name};
 use crate::game::packs::{self, Request, View};
 use crate::game::view::Canvas;
+use crate::game::{hud, statbox};
 use crate::gfx::Renderer;
 
 /// The `pack_idx` a pack loaded with `--pack` sends on. The zone never lists
@@ -324,35 +328,70 @@ impl Sandbox {
         kept
     }
 
-    /// The players the game shows now, on screen or on the radar: the
-    /// player while in a ship, and others alive and not hidden from that
-    /// view (cloak on screen, stealth on the radar) unless X-radar shows them.
-    fn pack_visible(&self, me_index: Option<usize>) -> Vec<Player> {
-        let xradar = self.xradar();
+    /// What decides what packs see, from the game as it is now.
+    fn pack_scene(&self, me_index: Option<usize>) -> Scene<'_> {
         let view = self.pack_host.view();
-        let radar = view.and_then(|v| hud::radar_area(self, v.cam, v.hud));
-        (0..self.world.ships.len())
-            .filter(|&i| {
+        Scene {
+            ships: &self.world.ships,
+            me_index,
+            xradar: self.xradar(),
+            spectating: self.spectating,
+            view,
+            radar: view.and_then(|v| hud::radar_area(self, v.cam, v.hud)),
+            flags: &self.flags.flags,
+            clock: self.clock,
+            flags_hidden: flags_hidden(self.spectating, self.hide_flags(), self.flags_visible()),
+            balls: &self.balls,
+            tick: self.world.tick,
+            ball_rules: &self.ball_rules,
+            free_balls_on_radar: self.world.settings.soccer.ball_location,
+        }
+    }
+
+    /// The players the game shows now, on screen or on the radar (see
+    /// [`Scene::ships`]). Each carries API 2's `on_screen`, and for a ship
+    /// drawn on screen its facing and the box of the name label drawn under
+    /// it.
+    fn pack_visible(&self, me_index: Option<usize>) -> Vec<Player> {
+        let scene = self.pack_scene(me_index);
+        scene
+            .ships()
+            .into_iter()
+            .map(|(i, on_screen)| {
                 let s = &self.world.ships[i];
-                if !s.is_alive() {
-                    return false;
+                let mut p = self.pack_player(i);
+                p.on_screen = Some(on_screen);
+                if on_screen {
+                    p.rotation = Some(s.direction() as i64);
+                    if Some(i) != me_index
+                        && let Some(v) = scene.view
+                        && let Some(text) = self.player_label(s.id)
+                    {
+                        let frame =
+                            self.ship_frame(s.id, s.kind, s.direction(), self.ship_roll(s.id));
+                        let (x, y) = s.pos.to_f32();
+                        let anchor = crate::game::view::ship_label_anchor(frame, x, y);
+                        p.label = Some(label_box(anchor, text.chars().count(), v));
+                    }
                 }
-                if Some(i) == me_index {
-                    return !self.spectating;
-                }
-                let pos = s.pos.to_f32();
-                let Some(v) = view else {
-                    // Not drawn yet: every ship the screen would show.
-                    return xradar || !s.is_on(toggle::CLOAK);
-                };
-                let hidden = (
-                    !xradar && s.is_on(toggle::CLOAK),
-                    !xradar && s.is_on(toggle::STEALTH),
-                );
-                shown(pos, v, radar, hidden)
+                p
             })
-            .map(|i| self.pack_player(i))
             .collect()
+    }
+
+    /// API 2's game state: what the client shows of the arena beyond the
+    /// ships. `visible` is [`Sandbox::pack_visible`]'s list.
+    fn pack_shown(&self, visible: &[Player]) -> packs::Shown {
+        let entries = self.statbox_entries();
+        let scene = self.pack_scene(self.world.ship_index(self.me_id));
+        packs::Shown {
+            players: players_listed(self.statbox.view, self.me_id as i16, &entries),
+            flags: scene.flags(),
+            balls: scene.balls(&|id, kind| self.ship_radius(id, kind), visible),
+            // This client draws no scoreboard and no arena timer, so it
+            // gives none ("a client that does not show a value gives none").
+            scores: Scores::default(),
+        }
     }
 
     /// Gives the packs the map's walls as the player's own collision sees
@@ -396,6 +435,24 @@ impl Sandbox {
             freq: Some(p.freq as i64),
             ..Player::default()
         })
+    }
+
+    /// A goal the client announced, for API 2 packs' `on_goal`. The
+    /// announcement names no scorer.
+    pub(super) fn pack_goal(&mut self, freq: i16) {
+        self.pack_game(GameEvent::Goal {
+            freq: freq as i64,
+            pid: None,
+        });
+    }
+
+    /// A flag game won, as the client announced it, for API 2 packs'
+    /// `on_flag_victory`.
+    pub(super) fn pack_flag_victory(&mut self, freq: i16, points: i32) {
+        self.pack_game(GameEvent::FlagVictory {
+            freq: freq as i64,
+            points: points as i64,
+        });
     }
 
     fn pack_game(&mut self, ev: GameEvent) {
@@ -484,9 +541,12 @@ impl Sandbox {
                 p.bounty = Some(ship.bounty as i64);
                 p.alive = Some(ship.is_alive());
             }
+            // The carried-flags count the HUD shows.
+            p.flags = Some(self.carried_flags() as i64);
             p
         });
         let visible = self.pack_visible(me_index);
+        let shown = self.pack_shown(&visible);
         // The statbox's selection, when the player moved it, is the packs'
         // too; a selected player no longer shown is no longer selected.
         if let Some(pick) = self.statbox_pick.take() {
@@ -517,6 +577,7 @@ impl Sandbox {
             dt as f64,
             me,
             &visible,
+            shown,
             arena.as_deref(),
             &self.pack_reserved,
         );
@@ -646,23 +707,272 @@ fn ship_at(
 
 /// Whether a ship at world pixel `pos` is shown: on the screen `view` unless
 /// `hidden.0` (cloaked), or inside `radar` unless `hidden.1` (stealthy).
-fn shown(
+/// What the game knows of a ship, for deciding what packs see of it.
+/// `cloaked` and `stealthy` are already false when X-radar shows the ship.
+#[derive(Clone, Copy, Debug)]
+struct Known {
+    /// Centre in world pixels.
     pos: (f32, f32),
-    view: View,
+    alive: bool,
+    /// The player's own ship.
+    me: bool,
+    /// Hidden on screen.
+    cloaked: bool,
+    /// Hidden on the radar.
+    stealthy: bool,
+}
+
+/// Whether the game shows a ship to this player, and where: `Some(true)`
+/// drawn on screen, `Some(false)` only as a radar dot, `None` not at all.
+/// The player's own ship is on screen unless they spectate. Before the
+/// first frame (no `view`) a ship counts as on screen unless cloaked.
+fn sighting(
+    k: Known,
+    view: Option<View>,
     radar: Option<(f32, f32, f32, f32)>,
-    hidden: (bool, bool),
-) -> bool {
-    let inside = |(x0, y0, x1, y1): (f32, f32, f32, f32)| {
-        pos.0 >= x0 && pos.0 < x1 && pos.1 >= y0 && pos.1 < y1
+    spectating: bool,
+) -> Option<bool> {
+    if !k.alive {
+        return None;
+    }
+    if k.me {
+        return (!spectating).then_some(true);
+    }
+    let Some(view) = view else {
+        return (!k.cloaked).then_some(true);
     };
+    if !k.cloaked && on_screen(k.pos, view) {
+        Some(true)
+    } else if !k.stealthy && radar.is_some_and(|r| inside(k.pos, r)) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn inside(pos: (f32, f32), (x0, y0, x1, y1): (f32, f32, f32, f32)) -> bool {
+    pos.0 >= x0 && pos.0 < x1 && pos.1 >= y0 && pos.1 < y1
+}
+
+/// Whether world pixel `pos` is on the screen `view` shows.
+fn on_screen(pos: (f32, f32), view: View) -> bool {
     let (hw, hh) = (view.world.0 / 2.0, view.world.1 / 2.0);
-    let screen = (
-        view.cam.0 - hw,
-        view.cam.1 - hh,
-        view.cam.0 + hw,
-        view.cam.1 + hh,
-    );
-    (!hidden.0 && inside(screen)) || (!hidden.1 && radar.is_some_and(inside))
+    inside(
+        pos,
+        (
+            view.cam.0 - hw,
+            view.cam.1 - hh,
+            view.cam.0 + hw,
+            view.cam.1 + hh,
+        ),
+    )
+}
+
+/// The box, in HUD units, of a name label of `chars` characters that the
+/// world canvas draws from world pixel `anchor` (its 8 × 12 font, at the
+/// world's scale).
+fn label_box(anchor: (f32, f32), chars: usize, view: View) -> [f64; 4] {
+    let x = (anchor.0 - view.cam.0) * view.zoom + view.hud.0 / 2.0;
+    let y = (anchor.1 - view.cam.1) * view.zoom + view.hud.1 / 2.0;
+    let w = chars as f32 * packs::GLYPH_WIDTH * view.zoom;
+    let h = 12.0 * view.zoom;
+    [x as f64, y as f64, w as f64, h as f64]
+}
+
+/// Whether the client draws no flags now: a spectator in an arena that
+/// hides flags from spectators, or flags not shown yet after entering.
+/// The world view and packs both go by it.
+pub(crate) fn flags_hidden(spectating: bool, hide_from_spectators: bool, shown: bool) -> bool {
+    (spectating && hide_from_spectators) || !shown
+}
+
+/// `oss.players()`: the stat box's list in its current `view` and order,
+/// with only the numbers that view draws; none while the box is hidden.
+fn players_listed(view: statbox::View, me: i16, entries: &[statbox::Entry]) -> Vec<Listed> {
+    let (kills, deaths, points) = statbox::columns(view);
+    statbox::listing(view, me, entries)
+        .into_iter()
+        .map(|e| Listed {
+            pid: e.pid as i64,
+            name: e.name.clone(),
+            freq: e.freq as i64,
+            kills: kills.then_some(e.wins as i64),
+            deaths: deaths.then_some(e.losses as i64),
+            points: points.then_some(e.points()),
+        })
+        .collect()
+}
+
+/// The game as it is now, for deciding what packs see: the same state the
+/// client draws from.
+struct Scene<'a> {
+    ships: &'a [oss_sim::Ship],
+    me_index: Option<usize>,
+    xradar: bool,
+    spectating: bool,
+    view: Option<View>,
+    radar: Option<(f32, f32, f32, f32)>,
+    flags: &'a [crate::game::flags::Flag],
+    clock: f32,
+    flags_hidden: bool,
+    balls: &'a crate::game::balls::Balls,
+    tick: u32,
+    ball_rules: &'a crate::game::balls::BallRules,
+    free_balls_on_radar: bool,
+}
+
+impl Scene<'_> {
+    /// The ships the game shows, by index, and whether each is drawn on
+    /// screen (`false`: only a radar dot). Cloak hides a ship on screen and
+    /// stealth on the radar, unless X-radar shows it.
+    fn ships(&self) -> Vec<(usize, bool)> {
+        self.ships
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| {
+                let known = Known {
+                    pos: s.pos.to_f32(),
+                    alive: s.is_alive(),
+                    me: Some(i) == self.me_index,
+                    cloaked: !self.xradar && s.is_on(toggle::CLOAK),
+                    stealthy: !self.xradar && s.is_on(toggle::STEALTH),
+                };
+                sighting(known, self.view, self.radar, self.spectating).map(|on| (i, on))
+            })
+            .collect()
+    }
+
+    /// The flags packs see ([`flags_seen`]).
+    fn flags(&self) -> Vec<FlagSeen> {
+        let flags = self
+            .flags
+            .iter()
+            .enumerate()
+            .map(|(id, f)| MapFlag {
+                id: id as i64,
+                tile: (f.x, f.y),
+                owner: f.owner,
+                drawn: !self.flags_hidden && f.visible(self.clock),
+            })
+            .collect::<Vec<_>>();
+        flags_seen(&flags, self.view)
+    }
+
+    /// The balls packs see ([`balls_seen`]): where the world view draws them,
+    /// a carried one in front of its carrier, whoever that is.
+    fn balls(&self, radius: &dyn Fn(u16, u8) -> i32, visible: &[Player]) -> Vec<BallSeen> {
+        let ship_at = |pid: i16| {
+            self.ships
+                .iter()
+                .find(|sh| sh.id == pid as u16 && sh.is_alive())
+                .map(|sh| {
+                    let (x, y) = sh.pos.to_f32();
+                    (x, y, sh.direction(), radius(sh.id, sh.kind))
+                })
+        };
+        let drawn = self
+            .balls
+            .visible(self.tick, self.ball_rules, ship_at)
+            .into_iter()
+            .map(|(id, pos, _)| DrawnBall {
+                id: id as i64,
+                pos,
+                carrier: self
+                    .balls
+                    .balls
+                    .iter()
+                    .flatten()
+                    .find(|b| b.id == id && b.state == BallState::Carried)
+                    .and_then(|b| b.carrier)
+                    .map(i64::from),
+            })
+            .collect::<Vec<_>>();
+        balls_seen(
+            &drawn,
+            self.view,
+            self.radar,
+            self.free_balls_on_radar,
+            visible,
+        )
+    }
+}
+
+/// A flag as the game knows it: `drawn` when it lies on the map and the
+/// client draws flags now.
+#[derive(Clone, Copy, Debug)]
+struct MapFlag {
+    id: i64,
+    tile: (i32, i32),
+    owner: u16,
+    drawn: bool,
+}
+
+/// The flags packs see: those drawn on screen. (The radar draws no flags,
+/// and a carried flag is not on the map.) Before the first frame, none.
+fn flags_seen(flags: &[MapFlag], view: Option<View>) -> Vec<FlagSeen> {
+    let Some(view) = view else {
+        return Vec::new();
+    };
+    flags
+        .iter()
+        .filter(|f| f.drawn)
+        .map(|f| {
+            let (x, y) = (f.tile.0 * 16 + 8, f.tile.1 * 16 + 8);
+            (f, (x as f32, y as f32))
+        })
+        .filter(|(_, pos)| on_screen(*pos, view))
+        .map(|(f, (x, y))| FlagSeen {
+            id: f.id,
+            x: x as f64,
+            y: y as f64,
+            freq: (f.owner != NEUTRAL).then_some(f.owner as i64),
+        })
+        .collect()
+}
+
+/// A ball as the game draws it: where, and who carries it.
+#[derive(Clone, Copy, Debug)]
+struct DrawnBall {
+    id: i64,
+    pos: (f32, f32),
+    carrier: Option<i64>,
+}
+
+/// The balls packs see. A free ball drawn on screen, or on the radar where
+/// the arena shows ball locations. A carried ball only with its carrier in
+/// `visible` and on screen (the radar draws no carried balls): its place is
+/// the carrier's, so a ball carried by a ship the pack cannot see is not
+/// listed at all. Before the first frame, none.
+fn balls_seen(
+    drawn: &[DrawnBall],
+    view: Option<View>,
+    radar: Option<(f32, f32, f32, f32)>,
+    free_on_radar: bool,
+    visible: &[Player],
+) -> Vec<BallSeen> {
+    let Some(view) = view else {
+        return Vec::new();
+    };
+    drawn
+        .iter()
+        .filter(|b| match b.carrier {
+            Some(pid) => {
+                on_screen(b.pos, view)
+                    && visible
+                        .iter()
+                        .any(|p| p.pid == Some(pid) && p.on_screen == Some(true))
+            }
+            None => {
+                on_screen(b.pos, view) || (free_on_radar && radar.is_some_and(|r| inside(b.pos, r)))
+            }
+        })
+        .map(|b| BallSeen {
+            id: b.id,
+            x: b.pos.0 as f64,
+            y: b.pos.1 as f64,
+            carrier: b.carrier,
+        })
+        .collect()
 }
 
 /// A chat type as a pack's chat kind. A type the client does not know is
@@ -756,7 +1066,10 @@ mod tests {
 
     use oss_sandbox::client::Player;
 
-    use super::{PackWatch, WATCH_EVERY, ship_at, shown};
+    use super::{
+        DrawnBall, Known, MapFlag, PackWatch, Scene, WATCH_EVERY, balls_seen, flags_hidden,
+        flags_seen, label_box, players_listed, ship_at, sighting,
+    };
     use crate::game::hud::RadarSpot;
     use crate::game::packs::View;
 
@@ -815,34 +1128,364 @@ mod tests {
         );
     }
 
+    const VIEW: View = View {
+        cam: (8192.0, 8192.0),
+        world: (640.0, 400.0),
+        hud: (640.0, 400.0),
+        zoom: 1.0,
+    };
+    const RADAR: Option<(f32, f32, f32, f32)> = Some((7000.0, 7000.0, 9400.0, 9400.0));
+    const NEAR: (f32, f32) = (8300.0, 8100.0);
+    const RADAR_ONLY: (f32, f32) = (9000.0, 9000.0);
+    const FAR: (f32, f32) = (12000.0, 12000.0);
+
+    fn ship(pos: (f32, f32), cloaked: bool, stealthy: bool) -> Known {
+        Known {
+            pos,
+            alive: true,
+            me: false,
+            cloaked,
+            stealthy,
+        }
+    }
+
     /// A ship shows to packs where the game draws it: on screen unless
-    /// cloaked, on the radar unless stealthy, nowhere else.
+    /// cloaked, on the radar unless stealthy, nowhere else; and the result
+    /// says which. A cloaked ship off the radar is absent, not marked.
     #[test]
     fn players_are_shown_on_screen_or_radar() {
-        let view = View {
-            cam: (8192.0, 8192.0),
-            world: (640.0, 400.0),
-            hud: (640.0, 400.0),
-            zoom: 1.0,
-        };
-        let radar = Some((7000.0, 7000.0, 9400.0, 9400.0));
-        let near = (8300.0, 8100.0);
-        let radar_only = (9000.0, 9000.0);
-        let far = (12000.0, 12000.0);
-        assert!(shown(near, view, radar, (false, false)));
-        assert!(
-            shown(near, view, radar, (true, false)),
-            "cloaked but on the radar"
+        let seen = |k: Known, radar| sighting(k, Some(VIEW), radar, false);
+        assert_eq!(seen(ship(NEAR, false, false), RADAR), Some(true));
+        assert_eq!(
+            seen(ship(NEAR, true, false), RADAR),
+            Some(false),
+            "cloaked but on the radar: a dot, not a ship on screen"
         );
-        assert!(
-            shown(near, view, radar, (false, true)),
+        assert_eq!(
+            seen(ship(NEAR, false, true), RADAR),
+            Some(true),
             "stealthy but on screen"
         );
-        assert!(!shown(near, view, radar, (true, true)));
-        assert!(shown(radar_only, view, radar, (true, false)));
-        assert!(!shown(radar_only, view, radar, (false, true)));
-        assert!(!shown(radar_only, view, None, (false, false)), "no radar");
-        assert!(!shown(far, view, radar, (false, false)));
+        assert_eq!(
+            seen(ship(NEAR, true, true), RADAR),
+            None,
+            "cloaked and stealthy"
+        );
+        assert_eq!(seen(ship(RADAR_ONLY, true, false), RADAR), Some(false));
+        assert_eq!(seen(ship(RADAR_ONLY, false, true), RADAR), None);
+        assert_eq!(seen(ship(RADAR_ONLY, false, false), None), None, "no radar");
+        assert_eq!(seen(ship(FAR, false, false), RADAR), None);
+        let dead = Known {
+            alive: false,
+            ..ship(NEAR, false, false)
+        };
+        assert_eq!(seen(dead, RADAR), None);
+        // The player's own ship: on screen, unless spectating.
+        let me = Known {
+            me: true,
+            cloaked: true,
+            ..ship(FAR, false, false)
+        };
+        assert_eq!(sighting(me, Some(VIEW), RADAR, false), Some(true));
+        assert_eq!(sighting(me, Some(VIEW), RADAR, true), None);
+        // Before the first frame: anything not cloaked.
+        assert_eq!(
+            sighting(ship(FAR, false, false), None, None, false),
+            Some(true)
+        );
+        assert_eq!(sighting(ship(FAR, true, false), None, None, false), None);
+    }
+
+    /// The name label's box is where the world canvas draws it, in HUD
+    /// units: scaled by the zoom, 8 × 12 a character.
+    #[test]
+    fn the_label_box_is_in_hud_units() {
+        assert_eq!(
+            label_box((8192.0, 8192.0), 5, VIEW),
+            [320.0, 200.0, 40.0, 12.0]
+        );
+        let zoomed = View {
+            zoom: 2.0,
+            hud: (1280.0, 800.0),
+            ..VIEW
+        };
+        assert_eq!(
+            label_box((8202.0, 8197.0), 3, zoomed),
+            [660.0, 410.0, 48.0, 24.0]
+        );
+    }
+
+    /// Flags: only those drawn, and on screen (the radar draws none); a
+    /// neutral flag has no freq; before the first frame, none.
+    #[test]
+    fn flags_are_those_drawn_on_screen() {
+        let flag = |id, tile, owner, drawn| MapFlag {
+            id,
+            tile,
+            owner,
+            drawn,
+        };
+        let flags = [
+            flag(0, (512, 512), 0, true),
+            flag(1, (513, 511), crate::game::flags::NEUTRAL, true),
+            flag(2, (512, 513), 1, false),
+            flag(3, (560, 560), 1, true),
+        ];
+        let seen = flags_seen(&flags, Some(VIEW));
+        assert_eq!(seen.len(), 2);
+        assert_eq!(
+            (seen[0].id, seen[0].x, seen[0].y, seen[0].freq),
+            (0, 8200.0, 8200.0, Some(0))
+        );
+        assert_eq!((seen[1].id, seen[1].freq), (1, None));
+        assert!(flags_seen(&flags, None).is_empty());
+    }
+
+    /// Balls: free ones on screen, or on the radar where the arena shows
+    /// ball locations; a carried one only with its carrier visible on
+    /// screen. A ball carried by a hidden ship is not listed at all: no
+    /// carrier, no position.
+    #[test]
+    fn balls_never_give_away_a_hidden_carrier() {
+        let ball = |id, pos, carrier| DrawnBall { id, pos, carrier };
+        let carrier_seen = Player {
+            pid: Some(2),
+            on_screen: Some(true),
+            ..Player::default()
+        };
+        let carrier_dot = Player {
+            pid: Some(3),
+            on_screen: Some(false),
+            ..Player::default()
+        };
+        let visible = [carrier_seen, carrier_dot];
+        let drawn = [
+            ball(0, NEAR, None),
+            ball(1, RADAR_ONLY, None),
+            ball(2, FAR, None),
+            ball(3, NEAR, Some(2)),
+            ball(4, NEAR, Some(7)),
+            ball(5, NEAR, Some(3)),
+        ];
+        let ids = |free_on_radar| {
+            balls_seen(&drawn, Some(VIEW), RADAR, free_on_radar, &visible)
+                .iter()
+                .map(|b| (b.id, b.carrier))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(false), [(0, None), (3, Some(2))]);
+        assert_eq!(ids(true), [(0, None), (1, None), (3, Some(2))]);
+        assert!(balls_seen(&drawn, None, RADAR, true, &visible).is_empty());
+    }
+
+    fn entries() -> Vec<crate::game::statbox::Entry> {
+        let entry = |pid, name: &str, freq, spectator, kill_points, wins, losses| {
+            crate::game::statbox::Entry {
+                pid,
+                name: name.into(),
+                freq,
+                spectator,
+                kill_points,
+                wins,
+                losses,
+                ..Default::default()
+            }
+        };
+        vec![
+            entry(4, "delta", 1, false, 300, 3, 1),
+            entry(1, "Me", 0, false, 100, 1, 2),
+            entry(3, "charlie", 8025, true, 0, 0, 0),
+            entry(2, "bravo", 0, false, 50, 0, 1),
+            entry(5, "alpha", 1, false, 900, 9, 0),
+        ]
+    }
+
+    /// The names the stat box draws, top to bottom, in `view`.
+    fn rows(
+        view: crate::game::statbox::View,
+        players: &[crate::game::statbox::Entry],
+    ) -> Vec<String> {
+        let mut b = crate::game::statbox::StatBox::default();
+        b.view = view;
+        let Some(layout) = b.layout(1, players) else {
+            return Vec::new();
+        };
+        let mut names: Vec<(f32, String)> = layout
+            .texts
+            .iter()
+            .filter(|t| players.iter().any(|p| t.text == p.name))
+            .map(|t| (t.y, t.text.clone()))
+            .collect();
+        names.sort_by(|a, b| a.0.total_cmp(&b.0));
+        names.into_iter().map(|(_, n)| n).collect()
+    }
+
+    /// The stat box lists every player in the arena, spectators included,
+    /// and its header counts them all. `oss.players()` is that list in the
+    /// box's current view: the same players in the order its rows are drawn,
+    /// with only the numbers that view draws, and none while it is hidden or
+    /// shows team totals (Frequency).
+    #[test]
+    fn players_follow_the_stat_box_view() {
+        use crate::game::statbox::View;
+        let players = entries();
+        let mut b = crate::game::statbox::StatBox::default();
+        let layout = b.layout(1, &players).expect("the Names view is shown");
+        assert_eq!(layout.texts[0].text, "5", "the header counts every player");
+        let numbers = |l: &oss_sandbox::client::Listed| (l.kills, l.deaths, l.points);
+        for view in [
+            View::Names,
+            View::Points,
+            View::PointSort,
+            View::TeamSort,
+            View::Full,
+        ] {
+            let listed = players_listed(view, 1, &players);
+            let names: Vec<String> = listed.iter().map(|l| l.name.clone()).collect();
+            assert_eq!(names, rows(view, &players), "{view:?}: the box's row order");
+            assert_eq!(names.len(), 5, "{view:?}: spectators included");
+            let me = listed.iter().find(|l| l.pid == 1).unwrap();
+            let want = match view {
+                View::Names => (None, None, None),
+                View::Points | View::PointSort | View::TeamSort => (None, None, Some(100)),
+                View::Full => (Some(1), Some(2), None),
+                View::Frequency | View::Hidden => unreachable!(),
+            };
+            assert_eq!(numbers(me), want, "{view:?}: only what the view draws");
+        }
+        let point_sort: Vec<i64> = players_listed(View::PointSort, 1, &players)
+            .iter()
+            .map(|l| l.pid)
+            .collect();
+        assert_eq!(point_sort, [5, 4, 1, 2, 3], "Point Sort: by points");
+        let names: Vec<i64> = players_listed(View::Names, 1, &players)
+            .iter()
+            .map(|l| l.pid)
+            .collect();
+        assert_eq!(
+            names,
+            [1, 2, 5, 3, 4],
+            "you, your team, then everyone by name"
+        );
+        assert!(
+            players_listed(View::Hidden, 1, &players).is_empty(),
+            "the box is hidden"
+        );
+        assert!(rows(View::Hidden, &players).is_empty());
+        assert!(
+            players_listed(View::Frequency, 1, &players).is_empty(),
+            "the Frequency view draws teams, not players"
+        );
+        assert!(rows(View::Frequency, &players).is_empty());
+    }
+
+    /// The world view and packs hide flags by one rule.
+    #[test]
+    fn flags_are_hidden_from_spectators_where_the_arena_says() {
+        assert!(!flags_hidden(false, true, true), "a player sees them");
+        assert!(flags_hidden(true, true, true), "hidden from spectators");
+        assert!(!flags_hidden(true, false, true));
+        assert!(flags_hidden(false, false, false), "not shown yet");
+    }
+
+    /// The live wiring, from a real world: an enemy ship, cloaked and
+    /// stealthy, carries a ball near the player. Without X-radar the pack
+    /// sees neither the ship nor the ball; with it, both, the ball naming
+    /// its carrier. A flag lying on screen shows either way, and not to a
+    /// spectator where the arena hides flags.
+    #[test]
+    fn the_live_scene_hides_a_cloaked_stealthy_carrier() {
+        use oss_session::BallPosition;
+        use oss_sim::fixed::Pos;
+        use oss_sim::{ArenaSettings, TileMap, World};
+
+        use crate::game::balls::{BallPlayer, BallRules, Balls};
+        use crate::game::flags::Flags;
+
+        let (map, _) = TileMap::from_entries(std::iter::empty());
+        let mut world = World::new(map, ArenaSettings::sandbox(), 1);
+        let me = world.add_ship(1, 0, 0);
+        world.ships[me].pos = Pos::from_pixels(8192, 8192);
+        let enemy = world.add_ship(2, 3, 1);
+        world.ships[enemy].pos = Pos::from_pixels(8300, 8100);
+        world.ships[enemy].toggles |= oss_sim::toggle::CLOAK | oss_sim::toggle::STEALTH;
+        assert!(world.ships[enemy].is_alive());
+
+        let rules = BallRules::from_arena(&world.settings);
+        let mut balls = Balls::default();
+        let player = BallPlayer {
+            pid: 1,
+            ship: 0,
+            freq: 0,
+            x: 8192,
+            y: 8192,
+            vx: 0,
+            vy: 0,
+            direction: 0,
+            can_play: true,
+        };
+        let carrier = |pid: i16| (pid == 2).then_some((1u16, 3u8));
+        let at = |time| BallPosition {
+            ball_id: 0,
+            x: 8300,
+            y: 8100,
+            x_speed: 0,
+            y_speed: 0,
+            pid: 2,
+            time,
+        };
+        balls.report(&at(5), 10, &player, &rules, carrier, &|_, _, _| false);
+        balls.report(&at(0), 11, &player, &rules, carrier, &|_, _, _| false);
+        assert_eq!(balls.balls[0].as_ref().unwrap().carrier, Some(2), "carried");
+        let mut flags = Flags::new(Vec::new());
+        flags.location(0, 512, 510, 0);
+
+        let scene = |xradar, spectating| Scene {
+            ships: &world.ships,
+            me_index: Some(me),
+            xradar,
+            spectating,
+            view: Some(VIEW),
+            radar: RADAR,
+            flags: &flags.flags,
+            clock: 100.0,
+            flags_hidden: flags_hidden(spectating, true, true),
+            balls: &balls,
+            tick: 20,
+            ball_rules: &rules,
+            free_balls_on_radar: true,
+        };
+        let radius = |_: u16, _: u8| 14;
+        let seen = |s: &Scene| {
+            let ships = s.ships();
+            let visible: Vec<Player> = ships
+                .iter()
+                .map(|&(i, on)| Player {
+                    pid: Some(world.ships[i].id as i64),
+                    on_screen: Some(on),
+                    ..Player::default()
+                })
+                .collect();
+            let balls: Vec<(i64, Option<i64>)> = s
+                .balls(&radius, &visible)
+                .iter()
+                .map(|b| (b.id, b.carrier))
+                .collect();
+            let flags: Vec<i64> = s.flags().iter().map(|f| f.id).collect();
+            (ships, balls, flags)
+        };
+
+        let (ships, balls_seen, flags_seen) = seen(&scene(false, false));
+        assert_eq!(ships, [(me, true)], "the cloaked, stealthy enemy is absent");
+        assert!(balls_seen.is_empty(), "and so is the ball it carries");
+        assert_eq!(flags_seen, [0]);
+
+        let (ships, balls_seen, _) = seen(&scene(true, false));
+        assert_eq!(ships, [(me, true), (enemy, true)], "X-radar shows it");
+        assert_eq!(balls_seen, [(0, Some(2))], "and the ball, carried by pid 2");
+
+        let (_, _, flags_seen) = seen(&scene(false, true));
+        assert!(flags_seen.is_empty(), "hidden from a spectator here");
     }
     use crate::game::packs::Packs;
 

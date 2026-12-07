@@ -143,6 +143,71 @@ pub struct Player {
     pub bounty: Option<i64>,
     /// `false` from the player's death until they respawn. `oss.me()` only.
     pub alive: Option<bool>,
+    /// API 2, `oss.visible_players()`: whether the ship is drawn on screen
+    /// (`false`: only on the radar).
+    pub on_screen: Option<bool>,
+    /// API 2, `oss.visible_players()`: the box of the name label drawn under
+    /// the ship, `[x, y, w, h]` in HUD units. Given only when `on_screen`.
+    pub label: Option<[f64; 4]>,
+    /// API 2, `oss.me()`: the carried-flags count the HUD shows.
+    pub flags: Option<i64>,
+}
+
+/// API 2: the most entries any game-state list holds.
+pub const MAX_STATE_LIST: usize = 255;
+
+/// API 2, `oss.players()`: a player as the stat box lists them in its
+/// current view. No ship and no position: those are shown only where the
+/// client draws the ship. A number is `None` when the view does not draw it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listed {
+    /// Player id.
+    pub pid: i64,
+    /// Player name.
+    pub name: String,
+    /// Frequency (team).
+    pub freq: i64,
+    /// Kills (wins), when the stat box's view shows them.
+    pub kills: Option<i64>,
+    /// Deaths (losses), when the stat box's view shows them.
+    pub deaths: Option<i64>,
+    /// Points (kill and flag points), when the stat box's view shows them.
+    pub points: Option<i64>,
+}
+
+/// API 2, `oss.flags()`: a flag the client draws.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FlagSeen {
+    /// Flag id.
+    pub id: i64,
+    /// Position in world pixels.
+    pub x: f64,
+    /// Position in world pixels.
+    pub y: f64,
+    /// The owner's frequency; `None` for a neutral flag.
+    pub freq: Option<i64>,
+}
+
+/// API 2, `oss.balls()`: a ball the client draws.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BallSeen {
+    /// Ball id.
+    pub id: i64,
+    /// Position in world pixels, as drawn.
+    pub x: f64,
+    /// Position in world pixels, as drawn.
+    pub y: f64,
+    /// The pid of the ship drawn carrying it, if that ship is visible.
+    pub carrier: Option<i64>,
+}
+
+/// API 2, `oss.scores()`: the scoreboard and timer the client shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Scores {
+    /// Team scores by frequency; empty when the client shows none.
+    pub teams: BTreeMap<i64, i64>,
+    /// The arena timer's remaining seconds, when the client shows one.
+    pub timer: Option<f64>,
 }
 
 /// Tiles across and down the arena's map.
@@ -366,6 +431,8 @@ impl ChatKind {
 /// Something that happened in the arena, as the game received it. The host
 /// hands every one to [`Pack::game`], which decides whether the pack hears of
 /// it (`lua-client-api` "Game events").
+// A kill carries two players; events are few, so they are not boxed.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum GameEvent {
     /// A player was killed.
@@ -388,6 +455,20 @@ pub enum GameEvent {
         /// The text as the client shows it.
         text: String,
     },
+    /// API 2: a goal the client announces.
+    Goal {
+        /// The scoring frequency.
+        freq: i64,
+        /// The scorer, when the announcement names one.
+        pid: Option<i64>,
+    },
+    /// API 2: a flag game won, as announced.
+    FlagVictory {
+        /// The winning frequency.
+        freq: i64,
+        /// The points awarded.
+        points: i64,
+    },
 }
 
 impl GameEvent {
@@ -396,7 +477,7 @@ impl GameEvent {
     /// and never a command the player typed (`?` or `*`).
     pub fn reaches_packs(&self, me: Option<i64>) -> bool {
         match self {
-            Self::Kill { .. } => true,
+            Self::Kill { .. } | Self::Goal { .. } | Self::FlagVictory { .. } => true,
             Self::Chat { kind, from, text } => {
                 let own = me.is_some() && from.as_ref().and_then(|f| f.pid) == me;
                 kind.pack_name().is_some()
@@ -449,12 +530,26 @@ pub struct ClientState {
     /// The pack's images and their sizes in pixels, by pack path: what
     /// `ui.image_size`, grid fonts and `oss.burst` know of them.
     pub images: BTreeMap<String, (u32, u32)>,
+    /// API 2: the arena's players as the stat box lists them, in its order.
+    pub players: Vec<Listed>,
+    /// API 2: the flags the client draws.
+    pub flags: Vec<FlagSeen>,
+    /// API 2: the balls the client draws.
+    pub balls: Vec<BallSeen>,
+    /// API 2: the scoreboard and timer the client shows.
+    pub scores: Scores,
 }
 
 impl ClientState {
     /// Whether the pack has API 2's graphics.
     pub fn graphics(&self) -> bool {
         self.api_version >= graphics::API_GRAPHICS
+    }
+
+    /// Whether the pack has API 2's game state ("Game state (API 2)"): the
+    /// same version as its graphics.
+    pub fn game_state(&self) -> bool {
+        self.graphics()
     }
 }
 
@@ -906,7 +1001,8 @@ fn burst(spec: &LuaValue, images: &BTreeMap<String, (u32, u32)>) -> mlua::Result
         LuaValue::Nil => Layer::Hud,
         LuaValue::String(l) if &*l.to_string_lossy() == "hud" => Layer::Hud,
         LuaValue::String(l) if &*l.to_string_lossy() == "world" => Layer::World,
-        _ => return Err(bad("oss.burst: layer", "hud or world")),
+        LuaValue::String(l) if &*l.to_string_lossy() == "under" => Layer::Under,
+        _ => return Err(bad("oss.burst: layer", "hud, world or under")),
     };
     let any = f64::MAX;
     let x = ranged(&get("x")?, "oss.burst: x", -any, any)?
@@ -1023,6 +1119,48 @@ fn player_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
 }
 
 #[cfg(feature = "lua")]
+/// API 2's `oss.visible_players()` entry: API 1's, with `on_screen`, and
+/// `rotation` and `label` only for a ship drawn on screen. A radar dot shows
+/// no ship type, so it has no `ship`.
+fn visible_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
+    let t = player_table(lua, p)?;
+    let on_screen = p.on_screen.unwrap_or(false);
+    t.raw_set("on_screen", on_screen)?;
+    if !on_screen {
+        t.raw_set("ship", LuaValue::Nil)?;
+    }
+    if on_screen {
+        t.raw_set("rotation", p.rotation)?;
+        if let Some([x, y, w, h]) = p.label {
+            let l = lua.create_table()?;
+            l.raw_set("x", x)?;
+            l.raw_set("y", y)?;
+            l.raw_set("w", w)?;
+            l.raw_set("h", h)?;
+            t.raw_set("label", l)?;
+        }
+    }
+    Ok(t)
+}
+
+#[cfg(feature = "lua")]
+/// A list of at most [`MAX_STATE_LIST`] tables, one per item.
+fn state_list<T>(
+    lua: &Lua,
+    items: &[T],
+    row: impl Fn(&Table, &T) -> mlua::Result<()>,
+) -> mlua::Result<Table> {
+    let n = items.len().min(MAX_STATE_LIST);
+    let t = lua.create_table_with_capacity(n, 0)?;
+    for (i, item) in items.iter().take(n).enumerate() {
+        let e = lua.create_table()?;
+        row(&e, item)?;
+        t.raw_set(i + 1, e)?;
+    }
+    Ok(t)
+}
+
+#[cfg(feature = "lua")]
 /// The player's own state, as `oss.me()` gives it.
 fn me_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
     let t = player_table(lua, p)?;
@@ -1068,6 +1206,66 @@ impl Api for ClientApi {
                 Ok(true)
             })?,
         )?;
+
+        if self.0.borrow().state.game_state() {
+            // "Game state (API 2)": copies of what the client shows.
+            let inner = self.0.clone();
+            oss.raw_set(
+                "players",
+                lua.create_function(move |lua, ()| {
+                    let list = inner.borrow().state.players.clone();
+                    state_list(lua, &list, |e, p| {
+                        e.raw_set("pid", p.pid)?;
+                        e.raw_set("name", p.name.as_str())?;
+                        e.raw_set("freq", p.freq)?;
+                        e.raw_set("kills", p.kills)?;
+                        e.raw_set("deaths", p.deaths)?;
+                        e.raw_set("points", p.points)
+                    })
+                })?,
+            )?;
+            let inner = self.0.clone();
+            oss.raw_set(
+                "flags",
+                lua.create_function(move |lua, ()| {
+                    let list = inner.borrow().state.flags.clone();
+                    state_list(lua, &list, |e, f| {
+                        e.raw_set("id", f.id)?;
+                        e.raw_set("x", f.x)?;
+                        e.raw_set("y", f.y)?;
+                        e.raw_set("freq", f.freq)
+                    })
+                })?,
+            )?;
+            let inner = self.0.clone();
+            oss.raw_set(
+                "balls",
+                lua.create_function(move |lua, ()| {
+                    let list = inner.borrow().state.balls.clone();
+                    state_list(lua, &list, |e, b| {
+                        e.raw_set("id", b.id)?;
+                        e.raw_set("x", b.x)?;
+                        e.raw_set("y", b.y)?;
+                        e.raw_set("carrier", b.carrier)
+                    })
+                })?,
+            )?;
+            let inner = self.0.clone();
+            oss.raw_set(
+                "scores",
+                lua.create_function(move |lua, ()| {
+                    let scores = inner.borrow().state.scores.clone();
+                    let teams = lua.create_table()?;
+                    for (freq, score) in scores.teams.iter().take(MAX_STATE_LIST) {
+                        teams.raw_set(*freq, *score)?;
+                    }
+                    let t = lua.create_table()?;
+                    t.raw_set("teams", teams)?;
+                    t.raw_set("timer", scores.timer)?;
+                    Ok(t)
+                })?,
+            )?;
+        }
 
         if self.0.borrow().state.graphics() {
             let (inner, h) = (self.0.clone(), host.clone());
@@ -1139,8 +1337,18 @@ impl Api for ClientApi {
         oss.raw_set(
             "me",
             lua.create_function(move |lua, ()| {
-                let me = inner.borrow().state.me.clone();
-                me.map(|p| me_table(lua, &p)).transpose()
+                let (me, api2) = {
+                    let i = inner.borrow();
+                    (i.state.me.clone(), i.state.game_state())
+                };
+                me.map(|p| {
+                    let t = me_table(lua, &p)?;
+                    if api2 {
+                        t.raw_set("flags", p.flags)?;
+                    }
+                    Ok(t)
+                })
+                .transpose()
             })?,
         )?;
 
@@ -1162,10 +1370,23 @@ impl Api for ClientApi {
         oss.raw_set(
             "visible_players",
             lua.create_function(move |lua, ()| {
-                let players = inner.borrow().state.visible_players.clone();
-                let t = lua.create_table_with_capacity(players.len(), 0)?;
-                for (n, p) in players.iter().enumerate() {
-                    t.raw_set(n + 1, player_table(lua, p)?)?;
+                let (players, api2) = {
+                    let i = inner.borrow();
+                    (i.state.visible_players.clone(), i.state.game_state())
+                };
+                let n = if api2 {
+                    players.len().min(MAX_STATE_LIST)
+                } else {
+                    players.len()
+                };
+                let t = lua.create_table_with_capacity(n, 0)?;
+                for (k, p) in players.iter().take(n).enumerate() {
+                    let e = if api2 {
+                        visible_table(lua, p)?
+                    } else {
+                        player_table(lua, p)?
+                    };
+                    t.raw_set(k + 1, e)?;
                 }
                 Ok(t)
             })?,
@@ -1664,8 +1885,8 @@ fn draw_context(
     // World pixels per HUD unit, on the world context.
     let per_unit = match layer {
         Layer::Hud => 1.0,
-        Layer::World if screen.zoom > 0.0 => 1.0 / screen.zoom,
-        Layer::World => 1.0,
+        Layer::World | Layer::Under if screen.zoom > 0.0 => 1.0 / screen.zoom,
+        Layer::World | Layer::Under => 1.0,
     };
     let check = live.clone();
     ctx.raw_set("text_width", {
@@ -1728,7 +1949,7 @@ fn draw_context(
             let x = number(&x, "ui.from_world: x")?;
             let y = number(&y, "ui.from_world: y")?;
             Ok(match layer {
-                Layer::World => (x, y),
+                Layer::World | Layer::Under => (x, y),
                 Layer::Hud => (
                     (x - screen.camera_x) * screen.zoom + screen.width / 2.0,
                     (y - screen.camera_y) * screen.zoom + screen.height / 2.0,
@@ -1753,13 +1974,18 @@ impl Script<ClientApi> {
         self.state.as_ref().map(|s| Host(s.shared.clone()))
     }
 
-    /// Calls `on_draw_hud(ui)` or `on_draw_world(g)` with a fresh drawing
-    /// context. The draws are the outcome's effects.
+    /// Calls `on_draw_hud(ui)`, `on_draw_world(g)` or, in API 2,
+    /// `on_draw_under(g)` with a fresh drawing context. The draws are the
+    /// outcome's effects. An API 1 pack has no under layer: empty values.
     pub fn draw(&mut self, layer: Layer, screen: Screen, now_ms: u64) -> Outcome {
         let hook = match layer {
             Layer::Hud => "on_draw_hud",
             Layer::World => "on_draw_world",
+            Layer::Under => "on_draw_under",
         };
+        if layer == Layer::Under && !self.api().0.borrow().state.game_state() {
+            return Outcome::values(Vec::new());
+        }
         let Some(host) = self.host() else {
             return self.call(hook, &[], now_ms);
         };
@@ -1858,14 +2084,23 @@ impl Script<ClientApi> {
     /// if the event [reaches packs](GameEvent::reaches_packs). An event that
     /// does not, or a hook the pack lacks, is empty values.
     pub fn game(&mut self, ev: &GameEvent, now_ms: u64) -> Outcome {
-        let me = self.api().0.borrow().state.me.as_ref().and_then(|m| m.pid);
-        if !ev.reaches_packs(me) {
+        let (me, api2) = {
+            let i = self.api().0.borrow();
+            (
+                i.state.me.as_ref().and_then(|m| m.pid),
+                i.state.game_state(),
+            )
+        };
+        let announcement = matches!(ev, GameEvent::Goal { .. } | GameEvent::FlagVictory { .. });
+        if !ev.reaches_packs(me) || (announcement && !api2) {
             return Outcome::values(Vec::new());
         }
         let ev = ev.clone();
         let hook = match ev {
             GameEvent::Kill { .. } => "on_kill",
             GameEvent::Chat { .. } => "on_chat",
+            GameEvent::Goal { .. } => "on_goal",
+            GameEvent::FlagVictory { .. } => "on_flag_victory",
         };
         self.call_with(hook, now_ms, move |lua| {
             let t = lua.create_table()?;
@@ -1887,6 +2122,14 @@ impl Script<ClientApi> {
                         t.raw_set("from", event_player(lua, &from)?)?;
                     }
                     t.raw_set("text", text)?;
+                }
+                GameEvent::Goal { freq, pid } => {
+                    t.raw_set("freq", freq)?;
+                    t.raw_set("pid", pid)?;
+                }
+                GameEvent::FlagVictory { freq, points } => {
+                    t.raw_set("freq", freq)?;
+                    t.raw_set("points", points)?;
                 }
             }
             Ok(MultiValue::from_vec(vec![LuaValue::Table(t)]))

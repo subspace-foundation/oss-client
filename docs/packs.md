@@ -379,6 +379,38 @@ big scales and stacked glows cannot slow the game. `oss-pack validate`
 accepts `api_version = 2`; a client that only knows API 1 refuses such a pack,
 so offer a v2 pack where the zone's players run a current client.
 
+## Game state (API 2)
+
+An API 2 pack can also read more of the game, but only what the client is
+already showing this player. A cloaked ship, a flag off screen or anything the
+client knows but does not draw never reaches a pack, and nothing here lets a
+pack move the ship or press keys. The spec's "Game state (API 2)" section
+says where each value is shown.
+
+- **`oss.players()`**: every player in the arena as the stat box lists them
+  in its current view, spectators included, in the order its rows are drawn:
+  `{pid, name, freq, kills, deaths, points}`, the numbers only in views that
+  draw them (Points, Point Sort and Team Sort draw points; Full draws kills
+  and deaths). The list is empty while the box is hidden or in the Frequency
+  view, which draws team totals. No ship, no position.
+- **`oss.visible_players()`** gains `on_screen` (`false` for a radar dot,
+  which also has no `ship`, since the radar does not show it)
+  and, for a ship drawn on screen, `rotation` and `label`, the box of the
+  name under it in HUD units. That is where a name effect goes.
+- **`oss.flags()`** and **`oss.balls()`**: the flags and balls drawn now. A
+  ball's `carrier` is set only when that ship is visible; a ball carried by
+  a ship you cannot see is not listed at all.
+- **`oss.scores()`**: the team scores and timer the client shows. This
+  client draws neither yet, so `teams` is empty and `timer` is `nil`.
+- **`oss.me().flags`**: the carried flags the HUD counts.
+- **`on_goal(ev)`** and **`on_flag_victory(ev)`**: the announcements the
+  client writes in the chat. A goal's `pid` is `nil` here, since the
+  announcement names no scorer.
+- **The under layer.** `on_draw_under(g)` draws in world pixels after the
+  map and before ships, shots and names, and `oss.burst{layer = "under"}`
+  puts particles there: glows that sit beneath a ship or a name instead of
+  over it.
+
 ## The selected ship and the chat line
 
 A click on a ship the game shows, on screen or on the radar, selects it; a click on

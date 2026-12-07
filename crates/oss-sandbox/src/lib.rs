@@ -165,6 +165,26 @@ pub enum Layer {
     Hud,
     /// `on_draw_world`, in world pixels.
     World,
+    /// `on_draw_under` (API 2), in world pixels like [`Layer::World`], drawn
+    /// after the map and before ships, shots, items and name labels.
+    Under,
+}
+
+impl Layer {
+    /// Whether the layer is in world pixels: [`Layer::World`] and
+    /// [`Layer::Under`].
+    pub fn is_world(self) -> bool {
+        matches!(self, Layer::World | Layer::Under)
+    }
+
+    /// The layer's name, as `oss.burst` takes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::Hud => "hud",
+            Layer::World => "world",
+            Layer::Under => "under",
+        }
+    }
 }
 
 /// A colour a pack names: one of the game's text colours, drawn in the

@@ -72,10 +72,10 @@ struct Running {
     script: Script,
     told_stopped: bool,
     /// What each layer drew last: world, then HUD.
-    drawn: [Vec<DrawOp>; 2],
+    drawn: [Vec<DrawOp>; 3],
     /// The error each layer's draw hook last reported, so one that repeats
     /// on every draw is reported once.
-    draw_error: [Option<String>; 2],
+    draw_error: [Option<String>; 3],
 }
 
 /// The packs a bot runs.
@@ -273,13 +273,17 @@ impl BotPacks {
         out
     }
 
-    /// Runs every pack's `on_draw_world` and `on_draw_hud` on [`SCREEN`].
+    /// Runs every pack's `on_draw_world`, `on_draw_hud` and (API 2)
+    /// `on_draw_under` on [`SCREEN`].
     /// What a layer drew is reported when it differs from the last time.
     pub fn draw(&mut self) -> Vec<Out> {
         let now = self.now();
         let mut out = Vec::new();
         for p in &mut self.list {
-            for (slot, layer) in [Layer::World, Layer::Hud].into_iter().enumerate() {
+            for (slot, layer) in [Layer::World, Layer::Hud, Layer::Under]
+                .into_iter()
+                .enumerate()
+            {
                 if !p.script.is_running() {
                     continue;
                 }

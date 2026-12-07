@@ -1,5 +1,5 @@
 ---@meta
--- lua-client-api 0.10.0
+-- lua-client-api 0.11.1
 --
 -- The client pack API, for editors: stubs for the Lua language server
 -- (LuaLS) that give completion and hover docs. The client provides the real
@@ -32,6 +32,12 @@ function on_tick(dt) end
 ---@param g oss.Draw
 function on_draw_world(g) end
 
+--- API 2: while the world is drawn, in world pixels, after the map and
+--- before ships, shots, items and name labels: for effects round ships and
+--- names that never cover them.
+---@param g oss.Draw
+function on_draw_under(g) end
+
 --- While the HUD is drawn, in HUD units.
 ---@param ui oss.Draw
 function on_draw_hud(ui) end
@@ -53,6 +59,14 @@ function on_kill(ev) end
 --- A chat message the player can see (public, team, freq or arena).
 ---@param ev oss.ChatEvent
 function on_chat(ev) end
+
+--- API 2: a goal the client announced.
+---@param ev oss.GoalEvent
+function on_goal(ev) end
+
+--- API 2: a flag game was won, as the client announced it.
+---@param ev oss.FlagVictoryEvent
+function on_flag_victory(ev) end
 
 --- What `oss.commands()` returns changed.
 function on_commands() end
@@ -99,7 +113,7 @@ function oss.burst(spec) end
 ---@class oss.BurstSpec
 ---@field x number in the layer's units
 ---@field y number
----@field layer? "hud"|"world" default `"hud"`
+---@field layer? "hud"|"world"|"under" default `"hud"`; `"under"` is the world beneath ships and names
 ---@field image? string one of the pack's images; default a 4 by 4 square
 ---@field count? integer 1-64, default 16
 ---@field speed? number|number[] units a second, 0-2000, `{min, max}`; default `{50, 150}`
@@ -121,6 +135,28 @@ function oss.me() end
 --- including the player while in a ship. A copy.
 ---@return oss.VisiblePlayer[]
 function oss.visible_players() end
+
+--- API 2: the players the stat box lists in its current view, in its order:
+--- every player in the arena, spectators included, or none while the box is
+--- hidden or shows only team totals (at most 255). `kills`, `deaths` and
+--- `points` are set only in views that draw them. No ship and no position. A
+--- copy.
+---@return oss.ListedPlayer[]
+function oss.players() end
+
+--- API 2: the flags the client draws on screen or on the radar (at most
+--- 255). A copy.
+---@return oss.Flag[]
+function oss.flags() end
+
+--- API 2: the balls the client draws on screen or on the radar (at most
+--- 255). A copy.
+---@return oss.Ball[]
+function oss.balls() end
+
+--- API 2: the team scores and arena timer the client shows. A copy.
+---@return oss.Scores
+function oss.scores() end
 
 --- The arena name, or `nil` outside an arena.
 ---@return string?
@@ -226,15 +262,54 @@ function oss.load(key) end
 ---@field energy? integer as the HUD shows it
 ---@field bounty? integer as the HUD shows it
 ---@field alive? boolean `false` from the player's death until they respawn
+---@field flags? integer API 2: the carried-flags count the HUD shows
 
 --- A player the client shows, at the position it shows them.
 ---@class oss.VisiblePlayer
 ---@field pid integer
 ---@field name string
----@field ship integer
+---@field ship integer `nil` in API 2 for a radar dot (`on_screen` false)
 ---@field freq integer
 ---@field x number world pixels
 ---@field y number world pixels
+---@field on_screen? boolean API 2: drawn on screen (`false`: only on the radar)
+---@field rotation? integer API 2, only when `on_screen`: 0-39, as for `oss.me()`
+---@field label? oss.Box API 2, only when `on_screen`: the name label's box, in HUD units
+
+--- A box in HUD units.
+---@class oss.Box
+---@field x number
+---@field y number
+---@field w number
+---@field h number
+
+--- API 2: a player as the stat box lists them.
+---@class oss.ListedPlayer
+---@field pid integer
+---@field name string
+---@field freq integer
+---@field kills? integer when the stat box's view shows it
+---@field deaths? integer when the stat box's view shows it
+---@field points? integer when the stat box's view shows it
+
+--- API 2: a flag the client draws.
+---@class oss.Flag
+---@field id integer
+---@field x number world pixels
+---@field y number world pixels
+---@field freq? integer the owner's frequency; `nil` for a neutral flag
+
+--- API 2: a ball the client draws.
+---@class oss.Ball
+---@field id integer
+---@field x number world pixels, as drawn
+---@field y number world pixels, as drawn
+---@field carrier? integer the pid of the ship drawn carrying it, when that ship is visible
+
+--- API 2: the scoreboard and timer the client shows.
+---@class oss.Scores
+---@field teams table<integer, integer> score by frequency; empty when none is shown
+---@field timer? number seconds left, when the client shows a timer
 
 --- A player in a game event. It never says where the player is.
 ---@class oss.Player
@@ -259,6 +334,14 @@ function oss.load(key) end
 ---@field killed oss.Player may be the same player as `killer`
 ---@field bounty integer what the kill was worth
 ---@field flags integer flags that passed to the killer
+
+---@class oss.GoalEvent
+---@field freq integer the scoring frequency
+---@field pid? integer the scorer, when the announcement names one
+
+---@class oss.FlagVictoryEvent
+---@field freq integer
+---@field points integer
 
 ---@class oss.ChatEvent
 ---@field kind oss.ChatKind

@@ -571,6 +571,7 @@ fn describe(o: &Out) -> String {
             match b.layer {
                 oss_sandbox::Layer::Hud => "HUD",
                 oss_sandbox::Layer::World => "world",
+                oss_sandbox::Layer::Under => "under layer",
             }
         ),
         Out::ChatLine { text, .. } => format!("fills the chat line: {text}"),
@@ -583,6 +584,7 @@ fn describe(o: &Out) -> String {
             let hook = match layer {
                 Layer::Hud => "on_draw_hud",
                 Layer::World => "on_draw_world",
+                Layer::Under => "on_draw_under",
             };
             if ops.is_empty() {
                 return format!("{hook} draws nothing");

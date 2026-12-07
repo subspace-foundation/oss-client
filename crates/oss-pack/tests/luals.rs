@@ -435,9 +435,31 @@ fn the_client_stub_matches_the_spec() {
     );
     assert_eq!(stub.fields("oss.Command"), &firsts("### Commands"));
     assert_eq!(stub.fields("oss.KillEvent"), &firsts("**Kill.**"));
+    // API 1's fields, and the ones API 2 adds.
+    let mut visible = spec.brace_after("`oss.visible_players()` returns").clone();
+    visible.extend(firsts("**`visible_players()`** keeps its API 1 entries"));
+    assert_eq!(stub.fields("oss.VisiblePlayer"), &visible);
+    // API 2's game state.
     assert_eq!(
-        stub.fields("oss.VisiblePlayer"),
-        &spec.brace_after("`oss.visible_players()` returns")
+        stub.fields("oss.ListedPlayer"),
+        &spec.brace_after("**`oss.players()`** returns")
+    );
+    assert_eq!(
+        stub.fields("oss.Flag"),
+        &spec.brace_after("**`oss.flags()`** returns")
+    );
+    assert_eq!(
+        stub.fields("oss.Ball"),
+        &spec.brace_after("**`oss.balls()`** returns")
+    );
+    assert_eq!(stub.fields("oss.Box"), &spec.brace_after("| `label` |"));
+    assert_eq!(
+        stub.fields("oss.GoalEvent"),
+        &spec.brace_after("- `on_goal(ev)`")
+    );
+    assert_eq!(
+        stub.fields("oss.FlagVictoryEvent"),
+        &spec.brace_after("- `on_flag_victory(ev)`")
     );
     assert_eq!(
         stub.fields("oss.Player"),

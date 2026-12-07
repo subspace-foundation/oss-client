@@ -424,8 +424,21 @@ pub fn lerp_direction(prev: u32, cur: u32, t: f32) -> u8 {
     (r / 1000) as u8
 }
 
-/// Draws everything in world space.
-pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha: f32) {
+/// The tiles a world canvas shows, with a tile to spare all round:
+/// (first x, first y, last x, last y).
+fn tile_span(c: &Canvas) -> (i32, i32, i32, i32) {
+    (
+        ((c.cam.0 - c.view_w / 2.0) / 16.0).floor() as i32 - 1,
+        ((c.cam.1 - c.view_h / 2.0) / 16.0).floor() as i32 - 1,
+        ((c.cam.0 + c.view_w / 2.0) / 16.0).ceil() as i32 + 1,
+        ((c.cam.1 + c.view_h / 2.0) / 16.0).ceil() as i32 + 1,
+    )
+}
+
+/// The map: LVZ under everything, tiles, bricks and animated map objects.
+/// [`draw_world`] draws the rest over it; API 2 packs' under layer goes
+/// between the two.
+pub fn draw_map(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer) {
     let a = &s.art;
     let t = s.clock;
     let world = &s.world;
@@ -437,10 +450,7 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
     }
 
     // --- Tiles -------------------------------------------------------------------------
-    let tx0 = ((c.cam.0 - c.view_w / 2.0) / 16.0).floor() as i32 - 1;
-    let ty0 = ((c.cam.1 - c.view_h / 2.0) / 16.0).floor() as i32 - 1;
-    let tx1 = ((c.cam.0 + c.view_w / 2.0) / 16.0).ceil() as i32 + 1;
-    let ty1 = ((c.cam.1 + c.view_h / 2.0) / 16.0).ceil() as i32 + 1;
+    let (tx0, ty0, tx1, ty1) = tile_span(c);
     let tile_at = |x: i32, y: i32| -> u8 {
         if (-1..=1024).contains(&x) && (-1..=1024).contains(&y) {
             world.map.get(x, y)
@@ -509,9 +519,29 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
         };
         c.world(r, region, (ox * 16) as f32, (oy * 16) as f32);
     }
+}
+
+/// Draws everything in world space over the map ([`draw_map`]): flags,
+/// greens, shots, balls, ships and their names, and effects.
+pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha: f32) {
+    let a = &s.art;
+    let t = s.clock;
+    let world = &s.world;
+    let me = s.me();
+    let (tx0, ty0, tx1, ty1) = tile_span(c);
+    let tile_at = |x: i32, y: i32| -> u8 {
+        if (-1..=1024).contains(&x) && (-1..=1024).contains(&y) {
+            world.map.get(x, y)
+        } else {
+            0
+        }
+    };
+    let visible = |x: i32, y: i32, margin: i32| {
+        x >= tx0 - margin && x <= tx1 && y >= ty0 - margin && y <= ty1
+    };
 
     // --- Flags (yours in the sheet's second half) -------------------------------------
-    let hide_flags = (s.spectating && s.hide_flags()) || !s.flags_visible();
+    let hide_flags = super::sandbox::flags_hidden(s.spectating, s.hide_flags(), s.flags_visible());
     let flag_frames = a.flag.frame_count(16, 16) / 2;
     for f in s
         .flags
