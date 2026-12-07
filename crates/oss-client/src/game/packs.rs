@@ -2458,6 +2458,82 @@ mod tests {
         assert!(hud_text(&mut packs).contains(&"Spine Loop".to_owned()));
     }
 
+    /// Time Trial binds its Setup key only once the zone lets the player
+    /// configure, so everyone else keeps PgUp and F8; and Setup edits the
+    /// zone's course even while the player races a course of their own.
+    #[test]
+    fn time_trial_setup_is_bound_for_staff_and_edits_beside_a_private_course() {
+        use oss_sandbox::client::PackSettings;
+        let course = "v1|Hall Run|7968,7520,80;8576,6800,80;7376,6800,80|";
+        let zone = |can_configure: bool| PackSettings {
+            revision: 2,
+            entries: [("course.1".to_string(), course.as_bytes().to_vec())].into(),
+            can_configure,
+        };
+        let free = always_reserved();
+        let mut packs = Packs::default();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.settings(Some(4), Some(zone(false)));
+        packs.arena(Some("scf"));
+        let go = |packs: &mut Packs, me: oss_sandbox::client::Player| {
+            packs.tick(0.5, Some(me.clone()), &[me], Some("scf"), &free);
+        };
+        go(&mut packs, at(7968.0, 7800.0));
+        // Not staff: neither key is taken.
+        for key in ["PgUp", "F8"] {
+            let (taken, _) = packs.key(key, true);
+            packs.key(key, false);
+            assert!(!taken, "{key} stays the player's");
+        }
+
+        // The zone now allows it: PgUp is bound for Setup, F8 stays free.
+        packs.settings(Some(4), Some(zone(true)));
+        let press = |packs: &mut Packs, key: &str| {
+            let (taken, mut out) = packs.key(key, true);
+            out.extend(packs.key(key, false).1);
+            (taken, out)
+        };
+
+        // A course of the player's own, laid with the editor, is raced instead.
+        press(&mut packs, "Home");
+        go(&mut packs, at(2000.0, 2000.0));
+        press(&mut packs, "Insert");
+        go(&mut packs, at(2400.0, 2000.0));
+        press(&mut packs, "Insert");
+        press(&mut packs, "End");
+        go(&mut packs, at(2000.0, 2100.0));
+        assert!(hud_text(&mut packs).contains(&"Your course".to_owned()));
+
+        // Setup still opens the zone's course, and saving it keeps its gates.
+        let (taken, _) = press(&mut packs, "PgUp");
+        assert!(taken);
+        assert!(
+            !press(&mut packs, "F8").0,
+            "only one key is bound for Setup"
+        );
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"Zone setup: 3 gates".to_owned()), "{text:?}");
+        let sent: Vec<_> = press(&mut packs, "End")
+            .1
+            .into_iter()
+            .filter_map(|r| match r {
+                Request::Configure { changes, .. } => Some(changes),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [[("course.1".to_string(), course.as_bytes().to_vec())].into()]
+        );
+
+        // When the settings are dropped (the connection closed), the pack's
+        // zone courses go with them.
+        packs.settings(None, None);
+        assert!(packs.settings.is_empty());
+        go(&mut packs, at(2000.0, 2100.0));
+        assert!(hud_text(&mut packs).contains(&"Your course".to_owned()));
+    }
+
     /// A best lap that Time Trial 1.0.0 saved for its one course (under
     /// `best:<arena>`, no course id) is still the best in 1.1.0, and a
     /// faster lap is measured against it.

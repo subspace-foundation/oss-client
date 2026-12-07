@@ -2010,6 +2010,10 @@ impl Sandbox {
                 }
                 SessionEvent::ArenaList(arenas) => self.arenas_arrived(arenas),
                 SessionEvent::Closed(_) => {
+                    // The session dropped every pack's settings with the
+                    // connection: packs drop them too.
+                    let out = self.pack_host.settings(None, None);
+                    self.pack_requests(out);
                     let msg = self
                         .net
                         .as_ref()
