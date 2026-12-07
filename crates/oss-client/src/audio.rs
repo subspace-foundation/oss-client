@@ -7,6 +7,14 @@
 //! Every sound plays in a [`Category`] with its own volume ([`Mix`], the `[audio]`
 //! settings), on top of the master volume. The levels live in shared atomics that the
 //! audio callback reads once per buffer, so a change applies at once, without a restart.
+//!
+//! Packs' sounds and music follow `lua-client-api` "Sound and music (API 2)":
+//! pack sounds play under the sound-effects (weapons) level, at most
+//! [`MAX_PACK_VOICES`] of a pack's at once, and give up their voices to the
+//! game's own; each pack has one music track, of which the most recently
+//! started is heard ([`pack`] decodes them within the sound limits).
+
+mod pack;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -16,11 +24,17 @@ use std::sync::{Arc, LazyLock};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use oss_assets::{AssetDirs, Sound};
+pub use pack::Stream;
 
 /// Most simultaneous one-shot voices; the oldest is dropped beyond this.
 const MAX_VOICES: usize = 48;
 /// Looping channels (engine thrust, reverse thrust).
 pub const LOOP_CHANNELS: usize = 2;
+/// The most of one pack's sounds that play at once.
+pub const MAX_PACK_VOICES: usize = 16;
+/// How long a track that is no longer the one heard takes to fall silent,
+/// or to rise again when it is, in seconds.
+const DUCK_SECONDS: f32 = 1.0;
 
 type Samples = Arc<[f32]>;
 
@@ -38,17 +52,21 @@ pub enum Category {
     /// The engine: thrust and reverse thrust (the looping channels).
     Engine,
     /// Packs' own sounds, other than the Voice Menu's clips: a zone's packs
-    /// get a slider of their own, apart from the game's interface sounds.
+    /// get a slider of their own, apart from the game's interface sounds. It
+    /// is a share of the weapons (sound-effects) level, never above it.
     Packs,
+    /// Packs' music tracks: their own level, low by default.
+    PackMusic,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] = [
+    pub const ALL: [Category; 6] = [
         Self::Weapons,
         Self::Ui,
         Self::Voice,
         Self::Engine,
         Self::Packs,
+        Self::PackMusic,
     ];
 
     /// The `[audio]` key of this category's volume.
@@ -59,6 +77,7 @@ impl Category {
             Self::Voice => "voice",
             Self::Engine => "engine",
             Self::Packs => "packs",
+            Self::PackMusic => "pack_music",
         }
     }
 
@@ -102,7 +121,7 @@ impl Category {
 pub const VOICE_MENU_PACK: &str = "example.voice-menu";
 
 /// Volume per category, each 0-100 (the `[audio]` keys `weapons`, `ui`, `voice`,
-/// `engine` and `packs`).
+/// `engine`, `packs` and `pack_music`), and whether packs may play music.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mix {
     pub weapons: u32,
@@ -110,7 +129,14 @@ pub struct Mix {
     pub voice: u32,
     pub engine: u32,
     pub packs: u32,
+    pub pack_music: u32,
+    /// "Allow pack music": off, no pack's music plays.
+    pub pack_music_allowed: bool,
 }
+
+/// The "Pack music" level a new settings file starts with: well under the
+/// game's sounds until the player raises it.
+pub const DEFAULT_PACK_MUSIC: u32 = 30;
 
 impl Default for Mix {
     fn default() -> Self {
@@ -120,6 +146,8 @@ impl Default for Mix {
             voice: 100,
             engine: 100,
             packs: 100,
+            pack_music: DEFAULT_PACK_MUSIC,
+            pack_music_allowed: true,
         }
     }
 }
@@ -132,6 +160,7 @@ impl Mix {
             Category::Voice => self.voice,
             Category::Engine => self.engine,
             Category::Packs => self.packs,
+            Category::PackMusic => self.pack_music,
         }
     }
 
@@ -142,6 +171,7 @@ impl Mix {
             Category::Voice => &mut self.voice,
             Category::Engine => &mut self.engine,
             Category::Packs => &mut self.packs,
+            Category::PackMusic => &mut self.pack_music,
         }
     }
 }
@@ -177,18 +207,25 @@ impl Levels {
 
     pub fn set_mix(&self, mix: Mix) {
         for c in Category::ALL {
-            self.category[c.index()].store(percent(mix.get(c)).to_bits(), Ordering::Relaxed);
+            let mut level = percent(mix.get(c));
+            if c == Category::PackMusic && !mix.pack_music_allowed {
+                level = 0.0;
+            }
+            self.category[c.index()].store(level.to_bits(), Ordering::Relaxed);
         }
     }
 
-    /// Master gain (0 when muted) and the gain of each category.
+    /// Master gain (0 when muted) and the gain of each category. Pack
+    /// sounds play under the weapons level: their own is a share of it.
     fn snapshot(&self) -> (f32, [f32; Category::ALL.len()]) {
         let master = if self.muted.load(Ordering::Relaxed) {
             0.0
         } else {
             f32::from_bits(self.master.load(Ordering::Relaxed))
         };
-        let cat = std::array::from_fn(|i| f32::from_bits(self.category[i].load(Ordering::Relaxed)));
+        let mut cat: [f32; Category::ALL.len()] =
+            std::array::from_fn(|i| f32::from_bits(self.category[i].load(Ordering::Relaxed)));
+        cat[Category::Packs.index()] *= cat[Category::Weapons.index()];
         (master, cat)
     }
 }
@@ -215,12 +252,35 @@ pub fn apply_settings(volume: u32, mute: bool, mix: Mix) {
     LEVELS.set_mix(mix);
 }
 
+/// Whose a pack's voice is: the pack and the sound's key.
+#[derive(Clone, Debug, PartialEq)]
+struct Owner {
+    pack: Arc<str>,
+    key: Option<Arc<str>>,
+}
+
 enum Command {
     Play {
         samples: Samples,
         category: Category,
         gain: f32,
         pan: f32,
+        /// Playback rate: 1 as recorded (a pack's `pitch`).
+        rate: f32,
+        owner: Option<Owner>,
+    },
+    /// Stop a pack's sound with this key.
+    Stop { pack: Arc<str>, key: Arc<str> },
+    /// Stop all of a pack's sounds and its track at once.
+    StopPack { pack: Arc<str> },
+    /// A pack's track changes: a new one (crossfading the old over
+    /// `crossfade` frames), or `None` to stop it over `fade` frames.
+    Music {
+        pack: Arc<str>,
+        stream: Option<Box<Stream>>,
+        volume: f32,
+        fade: u32,
+        crossfade: u32,
     },
     Loop {
         channel: usize,
@@ -233,10 +293,44 @@ enum Command {
 
 struct Voice {
     samples: Samples,
-    pos: usize,
+    /// Position in samples; fractional, so a rate other than 1 can step it.
+    pos: f64,
+    rate: f32,
     category: Category,
     gain: f32,
     pan: f32,
+    owner: Option<Owner>,
+}
+
+impl Voice {
+    /// The sample at the voice's place, between two recorded ones.
+    fn sample(&self) -> Option<f32> {
+        let i = self.pos as usize;
+        let a = *self.samples.get(i)?;
+        let b = self.samples.get(i + 1).copied().unwrap_or(a);
+        let t = (self.pos - i as f64) as f32;
+        Some(a * (1.0 - t) + b * t)
+    }
+}
+
+/// A pack's music track.
+struct Track {
+    pack: Arc<str>,
+    stream: Box<Stream>,
+    volume: f32,
+    /// Its fade: 0 silent to 1 full, moving by `step` a frame.
+    env: f32,
+    step: f32,
+    /// 1 while it is the track heard, falling to 0 when another is.
+    duck: f32,
+    /// It is being replaced or stopped: removed once silent.
+    stopping: bool,
+}
+
+/// What a fade of `frames` frames moves a level by each frame: the whole
+/// way at once for 0.
+fn fade_step(frames: u32) -> f32 {
+    if frames == 0 { 1.0 } else { 1.0 / frames as f32 }
 }
 
 #[derive(Default)]
@@ -253,6 +347,10 @@ struct Mixer {
     voices: Vec<Voice>,
     loops: [LoopVoice; LOOP_CHANNELS],
     levels: Arc<Levels>,
+    /// Packs' tracks, oldest first: the last one not stopping is heard.
+    tracks: Vec<Track>,
+    /// The output's frames a second.
+    rate: u32,
 }
 
 impl Mixer {
@@ -264,17 +362,79 @@ impl Mixer {
                     category,
                     gain,
                     pan,
+                    rate,
+                    owner,
                 } => {
+                    if let Some(o) = &owner {
+                        // A keyed sound replaces the pack's sound of that key.
+                        if o.key.is_some() {
+                            self.voices.retain(|v| v.owner.as_ref() != Some(o));
+                        }
+                        let mine = |v: &Voice| v.owner.as_ref().is_some_and(|w| w.pack == o.pack);
+                        if self.voices.iter().filter(|v| mine(v)).count() >= MAX_PACK_VOICES
+                            && let Some(i) = self.voices.iter().position(mine)
+                        {
+                            self.voices.remove(i);
+                        }
+                    }
                     if self.voices.len() >= MAX_VOICES {
-                        self.voices.remove(0);
+                        // The game's sounds take a pack's voice, never the
+                        // reverse.
+                        match self.voices.iter().position(|v| v.owner.is_some()) {
+                            Some(i) => {
+                                self.voices.remove(i);
+                            }
+                            None if owner.is_some() => continue,
+                            None => {
+                                self.voices.remove(0);
+                            }
+                        }
                     }
                     self.voices.push(Voice {
                         samples,
-                        pos: 0,
+                        pos: 0.0,
+                        rate: rate.clamp(0.5, 2.0),
                         category,
                         gain,
                         pan,
+                        owner,
                     });
+                }
+                Command::Stop { pack, key } => self.voices.retain(|v| {
+                    v.owner
+                        .as_ref()
+                        .is_none_or(|o| o.pack != pack || o.key.as_deref() != Some(&*key))
+                }),
+                Command::StopPack { pack } => {
+                    self.voices
+                        .retain(|v| v.owner.as_ref().is_none_or(|o| o.pack != pack));
+                    self.tracks.retain(|t| t.pack != pack);
+                }
+                Command::Music {
+                    pack,
+                    stream,
+                    volume,
+                    fade,
+                    crossfade,
+                } => {
+                    let out = if stream.is_some() { crossfade } else { fade };
+                    for t in self.tracks.iter_mut().filter(|t| t.pack == pack) {
+                        t.stopping = true;
+                        t.step = -fade_step(out);
+                    }
+                    if let Some(stream) = stream {
+                        let step = fade_step(fade);
+                        self.tracks.push(Track {
+                            pack,
+                            stream,
+                            volume,
+                            env: if fade == 0 { 1.0 } else { 0.0 },
+                            step,
+                            duck: 1.0,
+                            stopping: false,
+                        });
+                    }
+                    self.tracks.retain(|t| !t.stopping || t.step > -1.0);
                 }
                 Command::Loop {
                     channel,
@@ -307,12 +467,25 @@ impl Mixer {
         for frame in out.chunks_mut(channels) {
             let (mut l, mut r) = (0.0f32, 0.0f32);
             for v in &mut self.voices {
-                if let Some(&s) = v.samples.get(v.pos) {
+                if let Some(s) = v.sample() {
                     let s = s * v.gain * cat[v.category.index()];
                     l += s * (1.0 - v.pan.max(0.0));
                     r += s * (1.0 + v.pan.min(0.0));
-                    v.pos += 1;
+                    v.pos += f64::from(v.rate);
                 }
+            }
+            let heard = self.tracks.iter().rposition(|t| !t.stopping);
+            let duck = 1.0 / (DUCK_SECONDS * self.rate.max(1) as f32);
+            for (i, t) in self.tracks.iter_mut().enumerate() {
+                t.env = (t.env + t.step).clamp(0.0, 1.0);
+                if !t.stopping {
+                    let want = if Some(i) == heard { 1.0 } else { 0.0 };
+                    t.duck += (want - t.duck).clamp(-duck, duck);
+                }
+                let [a, b] = t.stream.frame();
+                let g = t.volume * t.env * t.duck * cat[Category::PackMusic.index()];
+                l += a * g;
+                r += b * g;
             }
             for lp in &mut self.loops {
                 if let Some(samples) = &lp.samples
@@ -337,7 +510,9 @@ impl Mixer {
                 }
             }
         }
-        self.voices.retain(|v| v.pos < v.samples.len());
+        self.voices.retain(|v| (v.pos as usize) < v.samples.len());
+        self.tracks
+            .retain(|t| !t.stream.ended() && !(t.stopping && t.env <= 0.0));
     }
 }
 
@@ -347,6 +522,32 @@ pub struct Audio {
     rate: u32,
     dir: AssetDirs,
     cache: HashMap<String, Option<Samples>>,
+    /// The decoded sounds each pack holds, in bytes as 16-bit PCM.
+    held: HashMap<String, usize>,
+}
+
+/// One of a pack's sounds to play ([`Audio::play_pack`]).
+pub struct PackSound<'a> {
+    pub pack: &'a str,
+    /// The audio cache key: `pack:<pack id>:<generation>:<path>`.
+    pub cache_key: &'a str,
+    pub data: &'a [u8],
+    pub gain: f32,
+    pub pan: f32,
+    /// 0.5 to 2: the rate it plays at.
+    pub pitch: f32,
+    pub key: Option<&'a str>,
+}
+
+/// A pack's new track ([`Audio::music`]).
+pub struct MusicStart {
+    pub data: Arc<[u8]>,
+    pub volume: f32,
+    pub looped: bool,
+    /// Seconds it rises from silence over.
+    pub fade: f32,
+    /// Seconds the track it replaces falls to silence over.
+    pub crossfade: f32,
 }
 
 impl Audio {
@@ -373,6 +574,8 @@ impl Audio {
             voices: Vec::new(),
             loops: Default::default(),
             levels: LEVELS.clone(),
+            tracks: Vec::new(),
+            rate,
         };
         LEVELS.set_master(volume);
         let stream = match format {
@@ -396,6 +599,7 @@ impl Audio {
             rate,
             dir: dir.clone(),
             cache: HashMap::new(),
+            held: HashMap::new(),
         })
     }
 
@@ -443,6 +647,8 @@ impl Audio {
                 category,
                 gain,
                 pan: pan.clamp(-1.0, 1.0),
+                rate: 1.0,
+                owner: None,
             });
         }
     }
@@ -461,6 +667,90 @@ impl Audio {
             self.cache.insert(key.to_string(), decoded);
         }
         self.play(key, gain, pan);
+    }
+
+    /// Plays one of a pack's sounds: decoded within the sound limits the
+    /// first time, and held while the pack's decoded sounds stay under its
+    /// budget. One the limits refuse plays nothing.
+    pub fn play_pack(&mut self, s: &PackSound) {
+        if !self.cache.contains_key(s.cache_key) {
+            let held = self.held.get(s.pack).copied().unwrap_or(0);
+            let decoded = match pack::decode_sound(s.data) {
+                Ok(snd) if held + pack::pcm_bytes(&snd) > pack::MAX_PACK_BYTES => {
+                    log::warn!("{}: over the pack's decoded sound budget", s.cache_key);
+                    None
+                }
+                Ok(snd) => {
+                    *self.held.entry(s.pack.to_string()).or_default() += pack::pcm_bytes(&snd);
+                    Some(to_mono_resampled(&snd, self.rate))
+                }
+                Err(e) => {
+                    log::warn!("{}: {e}", s.cache_key);
+                    None
+                }
+            };
+            self.cache.insert(s.cache_key.to_string(), decoded);
+        }
+        if s.gain <= 0.01 {
+            return;
+        }
+        if let Some(Some(samples)) = self.cache.get(s.cache_key) {
+            let _ = self.tx.send(Command::Play {
+                samples: samples.clone(),
+                category: Category::of_pack(s.pack),
+                gain: s.gain,
+                pan: s.pan.clamp(-1.0, 1.0),
+                rate: s.pitch,
+                owner: Some(Owner {
+                    pack: s.pack.into(),
+                    key: s.key.map(Into::into),
+                }),
+            });
+        }
+    }
+
+    /// Stops a pack's sound with this key, if it is still playing.
+    pub fn stop_sound(&mut self, pack: &str, key: &str) {
+        let _ = self.tx.send(Command::Stop {
+            pack: pack.into(),
+            key: key.into(),
+        });
+    }
+
+    /// The pack stopped or reloads: its sounds and track stop at once, and
+    /// its decoded sounds are let go.
+    pub fn stop_pack(&mut self, pack: &str) {
+        let _ = self.tx.send(Command::StopPack { pack: pack.into() });
+        let prefix = format!("pack:{pack}:");
+        self.cache.retain(|k, _| !k.starts_with(&prefix));
+        self.held.remove(pack);
+    }
+
+    /// Changes a pack's track: starts `start`, or with `None` stops it over
+    /// `fade` seconds. A track outside the sound limits plays nothing (the
+    /// old one still stops).
+    pub fn music(&mut self, pack: &str, start: Option<MusicStart>, fade: f32) {
+        let frames = |secs: f32| (secs.clamp(0.0, 10.0) * self.rate as f32) as u32;
+        let (stream, volume, fade, crossfade) = match start {
+            Some(m) => {
+                let stream = match Stream::open(m.data, m.looped, self.rate) {
+                    Ok(s) => Some(Box::new(s)),
+                    Err(e) => {
+                        log::warn!("{pack}: music {e}");
+                        None
+                    }
+                };
+                (stream, m.volume, frames(m.fade), frames(m.crossfade))
+            }
+            None => (None, 1.0, frames(fade), 0),
+        };
+        let _ = self.tx.send(Command::Music {
+            pack: pack.into(),
+            stream,
+            volume: volume.clamp(0.0, 1.0),
+            fade,
+            crossfade,
+        });
     }
 
     /// Master volume, 0-100.
@@ -589,6 +879,8 @@ mod tests {
             voices: Vec::new(),
             loops: Default::default(),
             levels: levels.clone(),
+            tracks: Vec::new(),
+            rate: 1000,
         };
         (tx, m, levels)
     }
@@ -599,6 +891,8 @@ mod tests {
             category: Category::of_sound(name),
             gain: 1.0,
             pan: 0.0,
+            rate: 1.0,
+            owner: None,
         })
         .unwrap();
     }
@@ -620,6 +914,8 @@ mod tests {
             category: Category::Weapons,
             gain: 1.0,
             pan: 0.0,
+            rate: 1.0,
+            owner: None,
         })
         .unwrap();
         let mut out = [0.0f32; 12];
@@ -756,5 +1052,167 @@ mod tests {
         levels.set_master(50);
         let half = level(&mut m, &tx, "voice");
         assert!(half > 0.0 && half < full);
+    }
+
+    fn pack_play(tx: &Sender<Command>, pack: &str, key: Option<&str>, value: f32) {
+        tx.send(Command::Play {
+            samples: vec![value; 64].into(),
+            category: Category::Packs,
+            gain: 1.0,
+            pan: 0.0,
+            rate: 1.0,
+            owner: Some(Owner {
+                pack: pack.into(),
+                key: key.map(Into::into),
+            }),
+        })
+        .unwrap();
+    }
+
+    fn frames(m: &mut Mixer, n: usize) -> Vec<f32> {
+        let mut out = vec![0.0f32; n * 2];
+        m.fill(&mut out, 2);
+        out.chunks(2).map(|f| f[0]).collect()
+    }
+
+    /// A keyed sound replaces the pack's sound of that key, and only that
+    /// pack's; stop_sound stops it.
+    #[test]
+    fn keyed_sounds_replace_and_stop() {
+        let (tx, mut m, _) = mixer(100, Mix::default());
+        pack_play(&tx, "a", Some("hum"), 0.1);
+        pack_play(&tx, "a", Some("hum"), 0.1);
+        pack_play(&tx, "b", Some("hum"), 0.1);
+        frames(&mut m, 1);
+        assert_eq!(m.voices.len(), 2, "one hum each for a and b");
+        tx.send(Command::Stop {
+            pack: "a".into(),
+            key: "hum".into(),
+        })
+        .unwrap();
+        frames(&mut m, 1);
+        assert_eq!(m.voices.len(), 1);
+        assert_eq!(&*m.voices[0].owner.as_ref().unwrap().pack, "b");
+    }
+
+    /// At most 16 of a pack's sounds at once, the oldest stopping first; a
+    /// full mixer gives a pack's voice to a game sound, and never takes a
+    /// game sound's for a pack.
+    #[test]
+    fn pack_voices_are_capped_and_give_way() {
+        let (tx, mut m, _) = mixer(100, Mix::default());
+        for _ in 0..20 {
+            pack_play(&tx, "a", None, 0.1);
+        }
+        frames(&mut m, 1);
+        assert_eq!(m.voices.len(), MAX_PACK_VOICES);
+        for _ in 0..MAX_VOICES {
+            play(&tx, "gun1");
+        }
+        m.drain();
+        assert_eq!(m.voices.len(), MAX_VOICES);
+        assert!(m.voices.iter().all(|v| v.owner.is_none()), "game sounds won");
+        pack_play(&tx, "a", None, 0.1);
+        m.drain();
+        assert!(m.voices.iter().all(|v| v.owner.is_none()), "no room for a pack");
+    }
+
+    /// Pack sounds play under the weapons level; the pack level is a share
+    /// of it, and at 0 it silences packs and leaves the game's sounds.
+    #[test]
+    fn pack_sounds_play_under_the_sound_effects_level() {
+        let (tx, mut m, levels) = mixer(100, Mix::default());
+        pack_play(&tx, "a", None, 0.25);
+        let full = frames(&mut m, 1)[0];
+        m.voices.clear();
+        levels.set_mix(Mix {
+            weapons: 50,
+            ..Mix::default()
+        });
+        pack_play(&tx, "a", None, 0.25);
+        let half = frames(&mut m, 1)[0];
+        m.voices.clear();
+        assert!(half > 0.0 && half < full);
+        levels.set_mix(Mix {
+            packs: 0,
+            ..Mix::default()
+        });
+        pack_play(&tx, "a", None, 0.25);
+        assert_eq!(frames(&mut m, 1)[0], 0.0);
+        m.voices.clear();
+        assert!(level(&mut m, &tx, "gun1") > 0.2, "the game's sounds play on");
+    }
+
+    #[test]
+    fn pitch_steps_faster() {
+        let (tx, mut m, _) = mixer(100, Mix::default());
+        tx.send(Command::Play {
+            samples: vec![0.1; 10].into(),
+            category: Category::Packs,
+            gain: 1.0,
+            pan: 0.0,
+            rate: 2.0,
+            owner: None,
+        })
+        .unwrap();
+        frames(&mut m, 3);
+        assert_eq!(m.voices[0].pos, 6.0);
+    }
+
+    fn track(tx: &Sender<Command>, pack: &str, fade: u32, crossfade: u32) {
+        let data: Arc<[u8]> = pack::tests::wav(1, 8_000, 8_000).into();
+        tx.send(Command::Music {
+            pack: pack.into(),
+            stream: Some(Box::new(Stream::open(data, true, 1000).unwrap())),
+            volume: 1.0,
+            fade,
+            crossfade,
+        })
+        .unwrap();
+    }
+
+    /// One track per pack, the newest heard; a crossfade lets the old one
+    /// fall away while the new rises; a stop fades out; another pack's
+    /// newer track ducks the first over a second; "Allow pack music" off
+    /// silences them all.
+    #[test]
+    fn music_crossfades_ducks_and_obeys_the_player() {
+        let (tx, mut m, levels) = mixer(100, Mix::default());
+        track(&tx, "a", 0, 0);
+        frames(&mut m, 10);
+        assert_eq!(m.tracks.len(), 1);
+        assert_eq!(m.tracks[0].env, 1.0);
+        track(&tx, "a", 100, 100);
+        frames(&mut m, 50);
+        assert_eq!(m.tracks.len(), 2, "the old track is still falling");
+        assert!(m.tracks[0].stopping && m.tracks[0].env < 1.0);
+        assert!(m.tracks[1].env > 0.0 && m.tracks[1].env < 1.0);
+        frames(&mut m, 60);
+        assert_eq!(m.tracks.len(), 1, "gone once silent");
+        track(&tx, "b", 0, 0);
+        frames(&mut m, 500);
+        assert!(m.tracks[0].duck < 0.6 && m.tracks[1].duck == 1.0);
+        frames(&mut m, 600);
+        assert_eq!(m.tracks[0].duck, 0.0, "silent after a second");
+        tx.send(Command::Music {
+            pack: "b".into(),
+            stream: None,
+            volume: 1.0,
+            fade: 0,
+            crossfade: 0,
+        })
+        .unwrap();
+        frames(&mut m, 1100);
+        assert_eq!(m.tracks.len(), 1);
+        assert_eq!(m.tracks[0].duck, 1.0, "a's track is heard again");
+        assert!(frames(&mut m, 4).iter().any(|s| *s != 0.0));
+        levels.set_mix(Mix {
+            pack_music_allowed: false,
+            ..Mix::default()
+        });
+        assert!(frames(&mut m, 4).iter().all(|s| *s == 0.0));
+        tx.send(Command::StopPack { pack: "a".into() }).unwrap();
+        frames(&mut m, 1);
+        assert!(m.tracks.is_empty());
     }
 }
