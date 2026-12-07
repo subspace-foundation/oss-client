@@ -259,7 +259,8 @@ jobs:
 
   # scripts/playtest.sh with no window: builds oss-server beside this
   # repository and checks the zone and its two bots stay up for 20 s with the
-  # Voice Menu pack, so the launcher a person runs by hand does not rot.
+  # Voice Menu pack, so the launcher a person runs by hand does not rot. Then
+  # scripts/pack-list-e2e.sh against the same oss-server build.
   playtest-smoke:
     runs-on: ubuntu-latest
     steps:
@@ -311,9 +312,12 @@ jobs:
       - run: bash -n oss-client/scripts/playtest.sh
       - name: Play test, headless
         run: oss-client/scripts/playtest.sh --no-client --seconds 20 "$RUNNER_TEMP/playtest"
+      # 24 packs, more than fit in one CAPS_ACK: pack_list end to end.
+      - name: Pack list, end to end
+        run: oss-client/scripts/pack-list-e2e.sh "$RUNNER_TEMP/pack-list"
       - name: Logs
         if: always()
-        run: tail -n 40 "$RUNNER_TEMP"/playtest/*.log || true
+        run: tail -n 40 "$RUNNER_TEMP"/playtest/*.log "$RUNNER_TEMP"/pack-list/*.log || true
 
   docs:
     runs-on: ubuntu-latest
