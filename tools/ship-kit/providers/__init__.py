@@ -37,6 +37,7 @@ import importlib
 import ipaddress
 import json
 import os
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -102,38 +103,100 @@ def require_paid(provider, paid, calls=1):
 # --- addresses ------------------------------------------------------------------
 
 
-def _is_local(host):
-    """This machine, or a private, link-local or reserved address (by name
-    'localhost' or a literal IP)."""
-    host = (host or "").strip("[]").lower()
-    if host == "localhost" or host.endswith(".localhost"):
+def _host(host):
+    """A host name as the address check sees it: lower case, no brackets, no
+    trailing dot ("localhost." is localhost)."""
+    return (host or "").strip("[]").lower().rstrip(".")
+
+
+def _odd_number(host):
+    """A host the OS would read as an IPv4 address although it isn't in the
+    usual dotted form: 2130706433, 0x7f.1, 127.1, 017.0.0.1. Refused outright."""
+    try:
+        socket.inet_aton(host)
+    except (OSError, ValueError, UnicodeError):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        return True
+
+
+def _ip_is_local(ip):
+    """Not a public internet address: loopback, private, link-local, shared
+    (100.64.0.0/10), reserved, unspecified or multicast."""
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return (not ip.is_global or ip.is_loopback or ip.is_private or ip.is_link_local
+            or ip.is_reserved or ip.is_unspecified or ip.is_multicast
+            or ip in SHARED)
+
+
+SHARED = ipaddress.ip_network("100.64.0.0/10")
+
+# How names are looked up; the tests replace it so they need no DNS.
+RESOLVE = socket.getaddrinfo
+
+
+def _resolves_local(host, port):
+    """Looks the name up; True if any address it gives is not public."""
+    try:
+        infos = RESOLVE(host, port, 0, socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as e:
+        raise TransientError(f"could not look up {host}: {e}") from None
+    for info in infos:
+        try:
+            if _ip_is_local(ipaddress.ip_address(info[4][0].split("%")[0])):
+                return True
+        except ValueError:
+            return True
+    return not infos
+
+
+def _is_local(host, port=443):
+    """This machine or a non-public network: by name, by literal address in
+    any form the OS accepts, or by what the name resolves to."""
+    host = _host(host)
+    if not host or host == "localhost" or host.endswith(".localhost") or _odd_number(host):
         return True
     try:
-        ip = ipaddress.ip_address(host)
+        return _ip_is_local(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+    return _resolves_local(host, port)
+
+
+def _is_loopback_literal(host):
+    host = _host(host)
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
-    return (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_reserved
-            or ip.is_unspecified or ip.is_multicast)
 
 
 def check_url(url, local=False):
-    """https to a public host. With `local=True` (a model server on this
-    machine), plain http to a loopback address is allowed instead, and
-    nothing else."""
+    """https to a public host (checked again, including a DNS lookup, on
+    every redirect). With `local=True` (a model server on this machine),
+    plain http to 127.0.0.1, ::1 or localhost is allowed instead, and nothing
+    else. Note: the connection is not pinned to the address looked up here,
+    so a name whose DNS answer changes between the check and the connection
+    (DNS rebinding) is not caught."""
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
+    try:
+        port = parts.port
+    except ValueError:
+        raise ProviderError("refusing an address with a bad port") from None
     if local or ALLOW_LOCAL_FOR_TESTS:
-        h = host.strip("[]").lower()
-        try:
-            loopback = h == "localhost" or ipaddress.ip_address(h).is_loopback
-        except ValueError:
-            loopback = False
-        if parts.scheme in ("http", "https") and loopback:
+        if parts.scheme in ("http", "https") and _is_loopback_literal(host):
             return url
         if local:
             raise ProviderError("a local model server must be on this machine "
                                 "(127.0.0.1 or localhost)")
-    if parts.scheme == "https" and host and not _is_local(host):
+    if parts.scheme == "https" and host and not _is_local(host, port or 443):
         return url
     raise ProviderError("refusing an address that is not https to a public host")
 

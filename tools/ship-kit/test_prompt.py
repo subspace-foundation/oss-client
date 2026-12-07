@@ -148,7 +148,21 @@ class Spending(Served):
         self.assertIn("HTTP 500", str(e.exception))
         self.assertNotIn(FAKE_KEY, str(e.exception))
 
+    def fake_dns(self, table):
+        """Replaces name lookups: host -> list of addresses."""
+        import socket
+        saved = providers.RESOLVE
+
+        def resolve(host, port, *a):
+            if host not in table:
+                raise socket.gaierror("no such name")
+            return [(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                      (ip, port)) for ip in table[host]]
+        providers.RESOLVE = resolve
+        self.addCleanup(setattr, providers, "RESOLVE", saved)
+
     def test_only_https_to_public_hosts(self):
+        self.fake_dns({"api.example.org": ["93.184.215.14"]})
         providers.ALLOW_LOCAL_FOR_TESTS = False
         try:
             providers.check_url("https://api.example.org/x")
@@ -169,6 +183,55 @@ class Spending(Served):
                 hunyuan.server_url()
         finally:
             providers.ALLOW_LOCAL_FOR_TESTS = True
+
+    def test_disguised_and_resolved_local_addresses_are_refused(self):
+        self.fake_dns({
+            "api.example.org": ["93.184.215.14", "2606:2800:21f:cb07:6820:80da:af6b:8b2c"],
+            "sneaky.example.org": ["93.184.215.14", "10.0.0.7"],  # any local answer refuses
+            "inside.example.org": ["192.168.1.20"],
+            "cgnat.example.org": ["100.64.3.4"],
+            "v6local.example.org": ["fd12::1"],
+            "mapped.example.org": ["::ffff:127.0.0.1"],
+            "empty.example.org": [],
+        })
+        providers.ALLOW_LOCAL_FOR_TESTS = False
+        try:
+            providers.check_url("https://api.example.org/x")
+            providers.check_url("https://api.example.org./x")  # trailing dot, same host
+            for bad in (
+                # numbers the OS reads as 127.0.0.1
+                "https://2130706433/", "https://0x7f.1/", "https://127.1/", "https://017.0.0.1/",
+                "https://0x7f000001/",
+                # localhost with a trailing dot, and IPv4-mapped IPv6
+                "https://localhost./", "https://LOCALHOST/", "https://[::ffff:127.0.0.1]/",
+                # shared address space (100.64.0.0/10)
+                "https://100.64.0.1/", "https://100.127.255.254/",
+                # names that resolve to non-public addresses
+                "https://sneaky.example.org/", "https://inside.example.org/",
+                "https://cgnat.example.org/", "https://v6local.example.org/",
+                "https://mapped.example.org/", "https://empty.example.org/",
+            ):
+                with self.assertRaises(providers.ProviderError, msg=bad):
+                    providers.check_url(bad)
+            with self.assertRaises(providers.TransientError):  # unknown name: retried later
+                providers.check_url("https://nowhere.example.org/")
+            # The local server rule takes literal loopback only.
+            providers.check_url("http://localhost.:8081/", local=True)
+            providers.check_url("http://[::1]:8081/", local=True)
+            for bad in ("http://127.1:8081/", "http://2130706433:8081/",
+                        "http://api.example.org:8081/"):
+                with self.assertRaises(providers.ProviderError, msg=bad):
+                    providers.check_url(bad, local=True)
+        finally:
+            providers.ALLOW_LOCAL_FOR_TESTS = True
+
+    def test_redirect_to_a_name_that_resolves_locally_is_refused(self):
+        self.fake_dns({"inside.example.org": ["10.1.1.1"]})
+        Fake.routes[("GET", "/hop")] = [(302, "https://inside.example.org/x")]
+        with self.assertRaises(providers.ProviderError) as e:
+            providers.http_json("GET", self.url + "/hop", FAKE_KEY)
+        self.assertIn("refusing", str(e.exception))
+        self.assertEqual(len(Fake.seen), 1)
 
     def test_redirects_are_checked(self):
         os.environ["MESHY_API_KEY"] = FAKE_KEY

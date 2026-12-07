@@ -52,8 +52,15 @@ this machine or a private network are refused, and that includes download
 links the services return. The one exception is a model server on this
 machine (Hunyuan3D), which may use plain http to 127.0.0.1 or localhost.
 
-Every redirect is checked against the same rule. When a redirect leaves the
-original host, the key is dropped from the request.
+Host names are looked up, and a name with any non-public answer is refused.
+Addresses written in unusual forms are recognised too: `127.1`,
+`2130706433`, `localhost.`. Every redirect is checked against the same rule.
+When a redirect leaves the original host, the key is dropped from the
+request.
+
+The connection itself is not pinned to the address that was checked, so a
+name whose DNS answer changes in between (DNS rebinding) is a remaining,
+narrow gap.
 
 **Spending.** A paid service is called only with `--paid`. Without it the kit
 names the service, says roughly what a call costs and how many calls this
