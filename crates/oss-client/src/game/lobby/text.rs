@@ -453,8 +453,8 @@ mod tests {
     #[test]
     fn the_pilot_panels_kept_line_fits_the_panel() {
         let s = sets(1.0);
-        for remember in [true, false] {
-            let line = super::super::kept_line(remember);
+        for (kept, remember) in [(true, true), (true, false), (false, true), (false, false)] {
+            let line = super::super::kept_line(kept, remember);
             let w = layout(&s[&Style::Small], line)
                 .last()
                 .map_or(0.0, |(p, g)| p + g.advance);

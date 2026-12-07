@@ -1741,6 +1741,7 @@ impl App {
                     browser: &ls.browser,
                     cursor,
                     scale: run.scale,
+                    form_kept: self.options.login_file.is_some(),
                     music: self.music.is_some().then_some(self.music_track),
                     art: &ls.art,
                     canvas: &c,
