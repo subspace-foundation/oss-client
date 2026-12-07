@@ -201,6 +201,12 @@ fn percent(v: u32) -> f32 {
 /// whether or not a game (and its `Audio`) is running.
 static LEVELS: LazyLock<Arc<Levels>> = LazyLock::new(|| Arc::new(Levels::new(60, Mix::default())));
 
+/// The gain the front end's music plays at: the master volume, or 0 when the
+/// sound is muted. Read by [`crate::music`] on its own output stream.
+pub fn music_level() -> f32 {
+    LEVELS.snapshot().0
+}
+
 /// Applies the `[audio]` settings to every sound, now and later: master volume, mute
 /// and the category volumes.
 pub fn apply_settings(volume: u32, mute: bool, mix: Mix) {
