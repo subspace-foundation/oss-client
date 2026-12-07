@@ -37,6 +37,7 @@ use super::view::{self, Canvas, color};
 use crate::audio::Audio;
 use crate::gfx::{Renderer, StarParams, TextureId};
 use scripts::LOCAL_PACK_IDX;
+pub(crate) use scripts::flags_hidden;
 
 mod arenas;
 mod clock;

@@ -2315,9 +2315,9 @@ mod tests {
                 pid: 1,
                 name: "Pilot One".into(),
                 freq: 0,
-                kills: 4,
-                deaths: 1,
-                points: 1200,
+                kills: Some(4),
+                deaths: Some(1),
+                points: Some(1200),
             }],
             flags: vec![FlagSeen {
                 id: 2,
@@ -2380,6 +2380,63 @@ mod tests {
                 assert!(packs.list[0].under.is_empty(), "no under layer in API 1");
             }
         }
+    }
+
+    /// In API 2 a ship shown only as a radar dot gives its place and team,
+    /// not its ship type, rotation or label; API 1 is unchanged.
+    #[test]
+    fn a_radar_dot_gives_no_ship_type_in_api_2() {
+        let src = "function on_tick()\n  local o = oss.visible_players()[1]\n  print(tostring(o.on_screen) .. ' ' .. tostring(o.ship) .. ' ' .. tostring(o.rotation) .. ' ' .. tostring(o.label) .. ' ' .. o.freq .. ' ' .. o.x)\nend";
+        for (api, want) in [(2, "false nil nil nil 0 100"), (1, "nil 3 nil nil 0 100")] {
+            let mut pack = script_pack(src);
+            pack.manifest.api_version = api;
+            let mut packs = Packs::default();
+            packs.start(&pack, 3, reserved());
+            let dot = oss_sandbox::client::Player {
+                ship: Some(3),
+                x: Some(100.0),
+                on_screen: Some(false),
+                rotation: Some(20),
+                ..player(2, 1)
+            };
+            packs.tick(0.05, None, &[dot], Shown::default(), None, &reserved());
+            let got = packs.console_text();
+            assert!(got.last().unwrap().ends_with(want), "API {api}: {got:?}");
+        }
+    }
+
+    /// `on_kill` names the killer and the killed only as chat shows them:
+    /// pid, name, ship and freq, never their place, energy or bounty,
+    /// whatever the host passes.
+    #[test]
+    fn a_kill_names_only_what_chat_shows() {
+        use oss_sandbox::client::GameEvent;
+        let src = "function on_kill(ev)\n  local keys = {}\n  for k in pairs(ev.killer) do keys[#keys + 1] = k end\n  for k in pairs(ev.killed) do keys[#keys + 1] = k end\n  table.sort(keys)\n  print(table.concat(keys, ','))\nend";
+        let mut packs = Packs::default();
+        packs.start(&script_pack(src), 3, reserved());
+        let full = |pid| oss_sandbox::client::Player {
+            ship: Some(1),
+            x: Some(100.0),
+            y: Some(200.0),
+            vx: Some(3.0),
+            energy: Some(900),
+            bounty: Some(40),
+            rotation: Some(10),
+            ..player(pid, 1)
+        };
+        packs.game(&GameEvent::Kill {
+            killer: full(2),
+            killed: full(3),
+            bounty: 40,
+            flags: 0,
+        });
+        let got = packs.console_text();
+        assert!(
+            got.last()
+                .unwrap()
+                .ends_with("freq,freq,name,name,pid,pid,ship,ship"),
+            "{got:?}"
+        );
     }
 
     /// The player's own state reaches `oss.me()`; other players never carry

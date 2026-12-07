@@ -387,10 +387,14 @@ client knows but does not draw never reaches a pack, and nothing here lets a
 pack move the ship or press keys. The spec's "Game state (API 2)" section
 says where each value is shown.
 
-- **`oss.players()`**: every player in the arena as the stat box lists them,
-  spectators included: `{pid, name, freq, kills, deaths, points}`, you
-  first, then your team, then everyone else by name. No ship, no position.
-- **`oss.visible_players()`** gains `on_screen` (`false` for a radar dot)
+- **`oss.players()`**: every player in the arena as the stat box lists them
+  in its current view, spectators included, in the order its rows are drawn:
+  `{pid, name, freq, kills, deaths, points}`, the numbers only in views that
+  draw them (Points, Point Sort and Team Sort draw points; Full draws kills
+  and deaths). The list is empty while the box is hidden or in the Frequency
+  view, which draws team totals. No ship, no position.
+- **`oss.visible_players()`** gains `on_screen` (`false` for a radar dot,
+  which also has no `ship`, since the radar does not show it)
   and, for a ship drawn on screen, `rotation` and `label`, the box of the
   name under it in HUD units. That is where a name effect goes.
 - **`oss.flags()`** and **`oss.balls()`**: the flags and balls drawn now. A

@@ -254,9 +254,9 @@ fn listed(j: &Json) -> Vec<Listed> {
             pid: p["pid"].as_i64().unwrap(),
             name: p["name"].as_str().unwrap().to_string(),
             freq: p["freq"].as_i64().unwrap(),
-            kills: p["kills"].as_i64().unwrap(),
-            deaths: p["deaths"].as_i64().unwrap(),
-            points: p["points"].as_i64().unwrap(),
+            kills: p["kills"].as_i64(),
+            deaths: p["deaths"].as_i64(),
+            points: p["points"].as_i64(),
         })
         .collect()
 }

@@ -401,12 +401,26 @@ fn frequency(l: &mut Layout, order: &[&Entry], my_freq: i16, selected: Option<i1
     width
 }
 
-/// Every player in the order of the default (Names) view, as packs' API 2
-/// `oss.players()` lists them: the player first, then their team, then
-/// everyone else, each by name. Spectators are listed like anyone else.
-pub fn listing(me: i16, players: &[Entry]) -> Vec<&Entry> {
+/// Which of a player's numbers a view draws: (kills, deaths, points). The
+/// stat box's wins are kills and its losses deaths.
+pub fn columns(view: View) -> (bool, bool, bool) {
+    match view {
+        View::Names | View::Hidden | View::Frequency => (false, false, false),
+        View::Points | View::PointSort | View::TeamSort => (false, false, true),
+        View::Full => (true, true, false),
+    }
+}
+
+/// The players the stat box lists in `view`, in its order, as packs' API 2
+/// `oss.players()` gives them: every player, spectators included, in the
+/// order the box draws them; none while the box is hidden or in the
+/// Frequency view, which draws team totals and no players.
+pub fn listing(view: View, me: i16, players: &[Entry]) -> Vec<&Entry> {
+    if matches!(view, View::Hidden | View::Frequency) {
+        return Vec::new();
+    }
     let my_freq = players.iter().find(|p| p.pid == me).map_or(0, |p| p.freq);
-    sorted(View::Names, me, my_freq, players)
+    sorted(view, me, my_freq, players)
 }
 
 /// Continuum's orders: you first, then your team by name, then everyone else by name

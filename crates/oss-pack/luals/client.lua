@@ -136,8 +136,11 @@ function oss.me() end
 ---@return oss.VisiblePlayer[]
 function oss.visible_players() end
 
---- API 2: every player in the arena, the player and spectators included, as
---- the stat box lists them (at most 255). No ship and no position. A copy.
+--- API 2: the players the stat box lists in its current view, in its order:
+--- every player in the arena, spectators included, or none while the box is
+--- hidden or shows only team totals (at most 255). `kills`, `deaths` and
+--- `points` are set only in views that draw them. No ship and no position. A
+--- copy.
 ---@return oss.ListedPlayer[]
 function oss.players() end
 
@@ -265,7 +268,7 @@ function oss.load(key) end
 ---@class oss.VisiblePlayer
 ---@field pid integer
 ---@field name string
----@field ship integer
+---@field ship integer `nil` in API 2 for a radar dot (`on_screen` false)
 ---@field freq integer
 ---@field x number world pixels
 ---@field y number world pixels
@@ -285,9 +288,9 @@ function oss.load(key) end
 ---@field pid integer
 ---@field name string
 ---@field freq integer
----@field kills integer
----@field deaths integer
----@field points integer
+---@field kills? integer when the stat box's view shows it
+---@field deaths? integer when the stat box's view shows it
+---@field points? integer when the stat box's view shows it
 
 --- API 2: a flag the client draws.
 ---@class oss.Flag

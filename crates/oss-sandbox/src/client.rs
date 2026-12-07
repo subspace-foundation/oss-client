@@ -156,8 +156,9 @@ pub struct Player {
 /// API 2: the most entries any game-state list holds.
 pub const MAX_STATE_LIST: usize = 255;
 
-/// API 2, `oss.players()`: a player as the stat box lists them. No ship and
-/// no position: those are shown only where the client draws the ship.
+/// API 2, `oss.players()`: a player as the stat box lists them in its
+/// current view. No ship and no position: those are shown only where the
+/// client draws the ship. A number is `None` when the view does not draw it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Listed {
     /// Player id.
@@ -166,12 +167,12 @@ pub struct Listed {
     pub name: String,
     /// Frequency (team).
     pub freq: i64,
-    /// Kills (wins), as the stat box shows them.
-    pub kills: i64,
-    /// Deaths (losses), as the stat box shows them.
-    pub deaths: i64,
-    /// Points (kill and flag points), as the stat box shows them.
-    pub points: i64,
+    /// Kills (wins), when the stat box's view shows them.
+    pub kills: Option<i64>,
+    /// Deaths (losses), when the stat box's view shows them.
+    pub deaths: Option<i64>,
+    /// Points (kill and flag points), when the stat box's view shows them.
+    pub points: Option<i64>,
 }
 
 /// API 2, `oss.flags()`: a flag the client draws.
@@ -1119,11 +1120,15 @@ fn player_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
 
 #[cfg(feature = "lua")]
 /// API 2's `oss.visible_players()` entry: API 1's, with `on_screen`, and
-/// `rotation` and `label` only for a ship drawn on screen.
+/// `rotation` and `label` only for a ship drawn on screen. A radar dot shows
+/// no ship type, so it has no `ship`.
 fn visible_table(lua: &Lua, p: &Player) -> mlua::Result<Table> {
     let t = player_table(lua, p)?;
     let on_screen = p.on_screen.unwrap_or(false);
     t.raw_set("on_screen", on_screen)?;
+    if !on_screen {
+        t.raw_set("ship", LuaValue::Nil)?;
+    }
     if on_screen {
         t.raw_set("rotation", p.rotation)?;
         if let Some([x, y, w, h]) = p.label {
