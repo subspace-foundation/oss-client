@@ -433,6 +433,44 @@ pub(crate) mod tests {
         assert_eq!(s.samples.len(), 100);
     }
 
+    // Invented test tones: a 440 Hz sine, encoded as Ogg Vorbis.
+    const TONE: &[u8] = include_bytes!("../../tests/fixtures/sounds/tone.ogg");
+    const LONG: &[u8] = include_bytes!("../../tests/fixtures/sounds/long.ogg");
+    const FAST: &[u8] = include_bytes!("../../tests/fixtures/sounds/fast.ogg");
+
+    /// Ogg Vorbis sounds decode within the limits; one longer than 10
+    /// seconds, or at 96 kHz, is refused, and a damaged one too.
+    #[test]
+    fn ogg_sounds_decode_within_the_limits() {
+        let s = decode_sound(TONE).unwrap();
+        assert_eq!((s.channels, s.sample_rate), (2, 8_000));
+        let frames = s.samples.len() / 2;
+        assert!((7_500..=8_500).contains(&frames), "about a second: {frames}");
+        assert_eq!(decode_sound(LONG), Err(Refused::TooLong));
+        assert!(matches!(decode_sound(FAST), Err(Refused::Limits(_))));
+        let mut cut = TONE.to_vec();
+        cut.truncate(TONE.len() / 3);
+        cut[200] ^= 0xFF;
+        assert!(decode_sound(&cut).is_err());
+    }
+
+    /// An Ogg track longer than any sound may be still plays as music,
+    /// a packet at a time.
+    #[test]
+    fn ogg_music_streams() {
+        let mut s = Stream::open(LONG.into(), false, 8_000).unwrap();
+        let mut loud = 0;
+        for _ in 0..8_000 * 10 {
+            if s.frame()[0].abs() > 0.05 {
+                loud += 1;
+            }
+            assert!(s.ahead() <= 4096, "at most one packet ahead");
+        }
+        assert!(loud > 1000, "it plays the tone: {loud}");
+        assert!(!s.ended(), "ten seconds in, it has a second to go");
+        assert!(Stream::open(FAST.into(), true, 48_000).is_err());
+    }
+
     /// Music streams: a long track holds only a little decoded ahead, plays
     /// at the device's rate, and ends unless it loops.
     #[test]
