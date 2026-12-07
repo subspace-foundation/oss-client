@@ -1,0 +1,15 @@
+pack_id = "foundation.control-deck"
+version = "1.0.0"
+api_version = 2
+name = "Control Deck"
+description = "A window of widgets (toggles, sliders, a list, a text field and buttons) that sets up a HUD of your own: a reticle, a compass and a speed bar. Shows off pack widgets (API 2)."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[files]
+"assets/fonts/display.png" = "e1238fbcc4e35c65274cf6a4d1e6c780eaf00a73f72f0d2a8fcad69dbb7eb890"
+"assets/img/arrow.png" = "d56d24e154850b918fa20222ca5ebc313b9933ed47e92d68be98c34a1c26ed35"
+"assets/img/bar.png" = "f75e73a15ed5bdaad5dd2a5143fda06bf8f9cf58c76764954bcb0189cc5b5e94"
+"assets/img/glow.png" = "305696fa5ee36da8e8d0d767362355b4417f17c7a9f412afae8ab01d5e55a0d8"
+"assets/img/reticle.png" = "2b5a0afa612f140d741efb0d402087c465531d486cfca674f455f5cc527a638d"
+"scripts/main.lua" = "5cf8a5b4ad1912ea823b6334069aaabb3fc9f093ee6b063d00cfb73c629871aa"

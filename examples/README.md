@@ -18,6 +18,11 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.0 | `dff77bae16e67dbdf9aa5ffba560b270eb230a1f7e1b82f0996b1427fe04427f` |
 | [Name Effects](name-fx) | `foundation.name-fx` | 1.0.0 | `c450ae078e5a32775e5f50d5d0ac0add153e444f1690f79b65d995283cd68ea4` |
+| [Control Deck](control-deck) | `foundation.control-deck` | 1.0.0 | `5a3ab58ca0b3450641b0b1dbae4820f0e1cdafad8ea6a59ba657372514d1cf5d` |
+| [Arena Board](arena-board) | `foundation.arena-board` | 1.0.0 | `079e7fe73155179fad73629628512562a67ec9b340c10a0dbc4887b83e3ccd25` |
+| [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `e8a4e207075fb4cd78cbdf17a82a22ce753b1ef3dbe69b53e7f9177005a245a1` |
+| [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `489ce9b96cf98c90a479d64c57e32d6e57113325948dd320ac9c731b7c4138c5` |
+| [Round HUD](round-hud) | `foundation.round-hud` | 1.0.0 | `8cfe0cf31dbad0d13163daba8cd1c61909f7470cf51150355032fbee4472228b` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -113,7 +118,45 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   works when turned on mid-game. Classic clients and players without it see plain names. Its
   images are drawn by [scripts/example-art.py](../scripts/example-art.py); nothing is copied.
 
-All twelve are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill
+The next five show what a pack can do with API 2 (`api_version = 2`), one area each. Each takes a
+key (the first free of F9, F10 and F11): a preview to see it without a game, or, for Control
+Deck, its window. Their fonts
+and images are drawn by [scripts/example-art.py](../scripts/example-art.py), their sounds by
+`example-tones.py` and their music by [scripts/example-music.py](../scripts/example-music.py);
+nothing is copied. They need a client that supports API 2.
+
+- **Control Deck** (widgets and saved data): a window, "Control Deck", that sets up a small
+  HUD of your own: a reticle round your ship with your callsign over it, a compass strip that
+  turns with your ship, and a speed bar. The window has every kind of widget: toggles for
+  each part, sliders for the reticle's size and the glow, a text field for the callsign, a
+  list of colour themes, and Save and Reset buttons. It can be dragged, folded and closed;
+  what Save keeps (`oss.save`) comes back next time. The key opens and closes it.
+- **Arena Board** (game state): a scoreboard from what the client knows: team scores
+  (`oss.scores()`, or points added up per team), team sizes, the top six pilots with kills
+  and deaths, and a bar of the ships in view per team. Flags and balls get a marker on
+  screen and an arrow at the screen's edge off it, in team colours, and goals and flag wins
+  a banner. The key shows it with pretend players, flags and balls.
+- **Fireworks** (graphics): every kill on screen sends up a firework where the ship died: a
+  rocket climbs with a glowing tail, bursts into stars that fall and sparks, a shock ring
+  grows and fades, and your own kills burst gold with a callout in big letters. A shield
+  bubble turns and pulses under your ship and your team's, on the under layer, and light
+  trails follow the ships on screen. Its sounds are placed where they happen. The key sends
+  up a show of five rockets.
+- **Soundtrack** (sound and music): two looping tracks in Ogg Vorbis, "Arena" and "Drift".
+  Music fades in when the pack starts; picking the other track crossfades to it, and turning
+  it off fades it out. Your kills play a pluck that rises in pitch with each kill in a row,
+  from the third a fanfare (under one key, so it never stacks), and dying stops the fanfare.
+  Kills you see play a soft blip placed where the ship died, and picking up a flag a chime.
+  A window shows what is playing with bars that move on the beat, a music switch, the track
+  list and an effects volume. The music plays under "Pack music" and not at all when "Allow
+  pack music" is off. The key plays a pretend run of events.
+- **Round HUD** (a game-mode HUD): timed rounds run by the pack: a warm-up that counts down 3,
+  2, 1 and GO, a two-minute round in which each kill scores for the killer's team, team bars
+  with a rising "+1", a clock that turns red with a tick in the last ten seconds, and a
+  banner for the winner. When the zone shows a timer or team scores, it shows those instead.
+  The key starts a short preview round with pretend kills.
+
+All seventeen are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill
 and Name Effects need nothing from a zone but to be offered (Zone Commands shows an empty list without command
 discovery). `scripts/playtest.sh` offers those but Hill to its local zone as optional
 packs, so the Packs menu (Esc, then P) can turn each one off. Hill needs a zone running
