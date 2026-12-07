@@ -2677,6 +2677,7 @@ mod tests {
                 0.1,
                 Some(me.clone()),
                 std::slice::from_ref(&me),
+                Shown::default(),
                 Some("scf"),
                 &r,
             )
