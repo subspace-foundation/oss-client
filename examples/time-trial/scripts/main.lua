@@ -389,28 +389,34 @@ local function nearest(x, y)
   return pick
 end
 
-local function through_gate(x, y)
+-- Passes the gate due (between laps, any course's START) if the ship went
+-- through it flying from (ax, ay) to (bx, by), which starts `from` of the
+-- way through this step, and has not passed it already in this step (the
+-- gates in `seen`): returns how far along that flight (0 to 1) it passed
+-- closest to the centre, or nil.
+local function pass_gate(ax, ay, bx, by, from, seen)
   if not running then
     -- Any course's START starts its lap.
     for _, c in ipairs(raceable()) do
       local g = c.gates[1]
-      local k = crossing(last_x, last_y, x, y, g[1], g[2], g[3])
+      local k = not seen[g] and crossing(ax, ay, bx, by, g[1], g[2], g[3])
       if k then
+        seen[g] = true
         course = c
-        start_lap((1 - k) * STEP)
+        start_lap((1 - (from + (1 - from) * k)) * STEP)
         show('Go!', 'green', 1)
         oss.sound('sounds/start.wav')
-        return
+        return k
       end
     end
-    course = nearest(x, y) or course
-    return
+    return nil
   end
   local g = gate(course, nextg)
-  local k = g and crossing(last_x, last_y, x, y, g[1], g[2], g[3])
-  if not k then return end
+  local k = g and not seen[g] and crossing(ax, ay, bx, by, g[1], g[2], g[3])
+  if not k then return nil end
+  seen[g] = true
   -- The lap time when the ship passed closest to the gate's centre.
-  local at = lap - (1 - k) * STEP
+  local at = lap - (1 - (from + (1 - from) * k)) * STEP
   if nextg == finish_index(course) then
     finish_lap(at)
   else
@@ -425,6 +431,23 @@ local function through_gate(x, y)
       nextg = nextg % #course.gates + 1
     end
   end
+  return k
+end
+
+-- Every gate the ship passed since the last step counts, in order: after
+-- each, the rest of the step's flight (from where it passed) is checked for
+-- the next, so gates close enough together can all be passed in one step.
+-- Each gate counts once a step: a lap's START is not its finish in the same
+-- step, so rings that overlap where the ship is cannot run a lap of no time.
+local function through_gate(x, y)
+  local ax, ay, from, seen = last_x, last_y, 0, {}
+  while true do
+    local k = pass_gate(ax, ay, x, y, from, seen)
+    if not k then break end
+    ax, ay = ax + (x - ax) * k, ay + (y - ay) * k
+    from = from + (1 - from) * k
+  end
+  if not running then course = nearest(x, y) or course end
 end
 
 local function check_fit()

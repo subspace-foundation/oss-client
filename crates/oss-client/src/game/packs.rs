@@ -3735,6 +3735,104 @@ end",
         );
     }
 
+    /// Time Trial on a zone course `gates` (`x,y,r;...`) in "scf", on the
+    /// test clock, with the ship held at `x` (y = 1000) for two steps so it
+    /// has a place to fly from.
+    fn time_trial_on(
+        gates: &str,
+        x: f64,
+    ) -> (Packs, Option<oss_sandbox::client::Player>, BTreeSet<String>) {
+        use oss_sandbox::client::PackSettings;
+        let mut packs = on_test_clock();
+        let free = always_reserved();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("scf"));
+        let course = format!("v1|Test|{gates}|");
+        packs.settings(
+            Some(4),
+            Some(PackSettings {
+                revision: 1,
+                entries: [("course.1".to_string(), course.into_bytes())].into(),
+                can_configure: false,
+            }),
+        );
+        let mut last = None;
+        assert!(fly(&mut packs, &mut last, 0.5, at(x, 1000.0), "scf", &free).is_empty());
+        assert!(fly(&mut packs, &mut last, 0.5, at(x, 1000.0), "scf", &free).is_empty());
+        (packs, last, free)
+    }
+
+    /// Gates closer together than a step's flight all count, in order: the
+    /// rest of the step is checked from where the ship passed each one. (A
+    /// step that counted one gate would leave gate 2 behind, and the lap
+    /// would wait for it for ever.)
+    #[test]
+    fn time_trial_counts_two_gates_passed_in_one_step() {
+        let (mut packs, mut last, free) =
+            time_trial_on("1000,1000,20;1030,1000,20;3000,1000,100", 900.0);
+        let mut go =
+            |packs: &mut Packs, x: f64| fly(packs, &mut last, 0.5, at(x, 1000.0), "scf", &free);
+        // One step from 900 to 1100 passes START and gate 2.
+        assert_eq!(
+            go(&mut packs, 1100.0),
+            ["sounds/start.wav", "sounds/gate.wav"]
+        );
+        assert!(hud_text(&mut packs).contains(&"gate 2/2".to_owned()));
+        assert_eq!(go(&mut packs, 3000.0), ["sounds/gate.wav"]);
+        // Back past gate 2 (not due) and through START: the lap is done.
+        assert_eq!(go(&mut packs, 900.0), ["sounds/best.wav"]);
+        let text = hud_text(&mut packs);
+        assert!(text.iter().any(|t| t.starts_with("First lap")), "{text:?}");
+    }
+
+    /// A gate counts once a step: on a loop course whose START and gate 2
+    /// overlap, a step through both does not go on to finish the lap at
+    /// START again, which the ship is still inside, as a lap of no time.
+    #[test]
+    fn time_trial_counts_a_gate_once_a_step() {
+        let (mut packs, mut last, free) = time_trial_on("1000,1000,50;1040,1000,50", 900.0);
+        let mut go =
+            |packs: &mut Packs, x: f64| fly(packs, &mut last, 0.5, at(x, 1000.0), "scf", &free);
+        assert_eq!(
+            go(&mut packs, 1100.0),
+            ["sounds/start.wav", "sounds/gate.wav"]
+        );
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"finish".to_owned()), "{text:?}");
+        assert!(
+            !text.iter().any(|t| t.to_lowercase().contains("lap")),
+            "{text:?}"
+        );
+        // Back past gate 2 (passed already, so not due) and through START:
+        // one lap. The next lap starts there, inside gate 2's ring, so the
+        // rest of the step passes its gate 2 too.
+        assert_eq!(
+            go(&mut packs, 900.0),
+            ["sounds/best.wav", "sounds/gate.wav"]
+        );
+        let text = hud_text(&mut packs);
+        assert!(text.iter().any(|t| t.starts_with("First lap")), "{text:?}");
+    }
+
+    /// A ship that ends a step inside a gate's ring while still closing on
+    /// its centre has not passed it yet: the next step does, from where it
+    /// was, whether the gate is the first of the step or comes after one.
+    #[test]
+    fn time_trial_dates_a_gate_still_closing_by_the_next_step() {
+        let (mut packs, mut last, free) =
+            time_trial_on("1000,1000,100;1200,1000,50;3000,1000,100", 800.0);
+        let mut go =
+            |packs: &mut Packs, x: f64| fly(packs, &mut last, 0.5, at(x, 1000.0), "scf", &free);
+        // Inside START's ring, still closing: nothing yet.
+        assert!(go(&mut packs, 950.0).is_empty());
+        // Through START, and on into gate 2's ring, still closing.
+        assert_eq!(go(&mut packs, 1170.0), ["sounds/start.wav"]);
+        assert!(hud_text(&mut packs).contains(&"gate 1/2".to_owned()));
+        // Through gate 2.
+        assert_eq!(go(&mut packs, 1300.0), ["sounds/gate.wav"]);
+        assert!(hud_text(&mut packs).contains(&"gate 2/2".to_owned()));
+    }
+
     /// Time Trial 1.2.0 races the zone's course (from its pack settings)
     /// before the one in courses.lua, and a player the zone lets configure
     /// sets one up in Setup: the course goes to the zone as a change, and
