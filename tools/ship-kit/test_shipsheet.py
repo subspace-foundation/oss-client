@@ -173,6 +173,24 @@ class Files(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ss.write_pack(d, "x", [(1, "Bad Name", sheet)])
 
+    def test_pack_roll_asset(self):
+        with tempfile.TemporaryDirectory() as d:
+            sheet = ss.assemble([solid(36, 36, (9, 9, 9))] * 40)
+            roll = ss.assemble_roll([[solid(36, 36, (8, 8, 8))] * 40] * len(ss.ROLL_ANGLES))
+            files = ss.write_pack(d, "ships.test", [(1, "fighter", sheet, roll), (2, "plain", sheet)])
+            with open(os.path.join(d, "manifest.toml"), encoding="utf-8") as f:
+                text = f.read()
+            self.assertEqual(text.count("roll_asset"), 1)
+            self.assertIn('roll_asset = "assets/ships/fighter-roll.png"', text)
+            self.assertIn("assets/ships/fighter-roll.png", files)
+            # The roll sheet must match its sheet's frames, at most 64 pixels.
+            with self.assertRaises(ValueError):
+                ss.write_pack(d, "x", [(1, "a", sheet, sheet)])
+            big = ss.assemble([solid(72, 72, (9, 9, 9))] * 40)
+            big_roll = ss.assemble_roll([[solid(72, 72, (8, 8, 8))] * 40] * len(ss.ROLL_ANGLES))
+            with self.assertRaises(ValueError):
+                ss.write_pack(d, "x", [(1, "a", big, big_roll)])
+
 
 def _unlzw(data, min_code):
     clear, end = 1 << min_code, (1 << min_code) + 1

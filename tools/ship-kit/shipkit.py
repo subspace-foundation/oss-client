@@ -708,6 +708,7 @@ def main():
             if stem_path == out_stem:
                 path = out
             sheet = ss.assemble(frames)
+            roll_sheet = None
             ss.write_png(path, sheet)
             log(f"wrote {path} ({sheet.shape[1]}x{sheet.shape[0]}, 40 frames of {args.frame})")
             if rolls:
@@ -717,7 +718,7 @@ def main():
                 ss.write_png(roll_path, roll_sheet)
                 log(f"wrote {roll_path} ({roll_sheet.shape[1]}x{roll_sheet.shape[0]}, "
                     f"10 rolls x 40 frames of {args.frame})")
-            written.append((tag, path, frames, sheet))
+            written.append((tag, path, frames, sheet, roll_sheet))
     finally:
         if not args.keep_renders:
             shutil.rmtree(workdir, ignore_errors=True)
@@ -728,6 +729,9 @@ def main():
         log(f"wrote {gif}")
 
     far, radius = suggest_radius(written[0][2])
+    if args.pack and args.roll_sheet and args.frame > ss.ROLL_FRAME_MAX:
+        log(f"note: the pack leaves the roll sheet out: a pack roll image needs frames of "
+            f"{ss.ROLL_FRAME_MAX} px or less (spec page ship-visual)")
     log(f"the hull reaches {far:.1f} px from the frame centre; a zone Radius of about "
         f"{radius} matches it")
 
@@ -735,17 +739,20 @@ def main():
         pack_id = args.pack_id or "ships." + "".join(
             c if c.isalnum() else "-" for c in stem.lower()).strip("-")
         sheets = []
-        for i, (tag, path, _, sheet) in enumerate(written):
+        for i, (tag, path, _, sheet, roll_sheet) in enumerate(written):
             fstem = "".join(c if c.isalnum() or c in "._-" else "-"
                             for c in os.path.splitext(os.path.basename(path))[0].lower())
-            sheets.append((args.sheet_id + i, fstem, sheet))
+            if args.frame > ss.ROLL_FRAME_MAX:
+                roll_sheet = None
+            sheets.append((args.sheet_id + i, fstem, sheet, roll_sheet))
         ss.write_pack(args.pack, pack_id, sheets, name=args.pack_name,
                       version=args.pack_version,
                       authors=tuple(args.author) or ("Open SubSpace contributors",),
                       license_id=args.license)
         log(f"wrote pack folder {os.path.abspath(args.pack)} ({pack_id})")
-        for sid, fstem, _ in sheets:
-            log(f"  sheet {sid}: assets/ships/{fstem}.png")
+        for sid, fstem, _, roll_sheet in sheets:
+            roll = f" (roll: assets/ships/{fstem}-roll.png)" if roll_sheet is not None else ""
+            log(f"  sheet {sid}: assets/ships/{fstem}.png{roll}")
         log(f"next: oss-pack pack {args.pack}   then in arena.conf, for example:")
         log(f"  [ShipVisual]  JavelinSheet = {pack_id}:{args.sheet_id}   JavelinRadius = {radius}")
 

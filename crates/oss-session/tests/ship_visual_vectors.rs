@@ -82,7 +82,7 @@ fn resolve_vectors() {
 #[test]
 fn load_sheets_vectors() {
     let cases = cases("sheets.json");
-    assert_eq!(cases.len(), 19);
+    assert_eq!(cases.len(), 30);
     for c in cases {
         let id = c["id"].as_str().unwrap();
         let input = &c["input"];
@@ -97,6 +97,10 @@ fn load_sheets_vectors() {
                 frame_height: t.get("frame_height").and_then(Value::as_i64),
                 has_width: t.get("frame_width").is_some(),
                 has_height: t.get("frame_height").is_some(),
+                roll_asset: t
+                    .get("roll_asset")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
             })
             .collect();
         let images: BTreeMap<String, (u32, u32)> = input["images"]
@@ -116,7 +120,8 @@ fn load_sheets_vectors() {
         let got = pack::load_sheets(&decls, |p| images.get(p).copied());
         let got = json!({
             "valid": got.valid.iter().map(|s| json!({
-                "id": s.id, "frame_width": s.frame_width, "frame_height": s.frame_height
+                "id": s.id, "frame_width": s.frame_width, "frame_height": s.frame_height,
+                "roll": s.roll_asset.is_some()
             })).collect::<Vec<_>>(),
             "invalid": got.invalid,
         });

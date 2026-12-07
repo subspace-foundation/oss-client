@@ -130,6 +130,8 @@ pub struct Sandbox {
     pack_sheets: std::collections::HashMap<(u16, u16), art::PackSheet>,
     /// Set when `pack_sheets` changed and the atlas needs rebuilding.
     pack_sheets_changed: bool,
+    /// Every ship's drawn roll (spec page `ship-visual`): drawing only.
+    rolls: super::roll::Rolls,
     /// The packs' scripts, running in the sandbox.
     pack_host: Packs,
     /// Keys packs may not bind: the game's own, and every key that types.
@@ -478,6 +480,7 @@ impl Sandbox {
             packs: Vec::new(),
             pack_sheets: std::collections::HashMap::new(),
             pack_sheets_changed: false,
+            rolls: super::roll::Rolls::default(),
             pack_host: Packs::default(),
             pack_reserved: packs::always_reserved(),
             pack_list: PackList::default(),
@@ -583,12 +586,30 @@ impl Sandbox {
                     if image.width == sheet.frame_width * 10
                         && image.height == sheet.frame_height * 4 =>
                 {
+                    let roll = sheet.roll_asset.as_ref().and_then(|path| {
+                        match pack.files.get(path).map(|d| oss_assets::decode_image(d)) {
+                            Some(Ok(roll))
+                                if roll.width == sheet.frame_width * 10
+                                    && roll.height == sheet.frame_height * 40 =>
+                            {
+                                Some(roll)
+                            }
+                            _ => {
+                                log::warn!(
+                                    "pack {}: roll image {path} can't be used; drawn level",
+                                    pack.manifest.pack_id
+                                );
+                                None
+                            }
+                        }
+                    });
                     self.pack_sheets.insert(
                         (pack_idx, sheet.id),
                         art::PackSheet {
                             image,
                             frame_width: sheet.frame_width,
                             frame_height: sheet.frame_height,
+                            roll,
                         },
                     );
                     self.pack_sheets_changed = true;
@@ -621,18 +642,30 @@ impl Sandbox {
         }
     }
 
-    /// The frame to draw player `id`'s ship with, a `kind` facing `direction`:
-    /// its `SHIP_VISUAL`'s pack sheet if that is loaded, else the stock (or
-    /// LVZ) sheet.
-    pub(super) fn ship_frame(&self, id: u16, kind: u8, direction: u8) -> crate::gfx::Region {
+    /// The frame to draw player `id`'s ship with, a `kind` facing `direction`
+    /// and rolled `roll` steps (0 for level): its `SHIP_VISUAL`'s pack sheet
+    /// if that is loaded, else the stock (or LVZ) sheet. A sheet without roll
+    /// frames draws level.
+    pub(super) fn ship_frame(
+        &self,
+        id: u16,
+        kind: u8,
+        direction: u8,
+        roll: i8,
+    ) -> crate::gfx::Region {
         self.ship_visual(id)
             .filter(|v| v.ship_kind == kind)
             .and_then(|v| v.sprite)
             .and_then(|sp| {
                 self.art
-                    .pack_ship(sp.sheet_pack_idx, sp.sprite_id, direction)
+                    .pack_ship_rolled(sp.sheet_pack_idx, sp.sprite_id, direction, roll)
             })
-            .unwrap_or_else(|| self.art.ship(kind, direction))
+            .unwrap_or_else(|| self.art.ship_rolled(kind, direction, roll))
+    }
+
+    /// The roll step player `id`'s ship is drawn with now.
+    pub(super) fn ship_roll(&self, id: u16) -> i8 {
+        self.rolls.step(id)
     }
 
     /// "name(bounty)" for another player's ship, online.
@@ -1079,6 +1112,7 @@ impl Sandbox {
             self.report(&events);
             self.spawn_exhaust();
             self.spawn_trails();
+            self.rolls.tick(&self.world.ships);
             let bricks = self.world.bricks().count();
             if bricks != self.brick_count {
                 self.brick_count = bricks;

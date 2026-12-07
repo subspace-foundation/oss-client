@@ -128,8 +128,15 @@ pub fn ship_sheet_notes(pack: &Pack) -> Vec<String> {
                 )
             } else {
                 valid.next().map_or_else(String::new, |v| {
+                    let roll = match (&v.roll_asset, &pack.manifest.ship_sheets[i].roll_asset) {
+                        (Some(r), _) => format!(", roll image {r}"),
+                        (None, Some(r)) => format!(
+                            "; roll image {r} won't be drawn: it needs a PNG under assets/ listed in [files], 10 x 40 frames of the sheet's size, and frames of at most 64 pixels"
+                        ),
+                        (None, None) => String::new(),
+                    };
                     format!(
-                        "ship sheet id {}: {}, 40 frames of {}x{}",
+                        "ship sheet id {}: {}, 40 frames of {}x{}{roll}",
                         v.id, v.asset, v.frame_width, v.frame_height
                     )
                 })
