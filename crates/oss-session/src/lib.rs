@@ -308,6 +308,7 @@ impl Default for SessionConfig {
                 max_datagram: Some(MAX_DATAGRAM_OFFER),
                 ship_visual: true,
                 commands: true,
+                pack_list: true,
                 ..ext::Capabilities::default()
             }),
         }
@@ -707,8 +708,12 @@ pub enum SessionEvent {
     /// The server answered the session's `CAPS` with a valid `CAPS_ACK`
     /// ([`oss_proto::ext::check_ack`]): the extension protocol is on for this
     /// connection. `packs` is the server's pack list, each with the index its
-    /// `DATA` frames will carry; fetching the ones not held is up to the
-    /// caller (`PACK_WANT`). A `CAPS_ACK` that grants something not offered is
+    /// `DATA` frames will carry; the session asks for the ones not held
+    /// (`PACK_WANT`). With `pack_list` granted the list comes in `PACK_LIST`
+    /// frames after the `CAPS_ACK`, and this event waits until it is complete,
+    /// or [`PACK_LIST_WAIT_MS`] after the `CAPS_ACK` with the packs listed by
+    /// then (later frames still add packs: each arrives as
+    /// [`SessionEvent::PackReady`] or [`SessionEvent::PackFailed`]). A `CAPS_ACK` that grants something not offered is
     /// ignored and the session stays classic, with no event.
     ExtGranted {
         /// The protocol and capabilities granted.
@@ -895,7 +900,25 @@ pub struct Session {
 struct ExtGrant {
     grant: ext::Grant,
     packs: Vec<ext::AckPack>,
+    /// With `pack_list` granted: the list being put together from
+    /// `PACK_LIST` frames, until it is complete.
+    list: Option<PendingList>,
 }
+
+/// A pack list arriving in `PACK_LIST` frames.
+#[derive(Debug, Clone)]
+struct PendingList {
+    frames: ext::PackListBuilder,
+    /// When to stop waiting and announce the packs listed so far.
+    deadline_ms: u64,
+    /// [`SessionEvent::ExtGranted`] has been sent.
+    announced: bool,
+}
+
+/// How long a session waits after a `CAPS_ACK` granting `pack_list` for the
+/// whole list before it goes on with the packs listed so far (spec page
+/// `extension-packet`, "Assembling the list").
+pub const PACK_LIST_WAIT_MS: u64 = 5_000;
 
 impl Session {
     /// A session using VIE encryption (what SubSpace servers expect).
@@ -1230,6 +1253,7 @@ impl Session {
         self.last_now_ms = now_ms;
         self.conn.tick(now_ms);
         self.drain_net(now_ms);
+        self.pack_list_timeout(now_ms);
     }
 
     /// Packs anything queued into datagrams now (call after sending game packets).
@@ -2030,6 +2054,10 @@ impl Session {
             self.on_caps_ack(ack);
             return;
         }
+        if let ext::Message::PackList(list) = frame.message {
+            self.on_pack_list(&list);
+            return;
+        }
         let Some(granted) = self.ext_grant.as_ref() else {
             log::debug!(
                 "dropped extension msg {:#04x}: no handshake on this connection",
@@ -2152,18 +2180,93 @@ impl Session {
                 if let Some(n) = grant.caps.max_datagram {
                     self.conn.use_limits(Limits::granted(n));
                 }
+                // With pack_list the packs follow in PACK_LIST frames; the
+                // grant is announced once they are all in.
+                let list = grant.caps.pack_list.then(|| PendingList {
+                    frames: ext::PackListBuilder::new(),
+                    deadline_ms: self.last_now_ms.saturating_add(PACK_LIST_WAIT_MS),
+                    announced: false,
+                });
+                let wait = list.is_some();
                 self.ext_grant = Some(ExtGrant {
                     grant: grant.clone(),
                     packs: ack.packs.clone(),
+                    list,
                 });
-                self.events.push_back(SessionEvent::ExtGranted {
-                    grant,
-                    packs: ack.packs,
-                });
-                self.fetch_packs();
+                if !wait {
+                    self.events.push_back(SessionEvent::ExtGranted {
+                        grant,
+                        packs: ack.packs,
+                    });
+                    self.fetch_packs();
+                }
             }
             Err(e) => log::warn!("ignored a CAPS_ACK ({e}); staying classic"),
         }
+    }
+
+    /// `PACK_LIST`, after a `CAPS_ACK` that granted `pack_list`: adds the
+    /// frame's packs to the list. A frame the list refuses (a changed total, a
+    /// `pack_idx` already listed, too many packs) is dropped whole. Once the
+    /// list is complete the grant is announced and the packs fetched; a frame
+    /// after the wait ran out fetches just its own packs.
+    fn on_pack_list(&mut self, frame: &ext::PackList) {
+        let Some(list) = self.ext_grant.as_mut().and_then(|g| g.list.as_mut()) else {
+            log::debug!("dropped PACK_LIST: pack_list not granted");
+            return;
+        };
+        if list.frames.is_complete() {
+            log::debug!("dropped PACK_LIST: the list is already complete");
+            return;
+        }
+        if let Err(e) = list.frames.add(frame) {
+            log::debug!("dropped PACK_LIST: {e}");
+            return;
+        }
+        let (complete, announced) = (list.frames.is_complete(), list.announced);
+        let packs = list.frames.packs().to_vec();
+        let granted = self.ext_grant.as_mut().expect("checked above");
+        let before = granted.packs.len();
+        granted.packs = packs;
+        if announced {
+            let late = granted.packs[before..].to_vec();
+            log::info!("{} more pack(s) listed after the wait", late.len());
+            self.fetch_listed(late);
+        } else if complete {
+            self.announce_grant();
+        }
+    }
+
+    /// Announces a `pack_list` grant with the packs listed so far once
+    /// [`PACK_LIST_WAIT_MS`] have passed without the whole list.
+    fn pack_list_timeout(&mut self, now_ms: u64) {
+        let due = self
+            .ext_grant
+            .as_ref()
+            .and_then(|g| g.list.as_ref())
+            .is_some_and(|l| !l.announced && now_ms >= l.deadline_ms);
+        if due {
+            log::warn!(
+                "the zone's pack list is not complete; going on with the packs listed so far"
+            );
+            self.announce_grant();
+        }
+    }
+
+    /// [`SessionEvent::ExtGranted`] for a `pack_list` grant, then the fetch.
+    fn announce_grant(&mut self) {
+        let Some(g) = self.ext_grant.as_mut() else {
+            return;
+        };
+        if let Some(l) = g.list.as_mut() {
+            l.announced = true;
+        }
+        log::info!("{} pack(s) listed", g.packs.len());
+        self.events.push_back(SessionEvent::ExtGranted {
+            grant: g.grant.clone(),
+            packs: g.packs.clone(),
+        });
+        self.fetch_packs();
     }
 
     /// Where this zone's command list is kept between visits. A list saved
@@ -2294,12 +2397,17 @@ impl Session {
         let Some(granted) = self.ext_grant.as_ref() else {
             return;
         };
+        let listed = granted.packs.clone();
+        self.fetch_listed(listed);
+    }
+
+    /// [`Session::fetch_packs`] for some of the listed packs.
+    fn fetch_listed(&mut self, mut listed: Vec<ext::AckPack>) {
         let offered: std::collections::BTreeSet<[u8; 32]> = self
             .ext_offer
             .as_ref()
             .map(|o| o.packs.iter().map(|p| p.sha256).collect())
             .unwrap_or_default();
-        let mut listed = granted.packs.clone();
         listed.sort_by_key(|p| !p.required);
         for listing in listed {
             let sha = listing.pack.sha256;
@@ -5147,6 +5255,175 @@ mod tests {
         s.events.drain(..).collect()
     }
 
+    /// `n` invented packs, the first two required, `pack_idx` = position.
+    fn listed_packs(n: usize) -> Vec<ext::AckPack> {
+        (0..n)
+            .map(|i| ext::AckPack {
+                pack: ext::PackEntry {
+                    id: format!("example.listed-pack-{i:02}"),
+                    version: [1, 0, 0],
+                    sha256: [i as u8 + 1; 32],
+                },
+                required: i < 2,
+                pack_idx: i as u16,
+            })
+            .collect()
+    }
+
+    /// A session that offered the default capabilities (with `pack_list`)
+    /// and got a `CAPS_ACK` granting `pack_list` and `max_datagram` 1200.
+    fn granted_pack_list() -> Session {
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        s.offer_extensions();
+        assert!(s.ext_offer.as_ref().unwrap().caps.pack_list);
+        let ack = ext::CapsAck {
+            ext_protocol: 1,
+            caps: ext::Capabilities {
+                max_datagram: Some(1200),
+                pack_list: true,
+                ..ext::Capabilities::default()
+            },
+            packs: vec![],
+        };
+        let frame = ext::Frame::control(ext::Message::CapsAck(ack))
+            .encode(ext::Via::DATAGRAM)
+            .unwrap();
+        s.handle_packet(0, &frame);
+        sent(&mut s);
+        s
+    }
+
+    /// The `PACK_WANT` hashes among `packets`.
+    fn wanted(packets: &[Vec<u8>]) -> Vec<[u8; 32]> {
+        packets
+            .iter()
+            .filter_map(|d| ext::Frame::decode(d, ext::Via::DATAGRAM).ok())
+            .filter_map(|f| match f.message {
+                ext::Message::PackWant { sha256 } => Some(sha256),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn pack_list_frames(packs: &[ext::AckPack], max_frame: usize) -> Vec<Vec<u8>> {
+        ext::split_pack_list(packs, max_frame)
+            .unwrap()
+            .iter()
+            .map(|f| f.encode(ext::Via::Datagram { max_frame }).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn a_pack_list_grant_is_announced_once_the_list_is_complete() {
+        let mut s = granted_pack_list();
+        assert!(drained(&mut s).is_empty(), "nothing before the list");
+        let packs = listed_packs(24);
+        let frames = pack_list_frames(&packs, 1168);
+        assert!(frames.len() > 1);
+        let (last, rest) = frames.split_last().unwrap();
+        for f in rest {
+            s.handle_packet(0, f);
+        }
+        assert!(
+            drained(&mut s).is_empty(),
+            "nothing until the list is complete"
+        );
+        assert!(wanted(&sent(&mut s)).is_empty());
+        s.handle_packet(0, last);
+        let events = drained(&mut s);
+        let [SessionEvent::ExtGranted { grant, packs: got }] = &events[..] else {
+            panic!("expected ExtGranted, got {events:?}");
+        };
+        assert!(grant.caps.pack_list);
+        assert_eq!(got, &packs);
+        // every pack asked for, required first, once each
+        let want = wanted(&sent(&mut s));
+        assert_eq!(want.len(), 24);
+        assert_eq!(&want[..2], &[packs[0].pack.sha256, packs[1].pack.sha256]);
+        // DATA on the last pack's index is the pack's
+        let data = ext::Frame::data(23, vec![5])
+            .encode(ext::Via::DATAGRAM)
+            .unwrap();
+        s.handle_packet(0, &data);
+        assert!(matches!(
+            drained(&mut s)[..],
+            [SessionEvent::ExtData { pack_idx: 23, .. }]
+        ));
+        // a repeated frame after the list is complete changes nothing
+        s.handle_packet(0, last);
+        assert!(drained(&mut s).is_empty());
+        assert!(wanted(&sent(&mut s)).is_empty());
+    }
+
+    #[test]
+    fn a_bad_pack_list_frame_is_dropped_and_the_list_still_completes() {
+        let mut s = granted_pack_list();
+        let packs = listed_packs(3);
+        let one = |total, r: std::ops::Range<usize>| {
+            ext::Frame::control(ext::Message::PackList(ext::PackList {
+                total,
+                packs: packs[r].to_vec(),
+            }))
+            .encode(ext::Via::DATAGRAM)
+            .unwrap()
+        };
+        s.handle_packet(0, &one(3, 0..1));
+        s.handle_packet(0, &one(4, 1..2)); // total changed: dropped
+        s.handle_packet(0, &one(3, 0..2)); // pack_idx 0 again: dropped
+        assert!(drained(&mut s).is_empty());
+        s.handle_packet(0, &one(3, 1..3));
+        assert!(matches!(
+            &drained(&mut s)[..],
+            [SessionEvent::ExtGranted { packs: got, .. }] if got == &packs
+        ));
+    }
+
+    #[test]
+    fn an_incomplete_pack_list_is_announced_after_the_wait() {
+        let mut s = granted_pack_list();
+        let packs = listed_packs(24);
+        let frames = pack_list_frames(&packs, 480);
+        s.handle_packet(0, &frames[0]);
+        s.tick(PACK_LIST_WAIT_MS - 1);
+        assert!(drained(&mut s).is_empty(), "still waiting");
+        s.tick(PACK_LIST_WAIT_MS);
+        let events = drained(&mut s);
+        let [SessionEvent::ExtGranted { packs: got, .. }] = &events[..] else {
+            panic!("expected ExtGranted, got {events:?}");
+        };
+        assert!(!got.is_empty() && got.len() < 24);
+        let early = got.len();
+        assert_eq!(wanted(&sent(&mut s)).len(), early);
+        // the rest still arrive and are asked for, once each, with no second grant
+        for f in &frames[1..] {
+            s.handle_packet(0, f);
+        }
+        assert!(
+            drained(&mut s)
+                .iter()
+                .all(|e| !matches!(e, SessionEvent::ExtGranted { .. }))
+        );
+        let late = wanted(&sent(&mut s));
+        assert_eq!(late.len(), 24 - early);
+        assert!(
+            late.iter()
+                .all(|sha| packs[early..].iter().any(|p| &p.pack.sha256 == sha))
+        );
+    }
+
+    #[test]
+    fn pack_list_without_the_grant_is_ignored() {
+        let mut s = granted(ext::Capabilities {
+            positions_ext: true,
+            ..ext::Capabilities::default()
+        });
+        sent(&mut s); // the PACK_WANT for the CAPS_ACK's own pack
+        let frame = &pack_list_frames(&listed_packs(2), 480)[0];
+        s.handle_packet(0, frame);
+        assert!(drained(&mut s).is_empty());
+        assert!(wanted(&sent(&mut s)).is_empty());
+    }
+
     fn enter_player(s: &mut Session, pid: i16, ship: i8) {
         let mut buf = Vec::new();
         oss_proto::s2c::PlayerEntering {
@@ -5364,9 +5641,10 @@ mod tests {
                 max_datagram: Some(MAX_DATAGRAM_OFFER),
                 ship_visual: true,
                 commands: true,
+                pack_list: true,
                 ..Default::default()
             },
-            "the default offers positions_ext, position_rate, max_datagram, ship_visual and commands, which the session implements"
+            "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands and pack_list, which the session implements"
         );
         assert!(offer.packs.is_empty());
         s.offer_extensions();
