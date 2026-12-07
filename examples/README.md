@@ -17,7 +17,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Time Trial](time-trial) | `foundation.time-trial` | 1.2.1 | `bbd4271ee05364a5c2b05efc56912baa2c32e608e80359c2c6153b40e2b91458` |
 | [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.0 | `dff77bae16e67dbdf9aa5ffba560b270eb230a1f7e1b82f0996b1427fe04427f` |
-| [Name Effects](name-fx) | `foundation.name-fx` | 1.0.0 | `c450ae078e5a32775e5f50d5d0ac0add153e444f1690f79b65d995283cd68ea4` |
+| [Name Effects](name-fx) | `foundation.name-fx` | 1.1.0 | `372cb56294fc4587f4e5be6b32f96a1a41300f738c78976e21698484c6b2b7ef` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -106,10 +106,10 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   `[NameEffects]` in global.conf, staff grant earned ones with `?grant name-effect`, and
   players pick one with `?nameeffect`. The pack draws only round the name labels the client
   draws, on the under layer, so an effect never covers a ship or a name; and it keeps to a
-  budget: the full effect on the 4 labels nearest the middle of the screen, a glow alone on
-  the next 8 (the spec allows 8 and 16; the client runs the under hook on every tick, so the
-  pack stays well inside a pack's CPU time), at most 24 particles per name, and a
-  half-second fade when a label goes. It asks the zone for the table when it starts, so it
+  budget: the full effect on the 8 labels nearest the middle of the screen, a glow alone on
+  the next 16 (the spec's), at most 24 particles per name, and a half-second fade when a
+  label goes. Its shapes follow their ships (`follow`) and it draws only in a timer step, so
+  it costs nothing on the ticks between steps. It asks the zone for the table when it starts, so it
   works when turned on mid-game. Classic clients and players without it see plain names. Its
   images are drawn by [scripts/example-art.py](../scripts/example-art.py); nothing is copied.
 

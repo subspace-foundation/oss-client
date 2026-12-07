@@ -1165,6 +1165,19 @@ impl<A: Api> Script<A> {
         outcome
     }
 
+    /// Whether a timer is due by `now_ms`, so that [`Script::advance_to`]
+    /// would run one.
+    pub fn timer_due(&self, now_ms: u64) -> bool {
+        self.running().is_some_and(|s| {
+            s.shared
+                .timers
+                .borrow()
+                .list
+                .iter()
+                .any(|t| t.due <= now_ms)
+        })
+    }
+
     fn running(&self) -> Option<&State> {
         if self.disabled.is_some() {
             None

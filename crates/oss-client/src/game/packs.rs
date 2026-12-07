@@ -13,7 +13,7 @@
 //! can be [reloaded](Packs::reload) in place: if the new version fails to
 //! load, the old one keeps running.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use web_time::Instant;
 
@@ -264,10 +264,21 @@ struct Running {
     /// Its images' sizes, for grid fonts and sprite frames.
     image_sizes: BTreeMap<String, (u32, u32)>,
     buttons: Vec<(Rect, String)>,
-    /// Whether the world and HUD draw hooks are due: set by any other call
-    /// into the pack (a tick, input, `DATA`), cleared by the draw. Between
-    /// those the pack's last drawing is kept.
+    /// Whether each draw hook is due: set by any other call into the pack
+    /// (a hook, defined or not, a timer, input, `DATA`, an arena change), by
+    /// a change of the screen's size, and, in an API 2 pack, on every tick
+    /// while [`Running::live`] holds; cleared by the draw. Between those the
+    /// pack's last drawing is kept ("When draw hooks run"). An API 1 pack's
+    /// hooks are due on every tick, as before.
     redraw: [bool; pack_fx::LAYERS],
+    /// Whether each draw hook's last run read state the client may change
+    /// without calling the pack (`oss.visible_players()` and the like), or
+    /// failed, so it runs on every tick.
+    live: [bool; pack_fx::LAYERS],
+    /// Players who left the arena since each draw hook last ran: shapes
+    /// that follow them are not drawn, so a later player given the same pid
+    /// doesn't inherit them.
+    gone: [HashSet<u16>; pack_fx::LAYERS],
     told_disabled: bool,
     /// The player muted it in the Packs menu: its sounds are not played.
     muted: bool,
@@ -299,6 +310,12 @@ pub(super) struct Packs {
     silenced: Vec<String>,
     /// Frame time not yet given to the packs' `on_tick` (see [`TICK_SECS`]).
     tick_due: f64,
+    /// Where each ship drawn on screen is, by pid, as of the last tick: what
+    /// a shape with `follow` is placed from.
+    ships: HashMap<u16, (f64, f64)>,
+    /// The screen's size and scale at each layer's last draw: a change makes
+    /// every pack's hook for that layer due.
+    screen_size: [Option<(f64, f64, f64)>; pack_fx::LAYERS],
     /// The zone's command list, as `oss.commands()` returns it.
     commands: Vec<Command>,
     /// The zone's settings for each `pack_idx` in this arena.
@@ -390,6 +407,8 @@ impl Default for Packs {
             muted: BTreeSet::new(),
             silenced: Vec::new(),
             tick_due: 0.0,
+            ships: HashMap::new(),
+            screen_size: [None; pack_fx::LAYERS],
             commands: Vec::new(),
             settings: BTreeMap::new(),
             arena: None,
@@ -517,6 +536,8 @@ impl Packs {
             image_sizes,
             buttons: Vec::new(),
             redraw: [true; pack_fx::LAYERS],
+            live: [false; pack_fx::LAYERS],
+            gone: Default::default(),
             told_disabled: false,
             muted: self.muted.contains(&pack.manifest.pack_id),
             unsaved: None,
@@ -868,6 +889,11 @@ impl Packs {
         }
         let dt = std::mem::take(&mut self.tick_due);
         let now = self.now();
+        self.ships = visible
+            .iter()
+            .filter(|p| p.on_screen != Some(false))
+            .filter_map(|p| Some((u16::try_from(p.pid?).ok()?, (p.x?, p.y?))))
+            .collect();
         for p in &mut self.list {
             if !p.script.is_running() {
                 continue;
@@ -883,14 +909,31 @@ impl Packs {
                 s.reserved_keys.clone_from(reserved);
                 s.walls.clone_from(&self.walls);
             });
+            // A tick of a pack without `on_tick`, with no timer due, calls
+            // nothing: its draw hooks are due only if they read what the
+            // tick changed.
+            // An API 1 pack's draw hooks run on every tick, as before.
+            let ticks = !p.api2 || p.script.has_function("on_tick");
+            let due = p.redraw;
             let o = p.script.tick(dt, now);
             p.take(&o, now, &mut out, &mut self.console);
+            if !ticks {
+                p.redraw = due;
+            }
+            for (slot, live) in p.live.iter().enumerate() {
+                p.redraw[slot] |= *live;
+            }
             if p.api.has_capture() && now.saturating_sub(self.capture_key_at) >= CAPTURE_IDLE_MS {
                 let o = p.script.release_keys(Release::Idle, now);
                 p.take(&o, now, &mut out, &mut self.console);
             }
+            let timers = !p.api2 || p.script.timer_due(now);
+            let due = p.redraw;
             let o = p.script.advance_to(now);
             p.take(&o, now, &mut out, &mut self.console);
+            if !timers {
+                p.redraw = due;
+            }
         }
         let mut list = std::mem::take(&mut self.list);
         for p in &mut list {
@@ -1249,6 +1292,18 @@ impl Packs {
             .any(|p| p.script.is_running() && p.api.commands_read())
     }
 
+    /// Player `pid` left the arena: shapes following them are dropped until
+    /// the hook that drew them runs again, so whoever gets the pid next
+    /// doesn't inherit them.
+    pub fn player_left(&mut self, pid: u16) {
+        self.ships.remove(&pid);
+        for p in &mut self.list {
+            for gone in &mut p.gone {
+                gone.insert(pid);
+            }
+        }
+    }
+
     /// The new arena's map is in the game's world, after the player left
     /// the last arena: packs see its walls from now on.
     pub fn map_loaded(&mut self) {
@@ -1312,7 +1367,11 @@ impl Packs {
         if layer == Layer::Hud {
             self.before_hud();
         }
+        let size = Some((screen.width, screen.height, screen.scale));
+        let resized = self.screen_size[slot] != size;
+        self.screen_size[slot] = size;
         for p in &mut self.list {
+            p.redraw[slot] |= resized;
             if !p.script.is_running() {
                 p.hud.clear();
                 p.world.clear();
@@ -1326,6 +1385,10 @@ impl Packs {
                 continue;
             }
             let o = p.script.draw(layer, screen, now);
+            p.gone[slot].clear();
+            // A hook that failed runs again on every tick too, so the
+            // overrun rule stops a pack whose hook keeps failing.
+            p.live[slot] = p.api.read_live() || o.result.is_err();
             let (ops, styles): (Vec<DrawOp>, Vec<Option<Box<Style>>>) = if o.result.is_ok() {
                 o.effects
                     .iter()
@@ -1380,6 +1443,8 @@ impl Packs {
         let images = &mut self.images;
         let console = &mut self.console;
         let (held, scrolls, hidden) = (&self.held, &self.scrolls, self.widgets_hidden);
+        let ships = &self.ships;
+        let slot = pack_fx::slot(layer);
         let caret = (clock * 2.0) as i64 % 2 == 0;
         for p in &mut self.list {
             let (ops, styles) = match layer {
@@ -1420,6 +1485,9 @@ impl Packs {
                     continue;
                 }
                 let look = looks.get(i).copied().unwrap_or(Look::PLAIN);
+                let Some(look) = follow(ships, &p.gone[slot], style, look) else {
+                    continue;
+                };
                 c.op(images, r, &mut p.buttons, op, style, look);
             }
             r.set_look(None);
@@ -1447,6 +1515,30 @@ impl Packs {
             }
         }
     }
+}
+
+/// A shape following a ship (`follow`) is placed from where that ship is
+/// drawn, and not drawn (`None`) while the ship isn't, or once its player
+/// has left (`gone`) until the hook draws it again. Any other shape is as
+/// its look says.
+fn follow(
+    ships: &HashMap<u16, (f64, f64)>,
+    gone: &HashSet<u16>,
+    style: Option<&Style>,
+    look: Look,
+) -> Option<Look> {
+    let Some(pid) = style.and_then(|s| s.follow) else {
+        return Some(look);
+    };
+    if gone.contains(&pid) {
+        return None;
+    }
+    let &(x, y) = ships.get(&pid)?;
+    Some(Look {
+        dx: look.dx + x,
+        dy: look.dy + y,
+        ..look
+    })
 }
 
 /// What drawing one pack's layer needs to know.
@@ -3797,6 +3889,155 @@ end",
         pack.manifest.pack_id = id.into();
         pack.manifest.name = id.into();
         pack
+    }
+
+    /// Draw hooks run after a call into the pack, on a screen change, and
+    /// on every tick only while their last run read state that changes every
+    /// tick ("When draw hooks run", lua-client-api 0.14).
+    #[test]
+    fn draw_hooks_run_on_ticks_only_when_they_read_what_ticks_change() {
+        // Each pack draws a rectangle at x = how many times its hook ran.
+        let mut packs = Packs::default();
+        let sources = [
+            ("test.still", ""),
+            ("test.reader", "local _ = oss.visible_players()\n  "),
+            ("test.ticker", ""),
+            ("test.selected", "local _ = oss.selected()\n  "),
+            ("test.api1", ""),
+        ];
+        for (i, (id, read)) in sources.into_iter().enumerate() {
+            let tick = if id == "test.ticker" {
+                "function on_tick(dt) end\n"
+            } else {
+                ""
+            };
+            let mut pack = named_pack(
+                id,
+                &format!(
+                    "local n = 0\n{tick}function on_draw_world(g)\n  {read}n = n + 1\n  g.rect(n, 0, 4, 4)\nend"
+                ),
+            );
+            pack.manifest.api_version = if id == "test.api1" { 1 } else { 2 };
+            packs.start(&pack, i as u16 + 1, reserved());
+        }
+        let runs = |packs: &Packs, i: usize| match packs.list[i].world.first() {
+            Some(DrawOp::Rect { x, .. }) => *x as u32,
+            other => panic!("{other:?}"),
+        };
+        let me = player(1, 1);
+        let frame = |packs: &mut Packs, screen: Screen| {
+            packs.tick(
+                super::TICK_SECS,
+                Some(me.clone()),
+                std::slice::from_ref(&me),
+                Shown::default(),
+                Some("Arena One"),
+                &reserved(),
+            );
+            packs.draw_hooks(Layer::World, screen);
+        };
+        for _ in 0..5 {
+            frame(&mut packs, SCREEN);
+        }
+        assert_eq!(runs(&packs, 0), 1, "drew once, then kept it");
+        assert_eq!(runs(&packs, 1), 5, "it reads the players");
+        assert_eq!(runs(&packs, 2), 5, "it has on_tick");
+        assert_eq!(runs(&packs, 3), 5, "it reads the selection");
+        assert_eq!(runs(&packs, 4), 5, "an API 1 pack draws as before");
+
+        // A screen of another size, and DATA, make it due again.
+        let bigger = Screen::new(800.0, 600.0, 1.0);
+        frame(&mut packs, bigger);
+        assert_eq!(runs(&packs, 0), 2);
+        frame(&mut packs, bigger);
+        assert_eq!(runs(&packs, 0), 2);
+        packs.ext(1, b"x");
+        frame(&mut packs, bigger);
+        assert_eq!(runs(&packs, 0), 3);
+
+        // An arena change, though the pack has no arena hooks: its elements
+        // were cleared, and it draws again.
+        packs.arena(None);
+        packs.map_loaded();
+        packs.arena(Some("Arena Two"));
+        frame(&mut packs, bigger);
+        assert_eq!(runs(&packs, 0), 4);
+        frame(&mut packs, bigger);
+        assert_eq!(runs(&packs, 0), 4);
+
+        // A player leaving drops shapes following them until the hook runs
+        // again.
+        packs.player_left(7);
+        assert!(
+            packs
+                .list
+                .iter()
+                .all(|p| p.gone.iter().all(|g| g.contains(&7)))
+        );
+        frame(&mut packs, bigger);
+        assert!(
+            !packs.list[1].gone[super::pack_fx::slot(Layer::World)].contains(&7),
+            "redrawn"
+        );
+        assert!(
+            packs.list[0].gone[super::pack_fx::slot(Layer::World)].contains(&7),
+            "not redrawn"
+        );
+    }
+
+    /// A shape with `follow` is placed from where its ship is drawn, and not
+    /// drawn while the ship isn't.
+    #[test]
+    fn a_followed_shape_is_placed_from_its_ship() {
+        let ships: std::collections::HashMap<u16, (f64, f64)> = [(2, (8300.0, 8100.0))].into();
+        let style = |follow| oss_sandbox::graphics::Style {
+            follow,
+            ..oss_sandbox::graphics::Style::default()
+        };
+        let look = super::Look {
+            dx: 3.0,
+            dy: -1.0,
+            ..super::Look::PLAIN
+        };
+        let none = std::collections::HashSet::new();
+        let at = super::follow(&ships, &none, Some(&style(Some(2))), look).unwrap();
+        assert_eq!((at.dx, at.dy), (8303.0, 8099.0));
+        assert_eq!(
+            super::follow(&ships, &none, Some(&style(Some(9))), look),
+            None
+        );
+        assert_eq!(
+            super::follow(&ships, &none, Some(&style(None)), look),
+            Some(look)
+        );
+        assert_eq!(super::follow(&ships, &none, None, look), Some(look));
+        // Its player left: not drawn, even on a ship that has its pid.
+        let left: std::collections::HashSet<u16> = [2].into();
+        assert_eq!(
+            super::follow(&ships, &left, Some(&style(Some(2))), look),
+            None
+        );
+
+        // The client keeps where each ship on screen is from the last tick.
+        let mut packs = Packs::default();
+        let off = oss_sandbox::client::Player {
+            on_screen: Some(false),
+            ..player(3, 1)
+        };
+        let on = oss_sandbox::client::Player {
+            on_screen: Some(true),
+            ..player(2, 1)
+        };
+        packs.tick(
+            super::TICK_SECS,
+            None,
+            &[on, off],
+            Shown::default(),
+            Some("Arena One"),
+            &reserved(),
+        );
+        assert_eq!(packs.ships.get(&2), Some(&(512.0, 512.0)));
+        assert_eq!(packs.ships.get(&3), None, "a radar dot is not drawn");
     }
 
     /// oss-client#106: an uncapped frame rate must not push light per-frame

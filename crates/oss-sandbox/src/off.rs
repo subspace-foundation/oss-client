@@ -76,6 +76,11 @@ impl<A: Api> Script<A> {
         self.not_run()
     }
 
+    /// Never: no timers without scripts.
+    pub fn timer_due(&self, _now_ms: u64) -> bool {
+        false
+    }
+
     /// `disabled`.
     pub fn advance_to(&mut self, _now_ms: u64) -> Outcome {
         self.not_run()
