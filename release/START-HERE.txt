@@ -11,8 +11,10 @@ SubSpace Foundation Client -- play SubSpace
              malware (it is not signed yet). See "macOS" below.
    Linux     run  ./oss-client
 
-   Keep the assets folder beside the program: the graphics and sounds are
-   in it. You do not need Continuum installed.
+   Keep the assets folder beside the program. It holds the original
+   SubSpace/Continuum graphics and sounds, included unchanged, so you do not
+   need Continuum installed. They are not this project's own work; see
+   assets/classic/README.md.
 
 2. PICK A ZONE
 
@@ -34,9 +36,10 @@ SubSpace Foundation Client -- play SubSpace
 WHAT IS IN THIS FOLDER
 
    oss-client        the game
-   assets/classic    the original SubSpace/Continuum graphics and sounds.
-                     They are not this project's work and the GPL does not
-                     cover them; assets/classic/README.md says so in full.
+   assets/classic    the original SubSpace/Continuum graphics and sounds,
+                     included unchanged. They are not this project's own
+                     work, and the GPL does not cover them; see
+                     assets/classic/README.md.
    README.md         the full client documentation
    LICENSE           GPL-2.0-or-later (the code)
    THIRD-PARTY-NOTICES.txt   the libraries compiled in, and their licences

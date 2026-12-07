@@ -530,9 +530,9 @@ jobs:
             echo "Start with START-HERE.txt."
             echo
             echo "The code is fully open source under GPL-2.0-or-later (LICENSE)."
-            echo "The graphics and sounds in assets/classic are not this project's work"
-            echo "and the GPL does not cover them; assets/classic/README.md says whose"
-            echo "they are."
+            echo "assets/classic holds the original SubSpace/Continuum graphics and"
+            echo "sounds, included unchanged. They are not this project's own work and"
+            echo "the GPL does not cover them; see assets/classic/README.md."
             echo
             echo "Third-party software in this download: THIRD-PARTY-NOTICES.txt."
           } > "dist/${name}/ABOUT.txt"
@@ -715,7 +715,7 @@ jobs:
               echo "| Mac with an Intel processor | \`${CLIENT}-macos-x64.tar.gz\` | \`${BOT}-macos-x64.tar.gz\` |"
               echo "| Linux (x86-64, glibc 2.35+) | \`${CLIENT}-linux-x64.tar.gz\` | \`${BOT}-linux-x64.tar.gz\` |"
               echo
-              echo "Keep the \`assets\` folder beside the client: it holds the original SubSpace/Continuum graphics and sounds. They are not this project's work and the GPL below does not cover them; the README inside that folder says so in full."
+              echo "Keep the \`assets\` folder beside the client: it holds the original SubSpace/Continuum graphics and sounds, included unchanged, so you do not need Continuum. They are not this project's own work and the GPL below does not cover them; see \`assets/classic/README.md\`."
               echo
               echo "**Not signed yet.** Windows SmartScreen and macOS Gatekeeper warn the first time; \`START-HERE.txt\` says what to do."
               echo
