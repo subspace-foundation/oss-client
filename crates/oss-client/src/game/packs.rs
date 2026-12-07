@@ -2661,6 +2661,68 @@ mod tests {
         assert_eq!(Category::of_sound(&other), Category::Packs);
     }
 
+    /// The Neon HUD showcase (API 2): a pretend kill fills the feed and the
+    /// cards, a second one shows the streak banner in its own font, with
+    /// motion options and sparks.
+    #[test]
+    fn neon_hud_shows_a_streak() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("neon-hud"), 4, reserved());
+        assert!(packs.list[0].api2, "an API 2 pack");
+        packs.arena(Some("scf"));
+        let me = player(1, 1);
+        let r = reserved();
+        let tick = |packs: &mut Packs| {
+            packs.tick(
+                0.1,
+                Some(me.clone()),
+                std::slice::from_ref(&me),
+                Some("scf"),
+                &r,
+            )
+        };
+        tick(&mut packs);
+        let (taken, out) = packs.key("F9", true);
+        assert!(taken);
+        assert_eq!(sounds(&out), ["sounds/kill.wav"]);
+        let text = hud_text(&mut packs);
+        for want in ["KILLS", "1", "PILOT1", "VORTEX"] {
+            assert!(text.contains(&want.to_owned()), "{want}: {text:?}");
+        }
+        assert!(!text.contains(&"DOUBLE KILL".to_owned()));
+
+        tick(&mut packs);
+        let (_, out) = packs.key("F9", true);
+        assert_eq!(sounds(&out), ["sounds/streak.wav"]);
+        let text = hud_text(&mut packs);
+        for want in ["DOUBLE KILL", "2 IN A ROW"] {
+            assert!(text.contains(&want.to_owned()), "{want}: {text:?}");
+        }
+        let p = &packs.list[0];
+        let font = p
+            .hud_style
+            .iter()
+            .flatten()
+            .filter(|s| s.font.as_deref() == Some("assets/fonts/display.png"))
+            .count();
+        assert!(font > 10, "text in the pack's font: {font}");
+        assert!(
+            p.hud_style
+                .iter()
+                .flatten()
+                .any(|s| s.key.is_some() && s.from.is_some() && s.ease.is_some()),
+            "elements that slide in"
+        );
+        assert!(
+            p.fx.particles(Layer::Hud).count() > 16,
+            "the banner's sparks"
+        );
+        assert!(
+            p.fx.particles(Layer::World).count() > 0,
+            "sparks in the world"
+        );
+    }
+
     fn load_example(name: &str) -> Pack {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")

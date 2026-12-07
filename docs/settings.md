@@ -113,7 +113,8 @@ The client opens with a short title (about four seconds; any key or click skips 
 its own music on the start-up screen, fading it out on the way into a zone. `--no-intro` goes
 straight to the start-up screen and `--no-music` keeps the music off; `--mute` silences both.
 A scripted run (`--screenshot`, `--quit-at`, `--press`, `--click`) skips the title and the
-music unless `--intro` asks for them.
+music unless `--intro` asks for them. A zone named with `--server` skips the title too: the
+start-up screen then only asks for what is missing, or goes in by itself.
 
 ## View size
 
