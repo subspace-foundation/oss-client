@@ -201,7 +201,133 @@ def neon_hud(root):
     ring(os.path.join(root, "assets/img/ring.png"), 96, 24, 5)
 
 
-PACKS = {"neon-hud": neon_hud}
+def flame(path, w, h):
+    """A flame tongue: drawn to a point at the top, widest low down and
+    round at the base, brightest in the middle. Tinted orange to yellow."""
+    rows = []
+    base = 0.72                               # where it is widest, top to bottom
+    for y in range(h):
+        row = []
+        v = (y + 0.5) / h                     # 0 at the tip, 1 at the base
+        if v < base:
+            half = (v / base) ** 0.75
+        else:
+            half = math.sqrt(max(0.0, 1 - ((v - base) / (1 - base)) ** 2))
+        half *= w / 2
+        for x in range(w):
+            d = abs(x + 0.5 - w / 2) / max(half, 0.01)
+            a = max(0.0, 1 - d * d) * (0.55 + 0.45 * v)
+            row.append(white(a))
+        rows.append(row)
+    png(path, w, h, rows)
+
+
+def star(path, size, points):
+    """A twinkle: `points` thin soft rays from a bright core."""
+    c = (size - 1) / 2
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            dx, dy = x - c, y - c
+            r = math.hypot(dx, dy) / (size / 2)
+            a = math.atan2(dy, dx)
+            ray = abs(math.cos(a * points / 2)) ** 24
+            core = max(0.0, 1 - r * 4) ** 1.5
+            row.append(white(min(1.0, core + ray * max(0.0, 1 - r) ** 1.4)))
+        rows.append(row)
+    png(path, size, size, rows)
+
+
+def puff(path, size, seed):
+    """A soft, uneven puff of smoke or mist: a glow whose edge wobbles."""
+    c = (size - 1) / 2
+    phases = [(seed * 1.7 + k * 2.3) % (2 * math.pi) for k in range(3)]
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            a = math.atan2(y - c, x - c)
+            edge = 1 + 0.12 * sum(math.sin(a * (k + 2) + phases[k]) for k in range(3))
+            d = math.hypot(x - c, y - c) / (size / 2 * edge)
+            row.append(white(0.85 * max(0.0, 1 - d) ** 1.5))
+        rows.append(row)
+    png(path, size, size, rows)
+
+
+def flake(path, size):
+    """A six-armed frost crystal: arms with two pairs of side branches."""
+    c = (size - 1) / 2
+    r = size / 2 - 1
+    segs = []
+    for k in range(6):
+        a = k * math.pi / 3
+        ax, ay = math.cos(a), math.sin(a)
+        segs.append((0, 0, ax * r, ay * r))
+        for f, l in ((0.45, 0.32), (0.72, 0.22)):
+            bx, by = ax * r * f, ay * r * f
+            for s in (-1, 1):
+                b = a + s * math.pi / 4
+                segs.append((bx, by, bx + math.cos(b) * r * l, by + math.sin(b) * r * l))
+
+    def dist(px, py, x1, y1, x2, y2):
+        vx, vy = x2 - x1, y2 - y1
+        t = max(0.0, min(1.0, ((px - x1) * vx + (py - y1) * vy) / (vx * vx + vy * vy)))
+        return math.hypot(px - x1 - t * vx, py - y1 - t * vy)
+
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            d = min(dist(x - c, y - c, *s) for s in segs)
+            row.append(white(max(0.0, 1 - d / 1.3)))
+        rows.append(row)
+    png(path, size, size, rows)
+
+
+def arcs(path, w, h, frames, seed):
+    """`frames` jagged bolts, one above another, each running from the left
+    edge to the right with a soft glow round a bright core: frames of an
+    electric arc to flick between."""
+    rows = [[0.0] * w for _ in range(h * frames)]
+    rnd = seed
+    for f in range(frames):
+        # A bolt is a run of points, x left to right, y jittered about the middle.
+        pts = []
+        n = 9
+        for i in range(n + 1):
+            rnd = (rnd * 1103515245 + 12345) % 2**31
+            j = (rnd / 2**31 - 0.5) * (h * 0.5) if 0 < i < n else 0.0
+            pts.append((i * (w - 1) / n, (h - 1) / 2 + j))
+        for y in range(h):
+            for x in range(w):
+                d = min(
+                    _seg(x, y, *pts[i], *pts[i + 1]) for i in range(n)
+                )
+                a = max(0.0, 1 - d / 1.1) + 0.45 * max(0.0, 1 - d / 3.5) ** 2
+                rows[f * h + y][x] = min(1.0, a)
+    png(path, w, h * frames, [[white(a) for a in row] for row in rows])
+
+
+def _seg(px, py, x1, y1, x2, y2):
+    vx, vy = x2 - x1, y2 - y1
+    t = max(0.0, min(1.0, ((px - x1) * vx + (py - y1) * vy) / (vx * vx + vy * vy)))
+    return math.hypot(px - x1 - t * vx, py - y1 - t * vy)
+
+
+def name_fx(root):
+    img = os.path.join(root, "assets/img")
+    glow(os.path.join(img, "glow.png"), 64)
+    glow(os.path.join(img, "spark.png"), 8)
+    bar_glow(os.path.join(img, "halo.png"), 128, 32)
+    flame(os.path.join(img, "flame.png"), 16, 32)
+    star(os.path.join(img, "star.png"), 24, 4)
+    puff(os.path.join(img, "puff.png"), 32, 1)
+    flake(os.path.join(img, "flake.png"), 32)
+    arcs(os.path.join(img, "arc.png"), 96, 16, 4, 7)
+
+
+PACKS = {"neon-hud": neon_hud, "name-fx": name_fx}
 
 
 def main():
