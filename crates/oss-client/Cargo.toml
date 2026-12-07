@@ -33,6 +33,8 @@ gilrs = "0.11"
 bytemuck = { version = "1", features = ["derive"] }
 log = "0.4"
 png = "0.18"
+# Rasterises the title wordmark's typeface (fonts/, OFL) at start-up.
+ab_glyph = "0.2"
 cpal = "0.18"
 env_logger = "0.11"
 # The clock above the radar. Already in the tree under env_logger; this only asks
