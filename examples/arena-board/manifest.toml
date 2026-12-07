@@ -1,0 +1,17 @@
+pack_id = "foundation.arena-board"
+version = "1.0.0"
+api_version = 2
+name = "Arena Board"
+description = "A live board of team scores and top pilots, the teams in view, markers and edge arrows for flags and balls, and goal banners, from only what the client shows. Shows off pack game state (API 2)."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[files]
+"assets/fonts/display.png" = "e1238fbcc4e35c65274cf6a4d1e6c780eaf00a73f72f0d2a8fcad69dbb7eb890"
+"assets/img/arrow.png" = "d56d24e154850b918fa20222ca5ebc313b9933ed47e92d68be98c34a1c26ed35"
+"assets/img/ball.png" = "4815c2e747e955a01eb977c2017a95fd6e180570c0893787571286448e43cec0"
+"assets/img/bar.png" = "f75e73a15ed5bdaad5dd2a5143fda06bf8f9cf58c76764954bcb0189cc5b5e94"
+"assets/img/flag.png" = "39d046008d9123711d7d584826a9e26a0376a18aa4e4e458fb26db5a63da6136"
+"assets/img/glow.png" = "305696fa5ee36da8e8d0d767362355b4417f17c7a9f412afae8ab01d5e55a0d8"
+"assets/img/streak.png" = "509ef10bd0c3f9d5a2476ac352b086287055238f5a95242cccc0f627ede64bf6"
+"scripts/main.lua" = "34b3442a846a119666d98ca2c1b8fbf18d6e86da762393768b084b759be51d0f"

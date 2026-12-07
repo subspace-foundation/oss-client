@@ -371,6 +371,18 @@ spec's "Graphics (API 2)" section has every option and range.
   - `pulse = {rate = 2, alpha = 0.4}` makes it breathe.
 
   To fade an element out, keep drawing it at `alpha = 0` with `ease`.
+- **Following a ship.** `follow = pid` on a world or under shape makes its
+  `x`, `y` relative to that player's ship, and the client places it every
+  frame. It isn't drawn while the client doesn't draw that ship, and is
+  dropped when the player leaves. Not on the HUD.
+- **When draw hooks run.** An API 2 pack's draw hooks run after a call to
+  the pack (a hook, a timer, `DATA`, an event or input), a screen change or
+  an arena change. They run on every tick only while their last run read
+  something that changes each tick (`oss.visible_players()`, `oss.me()`
+  and the like, or `ui.from_world`). The client keeps drawing what they
+  drew, with its motion and followed shapes. So a pack that draws with
+  `follow` and keyed motion, and does its work in a timer, costs nothing on
+  the ticks between (see `examples/name-fx`).
 - **Particles.** `oss.burst{x = ..., y = ..., image = "img/spark.png", count = 40,
   speed = {60, 220}, life = {0.4, 0.9}, alpha = {1, 0}, blend = "add"}` from any
   hook. `layer = "world"` places it in world pixels. A pack may start 8 bursts a

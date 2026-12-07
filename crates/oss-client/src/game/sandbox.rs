@@ -1829,6 +1829,7 @@ impl Sandbox {
                 }
                 SessionEvent::PlayerLeft(pid) => {
                     let id = pid as u16;
+                    self.pack_host.player_left(id);
                     self.attachments
                         .retain(|rider, host| *rider != id && *host != id);
                     if pid as u16 != self.me_id {

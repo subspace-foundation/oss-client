@@ -139,6 +139,9 @@ pub struct Style {
     pub from: Option<Motion>,
     pub spin: Option<f64>,
     pub pulse: Option<Pulse>,
+    /// World and under layers: the shape's place is relative to this
+    /// player's ship as the client draws it ("Following a ship").
+    pub follow: Option<u16>,
 }
 
 /// Which options a drawing function takes besides `alpha`, `blend` and the

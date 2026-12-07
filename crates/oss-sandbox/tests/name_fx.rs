@@ -69,8 +69,8 @@ struct Run {
     hud_draws: usize,
     /// What the last run of the under hook drew: each shape's key.
     under: Vec<String>,
-    /// Where: each image's x, in the order of `under`.
-    under_x: Vec<f64>,
+    /// Each shape's `follow` and x, in the order of `under`.
+    under_at: Vec<(Option<u16>, f64)>,
 }
 
 impl Run {
@@ -107,7 +107,7 @@ impl Run {
             bursts: Vec::new(),
             hud_draws: 0,
             under: Vec::new(),
-            under_x: Vec::new(),
+            under_at: Vec::new(),
         };
         run.take(&load);
         run
@@ -147,7 +147,7 @@ impl Run {
                 .count();
             let o = self.script.draw(Layer::Under, screen(), self.now);
             self.take(&o);
-            (self.under, self.under_x) = o
+            (self.under, self.under_at) = o
                 .effects
                 .iter()
                 .filter_map(|e| match e {
@@ -158,7 +158,8 @@ impl Run {
                             DrawOp::Image { x, .. } => *x,
                             _ => f64::NAN,
                         };
-                        Some((key.expect("every shape is keyed"), x))
+                        let follow = style.as_ref().and_then(|s| s.follow);
+                        Some((key.expect("every shape is keyed"), (follow, x)))
                     }
                     _ => None,
                 })
@@ -264,8 +265,8 @@ fn malformed_data_changes_nothing() {
     }
 }
 
-/// Thirty wearers on screen: the full effect on the 4 nearest the middle of
-/// the screen, a glow alone on the next 8, nothing on the rest.
+/// Thirty wearers on screen: the full effect on the 8 nearest the middle of
+/// the screen, a glow alone on the next 16, nothing on the rest.
 #[test]
 fn it_keeps_to_its_budget() {
     let mut visible = Vec::new();
@@ -278,7 +279,7 @@ fn it_keeps_to_its_budget() {
     let mut r = Run::new(visible);
     r.ext(&entries(ALL, &worn));
     r.run(1000);
-    assert_eq!(r.drawn(), (10..22).collect::<Vec<_>>(), "12 names at most");
+    assert_eq!(r.drawn(), (10..34).collect::<Vec<_>>(), "24 names at most");
     let halo_only = |pid: i64| {
         let keys: Vec<&String> = r
             .under
@@ -287,18 +288,24 @@ fn it_keeps_to_its_budget() {
             .collect();
         keys.len() == 1 && keys[0].ends_with(":h")
     };
-    assert!((10..14).all(|p| !halo_only(p)), "{:?}", r.under);
-    assert!((14..22).all(halo_only), "{:?}", r.under);
-    assert!(r.under.len() <= 4 * 5 + 8, "{} shapes", r.under.len());
+    assert!((10..18).all(|p| !halo_only(p)), "{:?}", r.under);
+    assert!((18..34).all(halo_only), "{:?}", r.under);
+    assert!(r.under.len() <= 8 * 5 + 16, "{} shapes", r.under.len());
+    // Every shape follows its own name's ship, placed relative to it.
+    for (key, (follow, x)) in r.under.iter().zip(&r.under_at) {
+        let pid: u16 = key.split(':').next().unwrap().parse().unwrap();
+        assert_eq!(*follow, Some(pid), "{key}");
+        assert!(x.abs() < 200.0, "{key} at {x}: relative to its ship");
+    }
 }
 
-/// A label that drops out of the nearest 12 while still on screen fades out
-/// at its ship, following it, not at a fixed place in the world.
+/// A label that drops out of the nearest 24 while still on screen fades out
+/// at its ship: its shapes follow the ship, so they move with it.
 #[test]
-fn a_label_leaving_the_nearest_twelve_fades_at_its_ship() {
+fn a_label_leaving_the_nearest_24_fades_at_its_ship() {
     let mut visible = Vec::new();
     let mut worn = Vec::new();
-    for i in 0..12u16 {
+    for i in 0..24u16 {
         visible.push(pilot(i64::from(10 + i), f64::from(i) * 8.0, 0.0));
         worn.push((10 + i, 1));
     }
@@ -306,36 +313,23 @@ fn a_label_leaving_the_nearest_twelve_fades_at_its_ship() {
     let mut r = Run::new(visible.clone());
     r.ext(&entries(ALL, &worn));
     r.run(1000);
-    assert!(r.drawn().contains(&21), "the 12th nearest is drawn");
-    let x_of = |r: &Run, pid: i64| {
-        r.under
-            .iter()
-            .zip(&r.under_x)
-            .filter(|(k, _)| k.starts_with(&format!("{pid}:")))
-            .map(|(_, x)| *x)
-            .fold(f64::INFINITY, f64::min)
-    };
-    // Pilot 99 comes in at the middle, so 21 is 13th and starts to fade.
+    assert!(r.drawn().contains(&33), "the 24th nearest is drawn");
+    // Pilot 99 comes in at the middle, so 33 is 25th and starts to fade.
     visible.push(pilot(99, 0.0, 0.0));
-    r.script
-        .api()
-        .update(|s| s.visible_players = visible.clone());
-    r.run(100);
-    assert!(r.drawn().contains(&21), "fading");
-    let before = x_of(&r, 21);
-
-    // Fading, 21 moves 150 pixels to the right, still on screen.
-    visible[11] = pilot(21, 11.0 * 8.0 + 150.0, 0.0);
     r.script.api().update(|s| s.visible_players = visible);
-    r.run(50);
-    assert!(r.drawn().contains(&21), "still fading");
-    let during = x_of(&r, 21);
-    assert!(
-        (during - before - 150.0).abs() < 1.0,
-        "it moved with its ship: {before} then {during}"
-    );
+    r.run(100);
+    assert!(r.drawn().contains(&33), "fading");
+    let fading: Vec<_> = r
+        .under
+        .iter()
+        .zip(&r.under_at)
+        .filter(|(k, _)| k.starts_with("33:"))
+        .map(|(_, at)| at.0)
+        .collect();
+    assert!(!fading.is_empty());
+    assert!(fading.iter().all(|f| *f == Some(33)), "{fading:?}");
     r.run(600);
-    assert!(!r.drawn().contains(&21), "faded out");
+    assert!(!r.drawn().contains(&33), "faded out");
     assert!(r.drawn().contains(&99));
 }
 

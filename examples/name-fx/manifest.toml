@@ -1,5 +1,5 @@
 pack_id = "foundation.name-fx"
-version = "1.0.0"
+version = "1.1.0"
 api_version = 2
 cosmetic = true
 name = "Name Effects"
@@ -16,4 +16,4 @@ license = "GPL-2.0-or-later"
 "assets/img/puff.png" = "1d555db4d4c8e63f68a62cd68ed4aa18185de4aed9c9e5b412685e3223ce0350"
 "assets/img/spark.png" = "c816ed330f89d874d1fa45f5986b840af213cbca53e09389d5dd2bd850b08167"
 "assets/img/star.png" = "ed0d285dafe3bf045f55c9cdf614a3367bd3e3bfa0c99ab5e77a9729c6b6a493"
-"scripts/main.lua" = "4cfc92569fafaf4579272fb0a75e1bfb898aae3c9f07ec54c4380d5b0cad0db8"
+"scripts/main.lua" = "fe600408f7091419c2447da2d282c5d3a6951c175e99c664924e623c96555d76"

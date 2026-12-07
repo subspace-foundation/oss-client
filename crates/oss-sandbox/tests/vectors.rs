@@ -273,6 +273,7 @@ fn style_json(s: &Style) -> Json {
             Json::Object(o)
         }),
     );
+    put("follow", s.follow.map(|v| json!(v)));
     Json::Object(o)
 }
 
@@ -795,5 +796,6 @@ fn client_pack_api() {
         "lua-client-api/game-state.json",
         "lua-client-api/widgets.json",
         "lua-client-api/sound-music.json",
+        "lua-client-api/follow.json",
     ]);
 }

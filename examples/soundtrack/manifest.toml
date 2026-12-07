@@ -1,0 +1,19 @@
+pack_id = "foundation.soundtrack"
+version = "1.0.0"
+api_version = 2
+name = "Soundtrack"
+description = "Two looping music tracks in Ogg Vorbis that fade and crossfade, kill sounds that rise in pitch with a streak, placed sounds for kills nearby, and a now-playing window. Shows off pack sound and music (API 2)."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[files]
+"assets/fonts/display.png" = "e1238fbcc4e35c65274cf6a4d1e6c780eaf00a73f72f0d2a8fcad69dbb7eb890"
+"assets/img/bar.png" = "d892dcb769df4ba1a53e03f226c828b4fd7ab59dcfda49b3d47686afd4c668ce"
+"scripts/main.lua" = "c5186400d65bcc504ef2006112983db46eb9ca72b062cb12ed42d933fc0bfcdd"
+"sounds/arena.ogg" = "af27ce7f9b83547e5465ec8fb079d29eb2e5c5f65b381e12da10852c90b0dc9b"
+"sounds/blip.wav" = "04deee0c5aec0e6d615b38c337a5fcd257bd5289f8b28ef2d0ec4abbbfcbdbc8"
+"sounds/death.wav" = "1beda19e570ea287a77911ac67e78e84efc41bda9c32d49113a7661d17d3cdb2"
+"sounds/drift.ogg" = "625e453ae9fe2507012f88af475d045dc0e992a364884ede7c0df4a7a63e4184"
+"sounds/flag.wav" = "08297a467a3e54752bc8cbc14aa52d125ef39ecc36db3def53c8c8958abb285e"
+"sounds/kill.wav" = "2561476583210a57ab1a33ef398021c67afe893293917444b0fcb25db25f8dee"
+"sounds/streak.wav" = "d6a385d0b414df89758c29232e6067deed86c2c57052b41c964c4522686fa122"

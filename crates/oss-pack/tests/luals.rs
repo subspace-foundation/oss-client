@@ -518,7 +518,9 @@ fn the_client_stub_matches_the_spec() {
     // function for `all`.
     for row in spec.table_after("| Option | On | Values |") {
         let option = cell_names(&row[0]).remove(0);
-        let on = if row[1].trim() == "all" {
+        // "all", or "all, in ..." for an option some contexts refuse
+        // (`follow`: world and under only).
+        let on = if row[1].trim() == "all" || row[1].trim().starts_with("all,") {
             ["panel", "text", "button", "image", "rect", "line"]
                 .map(String::from)
                 .to_vec()

@@ -44,6 +44,9 @@ use mlua::chunk::ChunkMode;
 #[cfg(feature = "lua")]
 use mlua::{Function, Lua, MultiValue, Table, VmState};
 
+/// The Lua engine binding, for profiles built outside this crate.
+#[cfg(feature = "lua")]
+pub use mlua;
 pub use value::Value;
 #[cfg(not(feature = "lua"))]
 mod off;
@@ -351,6 +354,11 @@ pub enum Effect {
         base: u32,
         changes: std::collections::BTreeMap<String, Option<Vec<u8>>>,
     },
+    /// An effect of the profile's own, pushed through [`Host::effect`]: an
+    /// index into a list the profile keeps. It keeps the profile's effects in
+    /// order with `print` and the other effects of the call. Client packs
+    /// never produce it.
+    Host(u64),
 }
 
 /// Why the client ended a pack's key capture: the `reason` of the
@@ -1161,6 +1169,41 @@ impl<A: Api> Script<A> {
             return Outcome::failed(ErrorClass::Runtime, format!("no function '{name}'"));
         };
         let (outcome, elapsed) = state.run(|lua| f.call::<MultiValue>(args(lua)?));
+        self.account(&outcome, elapsed, now_ms);
+        outcome
+    }
+
+    /// Whether a timer is due by `now_ms`, so that [`Script::advance_to`]
+    /// would run one.
+    pub fn timer_due(&self, now_ms: u64) -> bool {
+        self.running().is_some_and(|s| {
+            s.shared
+                .timers
+                .borrow()
+                .list
+                .iter()
+                .any(|t| t.due <= now_ms)
+        })
+    }
+
+    /// Calls a function that `pick` takes out of the script's state, such
+    /// as a handler a profile stored when the script registered it, with the
+    /// arguments `pick` builds. It is one call, like [`call_with`](Self::call_with):
+    /// its own budget, overrun accounting, and `disabled` when the script is
+    /// not running.
+    pub fn call_function(
+        &mut self,
+        now_ms: u64,
+        pick: impl FnOnce(&Lua) -> mlua::Result<(Function, MultiValue)>,
+    ) -> Outcome {
+        let Some(state) = self.running() else {
+            return self.not_running();
+        };
+        state.shared.now.set(now_ms);
+        let (outcome, elapsed) = state.run(|lua| {
+            let (f, args) = pick(lua)?;
+            f.call::<MultiValue>(args)
+        });
         self.account(&outcome, elapsed, now_ms);
         outcome
     }
