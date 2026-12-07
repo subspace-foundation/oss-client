@@ -1,6 +1,10 @@
 -- Calls the whole client pack API once, so the language server check in CI
 -- (the `luals` job) sees every stub used the way the spec describes it.
 -- Not a pack: it is never loaded by a client.
+--
+-- The hooks' parameters are typed with `---@param`, so their calls are
+-- checked on every run: without it the language server takes their types
+-- from the stubs' definitions of the hooks only on some runs.
 
 local log = {}
 
@@ -19,10 +23,12 @@ end
 
 function on_unload() log = {} end
 
+---@param name string
 function on_arena_enter(name) log[#log + 1] = name end
 
 function on_arena_leave() log[#log + 1] = oss.arena_name() or '' end
 
+---@param dt number
 function on_tick(dt)
   local me = oss.me()
   if me and me.alive then
@@ -38,11 +44,13 @@ function on_tick(dt)
   end
 end
 
+---@param g oss.Draw
 function on_draw_world(g)
   local x, y = g.from_world(10, 20)
   g.line(x, y, x + 16, y, { color = 'green' })
 end
 
+---@param ui oss.Draw
 function on_draw_hud(ui)
   local w = ui.text_width('Hello')
   ui.panel(10, 10, w + 20, 60, { title = 'Check' })
@@ -55,6 +63,7 @@ function on_draw_hud(ui)
   ui.line(0, 0, hx, hy)
 end
 
+---@param ev oss.UiEvent
 function on_ui_event(ev)
   if ev.kind == 'key' and ev.key == 'F8' and ev.down then
     oss.sound('sounds/ping.wav')
@@ -64,13 +73,16 @@ function on_ui_event(ev)
   end
 end
 
+---@param payload string
 function on_ext(payload) log[#log + 1] = payload end
 
+---@param ev oss.KillEvent
 function on_kill(ev)
   log[#log + 1] = ev.killer.name .. ev.killed.pid .. ev.bounty .. ev.flags
     .. ev.killer.ship .. ev.killed.freq
 end
 
+---@param ev oss.ChatEvent
 function on_chat(ev)
   local from = ev.from and ev.from.name or ''
   if ev.kind == 'public' or ev.kind == 'arena' then log[#log + 1] = from .. ev.text end
