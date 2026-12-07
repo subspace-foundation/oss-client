@@ -50,3 +50,34 @@ on a paid plan: a voice made with ElevenLabs Voice Design, every line spoken by 
 A zone that wants another voice adds a `voice` record and a `sounds/voice<id>/` folder;
 players pick it with a digit at the top of the menu. `scripts/voice-clips.py` treats any
 folder of `<code>.mp3` or `<code>.wav` takes the same way.
+
+## bots (`foundation.bots`)
+
+A window for the arena's bots (spec page `bots`, 0.1): B opens it when the chat line is empty
+(F7 or F6 for a pack the zone requires, which may not have a letter), and B or Esc closes it.
+Everyone sees the list of bots with each one's behaviour, ship and team. Players the zone lets
+manage bots (the `managebots` capability, in oss-server's `smod` group) also get the keys on the
+foot line, each one a button too:
+
+| View | Keys |
+| --- | --- |
+| The list | A add a bot, X remove them all (Y to confirm), a bot's Remove button |
+| A new bot | 1-8 ship, R behaviour (`roam` flies about and fires, `idle` sits still), T team (then digits, T again), N name (then letters and digits; Esc ends the name), D deploy, Esc back |
+
+The zone decides everything: who may, how many bots an arena and the zone take, and the names
+(an empty name lets the zone pick one). It starts each bot as a headless `oss-bot` that logs in on
+a one-time pass, holds it to the ship and team asked for, and takes it out on Remove, when its
+program ends, or when the arena has had no other player for a minute. The window shows the
+zone's answers on its status line and prints them to the client's log. While it is open the
+window holds the letter keys; after four idle seconds they go back to the chat line, and B or a
+click on any key takes them again.
+
+Offer it in a zone that loads the `bots` module:
+
+```
+cp packs/bots.zip <zone>/packs/foundation.bots-1.0.0.zip
+```
+
+and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 1.0.0`. The `[Bots]`
+section there sets the bot program, the caps and the burst limit.
+`scripts/bots-e2e.sh` runs it end to end against a local oss-server with real bots.

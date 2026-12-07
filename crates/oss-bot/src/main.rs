@@ -51,7 +51,8 @@ Usage: oss-bot --server <host:port> [options]
 Options:
   --server <host:port>   Zone to connect to (required)
   --name <name>          Login name (default oss-bot; numbered when --count > 1)
-  --password <pw>        Password (default empty)
+  --password <pw>        Password (default empty; without it, the OSS_BOT_PASSWORD
+                         environment variable, which other users can't list)
   --arena <name>         Arena to enter (default: any public arena)
   --ship <1-8|spec>      Ship to fly (default spec)
   --count <n>            Run n bots (default 1)
@@ -149,6 +150,21 @@ struct Options {
     die_every: Option<Duration>,
     trace: Option<PathBuf>,
     poll: Duration,
+}
+
+/// The environment variable a password can come in instead of `--password`.
+/// A program that starts bots (oss-server's `bots` module) puts a bot's
+/// one-time pass here, since any local user can list a command line.
+const PASSWORD_ENV: &str = "OSS_BOT_PASSWORD";
+
+/// The password to log in with: `--password` when given, else the
+/// environment's.
+fn password_or_env(given: String, env: Option<String>) -> String {
+    if given.is_empty() {
+        env.unwrap_or_default()
+    } else {
+        given
+    }
 }
 
 fn parse_args(
@@ -931,6 +947,10 @@ fn main() {
             std::process::exit(2);
         }
     };
+    opts.password = password_or_env(
+        std::mem::take(&mut opts.password),
+        std::env::var(PASSWORD_ENV).ok(),
+    );
     for line in startup_lines(&mechanisms) {
         log::info!("{line}");
     }
@@ -1171,6 +1191,21 @@ mod tests {
         for bad in ["--key F3", "--key x:F3", "--key 1:", "--key -1:F3"] {
             assert!(parse(&format!("--server x:1 {bad}")).is_err(), "{bad}");
         }
+    }
+
+    /// Without `--password` the password comes from the environment, and a
+    /// value that starts with `-` is still the value of the flag before it.
+    #[test]
+    fn the_password_may_come_from_the_environment_and_values_may_start_with_a_dash() {
+        let o = parse("--server x:1 --name Kestrel --arena -x")
+            .unwrap()
+            .unwrap();
+        assert_eq!(o.arena.as_deref(), Some("-x"));
+        assert_eq!(o.password, "");
+        assert_eq!(password_or_env(o.password, Some("pass".into())), "pass");
+        let o = parse("--server x:1 --password given").unwrap().unwrap();
+        assert_eq!(password_or_env(o.password, Some("pass".into())), "given");
+        assert_eq!(password_or_env(String::new(), None), "");
     }
 
     /// `--pack` repeats and keeps its order.

@@ -136,6 +136,20 @@ jobs:
             exit 1
           fi
 
+      - name: packs/bots.zip matches packs/bots/
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo run -q -p oss-pack -- pack packs/bots -o "$RUNNER_TEMP/bots.zip"
+          if ! git diff --exit-code -- packs/bots/manifest.toml; then
+            echo "::error::packs/bots/manifest.toml is out of date: run oss-pack pack packs/bots -o packs/bots.zip"
+            exit 1
+          fi
+          if ! cmp "$RUNNER_TEMP/bots.zip" packs/bots.zip; then
+            echo "::error::packs/bots.zip is not packs/bots/: run oss-pack pack packs/bots -o packs/bots.zip"
+            exit 1
+          fi
+
   # The browser build (wasm32), so nothing native-only creeps into it: the
   # client with Lua and without, and the crates it uses. Lua's engine (Luau,
   # C++) is compiled with the WASI SDK (web/wasi-env.sh), pinned here by
