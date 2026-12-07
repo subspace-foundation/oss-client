@@ -1,8 +1,9 @@
 //! The render smoke: the client run as a program, in a window, with
 //! `--screenshot`, and the frame it saves checked for being a picture.
 //!
-//! Two runs: `--sandbox` on the built-in map, and `--replay` of the recorded
-//! regression case in `../oss-session/tests/replays/`. Each must leave by
+//! Three runs: `--sandbox` on the built-in map, `--replay` of the recorded
+//! regression case in `../oss-session/tests/replays/`, and the start-up screen
+//! (the lobby) with no zone directory asked. Each must leave by
 //! itself, with success, within the time limit, and save a PNG that is a
 //! frame of the game rather than an empty one.
 //!
@@ -210,6 +211,21 @@ fn a_replay_plays_and_draws_a_frame() {
     let case = case.to_str().expect("a UTF-8 path");
     let frame = screenshot("replay", &["--replay", case]);
     assert_drawn("replay", frame);
+}
+
+/// The start-up screen, the lobby, draws with no arguments: its fonts are
+/// rasterised, its cover and panel textures painted, and the frame holds them.
+/// The settings turn the zone directory off, so the run asks no server and the
+/// lobby shows its empty state.
+#[test]
+#[ignore = "needs a display and a GPU or software driver; CI runs it under xvfb"]
+fn the_lobby_draws_a_frame() {
+    let scratch = Scratch::new("lobby-settings");
+    let settings = scratch.0.join("settings.ini");
+    std::fs::write(&settings, "[directory]\nservers = none\n").expect("write the settings");
+    let settings = settings.to_str().expect("a UTF-8 path");
+    let frame = screenshot("lobby", &["--config", settings, "--no-music"]);
+    assert_drawn("lobby", frame);
 }
 
 /// A ship whose frames are larger than the stock 36 by 36 is drawn centred on

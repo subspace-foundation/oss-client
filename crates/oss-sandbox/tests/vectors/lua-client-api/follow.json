@@ -1,0 +1,677 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.14.0",
+  "description": "The follow option: its style, motion with it, unknown pids, bad values, the HUD, and API 1.",
+  "cases": [
+    {
+      "id": "follow-under-image",
+      "description": "A shape with follow keeps its x, y as given: world pixels relative to the ship. The option is in its style.",
+      "section": "following-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_under(g)\n  g.image('img/glow.png', -32, -20, 64, 16, { follow = 2, tint = '#ff6a20', blend = 'add' })\n  g.line(-10, 8, 10, 8, { follow = 2 })\nend",
+        "steps": [
+          {
+            "call": "on_draw_under",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/glow.png": [
+              64,
+              64
+            ]
+          },
+          "me": {
+            "pid": 1,
+            "name": "Pilot 1",
+            "ship": 1,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot 1",
+              "ship": 1,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 0,
+              "label": {
+                "x": 600,
+                "y": 400,
+                "w": 56,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot 2",
+              "ship": 1,
+              "freq": 0,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 0,
+              "label": {
+                "x": 600,
+                "y": 400,
+                "w": 56,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "image",
+                    "asset": "img/glow.png",
+                    "x": -32,
+                    "y": -20,
+                    "w": 64,
+                    "h": 16,
+                    "style": {
+                      "follow": 2,
+                      "tint": "#ff6a20ff",
+                      "blend": "add"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "line",
+                    "x1": -10,
+                    "y1": 8,
+                    "x2": 10,
+                    "y2": 8,
+                    "color": null,
+                    "style": {
+                      "follow": 2
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "follow-world-with-motion",
+      "description": "follow goes with key, ease and pulse on the world layer; the motion runs on the relative values.",
+      "section": "following-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_world(g)\n  g.rect(-4, -4, 8, 8, { follow = 2, key = 'dot', ease = 0.2, pulse = { rate = 2, alpha = 0.3 } })\nend",
+        "steps": [
+          {
+            "call": "on_draw_world",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/glow.png": [
+              64,
+              64
+            ]
+          },
+          "me": {
+            "pid": 1,
+            "name": "Pilot 1",
+            "ship": 1,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot 1",
+              "ship": 1,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 0,
+              "label": {
+                "x": 600,
+                "y": 400,
+                "w": 56,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot 2",
+              "ship": 1,
+              "freq": 0,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 0,
+              "label": {
+                "x": 600,
+                "y": 400,
+                "w": 56,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": -4,
+                    "y": -4,
+                    "w": 8,
+                    "h": 8,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "follow": 2,
+                      "key": "dot",
+                      "ease": 0.2,
+                      "pulse": {
+                        "rate": 2,
+                        "alpha": 0.3
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "follow-unknown-pid",
+      "description": "A pid the client does not draw is not an error: the shape is kept and drawn once that player is.",
+      "section": "following-a-ship",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_under(g)\n  g.rect(0, 0, 4, 4, { follow = 99 })\nend",
+        "steps": [
+          {
+            "call": "on_draw_under",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/glow.png": [
+              64,
+              64
+            ]
+          },
+          "me": {
+            "pid": 1,
+            "name": "Pilot 1",
+            "ship": 1,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot 1",
+              "ship": 1,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 0,
+              "label": {
+                "x": 600,
+                "y": 400,
+                "w": 56,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot 2",
+              "ship": 1,
+              "freq": 0,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 0,
+              "label": {
+                "x": 600,
+                "y": 400,
+                "w": 56,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 4,
+                    "h": 4,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "follow": 99
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "follow-bad-values",
+      "description": "follow that is not an integer from 0 to 65535 is a runtime error.",
+      "section": "more-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local BAD = { { follow = 1.5 }, { follow = '2' }, { follow = -1 }, { follow = 65536 }, { follow = 0/0 } }\nlocal n = 0\nfunction on_draw_under(g)\n  n = n + 1\n  g.rect(0, 0, 1, 1, BAD[n])\nend",
+        "steps": [
+          {
+            "call": "on_draw_under",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_under",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_under",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_under",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_under",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/glow.png": [
+              64,
+              64
+            ]
+          },
+          "me": {
+            "pid": 1,
+            "name": "Pilot 1",
+            "ship": 1,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot 1",
+              "ship": 1,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 0,
+              "label": {
+                "x": 600,
+                "y": 400,
+                "w": 56,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot 2",
+              "ship": 1,
+              "freq": 0,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 0,
+              "label": {
+                "x": 600,
+                "y": 400,
+                "w": 56,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "follow-on-hud",
+      "description": "follow on the HUD is a runtime error: HUD shapes are in HUD units, not about a ship.",
+      "section": "more-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  ui.rect(0, 0, 4, 4, { follow = 2 })\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/glow.png": [
+              64,
+              64
+            ]
+          },
+          "me": {
+            "pid": 1,
+            "name": "Pilot 1",
+            "ship": 1,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot 1",
+              "ship": 1,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 0,
+              "label": {
+                "x": 600,
+                "y": 400,
+                "w": 56,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot 2",
+              "ship": 1,
+              "freq": 0,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 0,
+              "label": {
+                "x": 600,
+                "y": 400,
+                "w": 56,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "follow-api-1-ignored",
+      "description": "In an API 1 pack follow is an unknown option: ignored, and the effect has no style.",
+      "section": "more-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_world(g)\n  g.rect(10, 20, 4, 4, { follow = 2 })\nend",
+        "steps": [
+          {
+            "call": "on_draw_world",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 1,
+          "images": {
+            "img/glow.png": [
+              64,
+              64
+            ]
+          },
+          "me": {
+            "pid": 1,
+            "name": "Pilot 1",
+            "ship": 1,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot 1",
+              "ship": 1,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 0,
+              "label": {
+                "x": 600,
+                "y": 400,
+                "w": 56,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot 2",
+              "ship": 1,
+              "freq": 0,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 0,
+              "label": {
+                "x": 600,
+                "y": 400,
+                "w": 56,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 10,
+                    "y": 20,
+                    "w": 4,
+                    "h": 4,
+                    "color": null,
+                    "fill": null
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

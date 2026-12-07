@@ -42,6 +42,7 @@ give a name: then Enter plays as it always did.
 | Page Up / Page Down | Select a player in the stat box (and scroll the chat log while the menu is open) |
 | [ / ] | With the menu open: change the chat tab, leaving the menu up (see [Tabs and links](#tabs-and-links)) |
 | F3 | Zone browser (on the login screen) |
+| F4 | Switch the start-up screen's sound between the music (Night Shift) and the shipyard ambience; clicking the credit at the bottom left does the same |
 | F5 | Offline sandbox (on the login screen) |
 | F11 | Spectator mode on and off, as in Continuum (off goes back to the ship you last flew) |
 | Print Screen | Save a screenshot (a `screenshots` folder beside the settings file) |

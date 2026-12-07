@@ -14,26 +14,28 @@
 --   `label`), so a player the client doesn't show on screen gets nothing.
 -- * Only on the under layer, beneath ships, shots and names: an effect can
 --   never cover a ship or a name.
--- * The full effect on the 4 labels nearest the middle of the screen, a
---   glow alone on the next 8, nothing on the rest (the spec allows 8 and
---   16); at most 24 live particles per name; an effect fades out over half
---   a second when its label goes. The client's own caps (512 particles, 8 bursts a second,
---   the area cap) hold beneath that.
+-- * The full effect on the 8 labels nearest the middle of the screen, a
+--   glow alone on the next 16, nothing on the rest (the spec's budget); at
+--   most 24 live particles per name; an effect fades out over half a second
+--   when its label goes. The client's own caps (512 particles, 8 bursts a
+--   second, the area cap) hold beneath that.
 --
--- It is cheap on purpose, because the client runs the draw hooks on every
--- tick. A timer step (25 a second) does the work: it measures the labels,
--- builds each name's few shapes and starts the bursts. The under hook only
--- places those shapes at each ship; the client runs the flicker, twinkle
--- and spin (`pulse`, `spin`) every frame.
+-- It is cheap on purpose. A timer step (12.5 a second) does all the work:
+-- it builds each name's few shapes and starts a burst, and the hooks draw
+-- once after it (lua-client-api 0.14, "When draw hooks run"). Every shape
+-- follows its ship (`follow`), so the client places it every frame, and
+-- the client runs the flicker, twinkle, spin, orbit and fades (`pulse`,
+-- `spin`, `ease`) between steps. The pack has no `on_tick`, and its under
+-- hook reads no game state, so nothing runs on the ticks between steps.
+-- The HUD measures the labels every other step, and the step reads where
+-- the ships are only when it starts a burst.
 
 local HELLO, ALL, SET = 0x01, 0x11, 0x12
 local MAX_ENTRIES = 150
 
-local STEP = 0.04                  -- seconds between runs
--- The spec allows 8 full and 16 glows; the client re-runs the under hook
--- on every tick, so the pack keeps to fewer to stay well inside a pack's
--- CPU time.
-local FULL, GLOWS = 4, 8           -- labels with the full effect, then a glow
+local STEP = 0.08                  -- seconds between runs
+local MEASURE_EVERY = 2            -- steps between label measurements
+local FULL, GLOWS = 8, 16          -- labels with the full effect, then a glow
 local PER_NAME = 24                -- live particles per name
 local FADE = 0.5                   -- seconds to fade out
 local BURSTS_PER_SEC = 7           -- under the client's 8, for the whole pack
@@ -46,8 +48,8 @@ local IMG = {
 }
 
 local CLOCK = 0        -- seconds, a step at a time
-local T = 0            -- seconds, every tick (for the orbits)
-local MEASURE = true   -- the HUD measures the labels after each step
+local MEASURE = true   -- the HUD measures the labels after this step
+local STEPS = 0        -- steps so far
 local WORN = {}       -- pid -> effect id, from the zone
 local SEEN = {}       -- pid -> { fx, dx, dy, w, h, tier, x, y, fade, live, next }
 local LABELS = {}     -- pid -> { dx, dy, w, h, tier }: labels the HUD measured
@@ -114,7 +116,7 @@ end
 
 -- ---- a step: fades and the burst budget ----------------------------------------
 
-local SHAPES, COLOR, halo, orbit, burst_one -- below
+local SHAPES, COLOR, halo, burst_one -- below
 
 -- The work of a step: fades, the burst budget, which names get what, their
 -- shapes for the next runs of the under hook, and a burst.
@@ -124,7 +126,8 @@ local function step()
     ASKED = true
     oss.send(string.char(HELLO))
   end
-  MEASURE = true
+  STEPS = STEPS + 1
+  MEASURE = STEPS % MEASURE_EVERY == 0
   BUDGET = math.min(BURSTS_PER_SEC, BUDGET + STEP * BURSTS_PER_SEC)
   -- A label measured since the last step holds its effect up; one that has
   -- gone fades out, at its ship while the client draws that, else where it
@@ -155,6 +158,9 @@ local function step()
       SHAPES[s.fx](s.ops, pid .. ':', s, s.fade, k)
     elseif COLOR[s.fx] then
       halo(s.ops, pid .. ':', s, COLOR[s.fx], s.fade * 0.4, 8, 1)
+    end
+    for _, o in ipairs(s.ops) do
+      o[6].follow = pid
     end
   end
   burst_one()
@@ -315,6 +321,8 @@ COLOR = { '#ff6a20', '#ffd75e', '#6f7682', '#3fb8ff', '#8fd3ff', '#b48cff' }
 
 local function img(ops, key, path, x, y, w, h, o)
   o.key = key
+  -- Glide to each step's values (the fades, the orbits) between steps.
+  o.ease = o.ease or STEP
   ops[#ops + 1] = { path, x, y, w, h, o }
 end
 
@@ -391,25 +399,18 @@ end
 
 SHAPES[6] = function(ops, key, b, a, k) -- stars and a comet in orbit
   halo(ops, key, b, '#b48cff', a * 0.3, 8, 0.6)
-  -- The orbits move every frame, so the under hook places them (`orbit`);
-  -- here are their options.
-  b.orbit = {
-    { tint = '#fff3c4', blend = 'add', alpha = a, spin = 3, key = key .. 'o1' },
-    { tint = '#fff3c4', blend = 'add', alpha = a, spin = 3, key = key .. 'o2' },
-    { tint = '#9fd8ff', blend = 'add', alpha = a, key = key .. 'c' },
-  }
-end
-
--- The orbiting stars and the comet, placed from the tick clock.
-function orbit(g, s, x, y, k)
-  local cx, cy = x + s.w / 2, y + s.h / 2
-  local rx, ry = s.w / 2 + 12, s.h / 2 + 9
+  -- Each step puts the two stars and the comet a little further round, and
+  -- the client eases them there, so they glide.
+  local cx, cy = b.w / 2, b.h / 2
+  local rx, ry = b.w / 2 + 12, b.h / 2 + 9
   for i = 1, 2 do
-    local th = T * 1.6 + i * math.pi + k
-    g.image(IMG.star, cx + math.cos(th) * rx - 5, cy + math.sin(th) * ry - 5, 10, 10, s.orbit[i])
+    local th = CLOCK * 1.6 + i * math.pi + k
+    img(ops, key .. 'o' .. i, IMG.star, cx + math.cos(th) * rx - 5, cy + math.sin(th) * ry - 5, 10, 10,
+      { tint = '#fff3c4', blend = 'add', alpha = a, spin = 3 })
   end
-  local phi = -T * 1.1 + k
-  g.image(IMG.glow, cx + math.cos(phi) * rx - 6, cy + math.sin(phi) * ry - 6, 12, 12, s.orbit[3])
+  local phi = -CLOCK * 1.1 + k
+  img(ops, key .. 'c', IMG.glow, cx + math.cos(phi) * rx - 6, cy + math.sin(phi) * ry - 6, 12, 12,
+    { tint = '#9fd8ff', blend = 'add', alpha = a })
 end
 
 -- One burst a step, round the names with the full effect in turn, where
@@ -420,7 +421,7 @@ function burst_one()
   end
   local full = {}
   for pid, s in pairs(SEEN) do
-    if s.tier == 2 and LABELS[pid] and s.x then
+    if s.tier == 2 and LABELS[pid] then
       full[#full + 1] = pid
     end
   end
@@ -432,38 +433,33 @@ function burst_one()
   local pid = full[TURN]
   local s = SEEN[pid]
   local make = BURSTS[s.fx]
-  if make and s.next <= CLOCK then
-    local b = { x = s.x, y = s.y, w = s.w, h = s.h }
+  if not (make and s.next <= CLOCK) then
+    return
+  end
+  -- Where its ship is now: read only for the burst.
+  local at
+  for _, p in ipairs(oss.visible_players()) do
+    if p.pid == pid and p.on_screen then
+      at = p
+      break
+    end
+  end
+  if at then
+    local b = { x = at.x + s.dx, y = at.y + s.dy, w = s.w, h = s.h }
     if burst(s, make(b, pid % 97 / 97)) then
       s.next = CLOCK + 0.12
     end
   end
 end
 
-function on_tick(dt)
-  T = T + dt
-end
-
--- Runs on every tick: it only places each name's shapes at its ship.
+-- Runs after each step: draws each name's shapes, which follow its ship.
 function on_draw_under(g)
-  if next(SEEN) == nil then
-    return
-  end
-  for _, p in ipairs(oss.visible_players()) do
-    local s = p.pid and SEEN[p.pid]
-    if s and p.on_screen then
-      s.x, s.y = p.x + s.dx, p.y + s.dy
-    end
-  end
-  for pid, s in pairs(SEEN) do
-    local x, y, ops = s.x, s.y, s.ops
-    if x and ops then
+  for _, s in pairs(SEEN) do
+    local ops = s.ops
+    if ops then
       for i = 1, #ops do
         local o = ops[i]
-        g.image(o[1], x + o[2], y + o[3], o[4], o[5], o[6])
-      end
-      if s.orbit and s.tier == 2 and s.fx == 6 then
-        orbit(g, s, x, y, pid % 97 / 97)
+        g.image(o[1], s.dx + o[2], s.dy + o[3], o[4], o[5], o[6])
       end
     end
   end
