@@ -1,6 +1,13 @@
 -- foundation.time-trial: a race against the clock and against your own best
 -- lap, drawn in the world.
 --
+-- Pack API 2: the gates are ring images on the world layer, each keyed, and
+-- the client pulses the next one. The pack has no on_tick: a step 20 times
+-- a second (a timer) reads the ship and checks the gates, and the draw hooks
+-- run only after a step or an event. A step checks the whole way the ship
+-- flew since the last one, so no gate is missed, and dates a crossing by
+-- where along that way the ship passed closest to the gate's centre.
+--
 -- Gates are rings in the arena. Fly through gate 1 to start, then every gate
 -- in order and back through gate 1: that is a lap, and the next one starts at
 -- once. A course with a finish gate of its own ends there instead, and the
@@ -32,7 +39,14 @@ local COURSES = require('courses')
 local zone_settings, can_configure, configure = oss.settings, oss.can_configure, oss.configure
 ---@diagnostic enable: undefined-field
 
-local SEGMENTS = 28        -- sides of a drawn ring
+local GATE_IMG = 'assets/img/gate.png'
+local ARROW_IMG = 'assets/img/ghost.png'
+-- gate.png's ring is 60 of its 64-pixel half size: the box that puts the
+-- ring at a gate's radius is this much bigger.
+local RING_BOX = 64 / 60
+local NEAR = 1600          -- world pixels from the ship: gates farther are not drawn
+local FAR = 600            -- the next gate farther than this gets an arrow by the ship
+local STEP = 0.05          -- seconds between steps (20 a second)
 local SAMPLE = 0.125       -- seconds between ghost samples (8 a second)
 local MAX_LAP = 300        -- a lap longer than this is not recorded
 local ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
@@ -46,7 +60,7 @@ local arena                -- the arena's name, or nil
 local courses = {}
 local course               -- the course raced, or (between laps) the nearest
 local fits                 -- nil until checked against the map, then whether any course fits
-local clock = 0            -- seconds since the pack started, for pulsing
+local race_list            -- raceable()'s list, until the courses or their fit change
 
 -- The lap in progress.
 local running = false
@@ -54,9 +68,12 @@ local nextg = 1            -- the gate to fly through next
 local lap = 0              -- seconds into the lap
 local splits = {}          -- splits[i]: lap time at gate i (i >= 2)
 local samples = {}         -- the ghost being recorded, one encoded sample each
-local since_sample = 0
-local last_x, last_y       -- where the ship was last tick
+local next_sample = 0      -- the lap time of the next ghost sample
+local last_x, last_y       -- where the ship was at the last step
 local last_ship
+-- The player's ship at the last step, for the draw hooks (which then read
+-- nothing the client changes between calls): pid, x and y, or nil.
+local ship_pid, ship_x, ship_y
 
 -- Messages on the panel.
 local delta, delta_left = nil, 0
@@ -226,7 +243,7 @@ end
 -- zone's from its settings, else those in courses.lua. An arena's entry there
 -- is one course ({ name, gates, ... }) or a list of them.
 local function load_course()
-  courses, course, fits = {}, nil, nil
+  courses, course, fits, race_list = {}, nil, nil, nil
   reload_due = false
   if not arena then return end
   local own = decode_course(oss.load(key('course')))
@@ -261,13 +278,16 @@ local function forget_best()
   oss.save(key('ghost'), nil)
 end
 
--- The courses that can be raced: on the map, as far as is known yet.
+-- The courses that can be raced: on the map, as far as is known yet. The
+-- list is kept until the courses or their fit change.
 local function raceable()
-  local out = {}
-  for _, c in ipairs(courses) do
-    if c.fits ~= false then out[#out + 1] = c end
+  if not race_list then
+    race_list = {}
+    for _, c in ipairs(courses) do
+      if c.fits ~= false then race_list[#race_list + 1] = c end
+    end
   end
-  return out
+  return race_list
 end
 
 -- Gate i of a course; one past its last gate is its finish, if it has one.
@@ -298,17 +318,18 @@ end
 
 local function stop()
   running, nextg, lap = false, 1, 0
-  splits, samples, since_sample = {}, {}, 0
+  splits, samples, next_sample = {}, {}, 0
   delta_left = 0
 end
 
-local function start_lap()
-  running, nextg, lap = true, 2, 0
-  splits, samples, since_sample = {}, {}, SAMPLE
+-- A lap that started `ago` seconds before this step.
+local function start_lap(ago)
+  running, nextg, lap = true, 2, ago
+  splits, samples, next_sample = {}, {}, 0
 end
 
-local function finish_lap()
-  local t = lap
+-- The lap ends at lap time `t`, `lap - t` seconds before this step.
+local function finish_lap(t)
   local n = #course.gates
   splits[n + 1] = t
   local best = course.best
@@ -335,12 +356,16 @@ local function finish_lap()
   if course.finish then
     stop() -- back to START for the next one
   else
-    start_lap()
+    start_lap(lap - t)
   end
 end
 
--- Whether the segment from (ax, ay) to (bx, by) passes within r of (cx, cy).
-local function crosses(ax, ay, bx, by, cx, cy, r)
+-- Whether the ship, flying from (ax, ay) to (bx, by) since the last step,
+-- passed a gate at (cx, cy) of radius r: if it did, how far along (0 to 1)
+-- it was closest to the centre, else nil. A ship within r that is still
+-- closing on the centre at the end of the step has not passed it yet (the
+-- next step dates it), unless it is right on the centre.
+local function crossing(ax, ay, bx, by, cx, cy, r)
   local dx, dy = bx - ax, by - ay
   local len2 = dx * dx + dy * dy
   local t = 0
@@ -348,7 +373,9 @@ local function crosses(ax, ay, bx, by, cx, cy, r)
     t = math.max(0, math.min(1, ((cx - ax) * dx + (cy - ay) * dy) / len2))
   end
   local px, py = ax + dx * t - cx, ay + dy * t - cy
-  return px * px + py * py <= r * r
+  local d2 = px * px + py * py
+  if d2 > r * r or (t >= 1 and d2 > 0) then return nil end
+  return t
 end
 
 -- Between laps: the raceable course whose START is nearest (x, y).
@@ -367,9 +394,10 @@ local function through_gate(x, y)
     -- Any course's START starts its lap.
     for _, c in ipairs(raceable()) do
       local g = c.gates[1]
-      if crosses(last_x, last_y, x, y, g[1], g[2], g[3]) then
+      local k = crossing(last_x, last_y, x, y, g[1], g[2], g[3])
+      if k then
         course = c
-        start_lap()
+        start_lap((1 - k) * STEP)
         show('Go!', 'green', 1)
         oss.sound('sounds/start.wav')
         return
@@ -379,13 +407,16 @@ local function through_gate(x, y)
     return
   end
   local g = gate(course, nextg)
-  if not g or not crosses(last_x, last_y, x, y, g[1], g[2], g[3]) then return end
+  local k = g and crossing(last_x, last_y, x, y, g[1], g[2], g[3])
+  if not k then return end
+  -- The lap time when the ship passed closest to the gate's centre.
+  local at = lap - (1 - k) * STEP
   if nextg == finish_index(course) then
-    finish_lap()
+    finish_lap(at)
   else
-    splits[nextg] = lap
+    splits[nextg] = at
     if course.best_splits[nextg] then
-      delta, delta_left = lap - course.best_splits[nextg], 3
+      delta, delta_left = at - course.best_splits[nextg], 3
     end
     oss.sound('sounds/gate.wav')
     if course.finish then
@@ -417,13 +448,17 @@ local function check_fit()
       if c.fits == nil then c.fits = true end
     end
   end
+  race_list = nil
   fits = #raceable() > 0
   if course and course.fits == false then course = raceable()[1] or course end
 end
 
 ---------------------------------------------------------------- hooks
 
+local step -- below
+
 function on_load()
+  timer.every(STEP * 1000, function() step() end)
   for _, k in ipairs({ { 'edit', 'Home' }, { 'add', 'Insert' }, { 'remove', 'Delete' }, { 'save', 'End' } }) do
     if oss.bind_key(k[2]) then KEYS[k[1]] = k[2] end
   end
@@ -491,7 +526,7 @@ function on_arena_enter(name)
 end
 
 function on_arena_leave()
-  arena, course, courses = nil, nil, {}
+  arena, course, courses, race_list = nil, nil, {}, nil
   editing, setup = false, false
   stop()
 end
@@ -522,8 +557,9 @@ function on_configured(ok, reason)
   end
 end
 
-function on_tick(dt)
-  clock = clock + dt
+-- A step: the ship's place and the gates, 20 times a second.
+function step()
+  local dt = STEP
   -- A client that started the pack inside an arena without calling
   -- on_arena_enter (older clients did that) still gets its course.
   if not arena and oss.arena_name() then
@@ -541,14 +577,21 @@ function on_tick(dt)
     stop()
     last_ship = me and me.ship
     last_x = nil
+    ship_pid, ship_x, ship_y = nil, nil, nil
     return
   end
+  ship_pid, ship_x, ship_y = me.pid, me.x, me.y
   if running then
     lap = lap + dt
-    since_sample = since_sample + dt
-    if since_sample >= SAMPLE and lap <= MAX_LAP then
-      since_sample = since_sample - SAMPLE
-      samples[#samples + 1] = encode_sample(me.x, me.y, me.rotation or 0)
+    -- The ghost's samples are on a grid of SAMPLE seconds: each is placed
+    -- between the last step's place and this one's.
+    while next_sample <= lap and next_sample <= MAX_LAP do
+      local f = 1
+      if last_x then f = math.max(0, math.min(1, 1 - (lap - next_sample) / dt)) end
+      local x = last_x and (last_x + (me.x - last_x) * f) or me.x
+      local y = last_y and (last_y + (me.y - last_y) * f) or me.y
+      samples[#samples + 1] = encode_sample(x, y, me.rotation or 0)
+      next_sample = next_sample + SAMPLE
     end
   end
   if course and fits ~= false and not editing and not setup and last_x then
@@ -634,30 +677,90 @@ end
 
 ---------------------------------------------------------------- drawing
 
--- A ring of radius r round (x, y), in HUD units.
-local function ring(ui, x, y, r, color)
-  local px, py = x + r, y
-  for i = 1, SEGMENTS do
-    local a = i * 2 * math.pi / SEGMENTS
-    local nx, ny = x + math.cos(a) * r, y + math.sin(a) * r
-    ui.line(px, py, nx, ny, { color = color })
-    px, py = nx, ny
+-- Gate colours: hex, for the ring images' tint. Labels use colour names.
+local TINT = { white = '#e8eef5', yellow = '#ffd84a', green = '#5be37a' }
+local GHOST_TINT = '#6aa8ff'
+
+-- The next gate swings in size and brightness; the client runs it.
+local PULSE = { rate = 1, scale = 1.08, alpha = 0.55 }
+
+-- Whether world point (x, y), with radius r, is near enough the ship to
+-- draw. With no ship (spectating), everything is.
+local function near(x, y, r)
+  if not ship_x then return true end
+  local d = NEAR + r
+  return math.abs(x - ship_x) <= d and math.abs(y - ship_y) <= d
+end
+
+-- One gate's ring on the world layer, keyed so its pulse runs on.
+local function ring(g, k, x, y, r, color, pulse)
+  local h = r * RING_BOX
+  g.image(GATE_IMG, x - h, y - h, 2 * h, 2 * h, {
+    tint = TINT[color], key = k, pulse = pulse and PULSE or nil,
+  })
+end
+
+-- A course's gates to draw, its finish (if it has one) last.
+local function all_gates(c)
+  if not c.finish then return c.gates end
+  if not c.all then
+    c.all = {}
+    for i, g in ipairs(c.gates) do c.all[i] = g end
+    c.all[#c.all + 1] = c.finish
+  end
+  return c.all
+end
+
+local function draw_gates(g, gates, next_i, label_all, has_finish)
+  local n = #gates
+  local after = next_i and (next_i % n + 1)
+  if has_finish and next_i == n then after = nil end
+  for i, gt in ipairs(gates) do
+    local x, y, r = gt[1], gt[2], gt[3]
+    if near(x, y, r) then
+      local color = 'white'
+      if i == next_i then
+        color = 'yellow'
+      elseif running and next_i and (i < next_i and i > 1) then
+        color = 'green'
+      end
+      ring(g, 'gate' .. i, x, y, r, color, i == next_i)
+      if label_all or i == next_i or i == 1 then
+        local text = tostring(i - 1)
+        if i == 1 then
+          text = (running and not has_finish) and 'FINISH' or 'START'
+        elseif has_finish and i == n then
+          text = 'FINISH'
+        end
+        g.text(x, y - 6, text, { color = color, align = 'center' })
+      end
+    end
+  end
+  -- A faint guide from the next gate to the one after it, rim to rim.
+  if next_i and after and after ~= next_i then
+    local a, b = gates[next_i], gates[after]
+    local dx, dy = b[1] - a[1], b[2] - a[2]
+    local len = math.sqrt(dx * dx + dy * dy)
+    if len > a[3] + b[3] then
+      dx, dy = dx / len, dy / len
+      g.line(a[1] + dx * a[3], a[2] + dy * a[3], b[1] - dx * b[3], b[2] - dy * b[3],
+        { color = '#ffffff', alpha = 0.25, width = 2 })
+    end
   end
 end
 
--- The ghost: an arrowhead pointing along rotation (0 up, 9 degrees a step).
-local function ship_mark(ui, x, y, rot, size, color)
-  local a = rot * 2 * math.pi / 40
-  local fx, fy = math.sin(a), -math.cos(a)
-  local sx, sy = -fy, fx
-  local tipx, tipy = x + fx * size, y + fy * size
-  local lx, ly = x - fx * size * 0.7 + sx * size * 0.7, y - fy * size * 0.7 + sy * size * 0.7
-  local rx, ry = x - fx * size * 0.7 - sx * size * 0.7, y - fy * size * 0.7 - sy * size * 0.7
-  local bx, by = x - fx * size * 0.3, y - fy * size * 0.3
-  ui.line(tipx, tipy, lx, ly, { color = color })
-  ui.line(lx, ly, bx, by, { color = color })
-  ui.line(bx, by, rx, ry, { color = color })
-  ui.line(rx, ry, tipx, tipy, { color = color })
+-- Between laps in an arena with several courses: every START, named.
+local function draw_starts(g)
+  for i, c in ipairs(raceable()) do
+    local gt = c.gates[1]
+    local x, y, r = gt[1], gt[2], gt[3]
+    if near(x, y, r) then
+      local color = c == course and 'yellow' or 'white'
+      ring(g, 'start' .. i, x, y, r, color, c == course)
+      g.text(x, y - 12, 'START', { color = color, align = 'center' })
+      g.text(x, y + 2, c.name, { color = color, align = 'center' })
+    end
+  end
 end
 
 -- Where the ghost was `t` seconds into its lap, between two samples.
@@ -675,104 +778,64 @@ local function ghost_at(t)
   return ax + (bx - ax) * k, ay + (by - ay) * k, (ra + (rb - ra) * k) % 40
 end
 
--- An arrow at the edge of the screen toward (x, y), with how far it is.
-local function edge_arrow(ui, x, y, dist, color)
-  local cx, cy = ui.width / 2, ui.height / 2
-  local dx, dy = x - cx, y - cy
-  local len = math.sqrt(dx * dx + dy * dy)
-  if len < 1 then return end
-  dx, dy = dx / len, dy / len
-  local m = 28
-  local sx = math.abs(dx) > 0.001 and (cx - m) / math.abs(dx) or math.huge
-  local sy = math.abs(dy) > 0.001 and (cy - m) / math.abs(dy) or math.huge
-  local s = math.min(sx, sy)
-  local ax, ay = cx + dx * s, cy + dy * s
-  local px, py = -dy, dx
-  local tipx, tipy = ax + dx * 12, ay + dy * 12
-  ui.line(ax - px * 9, ay - py * 9, tipx, tipy, { color = color })
-  ui.line(ax + px * 9, ay + py * 9, tipx, tipy, { color = color })
-  ui.line(ax - px * 9 - dx * 6, ay - py * 9 - dy * 6, tipx - dx * 6, tipy - dy * 6, { color = color })
-  ui.line(ax + px * 9 - dx * 6, ay + py * 9 - dy * 6, tipx - dx * 6, tipy - dy * 6, { color = color })
-  local label = string.format('%d', math.floor(dist / 16 + 0.5))
-  ui.text(ax - dx * 20, ay - dy * 20 - 6, label, { color = color, align = 'center' })
+-- The angle of (x, y) from the x axis, as atan2(y, x).
+local function angle(x, y)
+  if x > 0 then return math.atan(y / x) end
+  if x < 0 then return math.atan(y / x) + (y >= 0 and math.pi or -math.pi) end
+  if y > 0 then return math.pi / 2 end
+  if y < 0 then return -math.pi / 2 end
+  return 0
 end
 
-local function on_screen(ui, x, y, r)
-  return x + r >= 0 and y + r >= 0 and x - r <= ui.width and y - r <= ui.height
+-- An arrow beside the ship toward the next gate, with how far it is, while
+-- the gate is far: it follows the ship, so the client keeps it there.
+local function gate_arrow(g, gt)
+  local dx, dy = gt[1] - ship_x, gt[2] - ship_y
+  local dist = math.sqrt(dx * dx + dy * dy)
+  if dist <= FAR then return end
+  dx, dy = dx / dist, dy / dist
+  local ax, ay = dx * 90, dy * 90
+  -- ghost.png points up; turn it clockwise toward (dx, dy).
+  g.image(ARROW_IMG, ax - 12, ay - 12, 24, 24, {
+    tint = TINT.yellow, rotate = angle(-dy, dx), follow = ship_pid, key = 'arrow',
+  })
+  g.text(dx * 122, dy * 122 - 6, string.format('%d', math.floor(dist / 16 + 0.5)), {
+    color = 'yellow', align = 'center', follow = ship_pid, key = 'arrow_dist',
+  })
 end
 
--- A course's gates to draw, its finish (if it has one) last.
-local function all_gates(c)
-  if not c.finish then return c.gates end
-  if not c.all then
-    c.all = {}
-    for i, g in ipairs(c.gates) do c.all[i] = g end
-    c.all[#c.all + 1] = c.finish
-  end
-  return c.all
-end
+-- The ghost's last drawn rotation, so it turns the short way.
+local ghost_turn = 0
 
-local function draw_gates(ui, zoom, gates, next_i, label_all, has_finish)
-  local n = #gates
-  local after = next_i and (next_i % n + 1)
-  if has_finish and next_i == n then after = nil end
-  for i, g in ipairs(gates) do
-    local x, y = ui.from_world(g[1], g[2])
-    local r = g[3] * zoom
-    if on_screen(ui, x, y, r + 16) then
-      local color = 'white'
-      if i == next_i then
-        color = 'yellow'
-        ring(ui, x, y, r + 3 + 2 * math.sin(clock * 6), 'yellow')
-      elseif i == after then
-        color = 'white'
-      elseif running and next_i and (i < next_i and i > 1) then
-        color = 'green'
-      end
-      ring(ui, x, y, r, color)
-      local text = tostring(i - 1)
-      if i == 1 then
-        text = (running and not has_finish) and 'FINISH' or 'START'
-      elseif has_finish and i == n then
-        text = 'FINISH'
-      end
-      if label_all or i == next_i or i == 1 then
-        ui.text(x, y - 6, text, { color = color, align = 'center' })
-      end
+function on_draw_world(g)
+  if not arena then return end
+  if editing or setup then
+    draw_gates(g, draft, nil, true, false)
+  elseif course and fits ~= false then
+    if running or #raceable() <= 1 then
+      draw_gates(g, all_gates(course), nextg, false, course.finish ~= nil)
+    else
+      draw_starts(g)
     end
-  end
-  -- A dotted guide from the next gate to the one after it.
-  if next_i and after and after ~= next_i then
-    local a, b = gates[next_i], gates[after]
-    local ax, ay = ui.from_world(a[1], a[2])
-    local bx, by = ui.from_world(b[1], b[2])
-    local dx, dy = bx - ax, by - ay
-    local len = math.sqrt(dx * dx + dy * dy)
-    if len > 1 then
-      local steps = math.min(24, math.floor(len / 24))
-      for k = 1, steps - 1, 2 do
-        local t0, t1 = k / steps, (k + 0.5) / steps
-        ui.line(ax + dx * t0, ay + dy * t0, ax + dx * t1, ay + dy * t1, { color = 'white' })
+    local gt = gate(course, nextg)
+    if gt and ship_pid then gate_arrow(g, gt) end
+    if running then
+      -- The ghost: an arrowhead pointing along its rotation (0 up, 9
+      -- degrees a step), eased between steps by the client.
+      local hx, hy, hr = ghost_at(lap)
+      if hx and near(hx, hy, 0) then
+        local turn = hr * 2 * math.pi / 40
+        turn = turn + 2 * math.pi * math.floor((ghost_turn - turn) / (2 * math.pi) + 0.5)
+        ghost_turn = turn
+        g.image(ARROW_IMG, hx - 14, hy - 14, 28, 28, {
+          tint = GHOST_TINT, alpha = 0.8, rotate = turn, key = 'ghost', ease = 0.08,
+        })
       end
     end
   end
 end
 
--- Between laps in an arena with several courses: every START, named.
-local function draw_starts(ui, zoom)
-  for _, c in ipairs(raceable()) do
-    local g = c.gates[1]
-    local x, y = ui.from_world(g[1], g[2])
-    local r = g[3] * zoom
-    if on_screen(ui, x, y, r + 16) then
-      local color = c == course and 'yellow' or 'white'
-      if c == course then ring(ui, x, y, r + 3 + 2 * math.sin(clock * 6), 'yellow') end
-      ring(ui, x, y, r, color)
-      ui.text(x, y - 12, 'START', { color = color, align = 'center' })
-      ui.text(x, y + 2, c.name, { color = color, align = 'center' })
-    end
-  end
-end
+---------------------------------------------------------------- the HUD
 
 local function panel(ui)
   local w = 200
@@ -825,40 +888,6 @@ end
 
 function on_draw_hud(ui)
   if not arena then return end
-  local x0 = ui.from_world(0, 0)
-  local x1 = ui.from_world(1000, 0)
-  local zoom = (x1 - x0) / 1000
-  if editing or setup then
-    draw_gates(ui, zoom, draft, nil, true, false)
-  elseif course and fits ~= false then
-    if running or #raceable() <= 1 then
-      draw_gates(ui, zoom, all_gates(course), nextg, false, course.finish ~= nil)
-    else
-      draw_starts(ui, zoom)
-    end
-    local g = gate(course, nextg)
-    if g then
-      local gx, gy = ui.from_world(g[1], g[2])
-      if not on_screen(ui, gx, gy, 0) then
-        local me = oss.me()
-        local dist = 0
-        if me and me.x then
-          dist = math.sqrt((g[1] - me.x) ^ 2 + (g[2] - me.y) ^ 2)
-        end
-        edge_arrow(ui, gx, gy, dist, 'yellow')
-      end
-    end
-    if running then
-      local hx, hy, hr = ghost_at(lap)
-      if hx then
-        local sx, sy = ui.from_world(hx, hy)
-        if on_screen(ui, sx, sy, 20) then
-          ship_mark(ui, sx, sy, hr, 14 * math.max(zoom, 0.5), 'blue')
-          ui.text(sx, sy + 16, 'best', { color = 'blue', align = 'center' })
-        end
-      end
-    end
-  end
   if course or editing or setup then panel(ui) end
   if banner_left > 0 and banner then
     local w = ui.text_width(banner) + 24

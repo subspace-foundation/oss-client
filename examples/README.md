@@ -14,7 +14,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.0 | `751b8331799e15a58bdfe7c5fdad43eb130b77aee668be02d79c1bd2650f1d84` |
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
 | [Skins](skins) | `example.skins` | 1.0.0 | `dd4a2567cce42e5d50d97634d41db5e3a1afa5a69b5bb3bfb44826fd0402901c` |
-| [Time Trial](time-trial) | `foundation.time-trial` | 1.2.1 | `bbd4271ee05364a5c2b05efc56912baa2c32e608e80359c2c6153b40e2b91458` |
+| [Time Trial](time-trial) | `foundation.time-trial` | 1.3.0 | `c30dc52a00ce938079597901e45fc1593a154f91dc44cd617e1066269646e9ff` |
 | [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.1 | `352bcef8db24534d7948a6990b31bd9e989c7ea2e03dac91c495d072f921348d` |
 | [Name Effects](name-fx) | `foundation.name-fx` | 1.1.0 | `372cb56294fc4587f4e5be6b32f96a1a41300f738c78976e21698484c6b2b7ef` |
@@ -69,10 +69,10 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   file writes out the client's own levels, so a zone can copy it and change what it likes.
   [docs/lighting.md](../docs/lighting.md) says what each line does.
 
-- **Time Trial** (a showcase pack): a race against the clock through gates drawn in the
+- **Time Trial** (a showcase pack, `api_version = 2` from 1.3.0): a race against the clock through gates drawn in the
   arena. Fly through START, then every gate in order and back: the panel shows the lap time
   and, at each gate, how far ahead (green) or behind (red) of your best lap you are, and your
-  best lap flies beside you as a ghost. An arrow at the screen's edge points to the next gate.
+  best lap flies beside you as a ghost. An arrow by your ship points to the next gate while it is far.
   Best times, splits and the ghost are kept per zone with `oss.save`. Courses come from the
   zone first: staff the zone lets configure the pack press PgUp (or F8) for Setup, lay a course
   with Insert, Delete and End, and it is saved in the zone's pack settings for everyone in the
@@ -83,7 +83,14 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   gate of its own instead of ending back at START. Home opens a
   course editor that lays one by flying it (Insert adds a gate where you are, Delete removes
   the last, End saves it for you alone and prints a line ready for `courses.lua`); your own
-  course comes before the zone's. It needs nothing from a zone. Its tones are made by `example-tones.py`.
+  course comes before the zone's. It needs nothing from a zone. Its tones are made by `example-tones.py`,
+  and its gate ring and arrow by `example-art.py`.
+  It is cheap to run: it has no `on_tick`. A step 20 times a second (a timer) reads the ship
+  and checks the gates, so its draw hooks run after a step or an event, not on every tick. The
+  gates are tinted ring images on the world layer, and the client pulses the next one. A step
+  checks the whole way the ship flew since the last one, so no gate is missed. It dates a
+  crossing by where the ship passed closest to the gate's centre, as precisely as per-tick
+  timing.
 - **Hill** (a showcase pack): a ring the teams fight over, run by the zone. A team alone in
   the ring takes it, the team holding it scores a point a second, and the first to the target
   wins the round. The pack draws the ring in the world in team colours (yellow yours, blue
