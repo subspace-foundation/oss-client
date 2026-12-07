@@ -119,9 +119,28 @@ def parse_args(argv):
     p.add_argument("--make-test-ship", metavar="GLB",
                    help="build the kit's own test fighter, save it as this .glb; renders it "
                         "too if --model is not given")
+    g = p.add_argument_group("from a prompt (see README: Ships from a prompt)")
+    g.add_argument("--prompt", help="describe the ship; a text-to-3D service makes the model")
+    g.add_argument("--provider", default="meshy", choices=("meshy", "tripo", "hunyuan"),
+                   help="the service: meshy or tripo (paid, key in MESHY_API_KEY or "
+                        "TRIPO_API_KEY), or hunyuan (Hunyuan3D on your own machine, free)")
+    g.add_argument("--paid", action="store_true",
+                   help="allow paid calls; without it a paid service is never called")
+    g.add_argument("--candidates", type=int, default=1,
+                   help="models to make and preview, to pick one from (default 1)")
+    g.add_argument("--image", help="hunyuan: the picture to make the model from")
+    g.add_argument("--resume", metavar="TASK",
+                   help="fetch a meshy or tripo task made earlier (already paid for) by its id")
+    g.add_argument("--raw-prompt", action="store_true", help="send the words unchanged")
+    g.add_argument("--provider-option", action="append", default=[], metavar="KEY=VALUE",
+                   help="an extra field for the service's request (repeatable)")
     a = p.parse_args(join_signed_values(argv))
-    if not a.model and not a.make_test_ship:
-        p.error("--model is required")
+    if not a.model and not a.make_test_ship and not a.prompt and not a.image and not a.resume:
+        p.error("--model (or --prompt) is required")
+    if (a.prompt or a.image or a.resume) and a.model:
+        p.error("give --model or --prompt, not both")
+    if not 1 <= a.candidates <= 8:
+        p.error("--candidates must be 1-8")
     if not ss.MIN_FRAME <= a.frame <= ss.MAX_FRAME:
         p.error(f"--frame must be {ss.MIN_FRAME}-{ss.MAX_FRAME}")
     if not 0.3 <= a.fill <= 1.0:
@@ -660,7 +679,50 @@ def main():
         make_test_ship(args.make_test_ship)
         if not args.model:
             args.model = args.make_test_ship
-    model = os.path.abspath(args.model)
+    if args.prompt or args.image or args.resume:
+        return from_prompt(args)
+    render_model(args, os.path.abspath(args.model))
+
+
+def from_prompt(args):
+    """--prompt: get the model(s) from the service, then render. With
+    --candidates, render each one (sheet and GIF) and a contact sheet of their
+    nose-up frames, and stop there: run the kit again on the one you pick."""
+    import shipprompt
+    import providers
+    import sprites
+    name = (args.prompt or (os.path.splitext(os.path.basename(args.image))[0] if args.image
+                            else f"{args.provider}-{args.resume}"))
+    out = os.path.abspath(args.out or "".join(
+        c if c.isalnum() else "-" for c in name.lower()).strip("-")[:40] + ".png")
+    out_stem = os.path.splitext(out)[0]
+    try:
+        models = shipprompt.fetch(args.prompt, args.provider, args.candidates, out_stem,
+                                  paid=args.paid, raw=args.raw_prompt, image=args.image,
+                                  options=shipprompt.parse_options(args.provider_option), log=log,
+                                  resume=args.resume)
+    except (providers.ProviderError, ValueError, OSError) as e:
+        fail(str(e))
+    if len(models) == 1:
+        args.out = out
+        return render_model(args, os.path.abspath(models[0]))
+    noses = []
+    pack, args.pack = args.pack, None
+    for path in models:
+        args.out = os.path.splitext(path)[0] + ".png"
+        noses.append(render_model(args, os.path.abspath(path))[0][2][0])
+    contact = out_stem + "-candidates.png"
+    ss.write_png(contact, sprites.contact_sheet(noses))
+    log(f"wrote {contact}: the {len(models)} candidates, numbered from 1")
+    log("look at their GIFs, then render the one you pick, for example:")
+    again = f" --pack {pack}" if pack else " --pack <folder>"
+    log(f"  blender -b --python shipkit.py -- --model {os.path.relpath(models[0])}"
+        f" --out {os.path.relpath(out)}{again}")
+
+
+def render_model(args, model):
+    """Renders one model into its sheet(s), GIF and (with --pack) pack.
+    Returns [(tag, path, frames, sheet, roll sheet), ...]."""
     stem = os.path.splitext(os.path.basename(model))[0]
     out = os.path.abspath(args.out or os.path.join(os.path.dirname(model), stem + ".png"))
     out_stem = os.path.splitext(out)[0]
@@ -745,8 +807,9 @@ def main():
             if args.frame > ss.ROLL_FRAME_MAX:
                 roll_sheet = None
             sheets.append((args.sheet_id + i, fstem, sheet, roll_sheet))
+        import shipprompt
         ss.write_pack(args.pack, pack_id, sheets, name=args.pack_name,
-                      version=args.pack_version,
+                      version=args.pack_version, description=shipprompt.provenance(model),
                       authors=tuple(args.author) or ("Open SubSpace contributors",),
                       license_id=args.license)
         log(f"wrote pack folder {os.path.abspath(args.pack)} ({pack_id})")
@@ -755,6 +818,10 @@ def main():
             log(f"  sheet {sid}: assets/ships/{fstem}.png{roll}")
         log(f"next: oss-pack pack {args.pack}   then in arena.conf, for example:")
         log(f"  [ShipVisual]  JavelinSheet = {pack_id}:{args.sheet_id}   JavelinRadius = {radius}")
+        if shipprompt.provenance(model):
+            log("the model came from a generation service: check its terms for your plan "
+                "before a zone serves this pack")
+    return written
 
 
 if __name__ == "__main__":
