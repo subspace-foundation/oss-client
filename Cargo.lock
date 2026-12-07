@@ -2334,6 +2334,7 @@ version = "0.1.0-dev11"
 dependencies = [
  "env_logger",
  "log",
+ "oss-assets",
  "oss-proto",
  "oss-sandbox",
  "oss-session",

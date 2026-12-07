@@ -16,6 +16,9 @@ capture, `oss.read`) is from spec commit `76a7f71`
 `lua-client-api/settings.json` (the client API page at 0.9.0: pack
 settings) is from spec commit `bd107a2` (subspace-extensions#68).
 
+`lua-client-api/graphics-2.json` (the client API page at 0.10.0: graphics
+for API 2 packs) is from spec commit `5b815f2`.
+
 `source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.
 The server module API vectors (`lua-server-api/`) are not vendored: the client
 has no server profile. All of it is synthetic test data made for the spec.

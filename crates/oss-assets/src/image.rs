@@ -117,6 +117,27 @@ fn check_dimensions(width: u32, height: u32) -> Result<(), ImageError> {
     Ok(())
 }
 
+/// The width and height in pixels of every image among `files` (a pack's
+/// files by path), found by extension and decoded; files that are not
+/// images, or do not decode, are left out.
+pub fn image_sizes(
+    files: &std::collections::BTreeMap<String, Vec<u8>>,
+) -> std::collections::BTreeMap<String, (u32, u32)> {
+    files
+        .iter()
+        .filter(|(p, _)| {
+            let p = p.to_ascii_lowercase();
+            [".png", ".bmp", ".bm2", ".jpg", ".jpeg", ".gif"]
+                .iter()
+                .any(|e| p.ends_with(e))
+        })
+        .filter_map(|(p, data)| {
+            let img = decode_image(data).ok()?;
+            Some((p.clone(), (img.width, img.height)))
+        })
+        .collect()
+}
+
 /// Decodes a BMP, PNG, JPEG or GIF by sniffing its signature (`.bm2` files may be
 /// BMP or PNG; LVZ files use all four).
 pub fn decode_image(data: &[u8]) -> Result<Image, ImageError> {

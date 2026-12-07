@@ -9,6 +9,7 @@ use oss_sandbox::client::{
     ChatKind, ClientApi, ClientState, Command, GameEvent, PackSettings, Player, Screen, UiEvent,
     Walls,
 };
+use oss_sandbox::graphics::{Motion, Style, hex_text};
 use oss_sandbox::store::{Saved, Store};
 use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Release, Script, Value};
 use serde_json::{Value as Json, json};
@@ -84,16 +85,118 @@ fn effect_json(e: &Effect) -> Json {
         Effect::Sound { asset, volume, pos } => {
             json!({ "sound": { "asset": asset, "volume": volume, "x": pos.map(|p| p.0), "y": pos.map(|p| p.1) } })
         }
-        Effect::Draw { op, .. } => json!({ "ui": match op {
-            DrawOp::Panel { x, y, w, h, title } => json!({ "op": "panel", "x": x, "y": y, "w": w, "h": h, "title": title }),
-            DrawOp::Text { x, y, text, color, align } => json!({ "op": "text", "x": x, "y": y, "text": text, "color": color.map(|c| c.name()), "align": align.map(|a| a.name()) }),
-            DrawOp::Rect { x, y, w, h, color, fill } => json!({ "op": "rect", "x": x, "y": y, "w": w, "h": h, "color": color.map(|c| c.name()), "fill": fill }),
-            DrawOp::Line { x1, y1, x2, y2, color } => json!({ "op": "line", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "color": color.map(|c| c.name()) }),
-            DrawOp::Button { x, y, w, h, label, id } => json!({ "op": "button", "x": x, "y": y, "w": w, "h": h, "label": label, "id": id }),
-            DrawOp::Image { asset, x, y, w, h } => json!({ "op": "image", "asset": asset, "x": x, "y": y, "w": w, "h": h }),
+        Effect::Burst(b) => json!({ "burst": {
+            "layer": match b.layer { Layer::Hud => "hud", Layer::World => "world" },
+            "x": b.x, "y": b.y, "image": b.image, "count": b.count,
+            "speed": [b.speed.0, b.speed.1], "angle": [b.angle.0, b.angle.1], "life": [b.life.0, b.life.1],
+            "scale": [b.scale.0, b.scale.1], "alpha": [b.alpha.0, b.alpha.1],
+            "color": b.color.text(), "blend": b.blend.name(), "drag": b.drag, "gravity": b.gravity,
         }}),
+        Effect::Draw { op, style, .. } => {
+            let mut ui = json!(match op {
+                DrawOp::Panel { x, y, w, h, title } =>
+                    json!({ "op": "panel", "x": x, "y": y, "w": w, "h": h, "title": title }),
+                DrawOp::Text {
+                    x,
+                    y,
+                    text,
+                    color,
+                    align,
+                } =>
+                    json!({ "op": "text", "x": x, "y": y, "text": text, "color": color.map(|c| c.name()), "align": align.map(|a| a.name()) }),
+                DrawOp::Rect {
+                    x,
+                    y,
+                    w,
+                    h,
+                    color,
+                    fill,
+                } =>
+                    json!({ "op": "rect", "x": x, "y": y, "w": w, "h": h, "color": color.map(|c| c.name()), "fill": fill }),
+                DrawOp::Line {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    color,
+                } =>
+                    json!({ "op": "line", "x1": x1, "y1": y1, "x2": x2, "y2": y2, "color": color.map(|c| c.name()) }),
+                DrawOp::Button {
+                    x,
+                    y,
+                    w,
+                    h,
+                    label,
+                    id,
+                } =>
+                    json!({ "op": "button", "x": x, "y": y, "w": w, "h": h, "label": label, "id": id }),
+                DrawOp::Image { asset, x, y, w, h } =>
+                    json!({ "op": "image", "asset": asset, "x": x, "y": y, "w": w, "h": h }),
+            });
+            if let Some(st) = style {
+                if let Some(c) = st.color {
+                    ui["color"] = json!(hex_text(c));
+                }
+                ui["style"] = style_json(st);
+            }
+            json!({ "ui": ui })
+        }
         _ => json!({ "unknown": format!("{e:?}") }),
     }
+}
+
+/// The API 2 options a draw was given, as the vectors write them.
+fn style_json(s: &Style) -> Json {
+    let mut o = serde_json::Map::new();
+    let mut put = |k: &str, v: Option<Json>| {
+        if let Some(v) = v {
+            o.insert(k.into(), v);
+        }
+    };
+    let motion = |m: &Motion| {
+        let mut o = serde_json::Map::new();
+        for (k, v) in [
+            ("x", m.x),
+            ("y", m.y),
+            ("alpha", m.alpha),
+            ("scale", m.scale),
+            ("rotate", m.rotate),
+        ] {
+            if let Some(v) = v {
+                o.insert(k.into(), json!(v));
+            }
+        }
+        Json::Object(o)
+    };
+    put("alpha", s.alpha.map(|v| json!(v)));
+    put("blend", s.blend.map(|b| json!(b.name())));
+    put("rotate", s.rotate.map(|v| json!(v)));
+    put("scale", s.scale.map(|v| json!(v)));
+    put("pivot", s.pivot.map(|(a, b)| json!([a, b])));
+    put("tint", s.tint.map(|c| json!(hex_text(c))));
+    put("src", s.src.map(|r| json!(r)));
+    put("font", s.font.as_ref().map(|f| json!(f)));
+    put("font_advance", s.font_advance.map(|v| json!(v)));
+    put("width", s.width.map(|v| json!(v)));
+    put("key", s.key.as_ref().map(|k| json!(k)));
+    put("ease", s.ease.map(|v| json!(v)));
+    put("from", s.from.as_ref().map(motion));
+    put("spin", s.spin.map(|v| json!(v)));
+    put(
+        "pulse",
+        s.pulse.map(|p| {
+            let mut o = serde_json::Map::new();
+            o.insert("rate".into(), json!(p.rate));
+            if let Some(a) = p.alpha {
+                o.insert("alpha".into(), json!(a));
+            }
+            if let Some(v) = p.scale {
+                o.insert("scale".into(), json!(v));
+            }
+            Json::Object(o)
+        }),
+    );
+    Json::Object(o)
 }
 
 fn outcome_json(o: &Outcome) -> Json {
@@ -247,6 +350,18 @@ fn client_api(host: &Json) -> ClientApi {
         menu_keys_taken: strings("menu_keys_taken"),
         no_letter_menu_key: host["letter_menu_key"].as_bool() == Some(false),
         settings: settings(&host["settings"]),
+        api_version: host["api_version"].as_u64().unwrap_or(1) as u8,
+        images: host["images"]
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .map(|(k, v)| {
+                        let n = |i: usize| v[i].as_u64().unwrap() as u32;
+                        (k.clone(), (n(0), n(1)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
     })
 }
 
@@ -493,5 +608,6 @@ fn client_pack_api() {
         "lua-client-api/chat-input.json",
         "lua-client-api/menu-keys.json",
         "lua-client-api/settings.json",
+        "lua-client-api/graphics-2.json",
     ]);
 }

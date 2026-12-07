@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 oss-session.workspace = true
+oss-assets.workspace = true
 oss-sim.workspace = true
 oss-proto.workspace = true
 oss-sandbox = { workspace = true, features = ["lua"] }
