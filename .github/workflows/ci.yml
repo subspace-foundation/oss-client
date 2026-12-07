@@ -381,8 +381,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$f" -C "$RUNNER_TEMP/luals"
       - run: scripts/luals-check.sh "$RUNNER_TEMP/luals/bin/lua-language-server"
 
-  # The ship kit's image code (tools/ship-kit/shipsheet.py): plain Python and
-  # numpy, so its tests run without Blender.
+  # The ship kit's image code (tools/ship-kit/shipsheet.py) and its prompt
+  # path: plain Python and numpy, so the tests run without Blender. The
+  # generation services are a fake local server: no keys, no paid calls.
   ship-kit:
     runs-on: ubuntu-latest
     steps:
@@ -392,6 +393,7 @@ jobs:
           python-version: "3.12"
       - run: python -m pip install numpy==2.2.6
       - run: python -I tools/ship-kit/test_shipsheet.py
+      - run: python -I tools/ship-kit/test_prompt.py
 
   deny:
     runs-on: ubuntu-latest

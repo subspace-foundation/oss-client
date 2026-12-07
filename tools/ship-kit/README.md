@@ -61,7 +61,7 @@ blender -b --python shipkit.py -- --make-test-ship examples/test-fighter.glb --o
 Any `.glb`, `.gltf`, `.obj`, `.fbx`, `.stl`, `.ply` or `.blend` file. GLB is
 the best choice: it carries colours and textures in one file, and it is what
 text-to-3D tools such as Meshy, Tripo, Rodin or Hunyuan3D give you.
-[TEXT-TO-3D.md](TEXT-TO-3D.md) is a plan for doing that from one command.
+No model at all? Describe one: see [Ships from a prompt](#ships-from-a-prompt).
 
 Only use models you are allowed to use: your own, or ones with a licence that
 lets you share them (CC0 or CC-BY, for example). A zone sends its packs to
@@ -206,6 +206,136 @@ A pack ship sheet takes the roll sheet as its `roll_asset` (spec page
 client draws it while the ship thrusts across its travel. Roll images are
 limited to frames of 64 pixels or less.
 
+## Ships from a prompt
+
+Type what you want and a generation service makes it. There are two styles:
+
+| Style | Command | You get |
+|---|---|---|
+| **3D** (the main one) | `shipkit.py --prompt` | A 3D model from a text-to-3D service, rendered by the kit: fixed lights, team colours, roll sheet. |
+| **Pixel art** | `pixelship.py --prompt` | 2D sprites from PixelLab, in the stock ships' style. Each sprite is turned to make the 40 frames, so its light turns with it, and there is no roll sheet. |
+
+Both work the same way: **generate, look, pick, build a pack.**
+
+### Paying for it
+
+The services charge for each call. The kit never makes a paid call unless you
+add `--paid`. Without it, it tells you the service and roughly what a call
+costs, and sends nothing. In December 2026 the costs were:
+
+- **Meshy:** about 30 credits for a textured model.
+- **Tripo:** about $0.10-0.20.
+- **PixelLab:** a few credits per call, and every answer says what it used.
+- **Hunyuan3D on your own machine:** nothing per model, but it needs a recent
+  graphics card.
+
+Expect a few tries before you like one.
+
+Each service's API key goes in an environment variable, and only there:
+
+| Service | Variable |
+|---|---|
+| Meshy | `MESHY_API_KEY` |
+| Tripo | `TRIPO_API_KEY` |
+| PixelLab | `PIXELLAB_API_KEY` |
+
+```bash
+export MESHY_API_KEY=...     # from your account page on the service
+```
+
+Never put a key in a file in this folder or on a command line you share. The
+kit never prints the key.
+
+### 3D: a model from text
+
+```bash
+blender -b --python shipkit.py -- --prompt "a purple eggplant fighter with twin engines" \
+  --provider meshy --paid --out eggplant.png
+```
+
+The kit adds a few words to your prompt, so the service makes one game ship
+with no ground or background. `--raw-prompt` sends your words unchanged.
+
+The kit saves the model next to the sheet (`eggplant.glb`) with a note of
+where it came from (`eggplant.json`). It then renders the model like any
+other: sheet, GIF and, with `--pack`, a pack. To change the direction, tilt
+or colours, run the kit again on the GLB with `--model eggplant.glb`. That
+costs nothing.
+
+**Picking from several.** `--candidates 3` asks for three models, each a
+different take on your words. The kit renders each one
+(`eggplant-1.png` and `eggplant-1.gif`, and so on) and writes
+`eggplant-candidates.png` with their nose-up frames side by side, numbered.
+Then build the one you like:
+
+```bash
+blender -b --python shipkit.py -- --model eggplant-2.glb --out eggplant.png \
+  --pack eggplant-pack --pack-id myzone.eggplant --license CC0-1.0
+```
+
+**The services:**
+
+- `--provider meshy` (the default) or `--provider tripo` are paid.
+- `--provider hunyuan` uses Hunyuan3D's `api_server.py` running on your own
+  machine (free; set `HUNYUAN3D_URL` if it isn't at `http://127.0.0.1:8081`).
+  Its server makes a model from a picture, not from text, so give
+  `--image ship.png` instead of `--prompt`. A pixel-art candidate makes a
+  fine picture. The server must run on this machine: the kit only talks to
+  `127.0.0.1` or `localhost` over plain http. Everything else must be https
+  to a public address.
+- `--provider-option key=value` adds a field to the service's request, for
+  example `--provider-option texture_prompt="matte red paint"` (Meshy).
+
+**If something goes wrong after you paid.** The kit retries status checks
+and downloads when the network or the service hiccups. If it still fails,
+the error gives the task's id. Fetch that task later, at no new charge:
+
+```bash
+blender -b --python shipkit.py -- --provider meshy --resume <task id> --out eggplant.png
+```
+
+The kit never overwrites your files. If `eggplant.glb` (or a candidate's
+file) already exists, it stops before asking the service for anything:
+choose another `--out` or move the old file away.
+
+### Pixel art: sprites from text
+
+`pixelship.py` doesn't need Blender, only Python with numpy:
+
+```bash
+python3 pixelship.py --prompt "a purple eggplant fighter" --paid --out eggplant.png
+```
+
+One call asks PixelLab for a batch of about 36 ships at 36 pixels. It shows
+one or two of the stock ships as the style to match: the pixel scale,
+shading and outline, not the shape. The kit keeps the 8 that differ most
+(`--candidates`) and writes:
+
+- `eggplant-cand-1.png`, `eggplant-cand-2.png`, and so on;
+- `eggplant-candidates.png`, the contact sheet to pick from.
+
+`--batches 2` makes a second call with a different take, for more variety.
+`--style detailed` instead draws one 128-pixel sprite per call. `--random`
+makes up a brief for you.
+
+Build the one you like (free):
+
+```bash
+python3 pixelship.py --sprite eggplant-cand-3.png --out eggplant.png --pack eggplant-pack
+```
+
+`--sprite` works with any nose-up ship image you made yourself too: a PNG
+with a transparent (or black) background. `--turn 90` turns it first if its
+nose points another way.
+
+### Licences
+
+Whether you may share a generated ship depends on the service and your plan
+with it. Paid plans usually allow commercial use; free tiers may ask for
+credit or public sharing. The pack's description says which service made the
+ship and when. Check your plan's terms before a zone serves the pack: every
+player who joins downloads it.
+
 ## Tests
 
 The image code (`shipsheet.py`) has tests that don't need a model or
@@ -220,20 +350,32 @@ or, with your own Python:
 ```bash
 pip install numpy
 python3 test_shipsheet.py
+python3 test_prompt.py
 ```
 
-CI runs them the second way.
+`test_prompt.py` covers the prompt path. It answers in place of the services
+from a fake server on your own machine, so it needs no keys and spends
+nothing. CI runs both files the second way.
 
 ## Files
 
 - `shipkit.py`: the command; runs inside Blender.
 - `shipsheet.py`: shrinking, layout, PNG, GIF and pack writing (numpy only).
 - `test_shipsheet.py`: tests for `shipsheet.py`.
+- `pixelship.py`: pixel-art ships: PixelLab candidates, and a sheet from any
+  2D sprite (no Blender).
+- `shipprompt.py`: gets models from a text-to-3D service for `--prompt`.
+- `prompts.py`: the words added to a prompt, and random briefs.
+- `sprites.py`: turning a sprite into 40 frames, picking candidates that
+  differ, contact sheets.
+- `providers/`: one small adapter per service (Meshy, Tripo, Hunyuan3D,
+  PixelLab).
+- `test_prompt.py`: tests for all of the above, offline.
 - `examples/test-fighter.glb`: the kit's own test model, made by
   `--make-test-ship`, free to use (CC0).
 - `examples/test-fighter.png`, `test-fighter-red.png`, `test-fighter.gif`:
   what the kit makes from it (`--tint red=#e04040`).
 - `examples/test-fighter-roll.png`: its roll sheet (`--roll-sheet --camera
   perspective`).
-- `TEXT-TO-3D.md`: a design for typing a prompt and getting a ship, through
-  a text-to-3D service.
+- `TEXT-TO-3D.md`: how the prompt path is designed, and what is still to do.
+- `SHIP-LAB.md`: what a "Ship Lab" page on a website would need (not built).

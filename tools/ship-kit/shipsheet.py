@@ -256,11 +256,12 @@ def png_bytes(rgba):
 
 
 def read_png(data):
-    """PNG bytes (8-bit RGBA or RGB, non-interlaced) -> uint8 (H, W, 4).
-    Enough to read back what png_bytes and Blender write."""
+    """PNG bytes (8-bit RGBA, RGB, grey, grey+alpha or palette; not
+    interlaced) -> uint8 (H, W, 4). Enough for what png_bytes, Blender and the
+    generation services write."""
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("not a PNG")
-    pos, idat, ihdr = 8, b"", None
+    pos, idat, ihdr, plte, trns = 8, b"", None, None, None
     while pos < len(data):
         (n,) = struct.unpack(">I", data[pos : pos + 4])
         kind = data[pos + 4 : pos + 8]
@@ -269,11 +270,17 @@ def read_png(data):
             ihdr = struct.unpack(">IIBBBBB", body)
         elif kind == b"IDAT":
             idat += body
+        elif kind == b"PLTE":
+            plte = body
+        elif kind == b"tRNS":
+            trns = body
         pos += 12 + n
     w, h, depth, ctype, _, _, interlace = ihdr
-    if depth != 8 or ctype not in (2, 6) or interlace:
-        raise ValueError("only 8-bit RGB/RGBA, non-interlaced")
-    ch = 4 if ctype == 6 else 3
+    if depth != 8 or ctype not in (0, 2, 3, 4, 6) or interlace:
+        raise ValueError("only 8-bit, non-interlaced PNGs")
+    if ctype == 3 and plte is None:
+        raise ValueError("palette PNG without a palette")
+    ch = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[ctype]
     raw = np.frombuffer(zlib.decompress(idat), dtype=np.uint8).reshape(h, 1 + w * ch)
     out = np.zeros((h, w * ch), dtype=np.int32)
     prev = np.zeros(w * ch, dtype=np.int32)
@@ -300,6 +307,18 @@ def read_png(data):
         out[y] = cur
         prev = cur
     img = out.reshape(h, w, ch).astype(np.uint8)
+    if ctype == 3:
+        pal = np.zeros((256, 4), np.uint8)
+        pal[..., 3] = 255
+        colours = np.frombuffer(plte, np.uint8)[: 768].reshape(-1, 3)
+        pal[: len(colours), :3] = colours
+        if trns:
+            pal[: len(trns), 3] = np.frombuffer(trns, np.uint8)[:256]
+        return pal[img[..., 0]]
+    if ctype in (0, 4):
+        grey = np.repeat(img[..., :1], 3, axis=-1)
+        alpha = img[..., 1:2] if ctype == 4 else np.full((h, w, 1), 255, np.uint8)
+        return np.concatenate([grey, alpha], axis=-1)
     if ch == 3:
         img = np.concatenate([img, np.full((h, w, 1), 255, np.uint8)], axis=-1)
     return img
