@@ -86,7 +86,18 @@ HILL = {
     "round.wav": note(880.00, 0.18, volume=0.35, decay=10),
 }
 
-PACKS = {"chimes": CHIMES, "kill-streak": KILL_STREAK, "time-trial": TIME_TRIAL, "hill": HILL}
+NEON_HUD = {
+    # Your kill: one bright, short B.
+    "kill.wav": note(1975.5, 0.07, volume=0.3, decay=26),
+    # A streak: a fast run up E G# B E, ringing.
+    "streak.wav": join(note(659.25, 0.05, decay=16), note(830.61, 0.05, decay=16),
+                       note(987.77, 0.05, decay=16), note(1318.5, 0.45, decay=4)),
+    # Your streak ended: B down to E, soft.
+    "ended.wav": join(note(493.88, 0.08, volume=0.35, decay=12), note(329.63, 0.26, volume=0.35, decay=7)),
+}
+
+PACKS = {"chimes": CHIMES, "kill-streak": KILL_STREAK, "time-trial": TIME_TRIAL, "hill": HILL,
+         "neon-hud": NEON_HUD}
 
 
 def main():

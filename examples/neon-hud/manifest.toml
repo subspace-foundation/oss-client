@@ -1,0 +1,19 @@
+pack_id = "foundation.neon-hud"
+version = "1.0.0"
+api_version = 2
+name = "Neon HUD"
+description = "A glowing HUD for kills: a kill feed that slides in, a streak banner with sparks, an energy ring round your ship and stat cards. Shows off pack graphics (API 2)."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[files]
+"assets/fonts/display.png" = "e1238fbcc4e35c65274cf6a4d1e6c780eaf00a73f72f0d2a8fcad69dbb7eb890"
+"assets/img/glow.png" = "305696fa5ee36da8e8d0d767362355b4417f17c7a9f412afae8ab01d5e55a0d8"
+"assets/img/ring.png" = "e1a731746b6dcad761b78f4491d5773127c0203a11267fc222c89ae338767cc1"
+"assets/img/spark.png" = "f09641e016163d57b1e7a1f842f89ccb5ff51b6f6a23402bae440571a7eb2083"
+"assets/img/streak.png" = "509ef10bd0c3f9d5a2476ac352b086287055238f5a95242cccc0f627ede64bf6"
+"scripts/main.lua" = "c6bee62ab17042b324b52b65c1d20b632e185c184e4e492609530aad7c568e38"
+"sounds/ended.wav" = "b36f25ce1602c6fb8706f8297d9d1851f36d25b8cb8e6f1d7addecd6529a55ea"
+"sounds/kill.wav" = "b9b0f169b3b651595f3a40a33c6a465e5662a67f67a3ba009945a7b6aef2677b"
+"sounds/streak.wav" = "ba0324a827452fa148b1cdc69217137434055230ac9d771f4705a4e252996280"
+
