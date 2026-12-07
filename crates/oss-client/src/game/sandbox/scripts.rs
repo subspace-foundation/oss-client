@@ -181,6 +181,16 @@ impl Sandbox {
         }
     }
 
+    /// The player is in an arena whose map is in: packs hear
+    /// `on_arena_enter`, and `oss.arena_name()` gives its name. Called for
+    /// the connection's first arena and after each arena change.
+    pub(super) fn packs_enter_arena(&mut self) {
+        let out = self
+            .pack_host
+            .arena(Some(&self.pack_arena_name().unwrap_or_default()));
+        self.pack_requests(out);
+    }
+
     /// The arena name packs see: the one the client asked for, `""` for a
     /// public arena (the classic protocol never names it), and `None` offline.
     pub(super) fn pack_arena_name(&self) -> Option<String> {
