@@ -1,7 +1,7 @@
 ---
 id: lua-client-api
 title: Lua client pack API
-version: 0.11.0
+version: 0.11.1
 status: draft
 ops: [run]
 errors: []
@@ -545,7 +545,7 @@ empty, the field `nil`.
 
 | Value | Shown where |
 |---|---|
-| `oss.players()` | The stat box, which lists every player in the arena for every player. |
+| `oss.players()` | The stat box in its current view, which lists every player in the arena for every player. |
 | `visible_players()` `on_screen`, `rotation`, `label` | The ship's sprite, its facing and its name label, drawn on screen. |
 | `oss.flags()` | Flags drawn on screen or on the radar, in their owner's colour. |
 | `oss.balls()` | Balls drawn on screen or on the radar, and the ship drawn carrying one. |
@@ -553,17 +553,22 @@ empty, the field `nil`.
 | `oss.me().flags` | The carried-flags count on the HUD. |
 | `on_goal`, `on_flag_victory` | The arena message the client writes for them. |
 
-**`oss.players()`** returns a list, in the stat box's order, of
+**`oss.players()`** returns a list of
 `{ pid, name, freq, kills, deaths, points }` for every player in the arena,
-the player included, spectators too (they are listed in the stat box). It
-carries no ship and no position: a player's ship and place are shown only
-where the client draws them, which `visible_players()` gives.
+the player included, spectators too (they are listed in the stat box). It follows the stat box in its
+current view: the players in the order its rows are drawn, and `kills`,
+`deaths` and `points` each only when that view draws it, else `nil`. While
+the stat box is hidden, or shows something other than a row per player
+(team totals, for example), the list is empty. It carries no ship and no
+position: a player's ship and place are shown only where the client draws
+them, which `visible_players()` gives.
 
 **`visible_players()`** keeps its API 1 entries and adds, in API 2:
 
 | Field | Value |
 |---|---|
 | `on_screen` | `true` if the ship is drawn on screen, `false` if only on the radar. |
+| `ship` | Kept from API 1 for a ship drawn on screen; `nil` for a radar dot, since the radar does not show the ship type. |
 | `rotation` | 0–39, as for `oss.me()`. Only when `on_screen`: a radar dot has no facing. |
 | `label` | `{ x, y, w, h }` in [HUD units](#units): the box of the name label the client draws under the ship. Only when `on_screen` and the client draws a label. |
 
@@ -573,9 +578,11 @@ neutral flag. A flag carried by a ship is not on the map, so it is not
 listed; the player's own count is `oss.me().flags`.
 
 **`oss.balls()`** returns `{ id, x, y, carrier }` for each ball the client
-draws on screen or on the radar. `carrier` is the `pid` of the ship the
-client draws carrying it, if that player is in `visible_players()`, else
-`nil`; a carried ball is at its carrier's drawn position.
+draws on screen or on the radar. A carried ball is listed only when its
+carrier is drawn on screen: `carrier` is then that ship's `pid` and the ball
+is at its drawn position. A ball carried by a ship the pack cannot see on
+screen is not listed at all, since its place would give the ship away. A
+free ball has `carrier` `nil`.
 
 **`oss.scores()`** returns `{ teams = { [freq] = score }, timer = seconds }`
 with the team scores the client's scoreboard shows (an empty `teams` when it
@@ -1076,6 +1083,7 @@ effects.
 
 ## Changes
 
+- **0.11.1**: [What a pack can see](#what-a-pack-can-see): `oss.players()` follows the stat box's current view (its order, only the numbers it draws, empty while hidden or showing no player rows); a radar dot in `visible_players()` has no `ship`; a ball whose carrier is not drawn on screen is not listed. Vectors `radar-dot-no-ship`, `players-view-numbers` and `ball-hidden-carrier`.
 - **0.11.0**: [Game state (API 2)](#game-state-api-2): the rules for [what a pack can see](#what-a-pack-can-see), each value with where the client shows it; `oss.players`, `oss.flags`, `oss.balls`, `oss.scores`; `on_screen`, `rotation` and `label` in `visible_players()`; `oss.me().flags`; `on_goal` and `on_flag_victory`; [the under layer](#the-under-layer) (`on_draw_under`, `layer = "under"`); the host's `players`, `flags`, `balls`, `scores` and `hidden`, and the `goal` and `flag_victory` game steps.
 - **0.10.0**: [Graphics (API 2)](#graphics-api-2), for packs with `api_version = 2`. It adds:
   - hex colours, `alpha`, `blend`, `rotate`, `scale`, `pivot`, `tint`, image `src` frames and line `width`;

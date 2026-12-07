@@ -1,5 +1,5 @@
 ---@meta
--- lua-client-api 0.11.0
+-- lua-client-api 0.11.1
 --
 -- The client pack API, for editors: stubs for the Lua language server
 -- (LuaLS) that give completion and hover docs. The client provides the real

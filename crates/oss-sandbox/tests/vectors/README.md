@@ -19,8 +19,8 @@ settings) is from spec commit `bd107a2` (subspace-extensions#68).
 `lua-client-api/graphics-2.json` (the client API page at 0.10.0: graphics
 for API 2 packs) is from spec commit `5b815f2`.
 
-`lua-client-api/game-state.json` (the client API page at 0.11.0: game
-state for API 2 packs) is from spec commit `0816002`.
+`lua-client-api/game-state.json` (the client API page at 0.11.1: game
+state for API 2 packs) is from spec commit `07a1e5e`.
 
 `source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.
 The server module API vectors (`lua-server-api/`) are not vendored: the client

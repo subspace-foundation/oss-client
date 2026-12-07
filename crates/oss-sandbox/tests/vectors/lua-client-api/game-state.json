@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "lua-client-api",
-  "spec_version": "0.11.0",
+  "spec_version": "0.11.1",
   "description": "Game state for API 2 packs: the player list, on-screen fields, flags, balls, scores, announcements and the under layer, and that hidden things never appear.",
   "cases": [
     {
@@ -3096,6 +3096,206 @@
       }
     },
     {
+      "id": "radar-dot-no-ship",
+      "description": "In API 2 a ship shown only as a radar dot has no ship: the radar does not show the ship type. API 1 keeps it.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local function f(v) if v == nil then return '-' end return tostring(v) end\nlocal function row(t, keys) local o = {} for i, k in ipairs(keys) do o[i] = f(t[k]) end return table.concat(o, ',') end\nlocal function rows(list, keys) local o = {} for i, t in ipairs(list) do o[i] = row(t, keys) end return table.concat(o, ';') end\nfunction probe()\n  local o = {}\n  for i, v in ipairs(oss.visible_players()) do o[i] = v.pid .. ':' .. f(v.ship) end\n  return table.concat(o, ' ')\nend",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "1:0 2:3 3:-"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "players-view-numbers",
+      "description": "oss.players() gives only the numbers the stat box's current view draws; here a view that draws points only.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local function f(v) if v == nil then return '-' end return tostring(v) end\nlocal function row(t, keys) local o = {} for i, k in ipairs(keys) do o[i] = f(t[k]) end return table.concat(o, ',') end\nlocal function rows(list, keys) local o = {} for i, t in ipairs(list) do o[i] = row(t, keys) end return table.concat(o, ';') end\nfunction probe() return rows(oss.players(), { 'pid', 'kills', 'deaths', 'points' }) end",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ],
+          "players": [
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "freq": 1,
+              "points": 640
+            },
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "freq": 0,
+              "points": 1200
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "2,-,-,640;1,-,-,1200"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
       "id": "flags-shown",
       "description": "oss.flags() lists the flags the client draws, with the owner's freq or nil for a neutral flag.",
       "section": "what-a-pack-can-see",
@@ -3398,6 +3598,166 @@
               "values": [
                 2,
                 "0,8300,8100,2;1,7000,9000,-"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ball-hidden-carrier",
+      "description": "A ball carried by a ship the client does not show (here a cloaked ship) is not listed at all: no carrier and no position, since its place would show the ship. The carrier is still in the player list.",
+      "section": "what-a-pack-can-see",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local function f(v) if v == nil then return '-' end return tostring(v) end\nlocal function row(t, keys) local o = {} for i, k in ipairs(keys) do o[i] = f(t[k]) end return table.concat(o, ',') end\nlocal function rows(list, keys) local o = {} for i, t in ipairs(list) do o[i] = row(t, keys) end return table.concat(o, ';') end\nfunction probe()\n  local ids = {}\n  for _, b in ipairs(oss.balls()) do ids[#ids + 1] = b.id .. ':' .. f(b.carrier) end\n  local listed = false\n  for _, p in ipairs(oss.players()) do if p.pid == 4 then listed = true end end\n  return table.concat(ids, ' '), listed\nend",
+        "steps": [
+          {
+            "call": "probe",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "me": {
+            "pid": 1,
+            "name": "Pilot One",
+            "ship": 0,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "ship": 0,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192,
+              "on_screen": true,
+              "rotation": 10,
+              "label": {
+                "x": 620,
+                "y": 420,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "ship": 3,
+              "freq": 1,
+              "x": 8300,
+              "y": 8100,
+              "on_screen": true,
+              "rotation": 25,
+              "label": {
+                "x": 660,
+                "y": 395,
+                "w": 72,
+                "h": 12
+              }
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "ship": 5,
+              "freq": 1,
+              "x": 12000,
+              "y": 4000,
+              "on_screen": false,
+              "rotation": 7,
+              "label": {
+                "x": 0,
+                "y": 0,
+                "w": 88,
+                "h": 12
+              }
+            }
+          ],
+          "players": [
+            {
+              "pid": 1,
+              "name": "Pilot One",
+              "freq": 0,
+              "kills": 4,
+              "deaths": 1,
+              "points": 1200
+            },
+            {
+              "pid": 2,
+              "name": "Pilot Two",
+              "freq": 1,
+              "kills": 2,
+              "deaths": 3,
+              "points": 640
+            },
+            {
+              "pid": 3,
+              "name": "Pilot Three",
+              "freq": 1,
+              "kills": 0,
+              "deaths": 0,
+              "points": 0
+            },
+            {
+              "pid": 4,
+              "name": "Pilot Four",
+              "freq": 8025,
+              "kills": 0,
+              "deaths": 0,
+              "points": 15
+            }
+          ],
+          "balls": [
+            {
+              "id": 0,
+              "x": 8300,
+              "y": 8100,
+              "carrier": 2
+            },
+            {
+              "id": 1,
+              "x": 7000,
+              "y": 9000,
+              "carrier": null
+            }
+          ],
+          "hidden": [
+            {
+              "kind": "player",
+              "pid": 4,
+              "name": "Pilot Four",
+              "ship": 6,
+              "freq": 8025,
+              "x": 9100,
+              "y": 8200
+            },
+            {
+              "kind": "ball",
+              "id": 2,
+              "x": 9100,
+              "y": 8200,
+              "carrier": 4
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "0:2 1:-",
+                true
               ],
               "effects": []
             }
