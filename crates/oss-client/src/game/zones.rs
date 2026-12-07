@@ -338,6 +338,20 @@ impl ZoneBrowser {
         self.selected = (self.selected as i64 + rows as i64).clamp(0, last) as usize;
     }
 
+    /// While no address was typed or saved ([`Login::follow_list`]), puts the
+    /// highlighted zone's address in the form, so Fly goes to the zone the
+    /// screen shows. Run each frame the start-up screen is up.
+    pub fn lead(&self, login: &mut Login) {
+        if !login.follow_list {
+            return;
+        }
+        if let Some(z) = self.zones.get(self.selected)
+            && login.server != z.address
+        {
+            login.server.clone_from(&z.address);
+        }
+    }
+
     /// Picks a row outright, as a click on it does. Out-of-range is ignored
     /// rather than clamped: a click that lands on no row is not a choice.
     pub fn select(&mut self, row: usize) {
@@ -371,6 +385,7 @@ impl ZoneBrowser {
         };
         if let Some(address) = follow {
             login.server = address;
+            login.follow_list = false;
             login.error = None;
         }
     }
@@ -540,6 +555,65 @@ mod tests {
         b.selected = 1;
         b.form_keys(&mut l, &keys(&[KeyCode::ArrowUp]));
         assert_eq!(l.server, "127.0.0.1:6000");
+    }
+
+    /// With no address typed or saved, the address is the highlighted zone's,
+    /// following the highlight and the sort; once one is typed it stays.
+    #[test]
+    fn the_highlighted_zone_leads_the_address_until_one_is_typed() {
+        use super::super::login::Field;
+        let mut l = Login::default();
+        l.follow_list = true;
+        let mut b = ZoneBrowser::open(&[]);
+        b.lead(&mut l);
+        assert_eq!(
+            l.server,
+            Login::default().server,
+            "no zones, nothing to follow"
+        );
+        b.add(vec![zone("Quiet", "127.0.0.1:6001", 1)]);
+        b.lead(&mut l);
+        assert_eq!(l.server, "127.0.0.1:6001");
+        // A busier zone arrives and takes the top row, and the address with it.
+        b.add(vec![zone("Busy", "127.0.0.1:6002", 40)]);
+        b.lead(&mut l);
+        assert_eq!(l.server, "127.0.0.1:6002");
+        // Walking the list is picking a zone: the address is that zone's, and
+        // the list leads no longer.
+        l.focus_zones();
+        b.form_keys(&mut l, &keys(&[KeyCode::ArrowDown]));
+        assert_eq!(l.server, "127.0.0.1:6001");
+        assert!(!l.follow_list);
+        l.follow_list = true;
+        // Typing in the field makes it the player's.
+        l.focus_on(Field::Server);
+        l.input(&keys(&[KeyCode::Backspace]), false);
+        assert!(!l.follow_list);
+        let typed = l.server.clone();
+        b.select(0);
+        b.lead(&mut l);
+        assert_eq!(l.server, typed, "a typed address wins");
+    }
+
+    /// A saved address wins over the list from the start.
+    #[test]
+    fn a_saved_address_is_not_led_by_the_list() {
+        let dir = std::env::temp_dir().join(format!("oss-lead-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("scratch");
+        let file = dir.join("login.ini");
+        std::fs::write(&file, "server=127.0.0.1:7000\n").expect("login.ini");
+        let mut l = Login::load(Some(&file), None, Box::new(Login::default().into_base()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!l.follow_list);
+        let mut b = ZoneBrowser::open(&[]);
+        b.add(vec![zone("Busy", "127.0.0.1:6002", 40)]);
+        b.lead(&mut l);
+        assert_eq!(l.server, "127.0.0.1:7000");
+        // And a cold install, with nothing saved, is.
+        let mut cold = Login::load(None, None, Box::new(Login::default().into_base()));
+        assert!(cold.follow_list);
+        b.lead(&mut cold);
+        assert_eq!(cold.server, "127.0.0.1:6002");
     }
 
     /// Until the player picks a row the highlight means "top of the list", so it

@@ -129,6 +129,12 @@ pub struct Login {
     /// to the zone, and the first zone played writes `login.ini`, after which
     /// the form is the ordinary one.
     pub first_run: bool,
+    /// No zone address was saved in `login.ini`, given on the command line or
+    /// typed, and none picked from the list yet: the address follows the zone
+    /// highlighted at the top of the list
+    /// ([`crate::game::zones::ZoneBrowser::lead`]), so Fly goes where the screen
+    /// shows. Typing in the Zone address field, or picking a zone, ends it.
+    pub follow_list: bool,
     /// Everything the command line asked for that this form does not own.
     ///
     /// [`Self::submit`] lays its own five fields over this rather than building a
@@ -156,6 +162,7 @@ impl fmt::Debug for Login {
             .field("vault", &self.vault)
             .field("forget", &self.forget)
             .field("first_run", &self.first_run)
+            .field("follow_list", &self.follow_list)
             .field("base", &self.base)
             .finish()
     }
@@ -181,6 +188,7 @@ impl Default for Login {
             vault: false,
             forget: None,
             first_run: false,
+            follow_list: false,
             base: Box::new(ServerOptions {
                 server: String::new(),
                 name: String::new(),
@@ -208,6 +216,7 @@ impl Login {
     pub fn load(path: Option<&Path>, name: Option<&str>, base: Box<ServerOptions>) -> Login {
         let mut l = Login {
             base,
+            follow_list: true,
             ..Default::default()
         };
         if let Some(text) = path.and_then(|p| std::fs::read(p).ok()) {
@@ -217,7 +226,10 @@ impl Login {
                 };
                 let v: String = v.trim().chars().take(MAX_FIELD).collect();
                 match k.trim() {
-                    "server" if !v.is_empty() => l.server = v,
+                    "server" if !v.is_empty() => {
+                        l.server = v;
+                        l.follow_list = false;
+                    }
                     "name" => l.name = v,
                     "arena" => l.arena = v,
                     // Same fallback as the default above: an unreadable
@@ -240,6 +252,7 @@ impl Login {
         };
         if let Some(v) = field(&l.base.server) {
             l.server = v;
+            l.follow_list = false;
         }
         if let Some(v) = field(&l.base.name) {
             l.name = v;
@@ -261,7 +274,7 @@ impl Login {
     /// once a zone has been picked from the list or typed in -- someone who has
     /// chosen a zone wants that zone, and is asked for a name for it.
     pub fn welcome(&self) -> Option<&'static str> {
-        let untouched_zone = self.server == Login::default().server;
+        let untouched_zone = self.follow_list || self.server == Login::default().server;
         (self.first_run && untouched_zone && self.name.trim().is_empty()).then_some(
             "New here? Press Enter to fly now, offline in the sandbox. \
              Type a name to play a zone.",
@@ -278,6 +291,7 @@ impl Login {
     /// asking for it.
     pub fn as_command_line(&mut self, z: &ServerOptions) {
         self.server = z.server.chars().take(MAX_FIELD).collect();
+        self.follow_list = false;
         self.name = z.name.chars().take(MAX_FIELD).collect();
         self.arena = z
             .arena
@@ -480,6 +494,17 @@ impl Login {
     /// to move through it. Enter, Escape and the function keys act once however
     /// long they are held.
     pub fn input(&mut self, strokes: &[Stroke], shift: bool) -> Option<Choice> {
+        let before = self.server.clone();
+        let choice = self.input_strokes(strokes, shift);
+        // An edit to the Zone address field makes it the player's own address,
+        // and the list no longer leads it.
+        if self.server != before {
+            self.follow_list = false;
+        }
+        choice
+    }
+
+    fn input_strokes(&mut self, strokes: &[Stroke], shift: bool) -> Option<Choice> {
         for stroke in strokes {
             let count = self.fields().len();
             // While the list has the focus it owns Up and Down, so they walk
@@ -1241,7 +1266,9 @@ mod tests {
             None,
             Box::new(Login::default().into_base()),
         );
+        // As a pick from the list, or typing, leaves it.
         l.server = "zone.example:5000".into();
+        l.follow_list = false;
         assert_eq!(l.welcome(), None);
         assert_eq!(l.input(&strokes(&[KeyCode::Enter], ""), false), None);
         assert_eq!(l.error.as_deref(), Some("Enter a name"));

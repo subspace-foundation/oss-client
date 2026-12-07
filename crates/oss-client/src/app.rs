@@ -1113,6 +1113,7 @@ impl ApplicationHandler<AppEvent> for App {
                     ls.login.focus_zones();
                     if let Some(z) = ls.browser.zones.get(ls.browser.selected) {
                         ls.login.server.clone_from(&z.address);
+                        ls.login.follow_list = false;
                         ls.login.error = None;
                     }
                     run.window.request_redraw();
@@ -1275,6 +1276,7 @@ impl App {
         // Login: wait for a choice.
         if let Screen::Login(ls) = &mut run.screen {
             ls.browser.pump();
+            ls.browser.lead(&mut ls.login);
             // The Remember line appears once the store has said it is there.
             self.vault.poll();
             ls.login.set_vault(self.vault.store().is_some());
@@ -1335,6 +1337,7 @@ impl App {
                         ls.login.focus_zones();
                         if let Some(z) = ls.browser.zones.get(row) {
                             ls.login.server.clone_from(&z.address);
+                            ls.login.follow_list = false;
                             ls.login.error = None;
                         }
                     }

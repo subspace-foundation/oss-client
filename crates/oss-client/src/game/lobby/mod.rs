@@ -802,7 +802,14 @@ impl Lobby {
             [1.0; 4],
         );
         let picked = b.zones.iter().find(|z| z.address == login.server);
+        // A cold install with no name yet: Fly takes off offline, and the bar
+        // says so rather than naming a zone it will not go to.
+        let offline = login.welcome().is_some();
         let (zone, meta) = match picked {
+            _ if offline => (
+                "Practice offline".to_string(),
+                "Type a name to play a zone".to_string(),
+            ),
             Some(z) => (
                 z.name.clone(),
                 format!(
