@@ -625,6 +625,11 @@ struct Inner {
     configure_waiting: bool,
     /// The widgets of the `on_draw_hud` call running now (API 2).
     drawing: Option<Drawing>,
+    /// The script read state the client may change without calling the
+    /// pack (`oss.me()`, `oss.visible_players()`, the game-state lists,
+    /// `oss.selected()`, `oss.arena_name()`, `ui.from_world`) since the last
+    /// draw hook began: see [`ClientApi::read_live`].
+    live_read: bool,
     /// The widgets the last `on_draw_hud` call drew: what the player can
     /// use.
     shown: Vec<Widget>,
@@ -683,6 +688,15 @@ impl ClientApi {
             state,
             ..Default::default()
         })))
+    }
+
+    /// Whether the last draw hook read state the client may change without
+    /// calling the pack (`oss.me()`, `oss.visible_players()`, `oss.players()`,
+    /// `oss.flags()`, `oss.balls()`, `oss.scores()`, `oss.selected()`,
+    /// `oss.arena_name()` or `ui.from_world`): if so it runs again on every
+    /// tick ("When draw hooks run").
+    pub fn read_live(&self) -> bool {
+        self.0.borrow().live_read
     }
 
     /// Replaces the game state the pack sees.
@@ -1048,6 +1062,27 @@ fn style(
 }
 
 #[cfg(feature = "lua")]
+/// `follow`: a pid, 0 to 65535, on the world and under layers only.
+fn follow(opts: &LuaValue, layer: Layer) -> mlua::Result<Option<u16>> {
+    let n = match option(opts, "follow")? {
+        LuaValue::Nil => return Ok(None),
+        LuaValue::Integer(n) => n as f64,
+        LuaValue::Number(n) => n,
+        _ => return Err(bad("opts.follow", "a pid")),
+    };
+    if layer == Layer::Hud {
+        return Err(bad(
+            "opts.follow",
+            "on the world or under layer, not the HUD",
+        ));
+    }
+    if n.fract() != 0.0 || !(0.0..=65535.0).contains(&n) {
+        return Err(bad("opts.follow", "a pid, an integer from 0 to 65535"));
+    }
+    Ok(Some(n as u16))
+}
+
+#[cfg(feature = "lua")]
 /// `font` (one of the pack's images) and `font_advance`.
 fn font_options(
     opts: &LuaValue,
@@ -1395,6 +1430,7 @@ impl Api for ClientApi {
             oss.raw_set(
                 "players",
                 lua.create_function(move |lua, ()| {
+                    inner.borrow_mut().live_read = true;
                     let list = inner.borrow().state.players.clone();
                     state_list(lua, &list, |e, p| {
                         e.raw_set("pid", p.pid)?;
@@ -1410,6 +1446,7 @@ impl Api for ClientApi {
             oss.raw_set(
                 "flags",
                 lua.create_function(move |lua, ()| {
+                    inner.borrow_mut().live_read = true;
                     let list = inner.borrow().state.flags.clone();
                     state_list(lua, &list, |e, f| {
                         e.raw_set("id", f.id)?;
@@ -1423,6 +1460,7 @@ impl Api for ClientApi {
             oss.raw_set(
                 "balls",
                 lua.create_function(move |lua, ()| {
+                    inner.borrow_mut().live_read = true;
                     let list = inner.borrow().state.balls.clone();
                     state_list(lua, &list, |e, b| {
                         e.raw_set("id", b.id)?;
@@ -1436,6 +1474,7 @@ impl Api for ClientApi {
             oss.raw_set(
                 "scores",
                 lua.create_function(move |lua, ()| {
+                    inner.borrow_mut().live_read = true;
                     let scores = inner.borrow().state.scores.clone();
                     let teams = lua.create_table()?;
                     for (freq, score) in scores.teams.iter().take(MAX_STATE_LIST) {
@@ -1581,6 +1620,7 @@ impl Api for ClientApi {
         oss.raw_set(
             "me",
             lua.create_function(move |lua, ()| {
+                inner.borrow_mut().live_read = true;
                 let (me, api2) = {
                     let i = inner.borrow();
                     (i.state.me.clone(), i.state.game_state())
@@ -1614,6 +1654,7 @@ impl Api for ClientApi {
         oss.raw_set(
             "visible_players",
             lua.create_function(move |lua, ()| {
+                inner.borrow_mut().live_read = true;
                 let (players, api2) = {
                     let i = inner.borrow();
                     (i.state.visible_players.clone(), i.state.game_state())
@@ -1715,7 +1756,10 @@ impl Api for ClientApi {
         let inner = self.0.clone();
         oss.raw_set(
             "selected",
-            lua.create_function(move |_, ()| Ok(inner.borrow().state.shown_selection()))?,
+            lua.create_function(move |_, ()| {
+                inner.borrow_mut().live_read = true;
+                Ok(inner.borrow().state.shown_selection())
+            })?,
         )?;
 
         let (inner, h) = (self.0.clone(), host.clone());
@@ -1840,7 +1884,10 @@ impl Api for ClientApi {
         let inner = self.0.clone();
         oss.raw_set(
             "arena_name",
-            lua.create_function(move |_, ()| Ok(inner.borrow().state.arena_name.clone()))?,
+            lua.create_function(move |_, ()| {
+                inner.borrow_mut().live_read = true;
+                Ok(inner.borrow().state.arena_name.clone())
+            })?,
         )?;
 
         let inner = self.0.clone();
@@ -2089,7 +2136,9 @@ fn draw_context(
                 let op = build(&args, api2)?;
                 let style = if api2 {
                     let mut i = inner.borrow_mut();
-                    let st = style(&arg(&args, opts_at), name, &i.state.images)?;
+                    let opts = arg(&args, opts_at);
+                    let mut st = style(&opts, name, &i.state.images)?;
+                    st.follow = follow(&opts, layer)?;
                     if let Some(k) = &st.key {
                         if i.keys.contains(k) {
                             return Err(mlua::Error::runtime(format!(
@@ -2212,10 +2261,12 @@ fn draw_context(
             })?,
         )?;
     }
+    let from_world_read = inner.clone();
     ctx.raw_set(
         "from_world",
         lua.create_function(move |_, (x, y): (LuaValue, LuaValue)| {
             live()?;
+            from_world_read.borrow_mut().live_read = true;
             let x = number(&x, "ui.from_world: x")?;
             let y = number(&y, "ui.from_world: y")?;
             Ok(match layer {
@@ -2638,6 +2689,7 @@ impl Script<ClientApi> {
             return Outcome::values(Vec::new());
         }
         let inner = self.api().0.clone();
+        inner.borrow_mut().live_read = false;
         let widgets = layer == Layer::Hud && inner.borrow().state.graphics();
         if widgets {
             // The press that allowed `focus = true` is used up by this call.

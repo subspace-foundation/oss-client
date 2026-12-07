@@ -1,5 +1,5 @@
 ---@meta
--- lua-client-api 0.13.0
+-- lua-client-api 0.14.0
 --
 -- The client pack API, for editors: stubs for the Lua language server
 -- (LuaLS) that give completion and hover docs. The client provides the real
@@ -582,6 +582,7 @@ function Draw.list(id, x, y, w, h, items, opts) end
 ---@field from? oss.Motion where a new element starts
 ---@field spin? number radians a second, -50 to 50: the client keeps turning it
 ---@field pulse? oss.Pulse it swings between its own alpha or scale and these
+---@field follow? integer world and under only, a pid 0-65535: x, y are from that player's ship, placed every frame
 
 --- API 2: rotation and scale about a pivot.
 ---@class oss.Transform: oss.Style
