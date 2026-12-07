@@ -10,7 +10,13 @@
 --
 -- Everything moving between hook runs (sliding, fading, spinning, pulsing,
 -- particles) is run by the client from `key`, `ease`, `from`, `spin`,
--- `pulse` and `oss.burst`. A key (the first free of F9, F10 and F11) plays
+-- `pulse`, `follow` and `oss.burst`.
+--
+-- It is cheap on purpose. There is no `on_tick`: a timer step (4 a second)
+-- keeps the clock, drops old feed rows and reads your energy. The draw hooks
+-- read no game state the client changes on its own, and the ring follows
+-- your ship, so the client runs them only after a step or an event, not on
+-- every tick. A key (the first free of F9, F10 and F11) plays
 -- a pretend kill, to see it all without a fight.
 
 local FONT = 'assets/fonts/display.png'
@@ -26,6 +32,7 @@ local FEED_ROWS = 5
 local FEED_LIFE = 6       -- seconds a row stays
 local FADE = 0.45         -- seconds a row or banner takes to fade out
 local BANNER_LIFE = 2.6
+local STEP = 0.25         -- seconds between timer steps
 
 local KEY
 local CLOCK = 0
@@ -36,6 +43,8 @@ local BANNER              -- { id, title, sub, born }
 local MAX_ENERGY, SHIP = 1, nil
 local FAKE = 0
 local BANNER_PENDING     -- the streak whose sparks the next draw starts
+local RING               -- your ship's ring: { pid, f }, from the last step
+local step               -- the timer step (below)
 
 local FAKE_NAMES = { 'Vortex', 'Ember', 'Kestrel', 'Nova', 'Halcyon', 'Quill', 'Rook', 'Siren' }
 
@@ -47,6 +56,7 @@ function on_load()
     end
   end
   print('Neon HUD: ' .. (KEY and (KEY .. ' plays a pretend kill') or 'no free key for the preview'))
+  timer.every(STEP * 1000, step)
 end
 
 function on_arena_enter()
@@ -166,8 +176,10 @@ function on_ui_event(ev)
   end
 end
 
-function on_tick(dt)
-  CLOCK = CLOCK + dt
+-- The timer step: the clock, the feed and banner running out, and the
+-- energy the ring shows.
+function step()
+  CLOCK = CLOCK + STEP
   local keep = {}
   for _, row in ipairs(FEED) do
     if CLOCK - row.born < FEED_LIFE + FADE then
@@ -184,6 +196,11 @@ function on_tick(dt)
   end
   if me and me.energy then
     MAX_ENERGY = math.max(MAX_ENERGY, me.energy)
+  end
+  if me and me.pid and me.alive and me.ship and me.ship < 8 and me.energy then
+    RING = { pid = me.pid, f = math.max(0, math.min(1, me.energy / MAX_ENERGY)) }
+  else
+    RING = nil
   end
 end
 
@@ -202,8 +219,10 @@ local function feed(ui)
     local age = CLOCK - row.born
     local a = age > FEED_LIFE and 0 or 1
     local k = 'feed' .. row.id
-    local wk = ui.text_width(row.killer, font())
-    local wd = ui.text_width(row.killed, font())
+    -- Measured once: the names don't change.
+    row.wk = row.wk or ui.text_width(row.killer, font())
+    row.wd = row.wd or ui.text_width(row.killed, font())
+    local wk, wd = row.wk, row.wd
     local w = wk + wd + 64
     local x = right - w
     local slide = { x = x + 80, alpha = 0 }
@@ -267,21 +286,22 @@ local function banner(ui)
   }))
 end
 
-local function ring(ui)
-  local me = oss.me()
-  if not (me and me.alive and me.ship and me.ship < 8 and me.x and me.energy) then return end
-  local x, y = ui.from_world(me.x, me.y)
-  local f = math.max(0, math.min(1, me.energy / MAX_ENERGY))
+-- The energy ring round your own ship, in the world: it follows the ship,
+-- so the client places it every frame and the hook needn't run to move it.
+function on_draw_world(g)
+  if not RING then return end
+  local f = RING.f
   local low = f < 0.3
   -- Pink at no energy to cyan at full.
   local r = math.floor(255 + (0x5e - 255) * f)
-  local g = math.floor(0x4f + (0xf2 - 0x4f) * f)
+  local gr = math.floor(0x4f + (0xf2 - 0x4f) * f)
   local b = math.floor(0xa3 + (0xff - 0xa3) * f)
-  local tint = string.format('#%02x%02x%02x', r, g, b)
+  local tint = string.format('#%02x%02x%02x', r, gr, b)
   local size = 76
-  ui.image('assets/img/ring.png', x - size / 2, y - size / 2, size, size, {
+  g.image('assets/img/ring.png', -size / 2, -size / 2, size, size, {
     tint = tint, blend = 'add', alpha = 0.25 + 0.45 * (1 - f), key = 'ring',
-    spin = low and 4 or 1, pulse = low and { rate = 3, scale = 1.15 } or nil,
+    follow = RING.pid, spin = low and 4 or 1,
+    pulse = low and { rate = 3, scale = 1.15 } or nil,
   })
 end
 
@@ -306,7 +326,6 @@ local function cards(ui)
 end
 
 function on_draw_hud(ui)
-  ring(ui)
   cards(ui)
   feed(ui)
   banner(ui)

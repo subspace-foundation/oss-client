@@ -1056,6 +1056,9 @@ pub struct Script<A: Api> {
     disabled: Option<Failure>,
     overruns: VecDeque<u64>,
     cpu: (u64, Duration, bool),
+    /// All the CPU time the script's calls were charged, for
+    /// [`Script::cpu_time`].
+    cpu_total: Duration,
 }
 
 #[cfg(feature = "lua")]
@@ -1079,6 +1082,7 @@ impl<A: Api> Script<A> {
             disabled: None,
             overruns: VecDeque::new(),
             cpu: (0, Duration::ZERO, false),
+            cpu_total: Duration::ZERO,
         };
         let outcome = match script.start(source, now_ms) {
             Ok((state, outcome)) => {
@@ -1128,6 +1132,13 @@ impl<A: Api> Script<A> {
     /// Why the script is not running, if it is not.
     pub fn disabled(&self) -> Option<&Failure> {
         self.disabled.as_ref()
+    }
+
+    /// All the CPU time the script's calls have been charged since it was
+    /// loaded: the time the per-second cap counts. For a host's tests and
+    /// statistics; it changes nothing.
+    pub fn cpu_time(&self) -> Duration {
+        self.cpu_total
     }
 
     /// Whether the running script defines a global function `name`.
@@ -1242,6 +1253,7 @@ impl<A: Api> Script<A> {
     /// Records an overrun or CPU time, and disables the script on the third
     /// overrun in the window.
     fn account(&mut self, outcome: &Outcome, elapsed: Duration, now: u64) {
+        self.cpu_total += elapsed;
         if let Some(class) = outcome.error()
             && class.is_overrun()
         {

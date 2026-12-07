@@ -81,6 +81,11 @@ impl<A: Api> Script<A> {
         false
     }
 
+    /// None: nothing runs without scripts.
+    pub fn cpu_time(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+
     /// `disabled`.
     pub fn advance_to(&mut self, _now_ms: u64) -> Outcome {
         self.not_run()
