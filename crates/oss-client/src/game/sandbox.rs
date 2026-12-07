@@ -405,6 +405,10 @@ impl Sandbox {
         for (name, data) in files {
             s.load_lvz(&name, &data);
         }
+        // The first arena of the connection: packs hear `on_arena_enter`
+        // here, and ones started later (the zone's, on the first pump) hear
+        // it right after `on_load`. Later arenas go through `enter_arena`.
+        s.packs_enter_arena();
         for ev in early_chat {
             if let SessionEvent::Chat {
                 kind, name, text, ..
@@ -2769,10 +2773,7 @@ impl Sandbox {
             self.map_revision,
         );
         self.message(format!("Entered arena {arena}."), color::GREEN);
-        let out = self
-            .pack_host
-            .arena(Some(&self.pack_arena_name().unwrap_or_default()));
-        self.pack_requests(out);
+        self.packs_enter_arena();
     }
 
     /// Adds an LVZ file's objects (logged and skipped if it doesn't parse).
