@@ -8,8 +8,8 @@
 //! where no game (and no `Audio`) exists yet.
 
 use std::f32::consts::PI;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
@@ -103,32 +103,31 @@ impl Synth {
         }
     }
 
-    fn play(&mut self, saw: bool, n: Note) {
+    /// Plays samples `from..to` of a note into the buffer, carrying its
+    /// oscillator's phase from one call to the next.
+    fn play(&mut self, saw: bool, n: &Note, from: usize, to: usize, phase: &mut f32) {
         let frames = self.left.len();
         let rate = RATE as f32;
         let first = (n.start * rate) as usize;
-        let count = (n.dur * rate) as usize;
-        let mut phase = self.rng.next() * TABLE as f32;
         let (gl, gr) = ((n.pan * PI / 2.0).cos(), (n.pan * PI / 2.0).sin());
         let table = if saw { &self.saw } else { &self.sine };
-        for k in 0..count {
+        for k in from..to {
             let i = (first + k) % frames;
             let t = k as f32 / rate;
             let env = (t / n.attack).min(1.0) * ((n.dur - t) / n.release).min(1.0);
             let f = n.freq * (1.0 + n.detune + n.vibrato * (2.0 * PI * 0.21 * (n.start + t)).sin());
-            phase = (phase + f * TABLE as f32 / rate) % TABLE as f32;
-            let s = table[phase as usize % TABLE] * env * n.amp;
+            *phase = (*phase + f * TABLE as f32 / rate) % TABLE as f32;
+            let s = table[*phase as usize % TABLE] * env * n.amp;
             self.left[i] += s * gl;
             self.right[i] += s * gr;
         }
     }
 }
 
-/// Makes the loop: interleaved stereo (left, right) at [`RATE`], peaking a
-/// little under full scale, and seamless end to start.
-pub fn night_shift() -> Vec<f32> {
-    let frames = (SECONDS * RATE as f32) as usize;
-    let mut s = Synth::new(frames);
+/// Every note of the loop, in the order they are played in: `true` for the
+/// soft saw, `false` for the sine.
+fn score() -> Vec<(bool, Note)> {
+    let mut notes = Vec::new();
     for pass in 0..2 {
         for (c, chord) in CHORDS.iter().enumerate() {
             let start = pass as f32 * PASS + c as f32 * CHORD_LEN;
@@ -136,7 +135,7 @@ pub fn night_shift() -> Vec<f32> {
             // into the next chord.
             for &m in &chord[1..] {
                 for (detune, pan) in [(-0.004, 0.25), (0.004, 0.75)] {
-                    s.play(
+                    notes.push((
                         true,
                         Note {
                             freq: hz(m),
@@ -149,12 +148,12 @@ pub fn night_shift() -> Vec<f32> {
                             detune,
                             vibrato: 0.002,
                         },
-                    );
+                    ));
                 }
             }
             // Sub bass, and the root an octave up.
             for (m, amp, attack) in [(chord[0] - 12, 0.16, 0.4), (chord[0], 0.05, 0.6)] {
-                s.play(
+                notes.push((
                     false,
                     Note {
                         freq: hz(m),
@@ -167,19 +166,19 @@ pub fn night_shift() -> Vec<f32> {
                         detune: 0.0,
                         vibrato: 0.0,
                     },
-                );
+                ));
             }
             // The arpeggio, on the second pass only, so the loop builds:
             // eighth notes up the chord and back down.
             if pass == 1 {
-                let mut notes: Vec<i32> = chord[2..].to_vec();
-                notes.extend(chord[2..chord.len() - 1].iter().rev());
+                let mut arp: Vec<i32> = chord[2..].to_vec();
+                arp.extend(chord[2..chord.len() - 1].iter().rev());
                 let eighths = (CHORD_LEN / (BEAT / 2.0)) as usize;
                 for k in 0..eighths {
-                    s.play(
+                    notes.push((
                         false,
                         Note {
-                            freq: hz(notes[k % notes.len()] + 12),
+                            freq: hz(arp[k % arp.len()] + 12),
                             start: start + k as f32 * BEAT / 2.0,
                             dur: 0.9,
                             amp: 0.05,
@@ -189,50 +188,277 @@ pub fn night_shift() -> Vec<f32> {
                             detune: 0.0,
                             vibrato: 0.0,
                         },
-                    );
+                    ));
                 }
             }
         }
     }
-    // A ping-pong delay over the whole mix, wrapped so its tail lands back at
-    // the start.
-    let d = (BEAT * 0.75 * RATE as f32) as usize;
-    for _ in 0..3 {
-        let (l2, r2) = (s.left.clone(), s.right.clone());
-        for i in 0..frames {
-            let j = (i + frames - d) % frames;
-            s.left[i] = l2[i] + 0.28 * r2[j];
-            s.right[i] = r2[i] + 0.28 * l2[j];
+    notes
+}
+
+/// Where a [`Composer`] has got to.
+enum Stage {
+    /// Playing note `index` of the score, `at` samples in.
+    Notes {
+        index: usize,
+        at: usize,
+        phase: f32,
+    },
+    /// Pass `pass` of the ping-pong delay, frame `at`, over a copy of the mix
+    /// as it was before the pass.
+    Delay {
+        pass: u8,
+        at: usize,
+        before: Box<(Vec<f32>, Vec<f32>)>,
+    },
+    /// Adding the hiss, frame `at`; `h` is its low-pass filter's state.
+    Hiss {
+        at: usize,
+        h: f32,
+    },
+    /// Finding the peak, up to frame `at`.
+    Peak {
+        at: usize,
+        peak: f32,
+    },
+    /// Writing out the finished frames with gain `g`, up to frame `at`.
+    Out {
+        at: usize,
+        g: f32,
+    },
+    Done,
+}
+
+/// Makes the loop a slice at a time, so it can be made without holding up
+/// anything else: on its own thread, or a few milliseconds a frame in a
+/// browser, which has no threads. [`night_shift`] makes it in one go.
+pub struct Composer {
+    synth: Synth,
+    score: Vec<(bool, Note)>,
+    stage: Stage,
+    out: Vec<f32>,
+}
+
+impl Default for Composer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Composer {
+    pub fn new() -> Self {
+        let frames = (SECONDS * RATE as f32) as usize;
+        Self {
+            synth: Synth::new(frames),
+            score: score(),
+            stage: Stage::Notes {
+                index: 0,
+                at: 0,
+                phase: 0.0,
+            },
+            out: Vec::new(),
         }
     }
-    // Faint radio hiss, low-passed.
-    let mut h = 0.0f32;
-    for i in 0..frames {
-        h = h * 0.96 + (s.rng.next() * 2.0 - 1.0) * 0.04;
-        s.left[i] += h * 0.012;
-        s.right[i] += h * 0.012;
+
+    /// Does about `budget` samples' worth of work. `true` once the loop is
+    /// finished; [`Self::finish`] then hands it over.
+    pub fn work(&mut self, budget: usize) -> bool {
+        let budget = budget.max(1);
+        let frames = self.synth.left.len();
+        let stage = std::mem::replace(&mut self.stage, Stage::Done);
+        self.stage = match stage {
+            Stage::Notes {
+                index,
+                mut at,
+                mut phase,
+            } => match self.score.get(index) {
+                None => Stage::Delay {
+                    pass: 0,
+                    at: 0,
+                    before: Box::new((self.synth.left.clone(), self.synth.right.clone())),
+                },
+                Some((saw, note)) => {
+                    let count = (note.dur * RATE as f32) as usize;
+                    if at == 0 {
+                        phase = self.synth.rng.next() * TABLE as f32;
+                    }
+                    let to = (at + budget).min(count);
+                    self.synth.play(*saw, note, at, to, &mut phase);
+                    at = to;
+                    if at >= count {
+                        Stage::Notes {
+                            index: index + 1,
+                            at: 0,
+                            phase: 0.0,
+                        }
+                    } else {
+                        Stage::Notes { index, at, phase }
+                    }
+                }
+            },
+            // A ping-pong delay over the whole mix, wrapped so its tail lands
+            // back at the start.
+            Stage::Delay { pass, at, before } => {
+                let d = (BEAT * 0.75 * RATE as f32) as usize;
+                let to = (at + budget).min(frames);
+                let (l2, r2) = &*before;
+                for i in at..to {
+                    let j = (i + frames - d) % frames;
+                    self.synth.left[i] = l2[i] + 0.28 * r2[j];
+                    self.synth.right[i] = r2[i] + 0.28 * l2[j];
+                }
+                if to < frames {
+                    Stage::Delay {
+                        pass,
+                        at: to,
+                        before,
+                    }
+                } else if pass < 2 {
+                    Stage::Delay {
+                        pass: pass + 1,
+                        at: 0,
+                        before: Box::new((self.synth.left.clone(), self.synth.right.clone())),
+                    }
+                } else {
+                    Stage::Hiss { at: 0, h: 0.0 }
+                }
+            }
+            // Faint radio hiss, low-passed.
+            Stage::Hiss { at, mut h } => {
+                let to = (at + budget).min(frames);
+                for i in at..to {
+                    h = h * 0.96 + (self.synth.rng.next() * 2.0 - 1.0) * 0.04;
+                    self.synth.left[i] += h * 0.012;
+                    self.synth.right[i] += h * 0.012;
+                }
+                if to < frames {
+                    Stage::Hiss { at: to, h }
+                } else {
+                    Stage::Peak { at: 0, peak: 0.0 }
+                }
+            }
+            Stage::Peak { at, peak } => {
+                let to = (at + budget).min(frames);
+                let peak = self.synth.left[at..to]
+                    .iter()
+                    .chain(&self.synth.right[at..to])
+                    .fold(peak, |m, v| m.max(v.abs()));
+                if to < frames {
+                    Stage::Peak { at: to, peak }
+                } else {
+                    self.out = Vec::with_capacity(frames * 2);
+                    Stage::Out {
+                        at: 0,
+                        g: 0.7 / peak.max(1e-6),
+                    }
+                }
+            }
+            Stage::Out { at, g } => {
+                let to = (at + budget).min(frames);
+                for i in at..to {
+                    self.out.push((self.synth.left[i] * g).tanh());
+                    self.out.push((self.synth.right[i] * g).tanh());
+                }
+                if to < frames {
+                    Stage::Out { at: to, g }
+                } else {
+                    Stage::Done
+                }
+            }
+            Stage::Done => Stage::Done,
+        };
+        matches!(self.stage, Stage::Done)
     }
-    let peak = s
-        .left
-        .iter()
-        .chain(&s.right)
-        .fold(0.0f32, |m, v| m.max(v.abs()))
-        .max(1e-6);
-    let g = 0.7 / peak;
-    let mut out = Vec::with_capacity(frames * 2);
-    for i in 0..frames {
-        out.push((s.left[i] * g).tanh());
-        out.push((s.right[i] * g).tanh());
+
+    /// The finished loop, once [`Self::work`] has said it is done (empty
+    /// before then).
+    pub fn finish(self) -> Vec<f32> {
+        if matches!(self.stage, Stage::Done) {
+            self.out
+        } else {
+            Vec::new()
+        }
     }
-    out
+}
+
+/// Makes the loop in one go: interleaved stereo (left, right) at [`RATE`],
+/// peaking a little under full scale, and seamless end to start.
+// A browser makes it a slice at a time instead (see `Making`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub fn night_shift() -> Vec<f32> {
+    let mut c = Composer::new();
+    while !c.work(1 << 20) {}
+    c.finish()
+}
+
+/// The loop, being made away from the frame loop: on a thread of its own, or,
+/// in a browser, a few milliseconds at a time each time it is asked.
+pub struct Making {
+    #[cfg(not(target_arch = "wasm32"))]
+    done: std::sync::mpsc::Receiver<Vec<f32>>,
+    #[cfg(target_arch = "wasm32")]
+    composer: Option<Box<Composer>>,
+}
+
+impl Making {
+    /// Starts making the loop. `None` if no thread could be started for it.
+    pub fn begin() -> Option<Self> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let (tx, done) = std::sync::mpsc::channel();
+            std::thread::Builder::new()
+                .name("music".into())
+                .spawn(move || {
+                    let _ = tx.send(night_shift());
+                })
+                .map_err(|e| log::warn!("music: {e}"))
+                .ok()?;
+            Some(Self { done })
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            Some(Self {
+                composer: Some(Box::new(Composer::new())),
+            })
+        }
+    }
+
+    /// The loop, once it is made; until then `None`. In a browser each call
+    /// does a few milliseconds of the work.
+    pub fn poll(&mut self) -> Option<Arc<[f32]>> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.done.try_recv().ok().map(Into::into)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let began = web_time::Instant::now();
+            let c = self.composer.as_mut()?;
+            loop {
+                if c.work(8192) {
+                    return self.composer.take().map(|c| c.finish().into());
+                }
+                if began.elapsed().as_secs_f32() > 0.004 {
+                    return None;
+                }
+            }
+        }
+    }
 }
 
 /// How loud the music is against the game's master volume.
 const GAIN: f32 = 0.55;
 
 /// The music, playing on a loop on its own output stream until dropped.
+///
+/// The stream opens before the loop is made and plays silence until it is
+/// handed one ([`Music::give`]), so a browser's first key press or click can
+/// unlock it ([`Music::wake`]) while the loop is still being made.
 pub struct Music {
-    _stream: cpal::Stream,
+    stream: cpal::Stream,
+    /// The loop, from [`Music::give`] until the player picks it up.
+    next: Arc<Mutex<Option<Arc<[f32]>>>>,
+    given: bool,
     /// The level the music is heading for, 0 to 1, as `f32` bits.
     target: Arc<AtomicU32>,
     /// How far the level moves per output frame on its way there.
@@ -241,9 +467,10 @@ pub struct Music {
 }
 
 impl Music {
-    /// Opens the default output and starts the loop, fading in over a second.
-    /// `None`, with a log line, when there is no output to play it on.
-    pub fn start(samples: Arc<[f32]>) -> Option<Self> {
+    /// Opens the default output, silent until it is given the loop, which then
+    /// fades in over a second. `None`, with a log line, when there is no output
+    /// to play it on.
+    pub fn start() -> Option<Self> {
         let host = cpal::default_host();
         let device = host.default_output_device()?;
         let supported = device
@@ -256,8 +483,10 @@ impl Music {
         let channels = config.channels as usize;
         let target = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let step = Arc::new(AtomicU32::new(per_frame(1.0, rate).to_bits()));
+        let next = Arc::new(Mutex::new(None));
         let player = Player {
-            samples,
+            samples: Arc::from(Vec::new()),
+            next: next.clone(),
             pos: 0.0,
             advance: f64::from(RATE) / f64::from(rate.max(1)),
             level: 0.0,
@@ -279,11 +508,38 @@ impl Music {
             return None;
         }
         Some(Self {
-            _stream: stream,
+            stream,
+            next,
+            given: false,
             target,
             step,
             rate,
         })
+    }
+
+    /// Hands the player the loop to play.
+    pub fn give(&mut self, samples: Arc<[f32]>) {
+        if let Ok(mut next) = self.next.lock() {
+            *next = Some(samples);
+            self.given = true;
+        }
+    }
+
+    /// Whether the player has been handed the loop.
+    pub fn given(&self) -> bool {
+        self.given
+    }
+
+    /// Starts the output if a browser held it back: a page may make sound only
+    /// once it has been pressed or clicked, so this is called on each key press
+    /// and click. Elsewhere the output is already running and this does
+    /// nothing.
+    pub fn wake(&self) {
+        if cfg!(target_arch = "wasm32")
+            && let Err(e) = self.stream.play()
+        {
+            log::debug!("music: {e}");
+        }
     }
 
     /// Fades to silence over `seconds`. The stream keeps running (silently)
@@ -300,7 +556,9 @@ fn per_frame(seconds: f32, rate: u32) -> f32 {
 }
 
 struct Player {
+    /// The loop being played; empty (silence) until one is handed over.
     samples: Arc<[f32]>,
+    next: Arc<Mutex<Option<Arc<[f32]>>>>,
     /// Position in frames of the loop; fractional, so any device rate steps it.
     pos: f64,
     advance: f64,
@@ -311,6 +569,12 @@ struct Player {
 
 impl Player {
     fn fill<T: SizedSample + FromSample<f32>>(&mut self, out: &mut [T], channels: usize) {
+        if self.samples.is_empty()
+            && let Ok(mut next) = self.next.try_lock()
+            && let Some(samples) = next.take()
+        {
+            self.samples = samples;
+        }
         let frames = self.samples.len() / 2;
         let target = f32::from_bits(self.target.load(Ordering::Relaxed));
         let step = f32::from_bits(self.step.load(Ordering::Relaxed));
@@ -328,7 +592,9 @@ impl Player {
                     at(i, 1) + (at(j, 1) - at(i, 1)) * f,
                 )
             };
-            if self.level < target {
+            if frames == 0 {
+                // Nothing to play yet: the fade in waits for the loop.
+            } else if self.level < target {
                 self.level = (self.level + step).min(target);
             } else if self.level > target {
                 self.level = (self.level - step).max(target);
@@ -380,6 +646,76 @@ mod tests {
         assert_eq!(a.len(), (SECONDS * RATE as f32) as usize * 2);
     }
 
+    /// The loop is the piece it was when it was first made (#185): its overall
+    /// level and energy, and samples spread across it, as they were then. Not
+    /// to the bit, since `sin`, `tanh` and `powf` may differ in their last bit
+    /// from one platform's maths library to another's, but far closer than any
+    /// change to a note, the delay or the mix would leave it.
+    #[test]
+    fn the_loop_is_the_piece_it_was_first_made_as() {
+        let s = night_shift();
+        assert_eq!(s.len(), 2_116_800);
+        let abs: f64 = s.iter().map(|&v| f64::from(v).abs()).sum();
+        let sq: f64 = s.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+        let close = |got: f64, want: f64, what: &str| {
+            assert!(
+                (got - want).abs() <= want.abs() * 1e-4,
+                "{what}: {got}, was {want}"
+            );
+        };
+        close(abs, 285_394.727_321_482, "sum of magnitudes");
+        close(sq, 60_170.328_705_867_716, "energy");
+        for (i, want) in [
+            (0, -0.116_302_78),
+            (1, -0.085_954_06),
+            (12_345, -0.052_746_806),
+            (529_200, -0.073_742_52),
+            (1_058_401, -0.137_143_52),
+            (1_587_600, -0.107_395_13),
+            (2_116_799, -0.071_087_89),
+        ] {
+            assert!(
+                (s[i] - want).abs() < 1e-4,
+                "sample {i}: {}, was {want}",
+                s[i]
+            );
+        }
+    }
+
+    #[test]
+    fn the_loop_made_a_slice_at_a_time_is_the_loop_made_in_one_go() {
+        let whole = night_shift();
+        let mut c = Composer::new();
+        let mut calls = 0;
+        while !c.work(5_000) {
+            calls += 1;
+        }
+        assert!(calls > 100, "only {calls} slices");
+        assert!(c.finish() == whole);
+    }
+
+    #[test]
+    fn an_unfinished_loop_hands_over_nothing() {
+        let mut c = Composer::new();
+        assert!(!c.work(10));
+        assert!(c.finish().is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_loop_is_made_on_its_own_thread() {
+        let mut m = Making::begin().expect("a thread");
+        let began = web_time::Instant::now();
+        let samples = loop {
+            if let Some(s) = m.poll() {
+                break s;
+            }
+            assert!(began.elapsed().as_secs() < 120, "never finished");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(*samples == *night_shift());
+    }
+
     #[test]
     fn the_loop_is_loud_enough_never_clips_and_has_no_click_at_the_seam() {
         let s = night_shift();
@@ -398,12 +734,36 @@ mod tests {
     }
 
     #[test]
+    fn a_player_is_silent_until_it_is_given_the_loop_then_fades_in() {
+        let next = Arc::new(Mutex::new(None));
+        let mut p = Player {
+            samples: Arc::from(Vec::new()),
+            next: next.clone(),
+            pos: 0.0,
+            advance: 1.0,
+            level: 0.0,
+            target: Arc::new(AtomicU32::new(1.0f32.to_bits())),
+            step: Arc::new(AtomicU32::new(0.25f32.to_bits())),
+        };
+        let mut out = [1.0f32; 40];
+        p.fill(&mut out, 2);
+        assert!(out.iter().all(|&v| v == 0.0));
+        assert_eq!(p.level, 0.0, "the fade in waited");
+        *next.lock().unwrap() = Some(vec![0.5f32; 200].into());
+        p.fill(&mut out, 2);
+        assert_eq!(p.samples.len(), 200);
+        assert_eq!(p.level, 1.0);
+        assert!(next.lock().unwrap().is_none());
+    }
+
+    #[test]
     fn a_player_fades_out_to_silence() {
         let samples: Arc<[f32]> = vec![0.5; 200].into();
         let target = Arc::new(AtomicU32::new(1.0f32.to_bits()));
         let step = Arc::new(AtomicU32::new(0.1f32.to_bits()));
         let mut p = Player {
             samples,
+            next: Arc::new(Mutex::new(None)),
             pos: 0.0,
             advance: 1.0,
             level: 1.0,

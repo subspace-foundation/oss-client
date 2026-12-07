@@ -284,6 +284,36 @@ pub struct Options {
     pub form_plays_itself: bool,
 }
 
+impl Options {
+    /// A run driven by a script -- a screenshot, `--quit-at`, `--press`,
+    /// `--click`, or a form that plays itself -- which the opening title and
+    /// the music would only get in the way of.
+    pub(crate) fn scripted(&self) -> bool {
+        self.screenshot.is_some()
+            || self.quit_at.is_some()
+            || !self.press.is_empty()
+            || !self.pointer.is_empty()
+            || self.form_plays_itself
+    }
+
+    /// Whether the opening title plays: only on a start-up screen the player
+    /// came to of their own accord -- not when `--server` named a zone (the
+    /// screen then only asks for what is missing, or goes in by itself), nor
+    /// on the way straight into the sandbox or a replay -- and there as
+    /// `--intro`/`--no-intro` say, and otherwise on every run that is not
+    /// scripted.
+    pub(crate) fn wants_intro(&self) -> bool {
+        matches!(&self.mode, Mode::Login(z) if z.server.is_empty())
+            && self.intro.unwrap_or_else(|| !self.scripted())
+    }
+
+    /// Whether the front end plays music: not when muted or `--no-music`, and
+    /// not in a scripted run unless `--intro` asks for the title there.
+    pub(crate) fn wants_music(&self) -> bool {
+        !self.mute && !self.no_music && (self.intro == Some(true) || !self.scripted())
+    }
+}
+
 /// Waiting for the zone: shows progress until the arena is ready.
 struct Connecting {
     net: Online,
@@ -384,6 +414,8 @@ struct App {
     /// The music's samples, made the first time it plays and kept, so coming
     /// back to the front end does not make them again.
     music_loop: Option<Arc<[f32]>>,
+    /// The loop while it is being made.
+    music_making: Option<crate::music::Making>,
     /// When the music began fading on the way into a zone.
     music_leaving: Option<web_time::Instant>,
     /// No music this run: not wanted, or there was nothing to play it on.
@@ -498,6 +530,7 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
         titled: None,
         music: None,
         music_loop: None,
+        music_making: None,
         music_leaving: None,
         music_off: false,
     };
@@ -601,42 +634,46 @@ impl App {
         Ok(())
     }
 
-    /// A run driven by a script -- a screenshot, `--quit-at`, `--press`,
-    /// `--click`, or a form that plays itself -- which the opening title and
-    /// the music would only get in the way of.
-    fn scripted(&self) -> bool {
-        let o = &self.options;
-        o.screenshot.is_some()
-            || o.quit_at.is_some()
-            || !o.press.is_empty()
-            || !o.pointer.is_empty()
-            || o.form_plays_itself
-    }
-
-    /// Whether the opening title plays: `--intro`/`--no-intro` when given, and
-    /// otherwise on every run that is not scripted.
-    fn wants_intro(&self) -> bool {
-        self.options.intro.unwrap_or_else(|| !self.scripted())
-    }
-
     /// Starts the front end's music, unless it is not wanted or there is no
-    /// output to play it on (then it is not tried again this run).
+    /// output to play it on (then it is not tried again this run). The output
+    /// opens at once and stays silent while the loop is made away from the
+    /// frame loop ([`crate::music::Making`]); each call after that hands the
+    /// loop over as soon as it is ready.
     fn start_music(&mut self) {
-        let o = &self.options;
-        let wanted = !o.mute && !o.no_music && (o.intro == Some(true) || !self.scripted());
-        if !wanted || self.music_off || self.music.is_some() {
-            self.music_off |= !wanted;
+        let wanted = self.options.wants_music();
+        if !wanted || self.music_off {
+            self.music_off = true;
             return;
         }
-        let samples = self
-            .music_loop
-            .get_or_insert_with(|| crate::music::night_shift().into())
-            .clone();
-        self.music = crate::music::Music::start(samples);
-        self.music_leaving = None;
         if self.music.is_none() {
-            log::info!("music: no output to play it on");
-            self.music_off = true;
+            self.music = crate::music::Music::start();
+            self.music_leaving = None;
+            if self.music.is_none() {
+                log::info!("music: no output to play it on");
+                self.music_off = true;
+                return;
+            }
+        }
+        if self.music.as_ref().is_some_and(|m| m.given()) {
+            return;
+        }
+        if self.music_loop.is_none() {
+            let Some(making) = self.music_making.as_mut() else {
+                self.music_making = crate::music::Making::begin();
+                if self.music_making.is_none() {
+                    self.music = None;
+                    self.music_off = true;
+                }
+                return;
+            };
+            self.music_loop = making.poll();
+            if self.music_loop.is_some() {
+                self.music_making = None;
+            }
+        }
+        if let (Some(m), Some(samples)) = (self.music.as_mut(), self.music_loop.as_ref()) {
+            m.give(samples.clone());
+            log::info!("music: playing");
         }
     }
 
@@ -806,7 +843,7 @@ impl App {
         };
         window.request_redraw();
         let on_front_end = matches!(screen, Screen::Login(_));
-        let intro = (on_front_end && self.wants_intro())
+        let intro = (on_front_end && self.options.wants_intro())
             .then(|| (crate::game::intro::Intro::new(), web_time::Instant::now()));
         self.running = Some(Running {
             window,
@@ -894,6 +931,18 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // A browser lets a page make sound only once it has been pressed or
+        // clicked, and only from inside that event: the music's output is
+        // started here, on each key press, click or touch, while it plays.
+        let gesture = match &event {
+            WindowEvent::KeyboardInput { event, .. } => event.state == ElementState::Pressed,
+            WindowEvent::MouseInput { state, .. } => *state == ElementState::Pressed,
+            WindowEvent::Touch(t) => t.phase == winit::event::TouchPhase::Started,
+            _ => false,
+        };
+        if gesture && let Some(m) = &self.music {
+            m.wake();
+        }
         if self.running.is_none() {
             return;
         }
