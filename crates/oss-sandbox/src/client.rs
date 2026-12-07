@@ -24,7 +24,9 @@ use crate::store::Store;
 use crate::widgets::Kind;
 use crate::widgets::{self, Widget};
 #[cfg(feature = "lua")]
-use crate::{Align, Api, Color, DrawOp, Effect, Host, Layer, Outcome, Release, Value, limit};
+use crate::{
+    Align, Api, Color, DrawOp, Effect, Host, Layer, Outcome, Release, Value, limit, sound,
+};
 
 /// The largest `oss.send` payload: the default frame limit minus the header.
 pub const MAX_SEND: usize = 472;
@@ -601,6 +603,8 @@ struct Inner {
     bound_keys: BTreeSet<String>,
     sends: (u64, u32),
     sounds: (u64, u32),
+    /// Music changes in the current second (API 2).
+    music: (u64, u32),
     bursts: (u64, u32),
     draw: Option<(u64, u32)>,
     /// The keys drawn in this hook call (API 2).
@@ -1189,6 +1193,84 @@ fn opt_bool(opts: &LuaValue, key: &str) -> mlua::Result<Option<bool>> {
 }
 
 #[cfg(feature = "lua")]
+/// A sound key: a string of 1 to 64 bytes.
+fn sound_key(v: &LuaValue, what: &str) -> mlua::Result<String> {
+    match v {
+        LuaValue::String(s) if sound::valid_key(&s.as_bytes()) => Ok(s.to_string_lossy()),
+        _ => Err(bad(what, "a string of 1 to 64 bytes")),
+    }
+}
+
+#[cfg(feature = "lua")]
+/// What `oss.sound` plays at: its volume, its place, and an API 2 pack's
+/// pitch and key.
+type SoundCall = (f64, Option<(f64, f64)>, sound::Options);
+
+#[cfg(feature = "lua")]
+/// The options table of `oss.sound(asset, opts)` (API 2): its volume, its
+/// place and its pitch and key.
+fn sound_options(opts: &LuaValue) -> mlua::Result<SoundCall> {
+    let volume = ranged(&option(opts, "volume")?, "opts.volume", 0.0, 1.0)?.unwrap_or(1.0);
+    let place = |k: &str| -> mlua::Result<Option<f64>> {
+        match option(opts, k)? {
+            LuaValue::Nil => Ok(None),
+            v => finite(&v, &format!("opts.{k}")).map(Some),
+        }
+    };
+    let pos = match (place("x")?, place("y")?) {
+        (Some(x), Some(y)) => Some((x, y)),
+        (None, None) => None,
+        _ => return Err(mlua::Error::runtime("opts.x and opts.y go together")),
+    };
+    let pitch = ranged(
+        &option(opts, "pitch")?,
+        "opts.pitch",
+        sound::PITCH.0,
+        sound::PITCH.1,
+    )?
+    .unwrap_or(1.0);
+    let key = match option(opts, "key")? {
+        LuaValue::Nil => None,
+        v => Some(sound_key(&v, "opts.key")?),
+    };
+    Ok((volume, pos, sound::Options { pitch, key }))
+}
+
+#[cfg(feature = "lua")]
+/// `oss.music(asset, opts)`: the change it asks for. A stop reads only
+/// `fade`.
+fn music_options(asset: Option<String>, opts: &LuaValue) -> mlua::Result<sound::Music> {
+    let fade = |k: &str| -> mlua::Result<f64> {
+        Ok(ranged(
+            &option(opts, k)?,
+            &format!("opts.{k}"),
+            0.0,
+            sound::MAX_FADE,
+        )?
+        .unwrap_or(0.0))
+    };
+    if asset.is_none() {
+        if !matches!(opts, LuaValue::Nil | LuaValue::Table(_)) {
+            return Err(mlua::Error::runtime("opts must be a table"));
+        }
+        return Ok(sound::Music {
+            asset,
+            volume: 1.0,
+            looped: true,
+            fade: fade("fade")?,
+            crossfade: 0.0,
+        });
+    }
+    Ok(sound::Music {
+        asset,
+        volume: ranged(&option(opts, "volume")?, "opts.volume", 0.0, 1.0)?.unwrap_or(1.0),
+        looped: opt_bool(opts, "loop")?.unwrap_or(true),
+        fade: fade("fade")?,
+        crossfade: fade("crossfade")?,
+    })
+}
+
+#[cfg(feature = "lua")]
 fn arg(args: &MultiValue, i: usize) -> LuaValue {
     args.get(i).cloned().unwrap_or(LuaValue::Nil)
 }
@@ -1403,14 +1485,29 @@ impl Api for ClientApi {
                         ));
                     }
                 };
-                let volume = opt_number(&arg(&args, 1), "oss.sound: volume")?.unwrap_or(1.0);
-                let volume = if volume.is_nan() {
-                    0.0
-                } else {
-                    volume.clamp(0.0, 1.0)
+                let api2 = inner.borrow().state.graphics();
+                let (volume, pos, opts) = match arg(&args, 1) {
+                    // API 2: oss.sound(asset, opts)
+                    o @ LuaValue::Table(_) if api2 => {
+                        let (volume, pos, opts) = sound_options(&o)?;
+                        (volume, pos, Some(Box::new(opts)))
+                    }
+                    v => {
+                        let volume = opt_number(&v, "oss.sound: volume")?.unwrap_or(1.0);
+                        let volume = if volume.is_nan() {
+                            0.0
+                        } else {
+                            volume.clamp(0.0, 1.0)
+                        };
+                        let x = opt_number(&arg(&args, 2), "oss.sound: x")?;
+                        let y = opt_number(&arg(&args, 3), "oss.sound: y")?;
+                        let pos = match (x, y) {
+                            (Some(x), Some(y)) => Some((x, y)),
+                            _ => None,
+                        };
+                        (volume, pos, api2.then(Box::default))
+                    }
                 };
-                let x = opt_number(&arg(&args, 2), "oss.sound: x")?;
-                let y = opt_number(&arg(&args, 3), "oss.sound: y")?;
                 let mut i = inner.borrow_mut();
                 if !i.state.sounds.contains(&asset) {
                     return Ok(false);
@@ -1424,14 +1521,61 @@ impl Api for ClientApi {
                 }
                 i.sounds.1 += 1;
                 drop(i);
-                let pos = match (x, y) {
-                    (Some(x), Some(y)) => Some((x, y)),
-                    _ => None,
-                };
-                h.effect(Effect::Sound { asset, volume, pos });
+                h.effect(Effect::Sound {
+                    asset,
+                    volume,
+                    pos,
+                    opts,
+                });
                 Ok(true)
             })?,
         )?;
+
+        if self.0.borrow().state.graphics() {
+            let h = host.clone();
+            oss.raw_set(
+                "stop_sound",
+                lua.create_function(move |_, key: LuaValue| {
+                    let key = sound_key(&key, "oss.stop_sound: key")?;
+                    h.effect(Effect::StopSound(key));
+                    Ok(())
+                })?,
+            )?;
+
+            let (inner, h) = (self.0.clone(), host.clone());
+            oss.raw_set(
+                "music",
+                lua.create_function(move |_, args: MultiValue| {
+                    let asset = match arg(&args, 0) {
+                        LuaValue::Nil => None,
+                        LuaValue::String(s) => Some(s.to_string_lossy()),
+                        _ => {
+                            return Err(mlua::Error::runtime(
+                                "oss.music: the asset must be a string or nil",
+                            ));
+                        }
+                    };
+                    let music = music_options(asset, &arg(&args, 1))?;
+                    let mut i = inner.borrow_mut();
+                    if let Some(a) = &music.asset
+                        && !i.state.sounds.contains(a)
+                    {
+                        return Ok(false);
+                    }
+                    let second = h.now_ms() / 1000;
+                    if i.music.0 != second {
+                        i.music = (second, 0);
+                    }
+                    if i.music.1 >= sound::MUSIC_PER_SECOND {
+                        return Ok(false);
+                    }
+                    i.music.1 += 1;
+                    drop(i);
+                    h.effect(Effect::Music(Box::new(music)));
+                    Ok(true)
+                })?,
+            )?;
+        }
 
         let inner = self.0.clone();
         oss.raw_set(

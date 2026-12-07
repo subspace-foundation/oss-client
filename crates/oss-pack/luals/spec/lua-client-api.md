@@ -1,7 +1,7 @@
 ---
 id: lua-client-api
 title: Lua client pack API
-version: 0.12.0
+version: 0.13.0
 status: draft
 ops: [run]
 errors: []
@@ -20,7 +20,8 @@ sandbox.
 
 The API is versioned by the manifest's `api_version`. This page is API 1,
 and API 2 is API 1 plus [Graphics (API 2)](#graphics-api-2),
-[Game state (API 2)](#game-state-api-2) and [Widgets (API 2)](#widgets-api-2). A client refuses
+[Game state (API 2)](#game-state-api-2), [Widgets (API 2)](#widgets-api-2) and
+[Sound and music (API 2)](#sound-and-music-api-2). A client refuses
 a pack written for an API it does not implement
 ([pack format](pack-format.md#compatibility-gates)). Within an API, new
 functions and hooks may be added; existing ones do not change meaning. A
@@ -79,7 +80,7 @@ its listed values, is a runtime error.
 | Function | Returns |
 |---|---|
 | `oss.send(payload)` | `true` if queued, `false` if over quota. |
-| `oss.sound(asset, volume?, x?, y?)` | `true` if played, `false` otherwise. |
+| `oss.sound(asset, volume?, x?, y?)` | `true` if played, `false` otherwise. API 2 also takes `oss.sound(asset, opts)`: [sound options](#sound-options). |
 | `oss.me()` | The player's own state, or `nil`. |
 | `oss.visible_players()` | A list of visible players. |
 | `oss.arena_name()` | The arena name, or `nil`. |
@@ -102,6 +103,8 @@ its listed values, is a runtime error.
 | `oss.flags()` | API 2: the [flags the client draws](#what-a-pack-can-see). |
 | `oss.balls()` | API 2: the [balls the client draws](#what-a-pack-can-see). |
 | `oss.scores()` | API 2: the [scores the client shows](#what-a-pack-can-see). |
+| `oss.stop_sound(key)` | API 2: nothing; stops the pack's [keyed sound](#sound-options). |
+| `oss.music(asset, opts?)` | API 2: `true` if the pack's [music](#music) changed, `false` otherwise. |
 
 A wrong argument type is a runtime error in every function. Client scripts
 have no `server`, `on` or `store` globals; `oss.save` and `oss.load` are
@@ -130,6 +133,13 @@ the sound's pack path. `volume` defaults to 1 and is clamped to 0–1. `x` and
 `y`, when given, place the sound in the world in pixels; otherwise it plays
 without position. It returns `false`, without error, for a path the pack does
 not contain, and after 8 sounds in a second of host time.
+
+A pack's sounds play under the player's sound-effects volume, times the
+client's "Pack sounds" level, so `volume` only ever makes a sound quieter. A
+placed sound is held to the part of the world the screen shows: one placed
+off screen is heard at the nearest edge of the screen. Sounds are bound by
+the [sound limits](pack-format.md#sound-limits). API 2 adds
+[options, keyed sounds and music](#sound-and-music-api-2).
 
 ### Reading the pack's files
 
@@ -791,6 +801,113 @@ clicks it.
 - Events come only from the player's own clicks, drags and typing, at most
   one `change` per widget per frame.
 
+## Sound and music (API 2)
+
+A pack with `api_version = 2` can shape its sounds, replace or stop a sound
+it started, and play a music track. In an API 1 pack none of it exists:
+`oss.stop_sound` and `oss.music` are `nil`, and `oss.sound` takes only its
+API 1 arguments, so a table as its second argument is a runtime error.
+
+**The game comes first.** Pack audio never drowns out or masks the game's own
+sounds:
+
+- The client MUST give the player a "Pack sounds" level, apart from the
+  game's sound-effects volume and a share of it: 100 % by default, never
+  above it. Setting it to 0 silences every pack's sounds and leaves the
+  game's own as they were. Turning sound effects down or off turns pack
+  sounds down or off with them.
+- A pack's `volume` only makes a sound quieter: at `volume` 1 and the
+  default level, a pack sound is no louder than a game sound of the same
+  recording at the same place.
+- A placed sound is heard only from where the player can see. The client
+  holds `x, y` to the part of the world its screen shows, so a sound placed
+  off screen is heard at the nearest edge of the screen. A pack cannot place
+  a sound behind the player, out of view.
+- Music plays at the client's "Pack music" level, which the player sets apart
+  from sound effects. Its default is 30 % of the full level, so a track at
+  `volume` 1 sits well under the game's sounds until the player raises it.
+- The client MUST give the player an "Allow pack music" option, on by
+  default. With it off, no pack's music plays.
+- Master volume and mute apply to pack audio exactly as to the game's own.
+- Pack sounds never take the place of the game's own sounds. When the client's
+  mixer has no free voice for a game sound, it stops a pack's voice for it,
+  never the reverse.
+- A pack is never told the player's levels, whether music is allowed, or
+  whether its track is the one being heard. Every call returns the same
+  either way.
+
+### Sound options
+
+In API 2, `oss.sound(asset, opts)` takes a table as its second argument. The
+API 1 form `oss.sound(asset, volume, x, y)` still works, with `volume`
+clamped as before.
+
+| Option | Values |
+|---|---|
+| `volume` | 0 to 1, default 1. |
+| `x`, `y` | Finite numbers: the sound's place in the world, in pixels. Give both or neither. Without them the sound has no position. |
+| `pitch` | 0.5 to 2, default 1: the rate the sound plays at. 2 is an octave higher and twice as fast. |
+| `key` | A string of 1 to 64 bytes that names the sound. |
+
+A wrong type, a value outside its range, or only one of `x` and `y` is a
+runtime error. A placed sound uses the client's own distance falloff and pan,
+so it is heard as the game's own sounds at that place are.
+
+**Keyed sounds.** Starting a sound with a `key` first stops the pack's
+still-playing sound with the same `key`, so a pack can update a hum or an
+engine without stacking copies. Keys are the pack's own: one pack's key never
+stops another pack's sound. `oss.stop_sound(key)` stops the pack's sound with
+that key, if it is still playing, and returns nothing. A `key` that is not a
+string of 1 to 64 bytes is a runtime error. A call to `oss.sound` that
+returns `false` stops nothing. `oss.stop_sound` has no count of its own:
+each call stops at most one sound, and the calls a hook can make are bounded
+by the sandbox's [instruction budget](lua-sandbox.md#instruction-budget).
+
+**Limits.**
+- The 8 sounds a second of [Sound](#sound) count every start, keyed or not.
+- At most 16 of a pack's sounds play at once. Starting a 17th stops the
+  pack's sound that started longest ago.
+
+Any of the pack's sounds may be played: `wav`, `wa2` or `ogg`
+([pack format](pack-format.md#file-types)). A sound the client cannot decode,
+or that is outside the [sound limits](pack-format.md#sound-limits), plays
+nothing; one longer than 10 seconds may instead stop at 10 seconds.
+
+### Music
+
+`oss.music(asset, opts?)` sets the pack's music track: one of the pack's
+sounds, played from its start. A pack has at most one track, so a new one
+replaces the old.
+
+| Option | Values |
+|---|---|
+| `volume` | 0 to 1, default 1. |
+| `loop` | `true` (default) to play the track again from its start when it ends; `false` to stop it at its end. |
+| `fade` | 0 to 10 seconds, default 0: the new track rises from silence over this time. |
+| `crossfade` | 0 to 10 seconds, default 0: the track being replaced falls to silence over this time while the new one plays. 0 stops it at once. |
+
+`oss.music(nil, opts?)` stops the pack's track, falling to silence over
+`fade`; `crossfade` is ignored. A wrong type or a value outside its range is
+a runtime error.
+
+`oss.music` returns `true` when it changes the music, and `false`, without
+error, for a path the pack does not contain and after 2 changes in a second
+of host time, counted in whole seconds (0–999 ms, 1000–1999 ms, …). A call
+that returns `false`, or that is a runtime error, changes nothing and does
+not count. A pack is not told when a track that does
+not loop ends.
+
+**One track is heard.** Of all packs' tracks, the one started most recently
+is heard. The others keep playing in silence, and when the track heard stops,
+the most recent of those still playing rises again over 1 second. A pack's
+sounds and its track stop when the pack stops or reloads.
+
+**Streamed.** A client decodes music as it plays, never a whole track into
+memory at once, holding at most 1 second decoded ahead
+([sound limits](pack-format.md#sound-limits)). Music has no 10-second limit.
+A track the client cannot decode, or whose channels or sample rate are
+outside the limits, plays nothing.
+
 ## Input
 
 `on_ui_event(ev)` receives:
@@ -1095,7 +1212,7 @@ The [`run`](lua-sandbox.md#operations) operation with `profile` `"client"`.
 | `me` | The table `oss.me()` returns, or `null`. The host passes only the fields this page lists. |
 | `visible_players` | The list `oss.visible_players()` returns, with only the fields this page lists. |
 | `arena_name` | What `oss.arena_name()` returns. |
-| `sounds` | The pack's sound paths. |
+| `sounds` | The pack's sound paths, for `oss.sound` and `oss.music`. |
 | `reserved_keys` | Keys `oss.bind_key` refuses, besides `Esc`, `Enter`, `Tab`, `Shift`, `Ctrl` and `Alt`, which it always refuses. |
 | `store` | Optional: the pack's saved data at start, an object of strings and numbers. Absent means empty. |
 | `commands` | Optional: the list `oss.commands()` returns at start, in its order. Absent means empty. |
@@ -1123,7 +1240,18 @@ outcome carries the main chunk's values and the effects of all three. A
 besides `print`:
 
 - `{ "send": { "pack_idx", "payload_hex" } }`
-- `{ "sound": { "asset", "volume", "x", "y" } }`, with `null` for no position
+- `{ "sound": { "asset", "volume", "x", "y" } }`, with `null` for no position.
+  In an API 2 pack it also has `pitch` and `key` (`null` for no key), in both
+  of `oss.sound`'s forms, with the defaults filled in.
+- `{ "stop_sound": { "key" } }` for each `oss.stop_sound` call (API 2).
+- `{ "music": { "asset", "volume", "loop", "fade", "crossfade" } }` for an
+  `oss.music` call that returned `true` (API 2), with the defaults filled in
+  and `asset` `null` for a stop.
+
+  The test host plays nothing and has no screen, so the effect's `x, y` is
+  the place the pack gave, before the client holds it to the screen. Whether
+  a sound is still playing, the 16-voice limit, the sound limits and
+  decoding give no effects.
 - `{ "ui": { "op", ... } }` with `op` `"panel"` (`x, y, w, h, title`), `"text"`
   (`x, y, text, color, align`), `"button"` (`x, y, w, h, label, id`),
   `"image"` (`asset, x, y, w, h`), `"rect"` (`x, y, w, h, color, fill`) or
@@ -1343,12 +1471,32 @@ effects.
   the game: transparent ones take none, a pack's widgets take clicks over
   at most half the HUD, and the player can hide them all. The widget caps
   bound the work of a runaway hook.
+- A pack can imitate the game's audio cues: it can play a recording of
+  enemy fire, a warning or a pickup. That could mislead a player about what
+  is happening. The limits contain it:
+  - a placed sound is held to the screen, so a pack cannot fake a threat
+    from behind the player or out of view;
+  - pack sounds play under the sound-effects volume, no louder than the
+    game's own, and give up their voices to the game's sounds;
+  - the player can silence every pack's sounds, apart from the game's, with
+    the "Pack sounds" level, and every pack's music with "Allow pack music";
+  - starts are capped at 8 a second per pack.
+
+  A pack can still play a convincing cue on screen. Players who do not trust
+  a pack's sounds can turn them off.
+- Pack audio stays under the player's control. Music plays under its own
+  level, which defaults low, mute applies, and a pack cannot learn any of the
+  player's levels. Sound starts, voices and music changes are capped, every
+  decoded sound is bound by the [sound limits](pack-format.md#sound-limits),
+  and music is streamed, so a runaway or hostile pack cannot flood the mixer,
+  memory or CPU.
 - The hex colours an API 2 pack draws are not the player's palette. A pack
   that shows the game's meanings (teams, warnings) in its own colours can mislead a
   player who changed the palette; packs SHOULD use names for those.
 
 ## Changes
 
+- **0.13.0**: [Sound and music (API 2)](#sound-and-music-api-2): pack audio never drowns out the game's (a "Pack sounds" level under the sound-effects volume, 100 % by default, a "Pack music" level defaulting to 30 %, an "Allow pack music" option, game sounds take voices first); placed sounds, in every pack, are held to the screen; sounds follow pack-format's [sound limits](pack-format.md#sound-limits); `oss.sound(asset, opts)` with `volume`, `x`, `y`, `pitch` and `key` ([sound options](#sound-options)); keyed sounds and `oss.stop_sound`; at most 16 sounds of a pack at once; [music](#music) with `oss.music` (`volume`, `loop`, `fade`, `crossfade`), one track a pack, the most recent heard, 2 changes a second, streamed; `ogg` sounds; the `pitch` and `key` of the `sound` effect and the `stop_sound` and `music` effects.
 - **0.12.0**: [Widgets (API 2)](#widgets-api-2): `ui.window`, `ui.toggle`, `ui.slider`, `ui.input` and `ui.list` on the HUD context, their events (`change`, `submit`, `pick`, `move`, `close`, `collapse`, `focus`), [focus](#focus) and its rules (`focus = true` only after a fresh press of a bound key; `Esc`, `Enter`, `Tab`, `Shift`, `Ctrl` and `Alt` can never be bound), window places (data keys, 64 a pack, held to the screen), the player's way past widgets (transparent widgets, and those past half the HUD, take no clicks; a key or option hides them all), the [widget style](#widget-style) and [limits](#widget-limits); `oss.capture_keys` returns `false` while a field has focus; the host's `windows` and `chat_open`, the widget `ui` effects and the `widget` and `focus` game steps.
 - **0.11.1**: [What a pack can see](#what-a-pack-can-see): `oss.players()` follows the stat box's current view (its order, only the numbers it draws, empty while hidden or showing no player rows); a radar dot in `visible_players()` has no `ship`; a ball whose carrier is not drawn on screen is not listed. Vectors `radar-dot-no-ship`, `players-view-numbers` and `ball-hidden-carrier`.
 - **0.11.0**: [Game state (API 2)](#game-state-api-2): the rules for [what a pack can see](#what-a-pack-can-see), each value with where the client shows it; `oss.players`, `oss.flags`, `oss.balls`, `oss.scores`; `on_screen`, `rotation` and `label` in `visible_players()`; `oss.me().flags`; `on_goal` and `on_flag_victory`; [the under layer](#the-under-layer) (`on_draw_under`, `layer = "under"`); the host's `players`, `flags`, `balls`, `scores` and `hidden`, and the `goal` and `flag_victory` game steps.

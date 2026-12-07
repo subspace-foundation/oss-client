@@ -1,5 +1,5 @@
 ---@meta
--- lua-client-api 0.12.0
+-- lua-client-api 0.13.0
 --
 -- The client pack API, for editors: stubs for the Lua language server
 -- (LuaLS) that give completion and hover docs. The client provides the real
@@ -93,15 +93,43 @@ oss = {}
 function oss.send(payload) end
 
 --- Plays one of the pack's sounds by its pack path. `volume` is 0-1
---- (default 1); `x` and `y` place it in the world, in pixels. Returns
---- `false` for a path the pack does not contain, and after 8 sounds in a
---- second.
+--- (default 1); `x` and `y` place it in the world, in pixels (the client
+--- holds it to the screen). API 2 also takes an options table:
+--- `oss.sound(asset, { volume, x, y, pitch, key })`. Returns `false` for a
+--- path the pack does not contain, and after 8 sounds in a second.
 ---@param asset string
----@param volume? number
+---@param volume? number|oss.SoundOptions
 ---@param x? number
 ---@param y? number
 ---@return boolean played
 function oss.sound(asset, volume, x, y) end
+
+---@class oss.SoundOptions
+---@field volume? number 0-1, default 1
+---@field x? number world pixels; give both `x` and `y` or neither
+---@field y? number
+---@field pitch? number 0.5-2, default 1: the rate it plays at
+---@field key? string 1-64 bytes: replaces the pack's playing sound with this key
+
+--- API 2: stops the pack's sound started with this `key`, if it is still
+--- playing.
+---@param key string
+function oss.stop_sound(key) end
+
+---@class oss.MusicOptions
+---@field volume? number 0-1, default 1
+---@field loop? boolean default true
+---@field fade? number 0-10 seconds, default 0: the new track rises over it; a stop falls over it
+---@field crossfade? number 0-10 seconds, default 0: the old track falls over it while the new one plays
+
+--- API 2: sets the pack's music track (one of its sounds, `.ogg` or WAV),
+--- or stops it with `nil`. One track a pack; the most recently started
+--- track of all packs is heard. Returns `false` for a path the pack does
+--- not contain, and after 2 changes in a second.
+---@param asset string|nil
+---@param opts? oss.MusicOptions
+---@return boolean changed
+function oss.music(asset, opts) end
 
 --- API 2: a burst of particles the client moves and draws every frame. Any
 --- hook may call it. Returns `false` after 8 bursts in a second, and for an

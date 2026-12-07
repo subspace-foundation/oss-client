@@ -144,6 +144,8 @@ enum Row {
     Volume,
     /// The loudness of one kind of sound, on top of the volume.
     Mix(Category),
+    /// "Allow pack music".
+    PackMusicAllowed,
     Palette,
     InterfaceSize,
     Key(Action),
@@ -203,6 +205,7 @@ impl Row {
             | Row::RadarView
             | Row::StockShips
             | Row::EnginePitch
+            | Row::PackMusicAllowed
             | Row::Mute => Kind::Toggle,
             Row::Palette => Kind::Choice,
             Row::Key(_) | Row::Pad(_) | Row::Macro(_) => Kind::Parts,
@@ -414,7 +417,7 @@ impl SettingsUi {
             Section::Audio => [Row::Mute, Row::Volume]
                 .into_iter()
                 .chain(Category::ALL.into_iter().map(Row::Mix))
-                .chain([Row::EnginePitch])
+                .chain([Row::PackMusicAllowed, Row::EnginePitch])
                 .collect(),
             Section::Accessibility => vec![Row::Palette, Row::InterfaceSize],
             Section::Keys => Action::ALL
@@ -643,6 +646,9 @@ impl SettingsUi {
                 self.cfg.cosmetics.engine_pitch = !self.cfg.cosmetics.engine_pitch;
             }
             Row::Mute => self.cfg.mute = !self.cfg.mute,
+            Row::PackMusicAllowed => {
+                self.cfg.mix.pack_music_allowed = !self.cfg.mix.pack_music_allowed;
+            }
             _ => {}
         }
     }
@@ -771,8 +777,10 @@ impl SettingsUi {
                 Category::Voice => "Voice",
                 Category::Engine => "Engine",
                 Category::Packs => "Pack sounds",
+                Category::PackMusic => "Pack music",
             }
             .into(),
+            Row::PackMusicAllowed => "Allow pack music".into(),
             Row::Palette => "Colour palette".into(),
             Row::InterfaceSize => "Interface size".into(),
             Row::Key(a) | Row::Pad(a) => action_title(a),
@@ -804,6 +812,7 @@ impl SettingsUi {
             Row::Mute => on(self.cfg.mute),
             Row::Volume => self.cfg.volume.to_string(),
             Row::Mix(cat) => self.cfg.mix.get(cat).to_string(),
+            Row::PackMusicAllowed => on(self.cfg.mix.pack_music_allowed),
             Row::Palette => self.cfg.palette.name().replace('_', " "),
             Row::InterfaceSize => match self.cfg.ui_scale {
                 0 => "normal".into(),
@@ -877,10 +886,12 @@ impl SettingsUi {
                 Category::Voice => "Voice clips from packs. Applies when saved.",
                 Category::Engine => "Thrust. Applies when saved.",
                 Category::Packs => {
-                    "Sounds from the zone's packs, other than voice clips. Applies when saved."
+                    "Sounds from packs, as a share of Weapons. Applies when saved."
                 }
+                Category::PackMusic => "Music from packs. Applies when saved.",
             }
             .into(),
+            Row::PackMusicAllowed => "Off: no pack plays music. Applies when saved.".into(),
             Row::Palette => match self.cfg.palette {
                 PaletteKind::Standard => "Continuum's own colours.",
                 PaletteKind::Deuteranopia => "For red-green colour blindness (green-weak).",

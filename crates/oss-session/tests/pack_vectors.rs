@@ -35,6 +35,7 @@ fn manifest_json(m: &Manifest) -> Value {
         "min_ext_protocol": m.min_ext_protocol,
         "requires": m.requires,
         "conflicts": m.conflicts,
+        "cosmetic": m.cosmetic,
         "files": m.files.as_ref().map_or(Value::Null, |f| json!(f)),
     })
 }

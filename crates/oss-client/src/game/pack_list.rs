@@ -511,6 +511,7 @@ mod tests {
                 min_ext_protocol: 1,
                 requires: Vec::new(),
                 conflicts: Vec::new(),
+                cosmetic: false,
                 files: None,
                 ship_sheets: Vec::new(),
                 lighting: None,

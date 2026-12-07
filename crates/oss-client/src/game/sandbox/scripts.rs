@@ -205,20 +205,61 @@ impl Sandbox {
                     None => log::debug!("pack DATA on {pack_idx}: offline, not sent"),
                 },
                 Request::Sound {
+                    pack,
                     key,
                     data,
                     volume,
                     at,
+                    pitch,
+                    name,
+                    ogg,
                 } => {
                     let (mut gain, mut pan) = (volume, 0.0);
-                    if let Some((x, y)) = at {
+                    // Heard only from where the player can see: a pack
+                    // cannot place a sound behind them, out of view. With no
+                    // screen drawn yet, it plays unplaced.
+                    let view = self.pack_host.view();
+                    if let (Some(at), Some(view)) = (at, view) {
+                        let (x, y) = hold_to_screen(at, view);
                         let (mx, my) = self.camera(0.0);
                         let (dx, dy) = (x - mx, y - my);
                         gain *= (1.0 - (dx * dx + dy * dy).sqrt() / HEARING_RANGE).max(0.0);
                         pan = (dx / 600.0).clamp(-0.8, 0.8);
                     }
                     if let Some(a) = self.audio.as_mut() {
-                        a.play_data(&key, &data, gain, pan);
+                        a.play_pack(&crate::audio::PackSound {
+                            pack: &pack,
+                            cache_key: &key,
+                            data: &data,
+                            gain,
+                            pan,
+                            pitch,
+                            key: name.as_deref(),
+                            ogg,
+                        });
+                    }
+                }
+                Request::StopSound { pack, name } => {
+                    if let Some(a) = self.audio.as_mut() {
+                        a.stop_sound(&pack, &name);
+                    }
+                }
+                Request::Music { pack, track, fade } => {
+                    if let Some(a) = self.audio.as_mut() {
+                        let start = track.map(|t| crate::audio::MusicStart {
+                            data: t.data.into(),
+                            ogg: t.ogg,
+                            volume: t.volume,
+                            looped: t.looped,
+                            fade: t.fade,
+                            crossfade: t.crossfade,
+                        });
+                        a.music(&pack, start, fade);
+                    }
+                }
+                Request::StopAudio { pack } => {
+                    if let Some(a) = self.audio.as_mut() {
+                        a.stop_pack(&pack);
                     }
                 }
                 Request::Message { text, color } => self.message(text, color),
@@ -811,6 +852,16 @@ fn inside(pos: (f32, f32), (x0, y0, x1, y1): (f32, f32, f32, f32)) -> bool {
 }
 
 /// Whether world pixel `pos` is on the screen `view` shows.
+/// A pack's placed sound, held to the part of the world the screen shows:
+/// one off screen is heard at the nearest edge.
+fn hold_to_screen(pos: (f32, f32), view: View) -> (f32, f32) {
+    let (hw, hh) = (view.world.0 / 2.0, view.world.1 / 2.0);
+    (
+        pos.0.clamp(view.cam.0 - hw, view.cam.0 + hw),
+        pos.1.clamp(view.cam.1 - hh, view.cam.1 + hh),
+    )
+}
+
 fn on_screen(pos: (f32, f32), view: View) -> bool {
     let (hw, hh) = (view.world.0 / 2.0, view.world.1 / 2.0);
     inside(
@@ -1124,7 +1175,7 @@ mod tests {
 
     use super::{
         DrawnBall, Known, MapFlag, PackWatch, Scene, WATCH_EVERY, balls_seen, flags_hidden,
-        flags_seen, label_box, players_listed, ship_at, sighting,
+        flags_seen, hold_to_screen, label_box, players_listed, ship_at, sighting,
     };
     use crate::game::hud::RadarSpot;
     use crate::game::packs::View;
@@ -1136,6 +1187,21 @@ mod tests {
             y: Some(y),
             ..Default::default()
         }
+    }
+
+    /// A placed pack sound is held to the screen: off screen, it is heard at
+    /// the nearest edge; on screen, where it is.
+    #[test]
+    fn placed_pack_sounds_stay_on_screen() {
+        let view = View {
+            cam: (1000.0, 1000.0),
+            world: (800.0, 600.0),
+            hud: (800.0, 600.0),
+            zoom: 1.0,
+        };
+        assert_eq!(hold_to_screen((1100.0, 900.0), view), (1100.0, 900.0));
+        assert_eq!(hold_to_screen((5000.0, 1000.0), view), (1400.0, 1000.0));
+        assert_eq!(hold_to_screen((0.0, 0.0), view), (600.0, 700.0));
     }
 
     /// A click picks the nearest shown ship within reach, on screen or on

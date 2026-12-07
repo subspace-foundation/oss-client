@@ -300,6 +300,9 @@ impl Config {
                 ("lighting", "flash") => number(value, 0, 100).map(|n| c.lighting.flash = n),
                 ("audio", "mute") => flag(value).map(|b| c.mute = b),
                 ("audio", "volume") => number(value, 0, 100).map(|n| c.volume = n),
+                ("audio", "pack_music_allowed") => {
+                    flag(value).map(|b| c.mix.pack_music_allowed = b)
+                }
                 ("audio", k) if Category::from_key(k).is_some() => {
                     let cat = Category::from_key(k).unwrap_or(Category::Weapons);
                     number(value, 0, 100).map(|n| *c.mix.get_mut(cat) = n)
@@ -433,12 +436,17 @@ impl Config {
             "[audio]\nmute = {}\nvolume = {}         ; 0-100\n\
              ; Each kind of sound, 0-100, on top of the volume: weapons and other\n\
              ; game effects, interface sounds, voice (Voice Menu clips), the engine,\n\
-             ; and packs (the sounds of a zone's other packs).\n",
+             ; packs (the sounds of a zone's other packs, a share of weapons) and\n\
+             ; pack_music (packs' music tracks).\n",
             self.mute, self.volume
         );
         for cat in Category::ALL {
             s += &format!("{} = {}\n", cat.key(), self.mix.get(cat));
         }
+        s += &format!(
+            "pack_music_allowed = {}  ; off: no pack plays music\n",
+            self.mix.pack_music_allowed
+        );
         s += "\n";
         s += &format!(
             "[effects]\n\
@@ -822,6 +830,8 @@ mod tests {
                 voice: 100,
                 engine: 75,
                 packs: 20,
+                pack_music: 10,
+                pack_music_allowed: false,
             },
             palette: crate::game::palette::PaletteKind::Tritanopia,
             ui_scale: 2,
@@ -1106,6 +1116,7 @@ spectate = F10
                 voice: 0,
                 engine: 100,
                 packs: 60,
+                ..crate::audio::Mix::default()
             }
         );
         let (old, _) = Config::parse("[audio]\nvolume = 50\n");
