@@ -1,3 +1,4 @@
+#![cfg(feature = "lua")]
 //! The hooks another profile builds on: a stored function called as one
 //! budgeted call (`Script::call_function`), and the profile's own effects
 //! kept in order with `print` (`Effect::Host`).
