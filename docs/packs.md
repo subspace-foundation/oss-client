@@ -503,8 +503,17 @@ oss.music(nil, { fade = 2 })   -- fade the music out
   is decoded as it plays.
 - A pack's sounds and music stop when it stops or reloads.
 
-A pack whose manifest says `cosmetic = true` only changes how players look. It is
-always optional, and the player can turn it off.
+A pack whose manifest says `cosmetic = true` only changes how players look (name
+effects, ship auras). For the player that means:
+- it is always optional: a zone that lists it as required gets it as optional, and the
+  Packs menu can turn it off like any optional pack;
+- Settings, Video, **Show cosmetics** (on by default; `[effects] show_cosmetics` in the
+  settings file) turns off all of them at once, along with ship skins. With it off, no
+  cosmetic pack runs, ones that arrive later don't start, and the Packs menu shows them
+  as "off: Show cosmetics is off". Turning it back on starts them again, except any the
+  player turned off one by one.
+
+The flag is the pack's own claim; it gives the pack no extra trust.
 
 ## The selected ship and the chat line
 

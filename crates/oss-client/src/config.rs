@@ -75,9 +75,12 @@ pub struct Cosmetics {
     pub engine_pitch: bool,
     /// The radar outlines the part of the map on screen.
     pub radar_view: bool,
-    /// Every player's ship skin is drawn as the stock ship (spec page
-    /// `ship-visual`, "Skins"). Other visuals, such as a larger hull, stay.
-    pub stock_ships: bool,
+    /// "Show cosmetics" is off (pack-format, "Cosmetic packs"): every
+    /// player's ship skin is drawn as the stock ship (spec page
+    /// `ship-visual`, "Skins"; other visuals, such as a larger hull, stay),
+    /// and no `cosmetic = true` pack runs. Saved as `show_cosmetics`, the
+    /// other way round; the old `stock_ships = true` still reads as hidden.
+    pub hidden: bool,
 }
 
 /// The player's caps on a zone's lighting (spec page `lighting`), each a
@@ -257,6 +260,8 @@ impl Config {
         let mut spectate_listed = false;
         // And `hide_pack_widgets`; see [`settle_hide_widgets`].
         let mut hide_listed = false;
+        // `show_cosmetics`, and the old `stock_ships` it replaced.
+        let (mut show_cosmetics, mut stock_ships) = (None, None);
         for (n, raw) in text.lines().enumerate() {
             let whole = raw.trim();
             if whole.is_empty() || whole.starts_with(';') || whole.starts_with('#') {
@@ -294,7 +299,8 @@ impl Config {
                 ("effects", "trails") => flag(value).map(|b| c.cosmetics.trails = b),
                 ("effects", "engine_pitch") => flag(value).map(|b| c.cosmetics.engine_pitch = b),
                 ("effects", "radar_view") => flag(value).map(|b| c.cosmetics.radar_view = b),
-                ("effects", "stock_ships") => flag(value).map(|b| c.cosmetics.stock_ships = b),
+                ("effects", "show_cosmetics") => flag(value).map(|b| show_cosmetics = Some(b)),
+                ("effects", "stock_ships") => flag(value).map(|b| stock_ships = Some(b)),
                 ("lighting", "light") => number(value, 0, 100).map(|n| c.lighting.light = n),
                 ("lighting", "bloom") => number(value, 0, 100).map(|n| c.lighting.bloom = n),
                 ("lighting", "flash") => number(value, 0, 100).map(|n| c.lighting.flash = n),
@@ -405,6 +411,8 @@ impl Config {
         if !spectate_listed {
             settle_spectate(&mut c.bindings);
         }
+        // `show_cosmetics` wins; without it, an old file's `stock_ships`.
+        c.cosmetics.hidden = show_cosmetics.map_or(stock_ships.unwrap_or(false), |show| !show);
         if !hide_listed {
             let macros: Vec<Binding> = c.macros.iter().map(|(b, _)| *b).collect();
             if let Some(w) = settle_hide_widgets(&mut c.bindings, &macros) {
@@ -454,11 +462,11 @@ impl Config {
              trails = {}        ; bombs, mines and thors leave a trail\n\
              engine_pitch = {}  ; the engine sound rises with speed\n\
              radar_view = {}    ; outline the part of the map on screen on the radar\n\
-             stock_ships = {}   ; draw every player's ship skin as the stock ship\n\n",
+             show_cosmetics = {} ; off: ships drawn stock, and no cosmetic pack runs\n\n",
             self.cosmetics.trails,
             self.cosmetics.engine_pitch,
             self.cosmetics.radar_view,
-            self.cosmetics.stock_ships
+            !self.cosmetics.hidden
         );
         s += &format!(
             "[lighting]\n\
@@ -851,7 +859,7 @@ mod tests {
                 trails: true,
                 engine_pitch: false,
                 radar_view: true,
-                stock_ships: true,
+                hidden: true,
             },
             lighting: LightingCaps {
                 light: 70,
@@ -863,6 +871,45 @@ mod tests {
         assert_eq!(
             Config::parse(&custom.to_text(&MechanismRegistry::builtin())).0,
             custom
+        );
+    }
+
+    /// "Show cosmetics" is on by default and saved as `show_cosmetics`. An
+    /// old file's `stock_ships = true` reads as cosmetics off, and
+    /// `show_cosmetics` wins when a file has both.
+    #[test]
+    fn show_cosmetics_replaces_stock_ships() {
+        let reg = MechanismRegistry::builtin();
+        assert!(!Config::default().cosmetics.hidden);
+        let text = Config::default().to_text(&reg);
+        assert!(text.contains("show_cosmetics = true"), "{text}");
+        assert!(!text.contains("stock_ships"), "{text}");
+
+        let (old, warnings) = Config::parse("[effects]\nstock_ships = true\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(old.cosmetics.hidden);
+        let saved = old.to_text(&reg);
+        assert!(saved.contains("show_cosmetics = false"), "{saved}");
+        assert!(!saved.contains("stock_ships"), "{saved}");
+        assert!(Config::parse(&saved).0.cosmetics.hidden);
+
+        assert!(
+            !Config::parse("[effects]\nstock_ships = false\n")
+                .0
+                .cosmetics
+                .hidden
+        );
+        for both in [
+            "[effects]\nstock_ships = true\nshow_cosmetics = true\n",
+            "[effects]\nshow_cosmetics = true\nstock_ships = true\n",
+        ] {
+            assert!(!Config::parse(both).0.cosmetics.hidden, "{both}");
+        }
+        assert!(
+            Config::parse("[effects]\nshow_cosmetics = off\n")
+                .0
+                .cosmetics
+                .hidden
         );
     }
 

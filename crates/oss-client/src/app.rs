@@ -762,7 +762,7 @@ impl App {
                         s.palette = self.options.palette;
                         s.ui_scale_extra = self.options.ui_scale;
                         s.view_cap_local = self.options.view_cap;
-                        s.cosmetics = self.options.cosmetics;
+                        s.set_cosmetics(self.options.cosmetics);
                         s.lighting_caps = self.options.lighting;
                         Screen::Game(Box::new(s))
                     }
@@ -1400,7 +1400,7 @@ impl App {
                             s.palette = self.options.palette;
                             s.ui_scale_extra = self.options.ui_scale;
                             s.view_cap_local = self.options.view_cap;
-                            s.cosmetics = self.options.cosmetics;
+                            s.set_cosmetics(self.options.cosmetics);
                             s.lighting_caps = self.options.lighting;
                             run.screen = Screen::Game(Box::new(s));
                         }
@@ -1588,7 +1588,7 @@ impl App {
                     s.palette = self.options.palette;
                     s.ui_scale_extra = self.options.ui_scale;
                     s.view_cap_local = self.options.view_cap;
-                    s.cosmetics = self.options.cosmetics;
+                    s.set_cosmetics(self.options.cosmetics);
                     s.lighting_caps = self.options.lighting;
                     run.screen = Screen::Game(Box::new(s));
                 }
@@ -1866,7 +1866,7 @@ impl App {
                     cfg.ui_scale,
                 );
                 game.view_cap_local = cfg.view_cap;
-                game.cosmetics = cfg.cosmetics;
+                game.set_cosmetics(cfg.cosmetics);
                 game.lighting_caps = cfg.lighting;
             }
         }
