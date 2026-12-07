@@ -1271,6 +1271,9 @@ impl Packs {
         let now = self.now();
         for p in &mut self.list {
             p.fx.clear();
+            // `oss.arena_name()` gives the new arena in its `on_arena_enter`
+            // (and nil in `on_arena_leave`), not only from the next tick.
+            p.api.update(|s| s.arena_name = entered.map(String::from));
             let o = match entered {
                 Some(name) => {
                     p.script
@@ -2533,6 +2536,55 @@ end",
         assert!(got[3].ends_with("enter Arena One"), "{got:?}");
     }
 
+    /// Online, the way `Sandbox` calls `Packs`: the game is built in the
+    /// connection's first arena (`Sandbox::new_online` tells the packs), the
+    /// zone's packs start on the first pump, then an arena change leaves and
+    /// enters. Each pack hears `on_load`, then `on_arena_enter` with the
+    /// arena's name (which `oss.arena_name()` gives in both), and
+    /// `on_arena_leave` only after an enter, with no arena name.
+    #[test]
+    fn online_packs_hear_the_first_arena() {
+        let src = "function on_load() print('load ' .. tostring(oss.arena_name())) end\n\
+                   function on_arena_enter(n) print('enter ' .. n .. ' ' .. tostring(oss.arena_name())) end\n\
+                   function on_arena_leave() print('leave ' .. tostring(oss.arena_name())) end";
+        let lines = |packs: &Packs| {
+            packs
+                .console_text()
+                .into_iter()
+                .filter_map(|l| {
+                    let (_, said) = l.split_once("] ")?;
+                    ["load", "enter", "leave"]
+                        .iter()
+                        .any(|w| said.starts_with(w))
+                        .then(|| said.to_owned())
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut packs = Packs::default();
+        // `Sandbox::new_online`, before any pack runs.
+        packs.arena(Some("Arena One"));
+        // The first pump starts the zone's pack.
+        packs.start(&script_pack(src), 3, reserved());
+        assert_eq!(
+            lines(&packs),
+            ["load Arena One", "enter Arena One Arena One"]
+        );
+        // An arena change: `leave_arena`, then `enter_arena` once the map
+        // is in.
+        packs.arena(None);
+        packs.map_loaded();
+        packs.arena(Some("Arena Two"));
+        assert_eq!(
+            lines(&packs),
+            [
+                "load Arena One",
+                "enter Arena One Arena One",
+                "leave nil",
+                "enter Arena Two Arena Two",
+            ]
+        );
+    }
+
     /// `oss.is_wall` is nil until the client has a map, then reads the
     /// map's walls with the doors as they are now; the map's own walls are
     /// built once per map.
@@ -3565,9 +3617,9 @@ end",
     }
 
     /// Time Trial's "inside a wall" check as the game runs it online: the
-    /// packs are started after the game is built with the arena's map, and
-    /// are never told `on_arena_enter` (the pack takes the arena from
-    /// `oss.arena_name()`). They see that map's walls from the first tick,
+    /// packs are started after the game is built with the arena's map (the
+    /// pack takes the arena from `oss.arena_name()`). They see that map's
+    /// walls from the first tick,
     /// so a course with a gate in a wall is "for another map". After an
     /// arena change they see no walls until the new map is in, so the check
     /// does not judge the new arena's course by the old arena's map.
