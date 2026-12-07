@@ -900,6 +900,78 @@ mod tests {
     /// by the version that built the screen its own options: a player who typed
     /// `--record` and then used the form got no recording and no complaint.
     #[test]
+    fn the_title_and_music_flags_parse() {
+        let o = parse("").unwrap().unwrap();
+        assert_eq!(o.intro, None);
+        assert!(!o.no_music);
+        assert_eq!(parse("--intro").unwrap().unwrap().intro, Some(true));
+        assert_eq!(parse("--no-intro").unwrap().unwrap().intro, Some(false));
+        // The last of the two wins, as with any switch given twice.
+        assert_eq!(
+            parse("--intro --no-intro").unwrap().unwrap().intro,
+            Some(false)
+        );
+        assert!(parse("--no-music").unwrap().unwrap().no_music);
+        let help = usage(&MechanismRegistry::builtin());
+        for flag in ["--intro", "--no-intro", "--no-music"] {
+            assert!(help.contains(flag), "{flag} is in the help");
+        }
+    }
+
+    /// The title and the music are for a player opening the client: a run a
+    /// script drives skips both unless `--intro` asks for them, and a run the
+    /// command line sends to a zone, the sandbox or a replay has no title.
+    #[test]
+    fn the_title_plays_only_when_the_player_opens_the_client() {
+        let o = |s: &str| parse(s).unwrap().unwrap();
+        let plain = o("");
+        assert!(!plain.scripted());
+        assert!(plain.wants_intro());
+        assert!(plain.wants_music());
+
+        for script in [
+            "--screenshot shot.png",
+            "--quit-at 3",
+            "--press 1:Enter",
+            "--click 1:10,10",
+        ] {
+            let s = o(script);
+            assert!(s.scripted(), "{script} is a script");
+            assert!(!s.wants_intro(), "{script} skips the title");
+            assert!(!s.wants_music(), "{script} skips the music");
+            let forced = o(&format!("{script} --intro"));
+            assert!(forced.wants_intro(), "{script} --intro plays it");
+            assert!(forced.wants_music(), "{script} --intro plays the music");
+        }
+
+        // A zone named on the command line: straight in, through a form that
+        // fills itself in, or a screen that asks only for the name.
+        for zone in [
+            "--server x:1 --name Ace --password pw",
+            "--server x:1 --name Ace",
+            "--server x:1",
+        ] {
+            assert!(!o(zone).wants_intro(), "{zone} skips the title");
+            assert!(
+                !o(&format!("{zone} --intro")).wants_intro(),
+                "{zone}: there is no start-up screen to open on"
+            );
+        }
+        assert!(
+            o("--server x:1 --name Ace").scripted(),
+            "the form plays itself"
+        );
+        assert!(!o("--sandbox").wants_intro());
+        assert!(!o("--replay visit.ossr").wants_intro());
+
+        assert!(!o("--no-intro").wants_intro());
+        assert!(o("--no-intro").wants_music(), "--no-intro keeps the music");
+        assert!(!o("--no-music").wants_music());
+        assert!(o("--no-music").wants_intro(), "--no-music keeps the title");
+        assert!(!o("--mute").wants_music());
+    }
+
+    #[test]
     fn the_start_up_screen_is_given_what_the_command_line_asked_for() {
         let o = parse(
             "--record visit.ossr --freq 3 --follow Ace --attach Mate --new-user --no-extensions",
