@@ -519,9 +519,15 @@ def round_hud(root):
     bar_glow(os.path.join(img, "streak.png"), 256, 64)
 
 
+def time_trial(root):
+    img = os.path.join(root, "assets/img")
+    thin_ring(os.path.join(img, "gate.png"), 128, 3)
+    chevron(os.path.join(img, "ghost.png"), 32)
+
+
 PACKS = {"neon-hud": neon_hud, "name-fx": name_fx, "control-deck": control_deck,
          "arena-board": arena_board, "fireworks": fireworks, "soundtrack": soundtrack,
-         "round-hud": round_hud}
+         "round-hud": round_hud, "time-trial": time_trial}
 
 
 def main():

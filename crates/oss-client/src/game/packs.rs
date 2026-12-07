@@ -297,6 +297,10 @@ type Image = (TextureId, u32, u32);
 /// The running packs.
 pub(super) struct Packs {
     started: Instant,
+    /// Tests only: host time set by the test, in place of the real clock,
+    /// so that timers fire at known times.
+    #[cfg(test)]
+    test_now: Option<u64>,
     /// Frames rendered, for the API 2 area budget.
     frame: u64,
     list: Vec<Running>,
@@ -401,6 +405,8 @@ impl Default for Packs {
     fn default() -> Self {
         Self {
             started: Instant::now(),
+            #[cfg(test)]
+            test_now: None,
             frame: 0,
             list: Vec::new(),
             images: HashMap::new(),
@@ -438,6 +444,10 @@ impl Default for Packs {
 impl Packs {
     /// Host time in milliseconds since the packs started.
     fn now(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(now) = self.test_now {
+            return now;
+        }
         self.started.elapsed().as_millis() as u64
     }
 
@@ -3474,6 +3484,81 @@ end",
         );
     }
 
+    /// Time Trial draws after its step, 20 times a second, not on every
+    /// tick: two laps of its `scf` course in real time at 100 Hz, with the
+    /// map's walls in, the gates and guide on screen and the first lap's
+    /// ghost flying beside the second. The run count, not the CPU, is the
+    /// main check: it is the same on a slow machine. 1.2.1 had an `on_tick`
+    /// and drew everything on every tick.
+    #[test]
+    fn time_trial_draws_after_its_step_not_every_tick() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("time-trial"), 4, reserved());
+        packs.arena(Some("scf"));
+        packs.set_walls(Some((1, BTreeMap::new())), || {
+            oss_sandbox::client::Walls::from_fn(|_, _| false)
+        });
+        // From below START, round the course and on: about 2 s a lap.
+        let gates = [
+            (7968.0, 7520.0),
+            (8576.0, 6800.0),
+            (8576.0, 5360.0),
+            (7968.0, 4896.0),
+            (7376.0, 5360.0),
+            (7376.0, 6800.0),
+        ];
+        let mut path = vec![(7968.0, 7900.0)];
+        for _ in 0..4 {
+            path.extend(gates);
+        }
+        let speed = 3200.0;
+        let load = run_at_100hz(&mut packs, 4.5, |_, t| {
+            let mut left = t * speed;
+            let mut here = path[0];
+            for w in path.windows(2) {
+                let (a, b): ((f64, f64), (f64, f64)) = (w[0], w[1]);
+                let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+                if left <= len {
+                    let k = left / len;
+                    here = (a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k);
+                    break;
+                }
+                left -= len;
+                here = b;
+            }
+            oss_sandbox::client::Player {
+                alive: Some(true),
+                on_screen: Some(true),
+                ..at(here.0, here.1)
+            }
+        });
+        eprintln!(
+            "Time Trial at 100 Hz: {:.2} ms of CPU a second, {:.1} world and {:.1} HUD runs a second",
+            load.ms, load.world_runs, load.hud_runs
+        );
+        assert!(
+            load.hud_runs < MAX_STEP_RUNS_A_SECOND && load.world_runs < MAX_STEP_RUNS_A_SECOND,
+            "the hooks run after a step or an event, not every tick: {:.1} world and {:.1} HUD runs a second",
+            load.world_runs,
+            load.hud_runs
+        );
+        let p = &packs.list[0];
+        assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
+        let console = packs.console_text();
+        assert!(!console.iter().any(|l| l.contains("error")), "{console:?}");
+        let text = hud_text(&mut packs);
+        assert!(
+            text.iter().any(|t| t.starts_with("best 0:0")),
+            "a lap was timed: {text:?}"
+        );
+        assert!(load.ms < 20.0, "{:.1} ms of CPU a second (cap 20)", load.ms);
+    }
+
+    /// The most draw-hook runs a second a pack that steps 20 times a second
+    /// may make in these tests, out of about 100 ticks: its steps, plus
+    /// events.
+    const MAX_STEP_RUNS_A_SECOND: f64 = 30.0;
+
     fn at(x: f64, y: f64) -> oss_sandbox::client::Player {
         oss_sandbox::client::Player {
             x: Some(x),
@@ -3483,12 +3568,53 @@ end",
         }
     }
 
+    /// Packs on the test clock, from 0 ms, so that timers fire at known
+    /// times.
+    fn on_test_clock() -> Packs {
+        let mut packs = Packs::default();
+        packs.test_now = Some(0);
+        packs
+    }
+
+    /// Flies for `secs` of the test clock, in 10 ms ticks as the client
+    /// ticks. The ship stays where it was (`last`) until the last tick,
+    /// which puts it at `me`: a pack's step sees the whole move at once, at
+    /// the end of `secs`. Returns the sounds played.
+    fn fly(
+        packs: &mut Packs,
+        last: &mut Option<oss_sandbox::client::Player>,
+        secs: f64,
+        me: oss_sandbox::client::Player,
+        arena: &str,
+        reserved: &BTreeSet<String>,
+    ) -> Vec<String> {
+        let ticks = (secs / super::TICK_SECS).round() as u64;
+        let mut out = Vec::new();
+        for i in 1..=ticks {
+            packs.test_now = Some(packs.test_now.expect("on the test clock") + 10);
+            let here = match last {
+                Some(was) if i < ticks => was.clone(),
+                _ => me.clone(),
+            };
+            out.extend(sounds(&packs.tick(
+                super::TICK_SECS,
+                Some(here.clone()),
+                &[here],
+                Shown::default(),
+                Some(arena),
+                reserved,
+            )));
+        }
+        *last = Some(me);
+        out
+    }
+
     /// `examples/time-trial` on its bundled `scf` course: START starts a
     /// lap, each gate in order ticks, back through START finishes the lap,
     /// a faster lap is a new best, and leaving the ship ends a lap.
     #[test]
     fn time_trial_times_laps_through_its_gates() {
-        let mut packs = Packs::default();
+        let mut packs = on_test_clock();
         packs.start(&load_example("time-trial"), 4, reserved());
         packs.arena(Some("scf"));
         let gates = [
@@ -3500,17 +3626,11 @@ end",
             (7376.0, 6800.0),
         ];
         let r = reserved();
-        let go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
-            sounds(&packs.tick(
-                dt,
-                Some(me.clone()),
-                &[me],
-                Shown::default(),
-                Some("scf"),
-                &r,
-            ))
+        let mut last = None;
+        let mut go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
+            fly(packs, &mut last, dt, me, "scf", &r)
         };
-        // The first tick in a ship only notes the ship, the second the place.
+        // The first step in a ship only notes the ship, the second the place.
         assert!(go(&mut packs, 0.5, at(7968.0, 7800.0)).is_empty());
         assert!(go(&mut packs, 0.5, at(7968.0, 7800.0)).is_empty());
         assert!(hud_text(&mut packs).contains(&"Fly through START".to_owned()));
@@ -3527,8 +3647,8 @@ end",
         assert!(text.contains(&"First lap  0:16.00".to_owned()), "{text:?}");
         assert!(text.contains(&"best 0:16.00".to_owned()), "{text:?}");
         // The next lap runs at once; two seconds a gate is a new best. (A
-        // pack plays at most 8 sounds a second of real time, which this test
-        // has used, so from here it reads the panel.)
+        // pack plays at most 8 sounds a second, so from here the test reads
+        // the panel.)
         for (i, &(x, y)) in gates[1..].iter().enumerate() {
             go(&mut packs, 2.0, at(x, y));
             let gate = if i == 4 {
@@ -3561,6 +3681,158 @@ end",
         assert!(hud_text(&mut packs).contains(&"Lap over".to_owned()));
     }
 
+    /// Time Trial steps 20 times a second, and dates a crossing by where
+    /// between two steps the ship passed closest to the gate's centre, so a
+    /// lap is timed as finely as the ticks the ship flew in, not to the step.
+    /// Here a straight course: through START at x = 1000, out to gate 2 at
+    /// x = 3000 and back through START, at 1100 px a second: 4000 px, a lap
+    /// of 3.636 s, which the step (0.05 s) does not divide.
+    #[test]
+    fn time_trial_times_a_lap_between_its_steps() {
+        use oss_sandbox::client::PackSettings;
+        let mut packs = on_test_clock();
+        let free = always_reserved();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("scf"));
+        let course = "v1|Line|1000,1000,100;3000,1000,100|";
+        packs.settings(
+            Some(4),
+            Some(PackSettings {
+                revision: 1,
+                entries: [("course.1".to_string(), course.as_bytes().to_vec())].into(),
+                can_configure: false,
+            }),
+        );
+        let speed = 1100.0;
+        let mut t = 0.0;
+        // From x = 523, out to 3000 and back to 400: the ship's place at
+        // each 10 ms tick, as it flies.
+        let x_at = |t: f64| {
+            let out = 523.0 + speed * t;
+            if out <= 3000.0 {
+                out
+            } else {
+                3000.0 - (out - 3000.0)
+            }
+        };
+        while x_at(t) > 400.0 || t < 1.0 {
+            t += 0.01;
+            packs.test_now = Some(packs.test_now.expect("on the test clock") + 10);
+            let me = at(x_at(t), 1000.0);
+            packs.tick(
+                0.01,
+                Some(me.clone()),
+                std::slice::from_ref(&me),
+                Shown::default(),
+                Some("scf"),
+                &free,
+            );
+        }
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"First lap  0:03.64".to_owned()),
+            "4000 px at 1100 px a second: {text:?}"
+        );
+    }
+
+    /// Time Trial on a zone course `gates` (`x,y,r;...`) in "scf", on the
+    /// test clock, with the ship held at `x` (y = 1000) for two steps so it
+    /// has a place to fly from.
+    fn time_trial_on(
+        gates: &str,
+        x: f64,
+    ) -> (Packs, Option<oss_sandbox::client::Player>, BTreeSet<String>) {
+        use oss_sandbox::client::PackSettings;
+        let mut packs = on_test_clock();
+        let free = always_reserved();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("scf"));
+        let course = format!("v1|Test|{gates}|");
+        packs.settings(
+            Some(4),
+            Some(PackSettings {
+                revision: 1,
+                entries: [("course.1".to_string(), course.into_bytes())].into(),
+                can_configure: false,
+            }),
+        );
+        let mut last = None;
+        assert!(fly(&mut packs, &mut last, 0.5, at(x, 1000.0), "scf", &free).is_empty());
+        assert!(fly(&mut packs, &mut last, 0.5, at(x, 1000.0), "scf", &free).is_empty());
+        (packs, last, free)
+    }
+
+    /// Gates closer together than a step's flight all count, in order: the
+    /// rest of the step is checked from where the ship passed each one. (A
+    /// step that counted one gate would leave gate 2 behind, and the lap
+    /// would wait for it for ever.)
+    #[test]
+    fn time_trial_counts_two_gates_passed_in_one_step() {
+        let (mut packs, mut last, free) =
+            time_trial_on("1000,1000,20;1030,1000,20;3000,1000,100", 900.0);
+        let mut go =
+            |packs: &mut Packs, x: f64| fly(packs, &mut last, 0.5, at(x, 1000.0), "scf", &free);
+        // One step from 900 to 1100 passes START and gate 2.
+        assert_eq!(
+            go(&mut packs, 1100.0),
+            ["sounds/start.wav", "sounds/gate.wav"]
+        );
+        assert!(hud_text(&mut packs).contains(&"gate 2/2".to_owned()));
+        assert_eq!(go(&mut packs, 3000.0), ["sounds/gate.wav"]);
+        // Back past gate 2 (not due) and through START: the lap is done.
+        assert_eq!(go(&mut packs, 900.0), ["sounds/best.wav"]);
+        let text = hud_text(&mut packs);
+        assert!(text.iter().any(|t| t.starts_with("First lap")), "{text:?}");
+    }
+
+    /// A gate counts once a step: on a loop course whose START and gate 2
+    /// overlap, a step through both does not go on to finish the lap at
+    /// START again, which the ship is still inside, as a lap of no time.
+    #[test]
+    fn time_trial_counts_a_gate_once_a_step() {
+        let (mut packs, mut last, free) = time_trial_on("1000,1000,50;1040,1000,50", 900.0);
+        let mut go =
+            |packs: &mut Packs, x: f64| fly(packs, &mut last, 0.5, at(x, 1000.0), "scf", &free);
+        assert_eq!(
+            go(&mut packs, 1100.0),
+            ["sounds/start.wav", "sounds/gate.wav"]
+        );
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"finish".to_owned()), "{text:?}");
+        assert!(
+            !text.iter().any(|t| t.to_lowercase().contains("lap")),
+            "{text:?}"
+        );
+        // Back past gate 2 (passed already, so not due) and through START:
+        // one lap. The next lap starts there, inside gate 2's ring, so the
+        // rest of the step passes its gate 2 too.
+        assert_eq!(
+            go(&mut packs, 900.0),
+            ["sounds/best.wav", "sounds/gate.wav"]
+        );
+        let text = hud_text(&mut packs);
+        assert!(text.iter().any(|t| t.starts_with("First lap")), "{text:?}");
+    }
+
+    /// A ship that ends a step inside a gate's ring while still closing on
+    /// its centre has not passed it yet: the next step does, from where it
+    /// was, whether the gate is the first of the step or comes after one.
+    #[test]
+    fn time_trial_dates_a_gate_still_closing_by_the_next_step() {
+        let (mut packs, mut last, free) =
+            time_trial_on("1000,1000,100;1200,1000,50;3000,1000,100", 800.0);
+        let mut go =
+            |packs: &mut Packs, x: f64| fly(packs, &mut last, 0.5, at(x, 1000.0), "scf", &free);
+        // Inside START's ring, still closing: nothing yet.
+        assert!(go(&mut packs, 950.0).is_empty());
+        // Through START, and on into gate 2's ring, still closing.
+        assert_eq!(go(&mut packs, 1170.0), ["sounds/start.wav"]);
+        assert!(hud_text(&mut packs).contains(&"gate 1/2".to_owned()));
+        // Through gate 2.
+        assert_eq!(go(&mut packs, 1300.0), ["sounds/gate.wav"]);
+        assert!(hud_text(&mut packs).contains(&"gate 2/2".to_owned()));
+    }
+
     /// Time Trial 1.2.0 races the zone's course (from its pack settings)
     /// before the one in courses.lua, and a player the zone lets configure
     /// sets one up in Setup: the course goes to the zone as a change, and
@@ -3575,20 +3847,14 @@ end",
         };
         // Only the keys every client keeps are refused, so the editor's are free.
         let free = always_reserved();
-        let mut packs = Packs::default();
+        let mut packs = on_test_clock();
         packs.start(&load_example("time-trial"), 4, free.clone());
         packs.arena(Some("scf"));
         let course = "v1|Hall Run|7968,7520,80;8576,6800,80;7376,6800,80|";
         packs.settings(Some(4), Some(zone(2, course, true)));
-        let go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
-            sounds(&packs.tick(
-                dt,
-                Some(me.clone()),
-                &[me],
-                Shown::default(),
-                Some("scf"),
-                &free,
-            ))
+        let mut last = None;
+        let mut go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
+            fly(packs, &mut last, dt, me, "scf", &free)
         };
         go(&mut packs, 0.5, at(7968.0, 7800.0));
         go(&mut packs, 0.5, at(7968.0, 7800.0));
@@ -3670,19 +3936,13 @@ end",
             can_configure,
         };
         let free = always_reserved();
-        let mut packs = Packs::default();
+        let mut packs = on_test_clock();
         packs.start(&load_example("time-trial"), 4, free.clone());
         packs.settings(Some(4), Some(zone(false)));
         packs.arena(Some("scf"));
-        let go = |packs: &mut Packs, me: oss_sandbox::client::Player| {
-            packs.tick(
-                0.5,
-                Some(me.clone()),
-                &[me],
-                Shown::default(),
-                Some("scf"),
-                &free,
-            );
+        let mut last = None;
+        let mut go = |packs: &mut Packs, me: oss_sandbox::client::Player| {
+            fly(packs, &mut last, 0.5, me, "scf", &free);
         };
         go(&mut packs, at(7968.0, 7800.0));
         // Not staff: neither key is taken.
@@ -3757,21 +4017,15 @@ end",
         std::fs::write(dir.join("pack-foundation.time-trial.dat"), old.to_bytes())
             .expect("saved data");
 
-        let mut packs = Packs::default();
+        let mut packs = on_test_clock();
         packs.set_data_root(Some(root.clone()));
         packs.set_zone(Some("zone.test:5000"));
         packs.start(&load_example("time-trial"), 4, reserved());
         packs.arena(Some("scf"));
         let r = reserved();
-        let go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
-            packs.tick(
-                dt,
-                Some(me.clone()),
-                &[me],
-                Shown::default(),
-                Some("scf"),
-                &r,
-            );
+        let mut last = None;
+        let mut go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
+            fly(packs, &mut last, dt, me, "scf", &r);
         };
         go(&mut packs, 0.5, at(7968.0, 7800.0));
         go(&mut packs, 0.5, at(7968.0, 7800.0));
@@ -3845,19 +4099,13 @@ end",
             names,
             ["Witch Doom West", "Witch Doom East", "Witch Doom South"]
         );
-        let mut packs = Packs::default();
+        let mut packs = on_test_clock();
         packs.start(&load_example("time-trial"), 4, reserved());
         packs.arena(Some("race"));
         let r = reserved();
-        let go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
-            sounds(&packs.tick(
-                dt,
-                Some(me.clone()),
-                &[me],
-                Shown::default(),
-                Some("race"),
-                &r,
-            ))
+        let mut last = None;
+        let mut go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
+            fly(packs, &mut last, dt, me, "race", &r)
         };
         let hub = (8192.0, 7200.0);
         go(&mut packs, 0.5, at(hub.0, hub.1));
@@ -3935,20 +4183,14 @@ end",
         // The `scf` course's third gate is at (8576, 5360): tile (536, 335).
         let walled = world(&[(536, 335)]);
         let open = world(&[]);
-        let mut packs = Packs::default();
+        let mut packs = on_test_clock();
         packs.start(&load_example("time-trial"), 4, reserved());
         let r = reserved();
         let me = at(7968.0, 7800.0);
-        let tick = |packs: &mut Packs, w: &World| {
+        let mut last = None;
+        let mut tick = |packs: &mut Packs, w: &World| {
             packs.set_walls_from(w, 0);
-            packs.tick(
-                0.5,
-                Some(me.clone()),
-                std::slice::from_ref(&me),
-                Shown::default(),
-                Some("scf"),
-                &r,
-            );
+            fly(packs, &mut last, 0.5, me.clone(), "scf", &r);
             hud_text(packs)
         };
         let text = tick(&mut packs, &walled);
