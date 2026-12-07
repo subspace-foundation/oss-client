@@ -330,7 +330,11 @@ struct Track {
 /// What a fade of `frames` frames moves a level by each frame: the whole
 /// way at once for 0.
 fn fade_step(frames: u32) -> f32 {
-    if frames == 0 { 1.0 } else { 1.0 / frames as f32 }
+    if frames == 0 {
+        1.0
+    } else {
+        1.0 / frames as f32
+    }
 }
 
 #[derive(Default)]
@@ -1095,10 +1099,16 @@ mod tests {
         }
         m.drain();
         assert_eq!(m.voices.len(), MAX_VOICES);
-        assert!(m.voices.iter().all(|v| v.owner.is_none()), "game sounds won");
+        assert!(
+            m.voices.iter().all(|v| v.owner.is_none()),
+            "game sounds won"
+        );
         pack_play(&tx, "a", None, 0.1);
         m.drain();
-        assert!(m.voices.iter().all(|v| v.owner.is_none()), "no room for a pack");
+        assert!(
+            m.voices.iter().all(|v| v.owner.is_none()),
+            "no room for a pack"
+        );
     }
 
     /// Pack sounds play under the weapons level; the pack level is a share
@@ -1124,7 +1134,10 @@ mod tests {
         pack_play(&tx, "a", None, 0.25);
         assert_eq!(frames(&mut m, 1)[0], 0.0);
         m.voices.clear();
-        assert!(level(&mut m, &tx, "gun1") > 0.2, "the game's sounds play on");
+        assert!(
+            level(&mut m, &tx, "gun1") > 0.2,
+            "the game's sounds play on"
+        );
     }
 
     #[test]

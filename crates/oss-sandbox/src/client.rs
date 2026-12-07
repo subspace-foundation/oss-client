@@ -1202,9 +1202,14 @@ fn sound_key(v: &LuaValue, what: &str) -> mlua::Result<String> {
 }
 
 #[cfg(feature = "lua")]
+/// What `oss.sound` plays at: its volume, its place, and an API 2 pack's
+/// pitch and key.
+type SoundCall = (f64, Option<(f64, f64)>, sound::Options);
+
+#[cfg(feature = "lua")]
 /// The options table of `oss.sound(asset, opts)` (API 2): its volume, its
 /// place and its pitch and key.
-fn sound_options(opts: &LuaValue) -> mlua::Result<(f64, Option<(f64, f64)>, sound::Options)> {
+fn sound_options(opts: &LuaValue) -> mlua::Result<SoundCall> {
     let volume = ranged(&option(opts, "volume")?, "opts.volume", 0.0, 1.0)?.unwrap_or(1.0);
     let place = |k: &str| -> mlua::Result<Option<f64>> {
         match option(opts, k)? {
@@ -1217,8 +1222,13 @@ fn sound_options(opts: &LuaValue) -> mlua::Result<(f64, Option<(f64, f64)>, soun
         (None, None) => None,
         _ => return Err(mlua::Error::runtime("opts.x and opts.y go together")),
     };
-    let pitch = ranged(&option(opts, "pitch")?, "opts.pitch", sound::PITCH.0, sound::PITCH.1)?
-        .unwrap_or(1.0);
+    let pitch = ranged(
+        &option(opts, "pitch")?,
+        "opts.pitch",
+        sound::PITCH.0,
+        sound::PITCH.1,
+    )?
+    .unwrap_or(1.0);
     let key = match option(opts, "key")? {
         LuaValue::Nil => None,
         v => Some(sound_key(&v, "opts.key")?),
@@ -1231,7 +1241,13 @@ fn sound_options(opts: &LuaValue) -> mlua::Result<(f64, Option<(f64, f64)>, soun
 /// `fade`.
 fn music_options(asset: Option<String>, opts: &LuaValue) -> mlua::Result<sound::Music> {
     let fade = |k: &str| -> mlua::Result<f64> {
-        Ok(ranged(&option(opts, k)?, &format!("opts.{k}"), 0.0, sound::MAX_FADE)?.unwrap_or(0.0))
+        Ok(ranged(
+            &option(opts, k)?,
+            &format!("opts.{k}"),
+            0.0,
+            sound::MAX_FADE,
+        )?
+        .unwrap_or(0.0))
     };
     if asset.is_none() {
         if !matches!(opts, LuaValue::Nil | LuaValue::Table(_)) {

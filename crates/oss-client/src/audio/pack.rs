@@ -139,7 +139,8 @@ impl Wave {
         let (mut fmt, mut pcm) = (None, None);
         let mut i = 12usize;
         while i + 8 <= data.len() {
-            let len = u32::from_le_bytes([data[i + 4], data[i + 5], data[i + 6], data[i + 7]]) as usize;
+            let len =
+                u32::from_le_bytes([data[i + 4], data[i + 5], data[i + 6], data[i + 7]]) as usize;
             let start = i + 8;
             let end = start.saturating_add(len).min(data.len());
             let body = &data[start..end];
@@ -334,15 +335,13 @@ impl Stream {
             if self.decode() {
                 continue;
             }
-            if self.looped && self.pass > 0 {
-                match Self::source(&self.data) {
-                    Ok(s) => {
-                        self.source = s;
-                        self.pass = 0;
-                        continue;
-                    }
-                    Err(_) => {}
-                }
+            if self.looped
+                && self.pass > 0
+                && let Ok(s) = Self::source(&self.data)
+            {
+                self.source = s;
+                self.pass = 0;
+                continue;
             }
             self.ended = true;
             return None;
@@ -407,18 +406,33 @@ pub(crate) mod tests {
     #[test]
     fn a_sound_within_the_limits_decodes() {
         let s = decode_sound(&wav(2, 22_050, 22_050)).unwrap();
-        assert_eq!((s.channels, s.sample_rate, s.samples.len()), (2, 22_050, 44_100));
+        assert_eq!(
+            (s.channels, s.sample_rate, s.samples.len()),
+            (2, 22_050, 44_100)
+        );
         // exactly 10 seconds of 48 kHz stereo is the most there is
         assert!(decode_sound(&wav(2, 48_000, 480_000)).is_ok());
     }
 
     #[test]
     fn sounds_outside_the_limits_are_refused() {
-        assert!(matches!(decode_sound(&wav(3, 22_050, 10)), Err(Refused::Limits(_))));
-        assert!(matches!(decode_sound(&wav(1, 96_000, 10)), Err(Refused::Limits(_))));
-        assert!(matches!(decode_sound(&wav(1, 4_000, 10)), Err(Refused::Limits(_))));
+        assert!(matches!(
+            decode_sound(&wav(3, 22_050, 10)),
+            Err(Refused::Limits(_))
+        ));
+        assert!(matches!(
+            decode_sound(&wav(1, 96_000, 10)),
+            Err(Refused::Limits(_))
+        ));
+        assert!(matches!(
+            decode_sound(&wav(1, 4_000, 10)),
+            Err(Refused::Limits(_))
+        ));
         assert_eq!(decode_sound(&wav(1, 8_000, 80_001)), Err(Refused::TooLong));
-        assert!(matches!(decode_sound(b"OggS not really"), Err(Refused::Format(_))));
+        assert!(matches!(
+            decode_sound(b"OggS not really"),
+            Err(Refused::Format(_))
+        ));
         assert!(matches!(decode_sound(b"junk"), Err(Refused::Format(_))));
     }
 
@@ -445,7 +459,10 @@ pub(crate) mod tests {
         let s = decode_sound(TONE).unwrap();
         assert_eq!((s.channels, s.sample_rate), (2, 8_000));
         let frames = s.samples.len() / 2;
-        assert!((7_500..=8_500).contains(&frames), "about a second: {frames}");
+        assert!(
+            (7_500..=8_500).contains(&frames),
+            "about a second: {frames}"
+        );
         assert_eq!(decode_sound(LONG), Err(Refused::TooLong));
         assert!(matches!(decode_sound(FAST), Err(Refused::Limits(_))));
         let mut cut = TONE.to_vec();

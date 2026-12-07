@@ -300,7 +300,9 @@ impl Config {
                 ("lighting", "flash") => number(value, 0, 100).map(|n| c.lighting.flash = n),
                 ("audio", "mute") => flag(value).map(|b| c.mute = b),
                 ("audio", "volume") => number(value, 0, 100).map(|n| c.volume = n),
-                ("audio", "pack_music_allowed") => flag(value).map(|b| c.mix.pack_music_allowed = b),
+                ("audio", "pack_music_allowed") => {
+                    flag(value).map(|b| c.mix.pack_music_allowed = b)
+                }
                 ("audio", k) if Category::from_key(k).is_some() => {
                     let cat = Category::from_key(k).unwrap_or(Category::Weapons);
                     number(value, 0, 100).map(|n| *c.mix.get_mut(cat) = n)
