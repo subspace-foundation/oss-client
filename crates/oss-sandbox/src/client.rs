@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 #[cfg(feature = "lua")]
-use mlua::{Lua, MultiValue, Table, Value as LuaValue};
+use mlua::{Function, Lua, MultiValue, Table, Value as LuaValue};
 
 use crate::Script;
 use crate::graphics;
@@ -609,6 +609,8 @@ struct Inner {
     draw: Option<(u64, u32)>,
     /// The keys drawn in this hook call (API 2).
     keys: BTreeSet<String>,
+    /// The screen of the draw hook running now.
+    screen: Option<Screen>,
     generation: u64,
     /// The script has called `oss.commands()`.
     commands_read: bool,
@@ -853,19 +855,99 @@ fn text(v: &LuaValue, what: &str) -> mlua::Result<String> {
 }
 
 #[cfg(feature = "lua")]
-/// One option from `opts` (a table or nil), or nil. Options the page does
-/// not define are never read, so they are ignored.
-fn option(opts: &LuaValue, key: &str) -> mlua::Result<LuaValue> {
-    match opts {
-        LuaValue::Nil => Ok(LuaValue::Nil),
-        LuaValue::Table(t) => t.raw_get::<LuaValue>(key),
-        _ => Err(mlua::Error::runtime("opts must be a table")),
+/// A call's options: `opts` as given (a table or nil), or [`Gathered`].
+trait Options {
+    /// One option, or nil. Options the page does not define are never
+    /// read, so they are ignored.
+    fn get(&self, key: &str) -> mlua::Result<LuaValue>;
+}
+
+#[cfg(feature = "lua")]
+impl Options for LuaValue {
+    fn get(&self, key: &str) -> mlua::Result<LuaValue> {
+        match self {
+            LuaValue::Nil => Ok(LuaValue::Nil),
+            LuaValue::Table(t) => t.raw_get::<LuaValue>(key),
+            _ => Err(mlua::Error::runtime("opts must be a table")),
+        }
     }
 }
 
 #[cfg(feature = "lua")]
+/// The longest option name.
+const MAX_OPTION_NAME: usize = 16;
+
+#[cfg(feature = "lua")]
+/// The most entries [`Gathered`] reads up front; a bigger table is read one
+/// option at a time.
+const MAX_GATHERED: usize = 16;
+
+#[cfg(feature = "lua")]
+/// A drawing call's options, read in one pass over the table. A call looks
+/// up about 15 options, most of them absent; each lookup by name would make
+/// a Lua string, so this keeps the few that are there and answers from
+/// them. It gives the same values as reading the table, so the checks, and
+/// their errors, are unchanged.
+enum Gathered {
+    /// The entries with a string key short enough to be an option.
+    Few(Vec<(Box<[u8]>, LuaValue)>),
+    /// A table too big to gather.
+    Table(Table),
+    /// `opts` as given, read one option at a time. API 1 reads at most two
+    /// options a call, so gathering would cost more. A value that is not a
+    /// table or nil is kept too: its first lookup fails, as it did before.
+    Given(LuaValue),
+}
+
+#[cfg(feature = "lua")]
+impl Gathered {
+    /// Gathers `opts` for an API 2 call; keeps it as given for API 1.
+    fn new(opts: LuaValue, api2: bool) -> mlua::Result<Gathered> {
+        let t = match opts {
+            LuaValue::Nil => return Ok(Gathered::Few(Vec::new())),
+            LuaValue::Table(t) if api2 => t,
+            other => return Ok(Gathered::Given(other)),
+        };
+        let mut few = Vec::new();
+        for (n, pair) in t.pairs::<LuaValue, LuaValue>().enumerate() {
+            if n == MAX_GATHERED {
+                return Ok(Gathered::Table(t));
+            }
+            if let (LuaValue::String(k), v) = pair? {
+                let k = k.as_bytes();
+                if k.len() <= MAX_OPTION_NAME {
+                    few.push((Box::from(&*k), v));
+                }
+            }
+        }
+        Ok(Gathered::Few(few))
+    }
+}
+
+#[cfg(feature = "lua")]
+impl Options for Gathered {
+    fn get(&self, key: &str) -> mlua::Result<LuaValue> {
+        match self {
+            Gathered::Few(few) => Ok(few
+                .iter()
+                .find(|(k, _)| **k == *key.as_bytes())
+                .map(|(_, v)| v.clone())
+                .unwrap_or(LuaValue::Nil)),
+            Gathered::Table(t) => t.raw_get::<LuaValue>(key),
+            Gathered::Given(v) => v.get(key),
+        }
+    }
+}
+
+#[cfg(feature = "lua")]
+/// One option from `opts`, or nil.
+fn option(opts: &(impl Options + ?Sized), key: &str) -> mlua::Result<LuaValue> {
+    opts.get(key)
+}
+
+#[cfg(feature = "lua")]
 /// A string option.
-fn opt_field(opts: &LuaValue, key: &str) -> mlua::Result<Option<String>> {
+fn opt_field(opts: &(impl Options + ?Sized), key: &str) -> mlua::Result<Option<String>> {
     match option(opts, key)? {
         LuaValue::Nil => Ok(None),
         v @ LuaValue::String(_) => text(&v, key).map(Some),
@@ -875,7 +957,7 @@ fn opt_field(opts: &LuaValue, key: &str) -> mlua::Result<Option<String>> {
 
 #[cfg(feature = "lua")]
 /// A colour option: one of the colour names.
-fn opt_color(opts: &LuaValue, api2: bool) -> mlua::Result<Option<Color>> {
+fn opt_color(opts: &(impl Options + ?Sized), api2: bool) -> mlua::Result<Option<Color>> {
     let Some(name) = opt_field(opts, "color")? else {
         return Ok(None);
     };
@@ -1000,7 +1082,7 @@ fn opt_pulse(v: &LuaValue) -> mlua::Result<Option<Pulse>> {
 /// An API 2 pack's options for a call to `function`: only the ones it takes.
 /// `images` are the pack's images, for `font`.
 fn style(
-    opts: &LuaValue,
+    opts: &(impl Options + ?Sized),
     function: &str,
     images: &BTreeMap<String, (u32, u32)>,
 ) -> mlua::Result<Style> {
@@ -1063,7 +1145,7 @@ fn style(
 
 #[cfg(feature = "lua")]
 /// `follow`: a pid, 0 to 65535, on the world and under layers only.
-fn follow(opts: &LuaValue, layer: Layer) -> mlua::Result<Option<u16>> {
+fn follow(opts: &(impl Options + ?Sized), layer: Layer) -> mlua::Result<Option<u16>> {
     let n = match option(opts, "follow")? {
         LuaValue::Nil => return Ok(None),
         LuaValue::Integer(n) => n as f64,
@@ -1085,7 +1167,7 @@ fn follow(opts: &LuaValue, layer: Layer) -> mlua::Result<Option<u16>> {
 #[cfg(feature = "lua")]
 /// `font` (one of the pack's images) and `font_advance`.
 fn font_options(
-    opts: &LuaValue,
+    opts: &(impl Options + ?Sized),
     images: &BTreeMap<String, (u32, u32)>,
 ) -> mlua::Result<(Option<String>, Option<f64>)> {
     let font = opt_field(opts, "font")?;
@@ -1204,7 +1286,7 @@ fn burst(spec: &LuaValue, images: &BTreeMap<String, (u32, u32)>) -> mlua::Result
 }
 
 #[cfg(feature = "lua")]
-fn opt_align(opts: &LuaValue) -> mlua::Result<Option<Align>> {
+fn opt_align(opts: &(impl Options + ?Sized)) -> mlua::Result<Option<Align>> {
     match opt_field(opts, "align")?.as_deref() {
         None => Ok(None),
         Some("left") => Ok(Some(Align::Left)),
@@ -1217,7 +1299,7 @@ fn opt_align(opts: &LuaValue) -> mlua::Result<Option<Align>> {
 }
 
 #[cfg(feature = "lua")]
-fn opt_bool(opts: &LuaValue, key: &str) -> mlua::Result<Option<bool>> {
+fn opt_bool(opts: &(impl Options + ?Sized), key: &str) -> mlua::Result<Option<bool>> {
     match option(opts, key)? {
         LuaValue::Nil => Ok(None),
         LuaValue::Boolean(b) => Ok(Some(b)),
@@ -2022,6 +2104,12 @@ impl Api for ClientApi {
 
 #[cfg(feature = "lua")]
 /// Builds a drawing context valid until [`end_draw`] runs for its generation.
+///
+/// Each run gets a fresh table, so a context saved from one run stays
+/// invalid in every later one. Its functions are small Lua closures that
+/// pass the run's generation on to Rust functions made once per script and
+/// layer ([`context_maker`]): making a Rust function costs far more, and a
+/// hook may run 100 times a second.
 fn draw_context(
     lua: &Lua,
     inner: &Rc<RefCell<Inner>>,
@@ -2033,61 +2121,101 @@ fn draw_context(
         let mut i = inner.borrow_mut();
         i.generation += 1;
         i.draw = Some((i.generation, 0));
+        i.screen = Some(screen);
         i.keys.clear();
         (i.generation, i.state.graphics())
     };
+    let key = match layer {
+        Layer::Hud => "oss.draw_context.hud",
+        Layer::World => "oss.draw_context.world",
+        Layer::Under => "oss.draw_context.under",
+    };
+    let make = match lua.named_registry_value::<Option<Function>>(key)? {
+        Some(make) => make,
+        None => {
+            let make = context_maker(lua, inner, host, layer, api2)?;
+            lua.set_named_registry_value(key, &make)?;
+            make
+        }
+    };
+    make.call((generation, screen.width, screen.height, screen.scale))
+}
+
+#[cfg(feature = "lua")]
+/// The generation a context function was called for: its first argument,
+/// put there by the context's own closure. 0 is never a run's.
+fn generation_of(args: &mut MultiValue) -> u64 {
+    match args.pop_front() {
+        Some(LuaValue::Integer(g)) if g > 0 => g as u64,
+        _ => 0,
+    }
+}
+
+#[cfg(feature = "lua")]
+/// The screen of the hook running now (set by [`draw_context`]).
+fn screen_now(inner: &Rc<RefCell<Inner>>) -> Screen {
+    inner.borrow().screen.unwrap_or(Screen::new(0.0, 0.0, 1.0))
+}
+
+#[cfg(feature = "lua")]
+/// Makes a layer's context functions, once per script: a Lua function that
+/// takes a run's generation and screen size and returns that run's `ui`
+/// table.
+fn context_maker(
+    lua: &Lua,
+    inner: &Rc<RefCell<Inner>>,
+    host: Host,
+    layer: Layer,
+    api2: bool,
+) -> mlua::Result<Function> {
     let ctx = lua.create_table()?;
-    ctx.raw_set("width", screen.width)?;
-    ctx.raw_set("height", screen.height)?;
-    ctx.raw_set("scale", screen.scale)?;
-    type Build = fn(&MultiValue, bool) -> mlua::Result<DrawOp>;
+    type Build = fn(&MultiValue, &Gathered, bool) -> mlua::Result<DrawOp>;
     // Each function, how it builds its draw, and which argument holds its
     // options.
     let ops: [(&str, Build, usize); 6] = [
         (
             "panel",
-            |a, _| {
+            |a, o, _| {
                 Ok(DrawOp::Panel {
                     x: number(&arg(a, 0), "ui.panel: x")?,
                     y: number(&arg(a, 1), "ui.panel: y")?,
                     w: number(&arg(a, 2), "ui.panel: w")?,
                     h: number(&arg(a, 3), "ui.panel: h")?,
-                    title: opt_field(&arg(a, 4), "title")?,
+                    title: opt_field(o, "title")?,
                 })
             },
             4,
         ),
         (
             "text",
-            |a, api2| {
-                let opts = arg(a, 3);
+            |a, o, api2| {
                 Ok(DrawOp::Text {
                     x: number(&arg(a, 0), "ui.text: x")?,
                     y: number(&arg(a, 1), "ui.text: y")?,
                     text: text(&arg(a, 2), "ui.text: text")?,
-                    color: opt_color(&opts, api2)?,
-                    align: opt_align(&opts)?,
+                    color: opt_color(o, api2)?,
+                    align: opt_align(o)?,
                 })
             },
             3,
         ),
         (
             "button",
-            |a, _| {
+            |a, o, _| {
                 Ok(DrawOp::Button {
                     x: number(&arg(a, 0), "ui.button: x")?,
                     y: number(&arg(a, 1), "ui.button: y")?,
                     w: number(&arg(a, 2), "ui.button: w")?,
                     h: number(&arg(a, 3), "ui.button: h")?,
                     label: text(&arg(a, 4), "ui.button: label")?,
-                    id: opt_field(&arg(a, 5), "id")?,
+                    id: opt_field(o, "id")?,
                 })
             },
             5,
         ),
         (
             "image",
-            |a, _| {
+            |a, _o, _| {
                 Ok(DrawOp::Image {
                     asset: text(&arg(a, 0), "ui.image: asset")?,
                     x: number(&arg(a, 1), "ui.image: x")?,
@@ -2100,28 +2228,27 @@ fn draw_context(
         ),
         (
             "rect",
-            |a, api2| {
-                let opts = arg(a, 4);
+            |a, o, api2| {
                 Ok(DrawOp::Rect {
                     x: number(&arg(a, 0), "ui.rect: x")?,
                     y: number(&arg(a, 1), "ui.rect: y")?,
                     w: number(&arg(a, 2), "ui.rect: w")?,
                     h: number(&arg(a, 3), "ui.rect: h")?,
-                    color: opt_color(&opts, api2)?,
-                    fill: opt_bool(&opts, "fill")?,
+                    color: opt_color(o, api2)?,
+                    fill: opt_bool(o, "fill")?,
                 })
             },
             4,
         ),
         (
             "line",
-            |a, api2| {
+            |a, o, api2| {
                 Ok(DrawOp::Line {
                     x1: number(&arg(a, 0), "ui.line: x1")?,
                     y1: number(&arg(a, 1), "ui.line: y1")?,
                     x2: number(&arg(a, 2), "ui.line: x2")?,
                     y2: number(&arg(a, 3), "ui.line: y2")?,
-                    color: opt_color(&arg(a, 4), api2)?,
+                    color: opt_color(o, api2)?,
                 })
             },
             4,
@@ -2131,12 +2258,12 @@ fn draw_context(
         let (inner, host) = (inner.clone(), host.clone());
         ctx.raw_set(
             name,
-            lua.create_function(move |_, args: MultiValue| {
-                count_draw(&inner, generation)?;
-                let op = build(&args, api2)?;
+            lua.create_function(move |_, mut args: MultiValue| {
+                count_draw(&inner, generation_of(&mut args))?;
+                let opts = Gathered::new(arg(&args, opts_at), api2)?;
+                let op = build(&args, &opts, api2)?;
                 let style = if api2 {
                     let mut i = inner.borrow_mut();
-                    let opts = arg(&args, opts_at);
                     let mut st = style(&opts, name, &i.state.images)?;
                     st.follow = follow(&opts, layer)?;
                     if let Some(k) = &st.key {
@@ -2168,8 +2295,9 @@ fn draw_context(
             let (inner, host) = (inner.clone(), host.clone());
             ctx.raw_set(
                 name,
-                lua.create_function(move |_, args: MultiValue| {
-                    count_draw(&inner, generation)?;
+                lua.create_function(move |_, mut args: MultiValue| {
+                    count_draw(&inner, generation_of(&mut args))?;
+                    let screen = screen_now(&inner);
                     let (widget, style, ret) =
                         build_widget(name, &args, &mut inner.borrow_mut(), &host, &screen)?;
                     let mut i = inner.borrow_mut();
@@ -2190,11 +2318,12 @@ fn draw_context(
     }
     // Measures: they draw nothing and are not counted, but are valid only
     // during the hook too.
+    // Checks the context is its hook's, and gives that hook's screen.
     let live = {
         let inner = inner.clone();
-        move || -> mlua::Result<()> {
+        move |generation: u64| -> mlua::Result<Screen> {
             match inner.borrow().draw {
-                Some((g, _)) if g == generation => Ok(()),
+                Some((g, _)) if g == generation => Ok(screen_now(&inner)),
                 _ => Err(mlua::Error::runtime(
                     "a drawing context is valid only during its hook",
                 )),
@@ -2202,7 +2331,7 @@ fn draw_context(
         }
     };
     // World pixels per HUD unit, on the world context.
-    let per_unit = match layer {
+    let per_unit = move |screen: &Screen| match layer {
         Layer::Hud => 1.0,
         Layer::World | Layer::Under if screen.zoom > 0.0 => 1.0 / screen.zoom,
         Layer::World | Layer::Under => 1.0,
@@ -2210,8 +2339,9 @@ fn draw_context(
     let check = live.clone();
     ctx.raw_set("text_width", {
         let inner = inner.clone();
-        lua.create_function(move |_, (s, opts): (LuaValue, LuaValue)| {
-            check()?;
+        lua.create_function(move |_, (g, s, opts): (u64, LuaValue, LuaValue)| {
+            let screen = check(g)?;
+            let per_unit = per_unit(&screen);
             let LuaValue::String(s) = s else {
                 return Err(mlua::Error::runtime("ui.text_width: text must be a string"));
             };
@@ -2242,8 +2372,8 @@ fn draw_context(
         let check = live.clone();
         ctx.raw_set(
             "image_size",
-            lua.create_function(move |_, asset: LuaValue| {
-                check()?;
+            lua.create_function(move |_, (g, asset): (u64, LuaValue)| {
+                check(g)?;
                 let LuaValue::String(a) = asset else {
                     return Err(mlua::Error::runtime(
                         "ui.image_size: the asset must be a string",
@@ -2264,8 +2394,8 @@ fn draw_context(
     let from_world_read = inner.clone();
     ctx.raw_set(
         "from_world",
-        lua.create_function(move |_, (x, y): (LuaValue, LuaValue)| {
-            live()?;
+        lua.create_function(move |_, (g, x, y): (u64, LuaValue, LuaValue)| {
+            let screen = live(g)?;
             from_world_read.borrow_mut().live_read = true;
             let x = number(&x, "ui.from_world: x")?;
             let y = number(&y, "ui.from_world: y")?;
@@ -2278,7 +2408,20 @@ fn draw_context(
             })
         })?,
     )?;
-    Ok(ctx)
+    // Each run's table: the size, and a closure per function that passes
+    // the run's generation on.
+    lua.load(
+        "local fns = ...\n\
+         return function(generation, width, height, scale)\n\
+           local ui = { width = width, height = height, scale = scale }\n\
+           for name, f in next, fns do\n\
+             ui[name] = function(...) return f(generation, ...) end\n\
+           end\n\
+           return ui\n\
+         end",
+    )
+    .set_name("=drawing context")
+    .call(ctx)
 }
 
 #[cfg(feature = "lua")]
