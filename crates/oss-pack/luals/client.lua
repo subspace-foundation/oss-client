@@ -1,5 +1,5 @@
 ---@meta
--- lua-client-api 0.6.0
+-- lua-client-api 0.10.0
 --
 -- The client pack API, for editors: stubs for the Lua language server
 -- (LuaLS) that give completion and hover docs. The client provides the real
@@ -36,7 +36,8 @@ function on_draw_world(g) end
 ---@param ui oss.Draw
 function on_draw_hud(ui) end
 
---- Input for this pack: a key it bound, or a click on one of its buttons.
+--- Input for this pack: a key it bound, a click on one of its buttons, the
+--- selection changed, or the client ended its key capture.
 ---@param ev oss.UiEvent
 function on_ui_event(ev) end
 
@@ -55,6 +56,15 @@ function on_chat(ev) end
 
 --- What `oss.commands()` returns changed.
 function on_commands() end
+
+--- What `oss.settings()` or `oss.can_configure()` returns changed.
+function on_settings() end
+
+--- The zone answered the pack's `oss.configure`: `true`, or `false` and a
+--- reason.
+---@param ok boolean
+---@param reason string|nil
+function on_configured(ok, reason) end
 
 -- The oss table -------------------------------------------------------------
 
@@ -79,6 +89,29 @@ function oss.send(payload) end
 ---@return boolean played
 function oss.sound(asset, volume, x, y) end
 
+--- API 2: a burst of particles the client moves and draws every frame. Any
+--- hook may call it. Returns `false` after 8 bursts in a second, and for an
+--- `image` the pack does not have.
+---@param spec oss.BurstSpec
+---@return boolean started
+function oss.burst(spec) end
+
+---@class oss.BurstSpec
+---@field x number in the layer's units
+---@field y number
+---@field layer? "hud"|"world" default `"hud"`
+---@field image? string one of the pack's images; default a 4 by 4 square
+---@field count? integer 1-64, default 16
+---@field speed? number|number[] units a second, 0-2000, `{min, max}`; default `{50, 150}`
+---@field angle? number|number[] radians, `{min, max}`, 0 is right, clockwise; default all round
+---@field life? number|number[] seconds, 0.05-5, `{min, max}`; default `{0.5, 1}`
+---@field scale? number|number[] 0-16, `{start, end}`; default 1
+---@field alpha? number|number[] 0-1, `{start, end}`; default `{1, 0}`
+---@field color? oss.Color|oss.Hex default `"white"`
+---@field blend? "normal"|"add"
+---@field drag? number 0-20
+---@field gravity? number -2000 to 2000 units a second squared, downward
+
 --- The player's own state, or `nil` before the client knows the player.
 --- A copy: changing it changes nothing in the client.
 ---@return oss.Me?
@@ -97,6 +130,56 @@ function oss.arena_name() end
 --- never `nil`, when there is none. A copy.
 ---@return oss.Command[]
 function oss.commands() end
+
+--- The selected player's `pid`, or `nil` when nothing is selected.
+---@return integer?
+function oss.selected() end
+
+--- Puts `text` in the player's chat line, unsent, replacing what it held.
+--- Only while the client delivers the pack's own key or click to
+--- `on_ui_event`. At most 250 bytes, no control characters.
+---@param text string
+---@return true
+function oss.chat_input(text) end
+
+--- Binds a key that opens the pack's menu: a function or editing key, or
+--- one letter for a pack the player chose, while the chat line is empty.
+---@param key oss.Key|string
+---@return boolean bound
+function oss.bind_menu_key(key) end
+
+--- Takes the keys that type (letters, digits, Backspace, Esc) until
+--- `oss.release_keys`, Esc, four idle seconds or another key that types.
+--- Only in answer to the player's own key or click.
+---@return boolean taken
+function oss.capture_keys() end
+
+--- Gives the key capture back. `true` if the pack held it.
+---@return boolean released
+function oss.release_keys() end
+
+--- The text of one of the pack's data files (`assets/`, `.txt` or `.json`),
+--- or `nil`.
+---@param asset string
+---@return string?
+function oss.read(asset) end
+
+--- The zone's settings for this pack in this arena, key to value, or `nil`
+--- before they arrive. A copy.
+---@return table<string, string>?
+function oss.settings() end
+
+--- Whether the zone lets this player change the pack's settings.
+---@return boolean
+function oss.can_configure() end
+
+--- Asks the zone to change the settings: key to new value, or `false` or
+--- `""` to delete it. `true` if sent, or `false` and a reason
+--- (`"unavailable"`, `"denied"`, `"busy"`, ...); `on_configured` answers.
+---@param changes table<string, string|false>
+---@return boolean sent
+---@return string? reason
+function oss.configure(changes) end
 
 --- Whether the map stops a ship at world pixel (`x`, `y`): walls, and doors
 --- while closed. `nil` before the client has the arena's map.
@@ -220,13 +303,14 @@ function Draw.text(x, y, text, opts) end
 ---@param opts? oss.ButtonOptions
 function Draw.button(x, y, w, h, label, opts) end
 
---- Draws one of the pack's images by its pack path.
+--- Draws one of the pack's images by its pack path. `opts` is API 2.
 ---@param asset string
 ---@param x number
 ---@param y number
 ---@param w? number
 ---@param h? number
-function Draw.image(asset, x, y, w, h) end
+---@param opts? oss.ImageOptions
+function Draw.image(asset, x, y, w, h, opts) end
 
 --- A rectangle, outlined (one unit wide, inside it) or filled.
 ---@param x number
@@ -246,9 +330,18 @@ function Draw.line(x1, y1, x2, y2, opts) end
 
 --- The width `text` takes when drawn, in the context's units, with the
 --- client's own font. Counts characters (UTF-8), not bytes. Draws nothing.
+--- API 2: `opts` measures with a grid `font`, `font_advance` and `scale`.
 ---@param text string
+---@param opts? oss.TextWidthOptions
 ---@return number
-function Draw.text_width(text) end
+function Draw.text_width(text, opts) end
+
+--- API 2: the width and height of one of the pack's images in pixels, or
+--- `nil` for a path that is not one. Draws nothing.
+---@param asset string
+---@return integer? width
+---@return integer? height
+function Draw.image_size(asset) end
 
 --- Where world pixel (`x`, `y`) is on this context this frame. On the world
 --- context it returns `x, y` unchanged. Draws nothing.
@@ -258,22 +351,66 @@ function Draw.text_width(text) end
 ---@return number y
 function Draw.from_world(x, y) end
 
----@class oss.PanelOptions
+--- API 2 options every drawing function takes. An API 1 pack's are ignored.
+---@class oss.Style
+---@field alpha? number 0-1, default 1: multiplied into the opacity
+---@field blend? "normal"|"add" `"add"` adds the colour to what is beneath: a glow
+---@field key? string 1-64 bytes: the same element from one hook run to the next
+---@field ease? number 0-2 seconds: how the element moves to new values, every frame
+---@field from? oss.Motion where a new element starts
+---@field spin? number radians a second, -50 to 50: the client keeps turning it
+---@field pulse? oss.Pulse it swings between its own alpha or scale and these
+
+--- API 2: rotation and scale about a pivot.
+---@class oss.Transform: oss.Style
+---@field rotate? number radians, clockwise
+---@field scale? number 0-16, default 1
+---@field pivot? number[] `{px, py}` as fractions of the box; default `{0.5, 0.5}`
+
+---@class oss.Motion
+---@field x? number
+---@field y? number
+---@field alpha? number 0-1
+---@field scale? number 0-16
+---@field rotate? number radians
+
+---@class oss.Pulse
+---@field rate number cycles a second, 0.05-20
+---@field alpha? number 0-1
+---@field scale? number 0-16
+
+---@class oss.PanelOptions: oss.Transform
 ---@field title? string shown as the panel's title
 
----@class oss.TextOptions
----@field color? oss.Color default `"white"`
+---@class oss.TextOptions: oss.Transform
+---@field color? oss.Color|oss.Hex default `"white"`; hex is API 2
 ---@field align? "left"|"center"|"right" `x` is the left edge (default), the centre or the right edge
+---@field font? string API 2: a grid font, one of the pack's images (16 by 6 cells, characters 32-127)
+---@field font_advance? number API 2: 1-256 units a character moves the next; default the cell's width
 
----@class oss.ButtonOptions
+---@class oss.TextWidthOptions
+---@field font? string a grid font, one of the pack's images
+---@field font_advance? number 1-256
+---@field scale? number 0-16
+
+---@class oss.ButtonOptions: oss.Style
 ---@field id? string names the button in click events
 
----@class oss.RectOptions
----@field color? oss.Color default `"white"`
+---@class oss.ImageOptions: oss.Transform
+---@field tint? oss.Hex multiplied into the image's pixels
+---@field src? number[] `{x, y, w, h}` in the image's pixels: draw only that part
+
+---@class oss.RectOptions: oss.Transform
+---@field color? oss.Color|oss.Hex default `"white"`; hex is API 2
 ---@field fill? boolean `true` to fill; default an outline
 
----@class oss.LineOptions
----@field color? oss.Color default `"white"`
+---@class oss.LineOptions: oss.Style
+---@field color? oss.Color|oss.Hex default `"white"`; hex is API 2
+---@field width? number API 2: 1-8, default 1
+
+--- API 2: `"#rrggbb"` or `"#rrggbbaa"`, drawn as given rather than in the
+--- player's palette. Use colour names for team, enemy and warning.
+---@alias oss.Hex string
 
 --- The game's text colours, drawn in the client's own palette.
 ---@alias oss.Color
@@ -289,10 +426,12 @@ function Draw.from_world(x, y) end
 --- pack, or `{ kind = "click", id = button_id }` for a click on one of its
 --- buttons.
 ---@class oss.UiEvent
----@field kind "key"|"click"
+---@field kind "key"|"click"|"select"|"release"
 ---@field key? oss.Key for `"key"`
 ---@field down? boolean for `"key"`
 ---@field id? string for `"click"`: the button's `id`
+---@field pid? integer for `"select"`: the selected player, `nil` when cleared
+---@field reason? "esc"|"idle"|"typing"|"client" for `"release"`: why the client ended the capture
 
 ---@alias oss.Key
 ---| "F1"

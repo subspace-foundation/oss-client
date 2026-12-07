@@ -13,6 +13,6 @@ pub mod locate;
 pub mod sound;
 
 pub use dirs::{ASSETS_ENV_VAR, AssetDirs, AssetSearch, checkout_assets_dir};
-pub use image::{Image, ImageError, decode_bmp, decode_image, decode_png};
+pub use image::{Image, ImageError, decode_bmp, decode_image, decode_png, image_sizes};
 pub use locate::{AssetError, ContinuumDir, ENV_VAR};
 pub use sound::{Sound, SoundError, decode_wave};

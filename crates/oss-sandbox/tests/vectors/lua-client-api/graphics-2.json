@@ -1,0 +1,6324 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.10.0",
+  "description": "Graphics for API 2 packs: options, grid fonts, motion options and particles.",
+  "cases": [
+    {
+      "id": "v1-ignores-v2-options",
+      "description": "An API 1 pack's API 2 options are ignored, its effects have no style, and oss.burst and ui.image_size are nil.",
+      "section": "graphics-api-2",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  ui.text(10, 10, 'hi', { alpha = 0.5, scale = 2, key = 'a' })\n  ui.rect(0, 0, 4, 4, { rotate = 1, blend = 'add', fill = true })\n  ui.image('img/ring.png', 5, 5, 8, 8, { tint = '#ff0000' })\n  return oss.burst == nil, ui.image_size == nil\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true,
+                true
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "text",
+                    "x": 10,
+                    "y": 10,
+                    "text": "hi",
+                    "color": null,
+                    "align": null
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 4,
+                    "h": 4,
+                    "color": null,
+                    "fill": true
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "image",
+                    "asset": "img/ring.png",
+                    "x": 5,
+                    "y": 5,
+                    "w": 8,
+                    "h": 8
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v1-hex-colour-is-an-error",
+      "description": "In API 1 a colour that is not a name is still a runtime error.",
+      "section": "graphics-api-2",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) ui.rect(0, 0, 4, 4, { color = '#ff0000' }) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v1-explicit-api-version",
+      "description": "A host api_version of 1 is the same as none.",
+      "section": "graphics-api-2",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) ui.line(0, 0, 9, 9, { width = 3 }) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 1
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "line",
+                    "x1": 0,
+                    "y1": 0,
+                    "x2": 9,
+                    "y2": 9,
+                    "color": null
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-empty-style",
+      "description": "In API 2 every ui effect carries style, empty when no API 2 option was given.",
+      "section": "more-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  ui.rect(1, 2, 3, 4)\n  ui.text(5, 6, 'x', { color = 'green' })\n  ui.button(0, 0, 50, 20, 'Go', { id = 'go' })\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 1,
+                    "y": 2,
+                    "w": 3,
+                    "h": 4,
+                    "color": null,
+                    "fill": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "text",
+                    "x": 5,
+                    "y": 6,
+                    "text": "x",
+                    "color": "green",
+                    "align": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "button",
+                    "x": 0,
+                    "y": 0,
+                    "w": 50,
+                    "h": 20,
+                    "label": "Go",
+                    "id": "go",
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-hex-colours",
+      "description": "Hex colours in either case and with or without alpha, normalised to lower case #rrggbbaa; names stay names.",
+      "section": "more-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  ui.text(0, 0, 'a', { color = '#FFAA00' })\n  ui.rect(0, 0, 1, 1, { color = '#12345678', fill = true })\n  ui.line(0, 0, 1, 1, { color = 'red' })\n  ui.image('img/ring.png', 0, 0, nil, nil, { tint = '#8080FF' })\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "text",
+                    "x": 0,
+                    "y": 0,
+                    "text": "a",
+                    "color": "#ffaa00ff",
+                    "align": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": "#12345678",
+                    "fill": true,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "line",
+                    "x1": 0,
+                    "y1": 0,
+                    "x2": 1,
+                    "y2": 1,
+                    "color": "red",
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "image",
+                    "asset": "img/ring.png",
+                    "x": 0,
+                    "y": 0,
+                    "w": null,
+                    "h": null,
+                    "style": {
+                      "tint": "#8080ffff"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-transform-options",
+      "description": "alpha, blend, rotate, scale and pivot on the shapes that take them, normalised.",
+      "section": "more-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  ui.text(640, 100, 'RAMPAGE', { align = 'center', alpha = 0.5, blend = 'add', scale = 3, pivot = { 0.5, 1 } })\n  ui.rect(10, 10, 20, 20, { fill = true, rotate = 0.25, pivot = { 0, 0 } })\n  ui.panel(100, 100, 200, 80, { title = 'Glass', alpha = 0.75, scale = 1.5 })\n  ui.image('img/ring.png', 600, 380, 64, 64, { rotate = -1.5, alpha = 0, blend = 'normal' })\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "text",
+                    "x": 640,
+                    "y": 100,
+                    "text": "RAMPAGE",
+                    "color": null,
+                    "align": "center",
+                    "style": {
+                      "alpha": 0.5,
+                      "blend": "add",
+                      "scale": 3,
+                      "pivot": [
+                        0.5,
+                        1
+                      ]
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 10,
+                    "y": 10,
+                    "w": 20,
+                    "h": 20,
+                    "color": null,
+                    "fill": true,
+                    "style": {
+                      "rotate": 0.25,
+                      "pivot": [
+                        0,
+                        0
+                      ]
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "panel",
+                    "x": 100,
+                    "y": 100,
+                    "w": 200,
+                    "h": 80,
+                    "title": "Glass",
+                    "style": {
+                      "alpha": 0.75,
+                      "scale": 1.5
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "image",
+                    "asset": "img/ring.png",
+                    "x": 600,
+                    "y": 380,
+                    "w": 64,
+                    "h": 64,
+                    "style": {
+                      "rotate": -1.5,
+                      "alpha": 0,
+                      "blend": "normal"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-options-only-where-listed",
+      "description": "An API 2 option given to a function it is not listed for is ignored and left out of style.",
+      "section": "more-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  ui.line(0, 0, 5, 5, { rotate = 1, scale = 2, tint = '#ffffff', width = 2 })\n  ui.text(0, 0, 'x', { src = { 0, 0, 1, 1 }, width = 3, tint = '#ff0000' })\n  ui.rect(0, 0, 1, 1, { font = 'fonts/display.png', src = { 0, 0, 1, 1 } })\n  ui.button(0, 0, 9, 9, 'b', { rotate = 1, alpha = 0.5 })\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "line",
+                    "x1": 0,
+                    "y1": 0,
+                    "x2": 5,
+                    "y2": 5,
+                    "color": null,
+                    "style": {
+                      "width": 2
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "text",
+                    "x": 0,
+                    "y": 0,
+                    "text": "x",
+                    "color": null,
+                    "align": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "button",
+                    "x": 0,
+                    "y": 0,
+                    "w": 9,
+                    "h": 9,
+                    "label": "b",
+                    "id": null,
+                    "style": {
+                      "alpha": 0.5
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-sprite-frame",
+      "description": "src draws part of an image; w and h stay as given (null when absent).",
+      "section": "more-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  ui.image('img/sheet.png', 100, 100, nil, nil, { src = { 64, 0, 64, 64 } })\n  ui.image('img/sheet.png', 200, 100, 32, 32, { src = { 128, 0, 64, 64 }, tint = '#ffffff80' })\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "image",
+                    "asset": "img/sheet.png",
+                    "x": 100,
+                    "y": 100,
+                    "w": null,
+                    "h": null,
+                    "style": {
+                      "src": [
+                        64,
+                        0,
+                        64,
+                        64
+                      ]
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "image",
+                    "asset": "img/sheet.png",
+                    "x": 200,
+                    "y": 100,
+                    "w": 32,
+                    "h": 32,
+                    "style": {
+                      "src": [
+                        128,
+                        0,
+                        64,
+                        64
+                      ],
+                      "tint": "#ffffff80"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-image-size",
+      "description": "ui.image_size gives an image's size, nil for a path that is not one of the pack's images, and draws nothing.",
+      "section": "more-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local w, h = ui.image_size('img/sheet.png')\n  return w, h, ui.image_size('img/missing.png')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                256,
+                64,
+                null
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-motion-options",
+      "description": "key, ease, from, spin and pulse are kept in style as given.",
+      "section": "motion",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  ui.text(640, 150, 'DOUBLE KILL', { align = 'center', key = 'banner', ease = 0.2, from = { scale = 0.4, alpha = 0 } })\n  ui.image('img/ring.png', 608, 368, 64, 64, { key = 'ring', spin = 1.2, pulse = { rate = 2, alpha = 0.5 } })\n  ui.rect(1100, 20, 160, 24, { fill = true, key = 'row1', ease = 0.25, from = { x = 1200, alpha = 0 } })\n  ui.line(0, 0, 10, 0, { key = 'l', pulse = { rate = 0.5, scale = 2, alpha = 1 } })\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "text",
+                    "x": 640,
+                    "y": 150,
+                    "text": "DOUBLE KILL",
+                    "color": null,
+                    "align": "center",
+                    "style": {
+                      "key": "banner",
+                      "ease": 0.2,
+                      "from": {
+                        "scale": 0.4,
+                        "alpha": 0
+                      }
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "image",
+                    "asset": "img/ring.png",
+                    "x": 608,
+                    "y": 368,
+                    "w": 64,
+                    "h": 64,
+                    "style": {
+                      "key": "ring",
+                      "spin": 1.2,
+                      "pulse": {
+                        "rate": 2,
+                        "alpha": 0.5
+                      }
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 1100,
+                    "y": 20,
+                    "w": 160,
+                    "h": 24,
+                    "color": null,
+                    "fill": true,
+                    "style": {
+                      "key": "row1",
+                      "ease": 0.25,
+                      "from": {
+                        "x": 1200,
+                        "alpha": 0
+                      }
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "line",
+                    "x1": 0,
+                    "y1": 0,
+                    "x2": 10,
+                    "y2": 0,
+                    "color": null,
+                    "style": {
+                      "key": "l",
+                      "pulse": {
+                        "rate": 0.5,
+                        "scale": 2,
+                        "alpha": 1
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-from-ignores-unknown-members",
+      "description": "Members of from other than x, y, alpha, scale and rotate are ignored.",
+      "section": "motion",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) ui.rect(0, 0, 1, 1, { key = 'k', from = { y = -20, colour = 'red', w = 4 } }) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k",
+                      "from": {
+                        "y": -20
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-key-once-per-hook",
+      "description": "A key drawn twice in one hook call is a runtime error; the next call may use it again.",
+      "section": "motion",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local n = 0\nfunction on_draw_hud(ui)\n  n = n + 1\n  ui.rect(0, 0, 1, 1, { key = 'a' })\n  if n == 1 then ui.rect(0, 0, 1, 1, { key = 'a' }) end\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "a"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-key-cap",
+      "description": "256 keyed shapes in one hook call are allowed; 257 is a limit error.",
+      "section": "motion",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local n = 0\nfunction on_draw_hud(ui)\n  n = n + 1\n  for i = 1, 255 + n do ui.rect(0, 0, 1, 1, { key = 'k' .. i }) end\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k1"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k2"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k3"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k4"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k5"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k6"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k7"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k8"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k9"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k10"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k11"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k12"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k13"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k14"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k15"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k16"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k17"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k18"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k19"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k20"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k21"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k22"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k23"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k24"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k25"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k26"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k27"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k28"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k29"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k30"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k31"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k32"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k33"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k34"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k35"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k36"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k37"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k38"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k39"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k40"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k41"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k42"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k43"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k44"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k45"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k46"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k47"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k48"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k49"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k50"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k51"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k52"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k53"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k54"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k55"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k56"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k57"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k58"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k59"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k60"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k61"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k62"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k63"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k64"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k65"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k66"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k67"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k68"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k69"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k70"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k71"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k72"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k73"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k74"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k75"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k76"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k77"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k78"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k79"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k80"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k81"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k82"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k83"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k84"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k85"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k86"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k87"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k88"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k89"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k90"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k91"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k92"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k93"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k94"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k95"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k96"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k97"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k98"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k99"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k100"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k101"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k102"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k103"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k104"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k105"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k106"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k107"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k108"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k109"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k110"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k111"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k112"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k113"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k114"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k115"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k116"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k117"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k118"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k119"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k120"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k121"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k122"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k123"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k124"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k125"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k126"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k127"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k128"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k129"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k130"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k131"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k132"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k133"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k134"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k135"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k136"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k137"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k138"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k139"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k140"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k141"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k142"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k143"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k144"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k145"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k146"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k147"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k148"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k149"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k150"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k151"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k152"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k153"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k154"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k155"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k156"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k157"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k158"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k159"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k160"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k161"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k162"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k163"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k164"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k165"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k166"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k167"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k168"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k169"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k170"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k171"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k172"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k173"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k174"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k175"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k176"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k177"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k178"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k179"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k180"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k181"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k182"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k183"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k184"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k185"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k186"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k187"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k188"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k189"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k190"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k191"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k192"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k193"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k194"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k195"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k196"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k197"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k198"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k199"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k200"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k201"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k202"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k203"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k204"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k205"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k206"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k207"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k208"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k209"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k210"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k211"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k212"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k213"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k214"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k215"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k216"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k217"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k218"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k219"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k220"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k221"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k222"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k223"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k224"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k225"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k226"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k227"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k228"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k229"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k230"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k231"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k232"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k233"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k234"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k235"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k236"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k237"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k238"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k239"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k240"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k241"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k242"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k243"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k244"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k245"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k246"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k247"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k248"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k249"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k250"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k251"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k252"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k253"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k254"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k255"
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "k256"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "error": "limit"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-key-length",
+      "description": "A key of 64 bytes is allowed.",
+      "section": "motion",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) ui.rect(0, 0, 1, 1, { key = string.rep('k', 64) }) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 0,
+                    "y": 0,
+                    "w": 1,
+                    "h": 1,
+                    "color": null,
+                    "fill": null,
+                    "style": {
+                      "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-bad-option-values",
+      "description": "Each API 2 option with a wrong type or a value outside its range is a runtime error.",
+      "section": "more-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local BAD = {\n  { color = '#12345' },\n  { color = '#gg0000' },\n  { color = 'orange' },\n  { alpha = 1.5 },\n  { alpha = -0.1 },\n  { blend = 'multiply' },\n  { rotate = 0/0 },\n  { rotate = math.huge },\n  { scale = 17 },\n  { scale = -1 },\n  { pivot = { 1 } },\n  { pivot = { 0, 'a' } },\n  { key = '' },\n  { key = string.rep('k', 65) },\n  { key = 5 },\n  { ease = 3 },\n  { ease = -1 },\n  { from = { alpha = 2 } },\n  { from = { x = 0/0 } },\n  { from = 1 },\n  { spin = 51 },\n  { pulse = { alpha = 0.5 } },\n  { pulse = { rate = 1 } },\n  { pulse = { rate = 30, alpha = 0 } },\n  { pulse = { rate = 1, scale = 20 } }\n}\nlocal n = 0\nfunction on_draw_hud(ui)\n  n = n + 1\n  ui.rect(0, 0, 1, 1, BAD[n])\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-bad-image-options",
+      "description": "tint must be hex, and src four numbers with x and y at least 0 and w and h above 0.",
+      "section": "more-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local BAD = {\n  { tint = 'red' },\n  { src = { 0, 0, 0, 4 } },\n  { src = { -1, 0, 4, 4 } },\n  { src = { 0, 0, 4 } },\n  { tint = '#fff' }\n}\nlocal n = 0\nfunction on_draw_hud(ui)\n  n = n + 1\n  ui.image('img/ring.png', 0, 0, nil, nil, BAD[n])\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-bad-line-width",
+      "description": "A line width outside 1 to 8 is a runtime error.",
+      "section": "more-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local n = 0\nfunction on_draw_hud(ui) n = n + 1 ui.line(0, 0, 1, 1, { width = ({ 0.5, 9 })[n] }) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-grid-font-width",
+      "description": "With a grid font, text_width is characters times the advance (the cell width, or font_advance) times scale.",
+      "section": "grid-fonts",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local f = 'fonts/display.png'\n  return ui.text_width('KILLS', { font = f }), ui.text_width('KILLS', { font = f, scale = 2 }),\n    ui.text_width('café', { font = f, font_advance = 10 }), ui.text_width('KILLS', { scale = 2 }), ui.text_width('KILLS')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                60,
+                120,
+                40,
+                80,
+                40
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-grid-font-text",
+      "description": "text with font, font_advance and a hex colour; the options are kept in style.",
+      "section": "grid-fonts",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  ui.text(20, 700, '42', { font = 'fonts/display.png', scale = 4, pivot = { 0, 0 }, color = '#7dffb0' })\n  ui.text(20, 680, 'KILLS', { font = 'fonts/display.png', font_advance = 11, alpha = 0.6 })\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "text",
+                    "x": 20,
+                    "y": 700,
+                    "text": "42",
+                    "color": "#7dffb0ff",
+                    "align": null,
+                    "style": {
+                      "font": "fonts/display.png",
+                      "scale": 4,
+                      "pivot": [
+                        0,
+                        0
+                      ]
+                    }
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "text",
+                    "x": 20,
+                    "y": 680,
+                    "text": "KILLS",
+                    "color": null,
+                    "align": null,
+                    "style": {
+                      "font": "fonts/display.png",
+                      "font_advance": 11,
+                      "alpha": 0.6
+                    }
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-grid-font-missing",
+      "description": "A font that is not one of the pack's images is a runtime error, on text and on text_width.",
+      "section": "grid-fonts",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local n = 0\nfunction on_draw_hud(ui)\n  n = n + 1\n  if n == 1 then ui.text(0, 0, 'x', { font = 'fonts/none.png' }) else return ui.text_width('x', { font = 'fonts/none.png' }) end\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-grid-font-bad-advance",
+      "description": "font_advance outside 1 to 256 is a runtime error.",
+      "section": "grid-fonts",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) return ui.text_width('x', { font = 'fonts/display.png', font_advance = 0 }) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-burst-defaults",
+      "description": "oss.burst with only a place fills every member with its default, on the HUD.",
+      "section": "particles",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_tick() return oss.burst({ x = 640, y = 150 }) end",
+        "steps": [
+          {
+            "call": "on_tick",
+            "args": [
+              0.01
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "burst": {
+                    "layer": "hud",
+                    "x": 640,
+                    "y": 150,
+                    "image": null,
+                    "count": 16,
+                    "speed": [
+                      50,
+                      150
+                    ],
+                    "angle": [
+                      0,
+                      6.283185307179586
+                    ],
+                    "life": [
+                      0.5,
+                      1
+                    ],
+                    "scale": [
+                      1,
+                      1
+                    ],
+                    "alpha": [
+                      1,
+                      0
+                    ],
+                    "color": "white",
+                    "blend": "normal",
+                    "drag": 0,
+                    "gravity": 0
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-burst-full",
+      "description": "Every member given; single numbers become pairs, count is rounded down, colours are normalised.",
+      "section": "particles",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_tick()\n  return oss.burst({ layer = 'world', x = 8192, y = 8192, image = 'img/ring.png', count = 40.7, speed = { 60, 220 },\n    angle = 1, life = { 0.4, 0.9 }, scale = { 1, 0.2 }, alpha = 0.8, color = '#FFB040', blend = 'add', drag = 1.5, gravity = -100 })\nend",
+        "steps": [
+          {
+            "call": "on_tick",
+            "args": [
+              0.01
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "burst": {
+                    "layer": "world",
+                    "x": 8192,
+                    "y": 8192,
+                    "image": "img/ring.png",
+                    "count": 40,
+                    "speed": [
+                      60,
+                      220
+                    ],
+                    "angle": [
+                      1,
+                      1
+                    ],
+                    "life": [
+                      0.4,
+                      0.9
+                    ],
+                    "scale": [
+                      1,
+                      0.2
+                    ],
+                    "alpha": [
+                      0.8,
+                      0.8
+                    ],
+                    "color": "#ffb040ff",
+                    "blend": "add",
+                    "drag": 1.5,
+                    "gravity": -100
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-burst-quota",
+      "description": "Eight bursts a second of host time; the ninth returns false with no effect, and the next second allows more.",
+      "section": "particles",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function burst() return oss.burst({ x = 0, y = 0, count = 1 }) end",
+        "steps": [
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "at_ms": 1000,
+            "call": "burst",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "burst": {
+                    "layer": "hud",
+                    "x": 0,
+                    "y": 0,
+                    "image": null,
+                    "count": 1,
+                    "speed": [
+                      50,
+                      150
+                    ],
+                    "angle": [
+                      0,
+                      6.283185307179586
+                    ],
+                    "life": [
+                      0.5,
+                      1
+                    ],
+                    "scale": [
+                      1,
+                      1
+                    ],
+                    "alpha": [
+                      1,
+                      0
+                    ],
+                    "color": "white",
+                    "blend": "normal",
+                    "drag": 0,
+                    "gravity": 0
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "burst": {
+                    "layer": "hud",
+                    "x": 0,
+                    "y": 0,
+                    "image": null,
+                    "count": 1,
+                    "speed": [
+                      50,
+                      150
+                    ],
+                    "angle": [
+                      0,
+                      6.283185307179586
+                    ],
+                    "life": [
+                      0.5,
+                      1
+                    ],
+                    "scale": [
+                      1,
+                      1
+                    ],
+                    "alpha": [
+                      1,
+                      0
+                    ],
+                    "color": "white",
+                    "blend": "normal",
+                    "drag": 0,
+                    "gravity": 0
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "burst": {
+                    "layer": "hud",
+                    "x": 0,
+                    "y": 0,
+                    "image": null,
+                    "count": 1,
+                    "speed": [
+                      50,
+                      150
+                    ],
+                    "angle": [
+                      0,
+                      6.283185307179586
+                    ],
+                    "life": [
+                      0.5,
+                      1
+                    ],
+                    "scale": [
+                      1,
+                      1
+                    ],
+                    "alpha": [
+                      1,
+                      0
+                    ],
+                    "color": "white",
+                    "blend": "normal",
+                    "drag": 0,
+                    "gravity": 0
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "burst": {
+                    "layer": "hud",
+                    "x": 0,
+                    "y": 0,
+                    "image": null,
+                    "count": 1,
+                    "speed": [
+                      50,
+                      150
+                    ],
+                    "angle": [
+                      0,
+                      6.283185307179586
+                    ],
+                    "life": [
+                      0.5,
+                      1
+                    ],
+                    "scale": [
+                      1,
+                      1
+                    ],
+                    "alpha": [
+                      1,
+                      0
+                    ],
+                    "color": "white",
+                    "blend": "normal",
+                    "drag": 0,
+                    "gravity": 0
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "burst": {
+                    "layer": "hud",
+                    "x": 0,
+                    "y": 0,
+                    "image": null,
+                    "count": 1,
+                    "speed": [
+                      50,
+                      150
+                    ],
+                    "angle": [
+                      0,
+                      6.283185307179586
+                    ],
+                    "life": [
+                      0.5,
+                      1
+                    ],
+                    "scale": [
+                      1,
+                      1
+                    ],
+                    "alpha": [
+                      1,
+                      0
+                    ],
+                    "color": "white",
+                    "blend": "normal",
+                    "drag": 0,
+                    "gravity": 0
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "burst": {
+                    "layer": "hud",
+                    "x": 0,
+                    "y": 0,
+                    "image": null,
+                    "count": 1,
+                    "speed": [
+                      50,
+                      150
+                    ],
+                    "angle": [
+                      0,
+                      6.283185307179586
+                    ],
+                    "life": [
+                      0.5,
+                      1
+                    ],
+                    "scale": [
+                      1,
+                      1
+                    ],
+                    "alpha": [
+                      1,
+                      0
+                    ],
+                    "color": "white",
+                    "blend": "normal",
+                    "drag": 0,
+                    "gravity": 0
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "burst": {
+                    "layer": "hud",
+                    "x": 0,
+                    "y": 0,
+                    "image": null,
+                    "count": 1,
+                    "speed": [
+                      50,
+                      150
+                    ],
+                    "angle": [
+                      0,
+                      6.283185307179586
+                    ],
+                    "life": [
+                      0.5,
+                      1
+                    ],
+                    "scale": [
+                      1,
+                      1
+                    ],
+                    "alpha": [
+                      1,
+                      0
+                    ],
+                    "color": "white",
+                    "blend": "normal",
+                    "drag": 0,
+                    "gravity": 0
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "burst": {
+                    "layer": "hud",
+                    "x": 0,
+                    "y": 0,
+                    "image": null,
+                    "count": 1,
+                    "speed": [
+                      50,
+                      150
+                    ],
+                    "angle": [
+                      0,
+                      6.283185307179586
+                    ],
+                    "life": [
+                      0.5,
+                      1
+                    ],
+                    "scale": [
+                      1,
+                      1
+                    ],
+                    "alpha": [
+                      1,
+                      0
+                    ],
+                    "color": "white",
+                    "blend": "normal",
+                    "drag": 0,
+                    "gravity": 0
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                false
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "burst": {
+                    "layer": "hud",
+                    "x": 0,
+                    "y": 0,
+                    "image": null,
+                    "count": 1,
+                    "speed": [
+                      50,
+                      150
+                    ],
+                    "angle": [
+                      0,
+                      6.283185307179586
+                    ],
+                    "life": [
+                      0.5,
+                      1
+                    ],
+                    "scale": [
+                      1,
+                      1
+                    ],
+                    "alpha": [
+                      1,
+                      0
+                    ],
+                    "color": "white",
+                    "blend": "normal",
+                    "drag": 0,
+                    "gravity": 0
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-burst-missing-image",
+      "description": "A burst of an image the pack does not have returns false with no effect.",
+      "section": "particles",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function burst() return oss.burst({ x = 0, y = 0, image = 'img/none.png' }) end",
+        "steps": [
+          {
+            "call": "burst",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/ring.png": [
+              64,
+              64
+            ],
+            "img/sheet.png": [
+              256,
+              64
+            ],
+            "fonts/display.png": [
+              192,
+              96
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                false
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "v2-burst-bad-values",
+      "description": "A burst without x or y, with a wrong type, or with a value outside its range is a runtime error.",
+      "section": "particles",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "local BAD = {\n  { y = 0 },\n  { x = 0 },\n  { x = 0, y = 0, count = 0 },\n  { x = 0, y = 0, count = 65 },\n  { x = 0, y = 0, speed = { 0, 2001 } },\n  { x = 0, y = 0, life = 0.01 },\n  { x = 0, y = 0, alpha = { 1, 2 } },\n  { x = 0, y = 0, scale = 17 },\n  { x = 0, y = 0, layer = 'sky' },\n  { x = 0, y = 0, blend = 'screen' },\n  { x = 0, y = 0, drag = 21 },\n  { x = 0, y = 0, gravity = 3000 },\n  { x = 0, y = 0, color = 'pink' },\n  { x = 0, y = 0, speed = { 1, 2, 3 } },\n  { x = 0/0, y = 0 },\n  5\n}\nlocal n = 0\nfunction burst() n = n + 1 return oss.burst(BAD[n]) end",
+        "steps": [
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          },
+          {
+            "call": "burst",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -21,15 +21,17 @@ use oss_sandbox::client::{
     ClientApi, ClientState, Command, GameEvent, Pack as Script, PackSettings, Player, Screen,
     UiEvent, Walls,
 };
+use oss_sandbox::graphics::{self, Blend, Paint, Style};
 use oss_sandbox::store::Store;
 use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome, Release};
 use oss_session::pack::Pack;
 use oss_sim::World;
 use oss_sim::map::{is_solid_id, tile};
 
+use super::pack_fx::{self, Fx, Look};
 use super::start_spots::Rect;
 use super::view::{Canvas, color};
-use crate::gfx::{Region, Renderer, TextureId};
+use crate::gfx::{QuadLook, Region, Renderer, TextureId};
 
 /// Lines the console overlay keeps.
 const CONSOLE_LINES: usize = 12;
@@ -213,6 +215,16 @@ struct Running {
     generation: u32,
     hud: Vec<DrawOp>,
     world: Vec<DrawOp>,
+    /// The API 2 options of each of `hud` and `world`, `None` for an API 1
+    /// pack.
+    hud_style: Vec<Option<Box<Style>>>,
+    world_style: Vec<Option<Box<Style>>>,
+    /// The pack's motion and particles (API 2).
+    fx: Fx,
+    /// The pack has API 2's graphics.
+    api2: bool,
+    /// Its images' sizes, for grid fonts and sprite frames.
+    image_sizes: BTreeMap<String, (u32, u32)>,
     buttons: Vec<(Rect, String)>,
     /// Whether the world and HUD draw hooks are due: set by any other call
     /// into the pack (a tick, input, `DATA`), cleared by the draw. Between
@@ -232,6 +244,8 @@ type Image = (TextureId, u32, u32);
 /// The running packs.
 pub(super) struct Packs {
     started: Instant,
+    /// Frames rendered, for the API 2 area budget.
+    frame: u64,
     list: Vec<Running>,
     images: HashMap<(String, String), Option<Image>>,
     /// Textures of a reloaded pack's old images, freed at the next render.
@@ -302,6 +316,7 @@ impl Default for Packs {
     fn default() -> Self {
         Self {
             started: Instant::now(),
+            frame: 0,
             list: Vec::new(),
             images: HashMap::new(),
             stale: Vec::new(),
@@ -379,8 +394,11 @@ impl Packs {
             let mut old = self.list.remove(i);
             self.write_saved(&mut old, true);
         }
+        let image_sizes = oss_assets::image_sizes(&pack.files);
         let api = ClientApi::new(ClientState {
             pack_idx,
+            api_version: pack.manifest.api_version,
+            images: image_sizes.clone(),
             sounds: sounds(&pack.files),
             reserved_keys,
             commands: self.commands.clone(),
@@ -416,6 +434,11 @@ impl Packs {
             generation: 0,
             hud: Vec::new(),
             world: Vec::new(),
+            hud_style: Vec::new(),
+            world_style: Vec::new(),
+            fx: Fx::default(),
+            api2: pack.manifest.api_version >= graphics::API_GRAPHICS,
+            image_sizes,
             buttons: Vec::new(),
             redraw: [true; 2],
             told_disabled: false,
@@ -651,10 +674,18 @@ impl Packs {
                 p.told_disabled = false;
                 p.hud.clear();
                 p.world.clear();
+                p.hud_style.clear();
+                p.world_style.clear();
+                p.fx.clear();
                 p.buttons.clear();
+                p.api2 = pack.manifest.api_version >= graphics::API_GRAPHICS;
+                p.image_sizes = oss_assets::image_sizes(&pack.files);
+                let sizes = p.image_sizes.clone();
                 p.api.update(|s| {
                     s.sounds = sounds(&pack.files);
                     s.files = readable(&pack.files);
+                    s.api_version = pack.manifest.api_version;
+                    s.images = sizes;
                 });
                 let id = p.pack_id.clone();
                 let stale = &mut self.stale;
@@ -1129,6 +1160,7 @@ impl Packs {
         }
         let now = self.now();
         for p in &mut self.list {
+            p.fx.clear();
             let o = match entered {
                 Some(name) => {
                     p.script
@@ -1168,29 +1200,32 @@ impl Packs {
             if !p.script.is_running() {
                 p.hud.clear();
                 p.world.clear();
+                p.hud_style.clear();
+                p.world_style.clear();
                 continue;
             }
             if !p.redraw[slot] {
                 continue;
             }
             let o = p.script.draw(layer, screen, now);
-            let ops: Vec<DrawOp> = if o.result.is_ok() {
+            let (ops, styles): (Vec<DrawOp>, Vec<Option<Box<Style>>>) = if o.result.is_ok() {
                 o.effects
                     .iter()
                     .filter_map(|e| {
-                        if let Effect::Draw { op, .. } = e {
-                            Some(op.clone())
+                        if let Effect::Draw { op, style, .. } = e {
+                            Some((op.clone(), style.clone()))
                         } else {
                             None
                         }
                     })
-                    .collect()
+                    .unzip()
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
+            p.fx.drew(layer, &ops, &styles, self.started.elapsed().as_secs_f64());
             match layer {
-                Layer::Hud => p.hud = ops,
-                Layer::World => p.world = ops,
+                Layer::Hud => (p.hud, p.hud_style) = (ops, styles),
+                Layer::World => (p.world, p.world_style) = (ops, styles),
             }
             // The draw itself does not make the other layer due.
             let due = p.redraw;
@@ -1210,145 +1245,386 @@ impl Packs {
         for t in self.stale.drain(..) {
             r.free_texture(t);
         }
+        let clock = self.started.elapsed().as_secs_f64();
+        let now_ms = self.now();
+        // The HUD is the last layer of a frame: the area budget is per
+        // frame, across both layers.
+        let frame = self.frame as f64;
+        if layer == Layer::Hud {
+            self.frame += 1;
+        }
+        let (sw, sh) = r.size();
+        let full_area = graphics::AREA_SCREENS * sw as f64 * sh as f64;
         let images = &mut self.images;
+        let console = &mut self.console;
         for p in &mut self.list {
-            let ops = match layer {
+            let (ops, styles) = match layer {
                 Layer::Hud => {
                     p.buttons.clear();
-                    &p.hud
+                    (&p.hud, &p.hud_style)
                 }
-                Layer::World => &p.world,
+                Layer::World => (&p.world, &p.world_style),
             };
-            for op in ops {
-                let at = |x: f64, y: f64| match layer {
-                    Layer::Hud => (x as f32, y as f32),
-                    Layer::World => world.world_to(ui, x as f32, y as f32),
-                };
-                match op {
-                    DrawOp::Panel { x, y, w, h, title } => {
-                        let (x, y) = at(*x, *y);
-                        ui.panel(r, x, y, *w as f32, *h as f32);
-                        if let Some(t) = title {
-                            ui.text(r, x + 4.0, y + 2.0, color::WHITE, t);
-                        }
-                    }
-                    DrawOp::Text {
-                        x,
-                        y,
-                        text,
-                        color,
-                        align,
-                    } => {
-                        let (x, y) = at(*x, *y);
-                        let w = text.chars().count() as f32 * GLYPH_WIDTH;
-                        let x = match align.unwrap_or(Align::Left) {
-                            Align::Left => x,
-                            Align::Center => (x - w / 2.0).floor(),
-                            Align::Right => x - w,
-                        };
-                        ui.text(r, x, y, font_row(*color), text);
-                    }
-                    DrawOp::Rect {
-                        x,
-                        y,
-                        w,
-                        h,
-                        color,
-                        fill,
-                    } => {
-                        // Both corners are placed, so a world rect covers
-                        // the world pixels it names.
-                        let (x1, y1) = at(*x, *y);
-                        let (x2, y2) = at(x + w, y + h);
-                        let (x, y) = (x1.min(x2), y1.min(y2));
-                        let (w, h) = ((x2 - x1).abs(), (y2 - y1).abs());
-                        let rgba = rgba(ui, *color);
-                        if fill.unwrap_or(false) {
-                            ui.rect(r, x, y, w, h, rgba);
-                        } else {
-                            let (t, s) = (h.min(1.0), w.min(1.0));
-                            ui.rect(r, x, y, w, t, rgba);
-                            ui.rect(r, x, y + h - t, w, t, rgba);
-                            ui.rect(r, x, y, s, h, rgba);
-                            ui.rect(r, x + w - s, y, s, h, rgba);
-                        }
-                    }
-                    DrawOp::Line {
-                        x1,
-                        y1,
-                        x2,
-                        y2,
-                        color,
-                    } => {
-                        let a = at(*x1, *y1);
-                        let b = at(*x2, *y2);
-                        let view = (ui.view_w, ui.view_h);
-                        let rgba = rgba(ui, *color);
-                        for (x, y, w, h) in line_runs(a, b, view) {
-                            ui.rect(r, x, y, w, h, rgba);
-                        }
-                    }
-                    DrawOp::Button {
-                        x,
-                        y,
-                        w,
-                        h,
-                        label,
-                        id,
-                    } => {
-                        let (x, y) = at(*x, *y);
-                        let (w, h) = (*w as f32, *h as f32);
-                        ui.panel(r, x, y, w, h);
-                        ui.text(
-                            r,
-                            x + 4.0,
-                            y + ((h - 12.0) / 2.0).max(0.0),
-                            color::YELLOW,
-                            label,
-                        );
-                        if layer == Layer::Hud
-                            && let Some(id) = id
-                        {
-                            p.buttons.push((Rect::new(x, y, w, h), id.clone()));
-                        }
-                    }
-                    DrawOp::Image { asset, x, y, w, h } => {
-                        let (x, y) = at(*x, *y);
-                        let key = (p.pack_id.clone(), asset.clone());
-                        let tex = *images.entry(key).or_insert_with(|| {
-                            let data = p.files.get(asset)?;
-                            let img = oss_assets::decode_image(data).ok()?;
-                            Some((
-                                r.create_texture(img.width, img.height, &img.rgba),
-                                img.width,
-                                img.height,
-                            ))
-                        });
-                        if let Some((tex, iw, ih)) = tex {
-                            let size = Some((
-                                w.map_or(iw as f32, |w| w as f32),
-                                h.map_or(ih as f32, |h| h as f32),
-                            ));
-                            ui.ui_tex(
-                                r,
-                                tex,
-                                Region {
-                                    x: 0,
-                                    y: 0,
-                                    w: iw,
-                                    h: ih,
-                                },
-                                x,
-                                y,
-                                size,
-                                [1.0; 4],
-                            );
-                        }
-                    }
+            let looks = if p.api2 {
+                r.set_area_budget(Some(p.fx.area_left(frame, full_area)));
+                p.fx.frame(layer, ops, styles, clock)
+            } else {
+                Vec::new()
+            };
+            let c = Draw {
+                layer,
+                world,
+                ui,
+                pack_id: &p.pack_id,
+                files: &p.files,
+                sizes: &p.image_sizes,
+            };
+            for (i, op) in ops.iter().enumerate() {
+                let style = styles.get(i).and_then(|s| s.as_deref());
+                let look = looks.get(i).copied().unwrap_or(Look::PLAIN);
+                c.op(images, r, &mut p.buttons, op, style, look);
+            }
+            r.set_look(None);
+            if p.api2 {
+                c.particles(images, r, &p.fx);
+                r.set_look(None);
+                let (left, spent) = r.set_area_budget(None);
+                p.fx.set_area_left(left.unwrap_or(0.0));
+                if spent && !p.fx.capped {
+                    p.fx.capped = true;
+                    console.push(
+                        &p.name,
+                        "drew more than four screens of area in one frame; the rest was left out",
+                        true,
+                        now_ms,
+                    );
                 }
             }
         }
     }
+}
+
+/// What drawing one pack's layer needs to know.
+struct Draw<'a> {
+    layer: Layer,
+    world: &'a Canvas,
+    ui: &'a Canvas,
+    pack_id: &'a str,
+    files: &'a BTreeMap<String, Vec<u8>>,
+    sizes: &'a BTreeMap<String, (u32, u32)>,
+}
+
+/// A hex colour as the renderer's floats.
+fn rgba_hex(c: graphics::Rgba) -> [f32; 4] {
+    c.map(|v| v as f32 / 255.0)
+}
+
+impl Draw<'_> {
+    /// Where a point of the layer is on `ui`.
+    fn at(&self, x: f64, y: f64) -> (f32, f32) {
+        match self.layer {
+            Layer::Hud => (x as f32, y as f32),
+            Layer::World => self.world.world_to(self.ui, x as f32, y as f32),
+        }
+    }
+
+    /// One of the pack's images on the GPU, uploaded the first time.
+    fn texture(
+        &self,
+        images: &mut HashMap<(String, String), Option<Image>>,
+        r: &mut Renderer,
+        asset: &str,
+    ) -> Option<Image> {
+        let key = (self.pack_id.to_string(), asset.to_string());
+        *images.entry(key).or_insert_with(|| {
+            let data = self.files.get(asset)?;
+            let img = oss_assets::decode_image(data).ok()?;
+            Some((
+                r.create_texture(img.width, img.height, &img.rgba),
+                img.width,
+                img.height,
+            ))
+        })
+    }
+
+    /// How the quads of a shape whose box is (`bx`, `by`, `bw`, `bh`) on
+    /// `ui` are drawn: moved, turned and scaled about its pivot when
+    /// `transform`, faded and blended. `None` for an API 1 shape.
+    fn quad_look(
+        &self,
+        op: &DrawOp,
+        style: Option<&Style>,
+        look: Look,
+        b: (f32, f32, f32, f32),
+        transform: bool,
+    ) -> Option<QuadLook> {
+        let st = style?;
+        let s = self.ui.scale;
+        let (px, py) = st.pivot.unwrap_or((0.5, 0.5));
+        let pivot = ((b.0 + px as f32 * b.2) * s, (b.1 + py as f32 * b.3) * s);
+        let (ax, ay) = pack_fx::anchor(op);
+        let (x0, y0) = self.at(ax, ay);
+        let (x1, y1) = self.at(ax + look.dx, ay + look.dy);
+        let (scale, rotate) = if transform {
+            (look.scale as f32, look.rotate as f32)
+        } else {
+            (1.0, 0.0)
+        };
+        Some(QuadLook {
+            m: pack_fx::affine(pivot, scale, rotate, ((x1 - x0) * s, (y1 - y0) * s)),
+            alpha: look.alpha as f32,
+            add: look.blend == Blend::Add,
+        })
+    }
+
+    /// A shape's colour: its hex `color`, else its name in the palette.
+    fn paint(&self, color: Option<Color>, style: Option<&Style>) -> [f32; 4] {
+        match style.and_then(|s| s.color) {
+            Some(c) => rgba_hex(c),
+            None => rgba(self.ui, color),
+        }
+    }
+
+    fn op(
+        &self,
+        images: &mut HashMap<(String, String), Option<Image>>,
+        r: &mut Renderer,
+        buttons: &mut Vec<(Rect, String)>,
+        op: &DrawOp,
+        style: Option<&Style>,
+        look: Look,
+    ) {
+        let ui = self.ui;
+        match op {
+            DrawOp::Panel { x, y, w, h, title } => {
+                let (x, y) = self.at(*x, *y);
+                let (w, h) = (*w as f32, *h as f32);
+                r.set_look(self.quad_look(op, style, look, (x, y, w, h), true));
+                ui.panel(r, x, y, w, h);
+                if let Some(t) = title {
+                    ui.text(r, x + 4.0, y + 2.0, color::WHITE, t);
+                }
+            }
+            DrawOp::Text {
+                x,
+                y,
+                text,
+                color,
+                align,
+            } => {
+                let (x, y) = self.at(*x, *y);
+                let n = text.chars().count() as f32;
+                let font = style
+                    .and_then(|s| s.font.as_deref())
+                    .and_then(|f| Some((f, *self.sizes.get(f)?)));
+                let (advance, height) = match font {
+                    Some((_, size)) => {
+                        let cell = graphics::font_cell(size);
+                        let adv = style
+                            .and_then(|s| s.font_advance)
+                            .map_or(cell.0 as f32, |a| a as f32);
+                        (adv, cell.1 as f32)
+                    }
+                    None => (GLYPH_WIDTH, 12.0),
+                };
+                let w = n * advance;
+                let x = match align.unwrap_or(Align::Left) {
+                    Align::Left => x,
+                    Align::Center => (x - w / 2.0).floor(),
+                    Align::Right => x - w,
+                };
+                r.set_look(self.quad_look(op, style, look, (x, y, w, height), true));
+                if let Some((f, size)) = font {
+                    let Some((tex, _, _)) = self.texture(images, r, f) else {
+                        return;
+                    };
+                    let cell = graphics::font_cell(size);
+                    let tint = match style.and_then(|s| s.color) {
+                        Some(c) => rgba_hex(c),
+                        None if color.is_some() => rgba(ui, *color),
+                        None => [1.0; 4],
+                    };
+                    for (i, ch) in text.chars().enumerate() {
+                        let g = graphics::font_glyph(ch);
+                        let region = Region {
+                            x: (g % graphics::FONT_GRID.0) * cell.0,
+                            y: (g / graphics::FONT_GRID.0) * cell.1,
+                            w: cell.0,
+                            h: cell.1,
+                        };
+                        let size = Some((cell.0 as f32, cell.1 as f32));
+                        ui.ui_tex(r, tex, region, x + i as f32 * advance, y, size, tint);
+                    }
+                } else if let Some(c) = style.and_then(|s| s.color) {
+                    // The font's white row, tinted.
+                    if ui.font.w == 0 {
+                        return;
+                    }
+                    for (i, ch) in text.chars().enumerate() {
+                        let code = ch as u32;
+                        if !(32..128).contains(&code) {
+                            continue;
+                        }
+                        let glyph = ui.font.frame(8, 12, code - 32);
+                        ui.ui(r, glyph, x + i as f32 * 8.0, y, None, rgba_hex(c));
+                    }
+                } else {
+                    ui.text(r, x, y, font_row(*color), text);
+                }
+            }
+            DrawOp::Rect {
+                x,
+                y,
+                w,
+                h,
+                color,
+                fill,
+            } => {
+                // Both corners are placed, so a world rect covers the world
+                // pixels it names.
+                let (x1, y1) = self.at(*x, *y);
+                let (x2, y2) = self.at(x + w, y + h);
+                let (x, y) = (x1.min(x2), y1.min(y2));
+                let (w, h) = ((x2 - x1).abs(), (y2 - y1).abs());
+                let rgba = self.paint(*color, style);
+                r.set_look(self.quad_look(op, style, look, (x, y, w, h), true));
+                if fill.unwrap_or(false) {
+                    ui.rect(r, x, y, w, h, rgba);
+                } else {
+                    let (t, s) = (h.min(1.0), w.min(1.0));
+                    ui.rect(r, x, y, w, t, rgba);
+                    ui.rect(r, x, y + h - t, w, t, rgba);
+                    ui.rect(r, x, y, s, h, rgba);
+                    ui.rect(r, x + w - s, y, s, h, rgba);
+                }
+            }
+            DrawOp::Line {
+                x1,
+                y1,
+                x2,
+                y2,
+                color,
+            } => {
+                let a = self.at(*x1, *y1);
+                let b = self.at(*x2, *y2);
+                let view = (ui.view_w, ui.view_h);
+                let rgba = self.paint(*color, style);
+                let width = style.and_then(|s| s.width).unwrap_or(1.0) as f32;
+                r.set_look(self.quad_look(op, style, look, (a.0, a.1, 0.0, 0.0), false));
+                let grow = width - 1.0;
+                for (x, y, w, h) in line_runs(a, b, view) {
+                    // A wider line: each run is thickened across its own
+                    // direction, centred on it.
+                    if w >= h {
+                        ui.rect(r, x, y - grow / 2.0, w, h + grow, rgba);
+                    } else {
+                        ui.rect(r, x - grow / 2.0, y, w + grow, h, rgba);
+                    }
+                }
+            }
+            DrawOp::Button {
+                x,
+                y,
+                w,
+                h,
+                label,
+                id,
+            } => {
+                let (x, y) = self.at(*x, *y);
+                let (w, h) = (*w as f32, *h as f32);
+                r.set_look(self.quad_look(op, style, look, (x, y, w, h), false));
+                ui.panel(r, x, y, w, h);
+                ui.text(
+                    r,
+                    x + 4.0,
+                    y + ((h - 12.0) / 2.0).max(0.0),
+                    color::YELLOW,
+                    label,
+                );
+                if self.layer == Layer::Hud
+                    && let Some(id) = id
+                {
+                    buttons.push((Rect::new(x, y, w, h), id.clone()));
+                }
+            }
+            DrawOp::Image { asset, x, y, w, h } => {
+                let (x, y) = self.at(*x, *y);
+                let Some((tex, iw, ih)) = self.texture(images, r, asset) else {
+                    return;
+                };
+                let Some(region) = src_region(style.and_then(|s| s.src), iw, ih) else {
+                    return;
+                };
+                let size = (
+                    w.map_or(region.w as f32, |w| w as f32),
+                    h.map_or(region.h as f32, |h| h as f32),
+                );
+                let tint = style.and_then(|s| s.tint).map_or([1.0; 4], rgba_hex);
+                r.set_look(self.quad_look(op, style, look, (x, y, size.0, size.1), true));
+                ui.ui_tex(r, tex, region, x, y, Some(size), tint);
+            }
+        }
+    }
+
+    /// The layer's particles, each centred on its place.
+    fn particles(
+        &self,
+        images: &mut HashMap<(String, String), Option<Image>>,
+        r: &mut Renderer,
+        fx: &Fx,
+    ) {
+        for pt in fx.particles(self.layer) {
+            let (x, y) = self.at(pt.x, pt.y);
+            let image = pt.image.as_deref().and_then(|a| self.texture(images, r, a));
+            let size = image.map_or((4.0, 4.0), |(_, w, h)| (w as f32, h as f32));
+            let (x, y, w, h) = pt.rect(size, (x, y));
+            let mut c = match pt.color {
+                Paint::Name(n) => rgba(self.ui, Some(n)),
+                Paint::Hex(h) => rgba_hex(h),
+            };
+            c[3] *= pt.alpha() as f32;
+            r.set_look(Some(QuadLook {
+                add: pt.blend == Blend::Add,
+                ..QuadLook::IDENTITY
+            }));
+            match image {
+                Some((tex, iw, ih)) => {
+                    let region = Region {
+                        x: 0,
+                        y: 0,
+                        w: iw,
+                        h: ih,
+                    };
+                    self.ui.ui_tex(r, tex, region, x, y, Some((w, h)), c);
+                }
+                None => self.ui.rect(r, x, y, w, h, c),
+            }
+        }
+    }
+}
+
+/// The part of an `iw` × `ih` image that `src` draws, clipped to the image,
+/// or `None` when it lies wholly outside it. No `src` is the whole image.
+fn src_region(src: Option<[f64; 4]>, iw: u32, ih: u32) -> Option<Region> {
+    let region = match src {
+        Some([sx, sy, sw, sh]) => {
+            let x0 = (sx as u32).min(iw);
+            let y0 = (sy as u32).min(ih);
+            Region {
+                x: x0,
+                y: y0,
+                w: (sw as u32).min(iw - x0),
+                h: (sh as u32).min(ih - y0),
+            }
+        }
+        None => Region {
+            x: 0,
+            y: 0,
+            w: iw,
+            h: ih,
+        },
+    };
+    (region.w > 0 && region.h > 0).then_some(region)
 }
 
 /// Writes `store` to `path` through a temporary file, so a crash leaves the
@@ -1505,6 +1781,7 @@ impl Running {
                         at: pos.map(|(x, y)| (x as f32, y as f32)),
                     })
                 }
+                Effect::Burst(b) if !failed_hard => self.fx.burst(b),
                 Effect::ChatInput(text) if !failed_hard => {
                     out.push(Request::ChatInput(text.clone()));
                 }
@@ -1575,6 +1852,41 @@ mod without_scripts {
             "{said:?}"
         );
         assert!(!packs.any_running(&pack.manifest.pack_id));
+    }
+}
+
+#[cfg(test)]
+mod src_tests {
+    use super::src_region;
+    use crate::gfx::Region;
+
+    #[test]
+    fn src_is_clipped_to_the_image_and_draws_nothing_outside_it() {
+        let r = |x, y, w, h| Some(Region { x, y, w, h });
+        assert_eq!(src_region(None, 64, 32), r(0, 0, 64, 32));
+        assert_eq!(
+            src_region(Some([16.0, 8.0, 16.0, 16.0]), 64, 32),
+            r(16, 8, 16, 16)
+        );
+        assert_eq!(
+            src_region(Some([48.0, 24.0, 64.0, 64.0]), 64, 32),
+            r(48, 24, 16, 8)
+        );
+        assert_eq!(
+            src_region(Some([64.0, 0.0, 8.0, 8.0]), 64, 32),
+            None,
+            "x at the width"
+        );
+        assert_eq!(
+            src_region(Some([500.0, 0.0, 8.0, 8.0]), 64, 32),
+            None,
+            "x past it"
+        );
+        assert_eq!(
+            src_region(Some([0.0, 32.0, 8.0, 8.0]), 64, 32),
+            None,
+            "y at the height"
+        );
     }
 }
 
@@ -2175,6 +2487,68 @@ mod tests {
         }
         let other = super::sound_key("example.lights", 0, "sounds/clip2.wav");
         assert_eq!(Category::of_sound(&other), Category::Packs);
+    }
+
+    /// The Neon HUD showcase (API 2): a pretend kill fills the feed and the
+    /// cards, a second one shows the streak banner in its own font, with
+    /// motion options and sparks.
+    #[test]
+    fn neon_hud_shows_a_streak() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("neon-hud"), 4, reserved());
+        assert!(packs.list[0].api2, "an API 2 pack");
+        packs.arena(Some("scf"));
+        let me = player(1, 1);
+        let r = reserved();
+        let tick = |packs: &mut Packs| {
+            packs.tick(
+                0.1,
+                Some(me.clone()),
+                std::slice::from_ref(&me),
+                Some("scf"),
+                &r,
+            )
+        };
+        tick(&mut packs);
+        let (taken, out) = packs.key("F9", true);
+        assert!(taken);
+        assert_eq!(sounds(&out), ["sounds/kill.wav"]);
+        let text = hud_text(&mut packs);
+        for want in ["KILLS", "1", "PILOT1", "VORTEX"] {
+            assert!(text.contains(&want.to_owned()), "{want}: {text:?}");
+        }
+        assert!(!text.contains(&"DOUBLE KILL".to_owned()));
+
+        tick(&mut packs);
+        let (_, out) = packs.key("F9", true);
+        assert_eq!(sounds(&out), ["sounds/streak.wav"]);
+        let text = hud_text(&mut packs);
+        for want in ["DOUBLE KILL", "2 IN A ROW"] {
+            assert!(text.contains(&want.to_owned()), "{want}: {text:?}");
+        }
+        let p = &packs.list[0];
+        let font = p
+            .hud_style
+            .iter()
+            .flatten()
+            .filter(|s| s.font.as_deref() == Some("assets/fonts/display.png"))
+            .count();
+        assert!(font > 10, "text in the pack's font: {font}");
+        assert!(
+            p.hud_style
+                .iter()
+                .flatten()
+                .any(|s| s.key.is_some() && s.from.is_some() && s.ease.is_some()),
+            "elements that slide in"
+        );
+        assert!(
+            p.fx.particles(Layer::Hud).count() > 16,
+            "the banner's sparks"
+        );
+        assert!(
+            p.fx.particles(Layer::World).count() > 0,
+            "sparks in the world"
+        );
     }
 
     fn load_example(name: &str) -> Pack {

@@ -381,6 +381,54 @@ fn script_pack(source: &str) -> Pack {
     validate(&dir).unwrap()
 }
 
+/// An offline run gives an API 2 pack its graphics: `ui.image_size` knows
+/// the pack's images, and `oss.burst` is said.
+#[test]
+fn an_offline_run_has_api_2_graphics() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("x");
+    new_from("blank", &dir);
+    let manifest = std::fs::read_to_string(dir.join("manifest.toml")).unwrap();
+    assert!(manifest.contains("api_version = 1"), "{manifest}");
+    std::fs::write(
+        dir.join("manifest.toml"),
+        manifest.replace("api_version = 1", "api_version = 2"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    // A 3 by 2 white PNG.
+    std::fs::write(
+        dir.join("assets/dot.png"),
+        b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x03\x00\x00\x00\x02\x08\x06\x00\x00\x00\x9d\x74\x66\x1a\x00\x00\x00\x0e\x49\x44\x41\x54\x78\xda\x63\xf8\x8f\x04\x18\x90\x39\x00\x36\xf1\x17\xe9\x3d\x7f\x8b\xb4\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("scripts/main.lua"),
+        "function on_draw_hud(ui)\n\
+           local w, h = ui.image_size('assets/dot.png')\n\
+           ui.text(0, 0, w .. 'x' .. h, { color = '#ff8800' })\n\
+         end\n\
+         function on_load() oss.burst({ x = 1, y = 2, image = 'assets/dot.png', count = 5 }) end\n",
+    )
+    .unwrap();
+    let pack = validate(&dir).unwrap();
+    let script = Script {
+        duration: Some(0.15),
+        ..Default::default()
+    };
+    let mut lines = Vec::new();
+    assert!(
+        run_offline(&pack, &script, |_, l| lines.push(l)),
+        "{lines:?}"
+    );
+    for want in [
+        "bursts 5 assets/dot.png at (1, 2) in the HUD",
+        "on_draw_hud draws text(0, 0, \"3x2\")",
+    ] {
+        assert!(lines.iter().any(|l| l == want), "{want:?} in {lines:?}");
+    }
+}
+
 /// oss-client#107: an offline run can give the pack a player, players in
 /// view and an arena, and runs the draw hooks, saying what they draw.
 #[test]

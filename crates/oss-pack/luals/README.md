@@ -19,7 +19,7 @@ they are written from, copied unchanged from the Open SubSpace extension spec
 repository, `subspace-foundation/subspace-extensions`, at commit `ee69224`:
 
 - `lua-sandbox.md`: `lua-sandbox` 0.2.0
-- `lua-client-api.md`: `lua-client-api` 0.6.0
+- `lua-client-api.md`: `lua-client-api` 0.10.0, copied from commit `61e30bf`, the change that adds API 2's graphics
 - `lua-server-api.md`: `lua-server-api` 0.2.0
 
 `tests/luals.rs` checks the stubs against these pages in both directions, so

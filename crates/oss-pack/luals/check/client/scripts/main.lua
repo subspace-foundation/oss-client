@@ -61,6 +61,18 @@ function on_draw_hud(ui)
   ui.rect(0, 0, ui.width, ui.height * ui.scale, { color = 'red', fill = true })
   local hx, hy = ui.from_world(8192, 8192)
   ui.line(0, 0, hx, hy)
+  -- API 2
+  local iw, ih = ui.image_size('images/arrow.png')
+  if iw and ih then
+    ui.image('images/arrow.png', 0, 0, iw, ih, { src = { 0, 0, 8, 8 }, tint = '#ffcc00', rotate = 0.5, pivot = { 0.5, 0.5 } })
+  end
+  local fw = ui.text_width('42', { font = 'fonts/display.png', scale = 2 })
+  ui.text(fw, 60, '42', { font = 'fonts/display.png', font_advance = 10, scale = 2, color = '#7dffb0' })
+  ui.text(640, 150, 'DOUBLE KILL', { key = 'banner', ease = 0.2, from = { scale = 0.4, alpha = 0 }, blend = 'add' })
+  ui.rect(0, 0, 10, 10, { fill = true, alpha = 0.5, spin = 1, pulse = { rate = 2, alpha = 0.2 }, key = 'r' })
+  ui.line(0, 0, 10, 10, { width = 3, color = '#ff000080' })
+  ui.panel(0, 0, 50, 50, { alpha = 0.8, scale = 1.5 })
+  ui.button(0, 0, 50, 16, 'Ok', { id = 'ok', alpha = 0.9 })
 end
 
 ---@param ev oss.UiEvent
@@ -70,6 +82,7 @@ function on_ui_event(ev)
     oss.sound('sounds/ping.wav', 0.5, 100, 200)
   elseif ev.kind == 'click' and ev.id == 'go' then
     oss.send('go')
+    oss.burst({ x = 0, y = 0, count = 20, speed = { 50, 200 }, life = 0.5, color = 'yellow', blend = 'add', layer = 'world' })
   end
 end
 

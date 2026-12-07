@@ -15,6 +15,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
 | [Time Trial](time-trial) | `foundation.time-trial` | 1.2.1 | `bbd4271ee05364a5c2b05efc56912baa2c32e608e80359c2c6153b40e2b91458` |
 | [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
+| [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.0 | `dff77bae16e67dbdf9aa5ffba560b270eb230a1f7e1b82f0996b1427fe04427f` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -73,7 +74,19 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   `hill` module (spec page `hill`); players without the pack still play and are told in arena
   messages.
 
-All nine are GPL-2.0-or-later, like the rest of this repository. All but Big Ship and Hill
+- **Neon HUD** (a showcase pack for pack graphics, `api_version = 2`): a kill feed at the
+  right whose glass rows slide in, glow and fade; a streak banner from your second kill in a
+  row, in big display letters that pop in over a pulsing glow with a burst of sparks and a
+  tone; sparks in the world where your kill died; an energy ring round your own ship that
+  spins, cyan when full and pink and pulsing when low; and stat cards (kills, deaths,
+  streak) whose numbers pop when they change. All the motion is run by the client from
+  `key`, `ease`, `from`, `spin`, `pulse` and `oss.burst` ([docs/packs.md](../docs/packs.md),
+  "Graphics (API 2)"). A key (the first free of F9, F10 and F11) plays a pretend kill, to
+  see it without a fight. Its font and images are drawn by
+  [scripts/example-art.py](../scripts/example-art.py) and its tones by `example-tones.py`;
+  nothing is copied. It needs a client that supports API 2; an older client refuses it.
+
+All ten are GPL-2.0-or-later, like the rest of this repository. All but Big Ship and Hill
 need nothing from a zone but to be offered (Zone Commands shows an empty list without command
 discovery). `scripts/playtest.sh` offers those but Hill to its local zone as optional
 packs, so the Packs menu (Esc, then P) can turn each one off. Hill needs a zone running
