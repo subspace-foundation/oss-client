@@ -9,7 +9,7 @@
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
 
 /// The typeface, built into the program so the title needs no file at run time.
-const MICHROMA: &[u8] = include_bytes!("../../fonts/michroma/Michroma-Regular.ttf");
+pub(crate) const MICHROMA: &[u8] = include_bytes!("../../fonts/michroma/Michroma-Regular.ttf");
 
 /// The word itself.
 pub const WORD: &str = "SUBSPACE";

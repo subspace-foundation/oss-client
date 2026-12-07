@@ -385,7 +385,10 @@ impl Login {
         fields[self.focus % fields.len()]
     }
 
-    /// The text shown for `field` (password masked).
+    /// The text the classic start-up screen showed for `field` (password
+    /// masked), which the tests read the form back through. The lobby draws
+    /// each field its own way.
+    #[cfg(test)]
     pub fn value(&self, field: Field) -> String {
         match field {
             Field::Server => self.server.clone(),

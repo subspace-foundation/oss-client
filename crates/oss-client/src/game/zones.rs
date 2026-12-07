@@ -37,6 +37,31 @@ pub enum BrowserChoice {
     Back,
 }
 
+/// How the zone list is ordered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Order {
+    /// The most players first.
+    #[default]
+    Busiest,
+    /// The shortest round trip first; zones that have not answered a ping last.
+    Nearest,
+    /// By name.
+    Name,
+}
+
+impl Order {
+    pub const ALL: [Order; 3] = [Order::Busiest, Order::Nearest, Order::Name];
+
+    /// The word the lobby's tab shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            Order::Busiest => "Busiest",
+            Order::Nearest => "Nearest",
+            Order::Name => "A to Z",
+        }
+    }
+}
+
 pub struct ZoneBrowser {
     fetches: Vec<(String, DirectoryClient)>,
     pub zones: Vec<ZoneInfo>,
@@ -59,6 +84,7 @@ pub struct ZoneBrowser {
     /// A refresh is running and the zones on screen are the ones from last time,
     /// waiting to be replaced by the first directory that answers.
     refreshing: bool,
+    order: Order,
 }
 
 impl ZoneBrowser {
@@ -84,6 +110,7 @@ impl ZoneBrowser {
             last_ping: None,
             started: Instant::now(),
             refreshing: false,
+            order: Order::default(),
         };
         browser.restate();
         browser
@@ -213,7 +240,8 @@ impl ZoneBrowser {
         if let Some(p) = self.pinger.as_mut() {
             population_changed = p.update(&mut self.zones);
         }
-        if population_changed {
+        // Ordered by ping, every new round of pings can reorder the list.
+        if population_changed || self.order == Order::Nearest {
             self.sort();
         }
         if let Some(p) = self.pinger.as_mut()
@@ -257,11 +285,42 @@ impl ZoneBrowser {
             .touched
             .then(|| self.zones.get(self.selected).map(|z| z.address.clone()))
             .flatten();
-        self.zones
-            .sort_by(|a, b| b.players.cmp(&a.players).then(a.name.cmp(&b.name)));
+        match self.order {
+            Order::Busiest => self
+                .zones
+                .sort_by(|a, b| b.players.cmp(&a.players).then(a.name.cmp(&b.name))),
+            // Pings in steps of ten milliseconds, so two zones a millisecond apart
+            // do not swap places every time they are pinged.
+            Order::Nearest => self.zones.sort_by(|a, b| {
+                let step = |p: Option<u32>| p.map_or(u32::MAX, |ms| ms / 10);
+                step(a.ping_ms)
+                    .cmp(&step(b.ping_ms))
+                    .then(b.players.cmp(&a.players))
+                    .then(a.name.cmp(&b.name))
+            }),
+            Order::Name => self.zones.sort_by(|a, b| {
+                a.name
+                    .to_lowercase()
+                    .cmp(&b.name.to_lowercase())
+                    .then(a.address.cmp(&b.address))
+            }),
+        }
         match chosen.and_then(|a| self.zones.iter().position(|z| z.address == a)) {
             Some(i) => self.selected = i,
             None => self.selected = 0,
+        }
+    }
+
+    /// How the list is ordered.
+    pub fn order(&self) -> Order {
+        self.order
+    }
+
+    /// Orders the list another way, keeping a zone the player picked picked.
+    pub fn set_order(&mut self, order: Order) {
+        if order != self.order {
+            self.order = order;
+            self.sort();
         }
     }
 
@@ -618,6 +677,36 @@ mod tests {
     fn no_directories_configured_says_so() {
         let b = ZoneBrowser::open(&[]);
         assert!(b.status.contains("No directory servers"), "{}", b.status);
+    }
+
+    #[test]
+    fn the_list_orders_by_players_ping_or_name_and_keeps_the_pick() {
+        let mut b = ZoneBrowser::open(&[]);
+        let mut far = zone("alpha", "127.0.0.1:5000", 30);
+        far.ping_ms = Some(120);
+        let mut near = zone("Bravo", "127.0.0.1:6000", 5);
+        near.ping_ms = Some(20);
+        let silent = zone("charlie", "127.0.0.1:7000", 50);
+        b.add(vec![far, near, silent]);
+        let names = |b: &ZoneBrowser| b.zones.iter().map(|z| z.name.clone()).collect::<Vec<_>>();
+        assert_eq!(b.order(), Order::Busiest);
+        assert_eq!(names(&b), ["charlie", "alpha", "Bravo"]);
+        // The player picks Bravo; reordering keeps it picked.
+        b.select(2);
+        b.set_order(Order::Nearest);
+        assert_eq!(names(&b), ["Bravo", "alpha", "charlie"], "unanswered last");
+        assert_eq!(b.zones[b.selected].name, "Bravo");
+        b.set_order(Order::Name);
+        assert_eq!(
+            names(&b),
+            ["alpha", "Bravo", "charlie"],
+            "case does not matter"
+        );
+        assert_eq!(b.zones[b.selected].name, "Bravo");
+        assert_eq!(
+            Order::ALL.map(Order::label),
+            ["Busiest", "Nearest", "A to Z"]
+        );
     }
 
     #[test]
