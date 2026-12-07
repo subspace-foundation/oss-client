@@ -35,6 +35,7 @@ local CLOCK = 0
 local MUSIC = true
 local TRACK = 1
 local EFFECTS = 0.8
+local COLLAPSED = false
 local STREAK = 0
 local FLAGS = 0
 local PENDING               -- a music change refused for its budget, to try again
@@ -141,6 +142,8 @@ end
 function on_ui_event(ev)
   if ev.kind == 'key' and ev.key == KEY and ev.down then
     preview()
+  elseif ev.kind == 'collapse' and ev.id == 'soundtrack' then
+    COLLAPSED = ev.value
   elseif ev.kind == 'change' and ev.id == 'music' then
     MUSIC = ev.value
     oss.save('music', MUSIC and 1 or 0)
@@ -201,7 +204,7 @@ end
 
 function on_draw_hud(ui)
   local x, y, w = ui.window('soundtrack', ui.width - 300, ui.height - 330, 270, 210, {
-    title = 'Soundtrack', draggable = true, collapsible = true, color = MAIN,
+    title = 'Soundtrack', draggable = true, collapsible = true, collapsed = COLLAPSED, color = MAIN,
   })
   if not x then return end
   local pad = 10

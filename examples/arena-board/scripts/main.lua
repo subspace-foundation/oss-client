@@ -231,6 +231,16 @@ local function in_view(ui, visible, mf)
   ui.text(x + w + 8, y - 1, tostring(theirs), { color = 'blue' })
 end
 
+-- The angle of (x, y) from the x axis, in every quadrant: Luau's math.atan
+-- takes one argument, and this sandbox has no math.atan2.
+local function angle_of(y, x)
+  if x > 0 then return math.atan(y / x) end
+  if x < 0 then return math.atan(y / x) + (y >= 0 and math.pi or -math.pi) end
+  if y > 0 then return math.pi / 2 end
+  if y < 0 then return -math.pi / 2 end
+  return 0
+end
+
 -- A marker on what is on screen, an arrow at the edge for what is not.
 local function marker(ui, k, wx, wy, hex, icon, label)
   local sx, sy = ui.from_world(wx, wy)
@@ -249,7 +259,7 @@ local function marker(ui, k, wx, wy, hex, icon, label)
   local dx, dy = sx - cx, sy - cy
   local f = math.min((right - cx) / math.max(1, math.abs(dx)), (bottom - cy) / math.max(1, math.abs(dy)))
   local ex, ey = cx + dx * f, cy + dy * f
-  local angle = math.atan(dy, dx) + math.pi / 2
+  local angle = angle_of(dy, dx) + math.pi / 2
   ui.image('assets/img/arrow.png', ex - 12, ey - 12, 24, 24, {
     tint = hex, rotate = angle, key = k .. 'a', ease = 0.15, pulse = { rate = 1.5, alpha = 0.5 },
   })

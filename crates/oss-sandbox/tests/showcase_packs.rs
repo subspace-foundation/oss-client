@@ -252,6 +252,26 @@ fn images(draws: &[Effect]) -> Vec<(String, Option<[u8; 4]>)> {
         .collect()
 }
 
+/// The images of one asset a draw list holds: x, y, rotate and follow.
+fn placed(draws: &[Effect], want: &str) -> Vec<(f64, f64, f64, Option<u16>)> {
+    draws
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Draw {
+                op: DrawOp::Image { asset, x, y, .. },
+                style,
+                ..
+            } if asset == want => Some((
+                *x,
+                *y,
+                style.as_ref().and_then(|s| s.rotate).unwrap_or(0.0),
+                style.as_ref().and_then(|s| s.follow),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The sounds played: asset, placed or not, pitch and key.
 fn sounds(effects: &[Effect]) -> Vec<(String, bool, f64, Option<String>)> {
     effects
@@ -431,6 +451,20 @@ fn arena_board_shows_the_game_state() {
         "the far flag and the ball: {:?}",
         images(&r.hud)
     );
+    // Each arrow points at what it marks: the far flag is to the right
+    // (a quarter turn clockwise from up), the ball straight up.
+    let arrows = placed(&r.hud, "assets/img/arrow.png");
+    let right = std::f64::consts::FRAC_PI_2;
+    assert!(
+        arrows
+            .iter()
+            .any(|a| a.0 > 1000.0 && (a.2 - right).abs() < 0.1),
+        "{arrows:?}"
+    );
+    assert!(
+        arrows.iter().any(|a| a.1 < 200.0 && a.2.abs() < 0.1),
+        "{arrows:?}"
+    );
     assert!(
         images(&r.hud)
             .iter()
@@ -466,12 +500,13 @@ fn fireworks_burst_where_ships_die() {
         },
     );
     r.run(200);
+    // The bubble follows the ship, centred on it; only your team's.
+    let bubbles = placed(&r.under, "assets/img/bubble.png");
     assert!(
-        images(&r.under)
-            .iter()
-            .any(|(a, _)| a == "assets/img/bubble.png"),
-        "the bubble"
+        bubbles.contains(&(-42.0, -42.0, 0.0, Some(1))),
+        "{bubbles:?}"
     );
+    assert!(bubbles.iter().all(|b| b.3 != Some(2)), "{bubbles:?}");
     r.take();
 
     r.game(kill(who(1, 0), who(2, 1)));
@@ -561,6 +596,15 @@ fn soundtrack_music_and_event_sounds() {
         r.script.api().store().get(b"track"),
         Some(&Saved::Number(2.0))
     );
+
+    // The window folds to its title bar and back.
+    r.widget("soundtrack", Action::Collapse);
+    r.run(100);
+    let shown = r.script.api().widgets();
+    assert!(!shown.iter().any(|w| w.id == "music"), "folded");
+    r.widget("soundtrack", Action::Collapse);
+    r.run(100);
+    assert!(r.script.api().widgets().iter().any(|w| w.id == "music"));
 
     let mut pitches = Vec::new();
     for _ in 0..3 {

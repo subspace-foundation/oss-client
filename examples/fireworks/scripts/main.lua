@@ -11,7 +11,7 @@
 --
 -- Rockets, rings and callouts are elements the client moves every frame
 -- from `ease` and `from`; stars and sparks are `oss.burst` particles; the
--- bubble is drawn where `visible_players()` puts each ship. A key (the first free of F9,
+-- bubble follows its ship (`follow`). A key (the first free of F9,
 -- F10 and F11) sends up a show of five rockets round your ship, to see it
 -- without a fight.
 
@@ -243,6 +243,7 @@ function on_draw_world(g)
 end
 
 -- The shield bubble: under the ship and its name, so it never covers them.
+-- It follows its ship (`follow`), so the client places it every frame.
 function on_draw_under(g)
   local me = oss.me()
   if not (me and me.pid) then return end
@@ -251,12 +252,12 @@ function on_draw_under(g)
       local own = p.pid == me.pid
       local size = own and 84 or 64
       local tint = own and MINE or '#8fe8a0'
-      g.image('assets/img/bubble.png', p.x - size / 2, p.y - size / 2, size, size, {
-        tint = tint, blend = 'add', alpha = own and 0.75 or 0.45,
+      g.image('assets/img/bubble.png', -size / 2, -size / 2, size, size, {
+        tint = tint, blend = 'add', alpha = own and 0.75 or 0.45, follow = p.pid,
         key = 'bubble' .. p.pid, spin = 0.35, pulse = { rate = 0.8, alpha = 0.35, scale = 1.06 },
       })
-      g.image('assets/img/glow.png', p.x - size * 0.7, p.y - size * 0.7, size * 1.4, size * 1.4, {
-        tint = tint, blend = 'add', alpha = 0.18, key = 'aura' .. p.pid,
+      g.image('assets/img/glow.png', -size * 0.7, -size * 0.7, size * 1.4, size * 1.4, {
+        tint = tint, blend = 'add', alpha = 0.18, key = 'aura' .. p.pid, follow = p.pid,
       })
     end
   end

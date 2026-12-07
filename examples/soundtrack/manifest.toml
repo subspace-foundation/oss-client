@@ -9,7 +9,7 @@ license = "GPL-2.0-or-later"
 [files]
 "assets/fonts/display.png" = "e1238fbcc4e35c65274cf6a4d1e6c780eaf00a73f72f0d2a8fcad69dbb7eb890"
 "assets/img/bar.png" = "d892dcb769df4ba1a53e03f226c828b4fd7ab59dcfda49b3d47686afd4c668ce"
-"scripts/main.lua" = "454b981bb2a8feede703a7a764cd2d65964aa32e1fb633b0984c1a1bdcdcb852"
+"scripts/main.lua" = "c5186400d65bcc504ef2006112983db46eb9ca72b062cb12ed42d933fc0bfcdd"
 "sounds/arena.ogg" = "af27ce7f9b83547e5465ec8fb079d29eb2e5c5f65b381e12da10852c90b0dc9b"
 "sounds/blip.wav" = "04deee0c5aec0e6d615b38c337a5fcd257bd5289f8b28ef2d0ec4abbbfcbdbc8"
 "sounds/death.wav" = "1beda19e570ea287a77911ac67e78e84efc41bda9c32d49113a7661d17d3cdb2"
