@@ -1552,24 +1552,8 @@ impl Draw<'_> {
                 let Some((tex, iw, ih)) = self.texture(images, r, asset) else {
                     return;
                 };
-                let region = match style.and_then(|s| s.src) {
-                    Some([sx, sy, sw, sh]) => {
-                        // Clamped to the image.
-                        let x0 = (sx as u32).min(iw);
-                        let y0 = (sy as u32).min(ih);
-                        Region {
-                            x: x0,
-                            y: y0,
-                            w: (sw as u32).min(iw - x0),
-                            h: (sh as u32).min(ih - y0),
-                        }
-                    }
-                    None => Region {
-                        x: 0,
-                        y: 0,
-                        w: iw,
-                        h: ih,
-                    },
+                let Some(region) = src_region(style.and_then(|s| s.src), iw, ih) else {
+                    return;
                 };
                 let size = (
                     w.map_or(region.w as f32, |w| w as f32),
@@ -1592,9 +1576,8 @@ impl Draw<'_> {
         for pt in fx.particles(self.layer) {
             let (x, y) = self.at(pt.x, pt.y);
             let image = pt.image.as_deref().and_then(|a| self.texture(images, r, a));
-            let (iw, ih) = image.map_or((4.0, 4.0), |(_, w, h)| (w as f32, h as f32));
-            let s = pt.scale() as f32;
-            let (w, h) = (iw * s, ih * s);
+            let size = image.map_or((4.0, 4.0), |(_, w, h)| (w as f32, h as f32));
+            let (x, y, w, h) = pt.rect(size, (x, y));
             let mut c = match pt.color {
                 Paint::Name(n) => rgba(self.ui, Some(n)),
                 Paint::Hex(h) => rgba_hex(h),
@@ -1612,13 +1595,36 @@ impl Draw<'_> {
                         w: iw,
                         h: ih,
                     };
-                    self.ui
-                        .ui_tex(r, tex, region, x - w / 2.0, y - h / 2.0, Some((w, h)), c);
+                    self.ui.ui_tex(r, tex, region, x, y, Some((w, h)), c);
                 }
-                None => self.ui.rect(r, x - w / 2.0, y - h / 2.0, w, h, c),
+                None => self.ui.rect(r, x, y, w, h, c),
             }
         }
     }
+}
+
+/// The part of an `iw` × `ih` image that `src` draws, clipped to the image,
+/// or `None` when it lies wholly outside it. No `src` is the whole image.
+fn src_region(src: Option<[f64; 4]>, iw: u32, ih: u32) -> Option<Region> {
+    let region = match src {
+        Some([sx, sy, sw, sh]) => {
+            let x0 = (sx as u32).min(iw);
+            let y0 = (sy as u32).min(ih);
+            Region {
+                x: x0,
+                y: y0,
+                w: (sw as u32).min(iw - x0),
+                h: (sh as u32).min(ih - y0),
+            }
+        }
+        None => Region {
+            x: 0,
+            y: 0,
+            w: iw,
+            h: ih,
+        },
+    };
+    (region.w > 0 && region.h > 0).then_some(region)
 }
 
 /// Writes `store` to `path` through a temporary file, so a crash leaves the
@@ -1846,6 +1852,41 @@ mod without_scripts {
             "{said:?}"
         );
         assert!(!packs.any_running(&pack.manifest.pack_id));
+    }
+}
+
+#[cfg(test)]
+mod src_tests {
+    use super::src_region;
+    use crate::gfx::Region;
+
+    #[test]
+    fn src_is_clipped_to_the_image_and_draws_nothing_outside_it() {
+        let r = |x, y, w, h| Some(Region { x, y, w, h });
+        assert_eq!(src_region(None, 64, 32), r(0, 0, 64, 32));
+        assert_eq!(
+            src_region(Some([16.0, 8.0, 16.0, 16.0]), 64, 32),
+            r(16, 8, 16, 16)
+        );
+        assert_eq!(
+            src_region(Some([48.0, 24.0, 64.0, 64.0]), 64, 32),
+            r(48, 24, 16, 8)
+        );
+        assert_eq!(
+            src_region(Some([64.0, 0.0, 8.0, 8.0]), 64, 32),
+            None,
+            "x at the width"
+        );
+        assert_eq!(
+            src_region(Some([500.0, 0.0, 8.0, 8.0]), 64, 32),
+            None,
+            "x past it"
+        );
+        assert_eq!(
+            src_region(Some([0.0, 32.0, 8.0, 8.0]), 64, 32),
+            None,
+            "y at the height"
+        );
     }
 }
 

@@ -195,6 +195,65 @@ impl QuadLook {
     }
 }
 
+/// How much area pack drawing may still cover this frame: see
+/// [`Renderer::set_area_budget`].
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AreaBudget {
+    /// Physical pixels quads may still cover; `None` is no limit.
+    pub left: Option<f64>,
+    /// A quad was dropped since the budget was set.
+    pub spent: bool,
+}
+
+impl AreaBudget {
+    /// A budget of `px` physical pixels, or none.
+    pub fn new(px: Option<f64>) -> AreaBudget {
+        AreaBudget {
+            left: px,
+            spent: false,
+        }
+    }
+
+    /// Charges the quad at (x, y, w, h) drawn through `look`, and returns the
+    /// area it covers, or `None` when it must not be drawn. A quad whose place,
+    /// size or map is not finite is never drawn: its area could not be counted
+    /// (an infinite width times a zero height is NaN). With a budget set, a quad
+    /// that would cover more than is left is dropped and the budget is spent.
+    pub fn charge(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        look: Option<&QuadLook>,
+    ) -> Option<f64> {
+        let finite = [x, y, w, h].iter().all(|v| v.is_finite())
+            && look.is_none_or(|l| l.m.iter().all(|v| v.is_finite()));
+        let mut area = (w.max(0.0) as f64) * (h.max(0.0) as f64);
+        if let Some(l) = look {
+            area *= l.area_scale() as f64;
+        }
+        if !finite || !area.is_finite() {
+            if self.left.is_some() {
+                self.spent = true;
+            }
+            return None;
+        }
+        if let Some(left) = &mut self.left {
+            // A NaN on either side compares as None, and drops the quad.
+            if !matches!(
+                area.partial_cmp(left),
+                Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
+            ) {
+                self.spent = true;
+                return None;
+            }
+            *left -= area;
+        }
+        Some(area)
+    }
+}
+
 /// The quad's four corners, in the order (x0, y0), (x1, y0), (x0, y1),
 /// (x1, y1), through `look`'s map.
 pub fn quad_corners(x: f32, y: f32, w: f32, h: f32, look: Option<&QuadLook>) -> [[f32; 2]; 4] {
@@ -379,11 +438,8 @@ pub struct Renderer {
     batch_break: bool,
     /// How quads are drawn while set: see [`Renderer::set_look`].
     look: Option<QuadLook>,
-    /// Physical pixels quads may still cover while set: see
-    /// [`Renderer::set_area_budget`].
-    area_left: Option<f64>,
-    /// A quad was dropped for the area budget since it was last set.
-    area_spent: bool,
+    /// What quads may still cover: see [`Renderer::set_area_budget`].
+    area: AreaBudget,
 }
 
 /// Whether an environment variable is set to something other than `0`. Used by
@@ -755,8 +811,7 @@ impl Renderer {
             light_gpu,
             batch_break: false,
             look: None,
-            area_left: None,
-            area_spent: false,
+            area: AreaBudget::default(),
         })
     }
 
@@ -916,17 +971,11 @@ impl Renderer {
         let (tw, th) = (t.width as f32, t.height as f32);
         let mut color = color;
         let look = self.look;
-        let mut area = (w.max(0.0) * h.max(0.0)) as f64;
+        let Some(area) = self.area.charge(x, y, w, h, look.as_ref()) else {
+            return;
+        };
         if let Some(l) = &look {
             color[3] *= l.alpha;
-            area *= l.area_scale() as f64;
-        }
-        if let Some(left) = &mut self.area_left {
-            if *left < area {
-                self.area_spent = true;
-                return;
-            }
-            *left -= area;
         }
         let add = look.is_some_and(|l| l.add);
         let u0 = region.x as f32 / tw;
@@ -981,10 +1030,9 @@ impl Renderer {
     /// limit. Returns what was left of the previous budget, and whether it
     /// dropped a quad.
     pub fn set_area_budget(&mut self, px: Option<f64>) -> (Option<f64>, bool) {
-        let before = (self.area_left, self.area_spent);
-        self.area_left = px;
-        self.area_spent = false;
-        before
+        let before = self.area;
+        self.area = AreaBudget::new(px);
+        (before.left, before.spent)
     }
 
     /// The world starts here: what is queued from now until [`Renderer::end_world`]
@@ -1354,6 +1402,82 @@ mod tests {
             P::Immediate
         );
         assert_eq!(pick_present_mode(&all, false, Some(P::Fifo)), P::Fifo);
+    }
+
+    /// The area budget drops every quad once it is spent, and lets a quad
+    /// through only while it fits.
+    #[test]
+    fn the_area_budget_drops_quads_once_spent() {
+        let mut b = AreaBudget::new(Some(250.0));
+        assert_eq!(b.charge(0.0, 0.0, 10.0, 10.0, None), Some(100.0));
+        assert_eq!(b.charge(5.0, 5.0, 10.0, 10.0, None), Some(100.0));
+        assert!(!b.spent);
+        assert_eq!(b.charge(0.0, 0.0, 10.0, 10.0, None), None, "only 50 left");
+        assert!(b.spent);
+        assert_eq!(
+            b.charge(0.0, 0.0, 5.0, 10.0, None),
+            Some(50.0),
+            "a smaller one still fits"
+        );
+        assert_eq!(b.charge(0.0, 0.0, 1.0, 1.0, None), None);
+        assert_eq!(b.left, Some(0.0));
+        // Negative sizes cover nothing; with no budget anything finite is drawn.
+        assert_eq!(b.charge(0.0, 0.0, -5.0, 10.0, None), Some(0.0));
+        let mut none = AreaBudget::new(None);
+        assert_eq!(none.charge(0.0, 0.0, 1e6, 1e6, None), Some(1e12));
+        assert!(!none.spent);
+    }
+
+    /// A look's scale multiplies the area it covers; a turn does not change it.
+    #[test]
+    fn the_area_budget_counts_the_looks_scale() {
+        let scaled = QuadLook {
+            m: [3.0, 0.0, 0.0, 3.0, 50.0, 50.0],
+            ..QuadLook::IDENTITY
+        };
+        assert_eq!(scaled.area_scale(), 9.0);
+        let (s, c) = (0.5f32.sin(), 0.5f32.cos());
+        let turned = QuadLook {
+            m: [2.0 * c, 2.0 * s, -2.0 * s, 2.0 * c, 0.0, 0.0],
+            ..QuadLook::IDENTITY
+        };
+        assert!((turned.area_scale() - 4.0).abs() < 1e-5);
+        let mut b = AreaBudget::new(Some(1000.0));
+        assert_eq!(b.charge(0.0, 0.0, 10.0, 10.0, Some(&scaled)), Some(900.0));
+        assert_eq!(b.charge(0.0, 0.0, 10.0, 10.0, Some(&scaled)), None);
+        assert!(b.spent);
+    }
+
+    /// A pack cannot get round the budget with sizes that are not finite: a
+    /// 1e300-wide rect is an infinite f32, and infinity times a zero height is
+    /// NaN, which no plain `<` comparison catches. Such a quad is never drawn,
+    /// and the budget after it is unharmed.
+    #[test]
+    fn the_area_budget_refuses_sizes_that_are_not_finite() {
+        let mut b = AreaBudget::new(Some(100.0));
+        let inf = 1e300_f64 as f32;
+        assert!(inf.is_infinite());
+        assert_eq!(b.charge(0.0, 0.0, inf, 0.0, None), None);
+        assert_eq!(b.charge(0.0, 0.0, inf, 1.0, None), None);
+        assert_eq!(b.charge(0.0, 0.0, f32::NAN, 1.0, None), None);
+        assert_eq!(b.charge(f32::INFINITY, 0.0, 1.0, 1.0, None), None);
+        let bad = QuadLook {
+            m: [f32::INFINITY, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ..QuadLook::IDENTITY
+        };
+        assert_eq!(b.charge(0.0, 0.0, 1.0, 1.0, Some(&bad)), None);
+        assert!(b.spent);
+        assert_eq!(b.left, Some(100.0), "nothing was charged");
+        assert_eq!(b.charge(0.0, 0.0, 10.0, 10.0, None), Some(100.0));
+        assert_eq!(
+            b.charge(0.0, 0.0, 1.0, 1.0, None),
+            None,
+            "the budget still holds"
+        );
+        // Without a budget it is still not drawn, and nothing is marked spent.
+        let mut none = AreaBudget::new(None);
+        assert_eq!(none.charge(0.0, 0.0, inf, 0.0, None), None);
+        assert!(!none.spent);
     }
 
     /// The frame that would not stop.

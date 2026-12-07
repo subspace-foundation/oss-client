@@ -133,6 +133,15 @@ impl Particle {
         self.scale.0 + (self.scale.1 - self.scale.0) * t
     }
 
+    /// The quad it is drawn as, (x, y, w, h): `size` (the image's, or 4 × 4
+    /// for a square) at its scale now, centred on `at`, where it is on screen.
+    /// This is the area it charges to the frame's area budget.
+    pub fn rect(&self, size: (f32, f32), at: (f32, f32)) -> (f32, f32, f32, f32) {
+        let s = self.scale() as f32;
+        let (w, h) = (size.0 * s, size.1 * s);
+        (at.0 - w / 2.0, at.1 - h / 2.0, w, h)
+    }
+
     /// Its opacity now.
     pub fn alpha(&self) -> f64 {
         let t = self.progress();
@@ -539,6 +548,30 @@ mod tests {
             (x - 15.0).abs() < 1e-4 && (y - 12.0).abs() < 1e-4,
             "{x} {y}"
         );
+    }
+
+    #[test]
+    fn particles_charge_the_area_budget_at_their_scale() {
+        use crate::gfx::AreaBudget;
+        let mut fx = Fx::new(5);
+        let mut b = Burst::at(Layer::Hud, 100.0, 100.0);
+        b.count = 10;
+        b.scale = (3.0, 3.0);
+        fx.burst(&b);
+        // Each is a 4 × 4 square at scale 3: 144 pixels; nine fit in 1,300.
+        let mut budget = AreaBudget::new(Some(1300.0));
+        let mut drawn = 0;
+        for p in fx.particles(Layer::Hud) {
+            let (x, y, w, h) = p.rect((4.0, 4.0), (p.x as f32, p.y as f32));
+            assert_eq!((w, h), (12.0, 12.0));
+            assert_eq!((x + w / 2.0, y + h / 2.0), (p.x as f32, p.y as f32));
+            if budget.charge(x, y, w, h, None).is_some() {
+                drawn += 1;
+            }
+        }
+        assert_eq!(drawn, 9);
+        assert!(budget.spent);
+        assert_eq!(budget.left, Some(1300.0 - 9.0 * 144.0));
     }
 
     #[test]
