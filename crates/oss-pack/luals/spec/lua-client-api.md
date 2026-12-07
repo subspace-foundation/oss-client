@@ -364,15 +364,15 @@ are optional. `ui.image` takes them as a sixth argument:
 | `scale` | `panel`, `text`, `image`, `rect`, `text_width` | 0 to 16, default 1. |
 | `pivot` | `panel`, `text`, `image`, `rect` | `{px, py}`, finite numbers: the point that `rotate` and `scale` keep still, as a fraction of the shape's box. Default `{0.5, 0.5}`, its centre. |
 | `tint` | `image` | A hex colour as for `color`: multiplied into the image's pixels. Default white. |
-| `src` | `image` | `{x, y, w, h}` in the image's pixels, `x` and `y` at least 0, `w` and `h` above 0: draw only that part of the image. |
+| `src` | `image` | `{x, y, w, h}` in the image's pixels, `x` and `y` at least 0, `w` and `h` above 0: draw only that part of the image. The part is clipped to the image; a part that lies wholly outside it draws nothing. |
 | `font` | `text`, `text_width` | A pack path of an image that is a [grid font](#grid-fonts). |
 | `font_advance` | `text`, `text_width` | 1 to 256: the units a character moves the next one, at scale 1. Default: the grid cell's width. |
 | `width` | `line` | 1 to 8, default 1: the line's width in the context's units. |
 | `key` | all | A string of 1 to 64 bytes naming the shape as [the same element](#motion) from one hook run to the next. |
 | `ease` | all | 0 to 2 seconds, default 0: how the [element](#motion) moves to new values. |
 | `from` | all | A table of some of `x`, `y`, `alpha`, `scale` and `rotate` (values as above; `x` and `y` finite): where a new [element](#motion) starts. |
-| `spin` | all | Radians a second, −50 to 50, default 0: the client keeps turning the [element](#motion). |
-| `pulse` | all | `{rate = r, alpha = a, scale = s}`. `rate` is 0.05 to 20 cycles a second and is required, with `alpha` or `scale` or both: the [element](#motion) swings between its own value and these. |
+| `spin` | all | Radians a second, −50 to 50, default 0: the client keeps turning the [element](#motion). Only the shapes that take `rotate` turn; on a `line` or `button` it does nothing. |
+| `pulse` | all | `{rate = r, alpha = a, scale = s}`. `rate` is 0.05 to 20 cycles a second and is required, with `alpha` or `scale` or both: the [element](#motion) swings between its own value and these. `scale` swings only the shapes that take `scale`; on a `line` or `button` only `alpha` does. |
 
 A wrong type, or a value outside its range, is a runtime error. That includes:
 - a `pivot` or `src` that is not a list of 2 or 4 numbers;
