@@ -35,6 +35,8 @@ pub enum State {
     On,
     /// Turned off by the player in this menu.
     Off,
+    /// A cosmetic pack held back: the player turned "Show cosmetics" off.
+    Held,
     /// Its script stopped by itself; the sentence says why.
     Stopped(String),
     /// Inactive: it never loaded, and the sentence says why (the spec's
@@ -64,6 +66,9 @@ pub struct Row {
     pub muted: bool,
     /// The player turned off this pack's letter menu key (K).
     pub letter_off: bool,
+    /// The manifest says `cosmetic = true`: "Show cosmetics" off holds it
+    /// back, and the zone can't require it.
+    pub cosmetic: bool,
 }
 
 impl Row {
@@ -78,6 +83,7 @@ impl Row {
             State::Fetching => "fetching".into(),
             State::On => "on".into(),
             State::Off => "off".into(),
+            State::Held => "off: Show cosmetics is off (Settings)".into(),
             State::Stopped(why) => format!("stopped: {why}"),
             State::Failed(why) => format!("failed: {why}"),
         }
@@ -221,6 +227,8 @@ pub struct PackList {
     pub cache: (usize, u64),
     /// The menu is on screen.
     pub open: bool,
+    /// "Show cosmetics" is off: cosmetic packs are held back.
+    pub cosmetics_hidden: bool,
 }
 
 impl PackList {
@@ -260,6 +268,7 @@ impl PackList {
                 state: State::Fetching,
                 muted: self.prefs.muted.contains(&p.pack.id),
                 letter_off: self.prefs.letters_off.contains(&p.pack.id),
+                cosmetic: false,
             };
             match self.row_mut(&p.pack.id) {
                 Some(old) => *old = row,
@@ -286,7 +295,11 @@ impl PackList {
 
     fn arrived(&mut self, pack: &Pack, required: bool, pack_idx: u16, source: Source) -> bool {
         let id = &pack.manifest.pack_id;
+        let cosmetic = pack.manifest.cosmetic;
+        // A cosmetic pack is always optional (pack-format, "Cosmetic packs").
+        let required = required && !cosmetic;
         let off = !required && self.prefs.off.contains(id);
+        let held = cosmetic && self.cosmetics_hidden;
         let row = Row {
             pack_id: id.clone(),
             version: pack.manifest.version.clone(),
@@ -296,15 +309,50 @@ impl PackList {
             required,
             pack_idx,
             source,
-            state: if off { State::Off } else { State::On },
+            state: if off {
+                State::Off
+            } else if held {
+                State::Held
+            } else {
+                State::On
+            },
             muted: self.prefs.muted.contains(id),
             letter_off: self.prefs.letters_off.contains(id),
+            cosmetic,
         };
         match self.row_mut(id) {
             Some(old) => *old = row,
             None => self.rows.push(row),
         }
-        !off
+        !off && !held
+    }
+
+    /// "Show cosmetics" turned off (`hidden`) or on. Off holds back every
+    /// cosmetic pack that is running (or stopped); on starts again each one
+    /// it held back, unless the player turned that pack off. Returns the
+    /// packs to stop or start.
+    pub fn set_cosmetics_hidden(&mut self, hidden: bool) -> Vec<Choice> {
+        self.cosmetics_hidden = hidden;
+        let mut out = Vec::new();
+        for row in self.rows.iter_mut().filter(|r| r.cosmetic) {
+            match (&row.state, hidden) {
+                (State::On | State::Stopped(_), true) => {
+                    row.state = State::Held;
+                    out.push(Choice::TurnOff {
+                        pack_id: row.pack_id.clone(),
+                    });
+                }
+                (State::Held, false) => {
+                    row.state = State::On;
+                    out.push(Choice::TurnOn {
+                        pack_id: row.pack_id.clone(),
+                        pack_idx: row.pack_idx,
+                    });
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     /// A pack the zone listed is inactive, with the reason to show.
@@ -352,11 +400,12 @@ impl PackList {
         }
     }
 
-    /// Whether the player turned this pack off.
+    /// Whether the player turned this pack off, or "Show cosmetics" off
+    /// holds it back.
     pub fn is_off(&self, pack_id: &str) -> bool {
         self.rows
             .iter()
-            .any(|r| r.pack_id == pack_id && r.state == State::Off)
+            .any(|r| r.pack_id == pack_id && matches!(r.state, State::Off | State::Held))
     }
 
     /// Up or down the list, staying on it.
@@ -377,8 +426,14 @@ impl PackList {
             return None;
         }
         let choice = if row.state == State::Off {
-            row.state = State::On;
             self.prefs.off.remove(&row.pack_id);
+            if row.cosmetic && self.cosmetics_hidden {
+                // On, but held back until "Show cosmetics" is on again.
+                row.state = State::Held;
+                self.save();
+                return None;
+            }
+            row.state = State::On;
             Choice::TurnOn {
                 pack_id: row.pack_id.clone(),
                 pack_idx: row.pack_idx,
@@ -798,5 +853,90 @@ mod tests {
         assert_eq!(size_text(2048), "2.0 KB");
         assert_eq!(size_text(40 * 1024), "40 KB");
         assert_eq!(size_text(3 * 1024 * 1024 / 2), "1.5 MB");
+    }
+
+    fn cosmetic(id: &str) -> Pack {
+        let mut p = pack(id);
+        p.manifest.cosmetic = true;
+        p
+    }
+
+    /// "Show cosmetics" off holds back every cosmetic pack, running or
+    /// arriving later, and leaves the others alone; on starts again those
+    /// it held back, but not one the player turned off on its own. A
+    /// cosmetic pack is optional even if the zone requires it.
+    #[test]
+    fn show_cosmetics_holds_back_cosmetic_packs() {
+        let mut list = PackList::default();
+        let fx = listing("example.fx", true, 1);
+        let hud = listing("example.hud", false, 2);
+        list.listed(&[fx.clone(), hud.clone()]);
+        assert!(list.ready(&fx, &cosmetic("example.fx"), false));
+        assert!(list.ready(&hud, &pack("example.hud"), false));
+        let fx_row = |list: &PackList| {
+            list.rows
+                .iter()
+                .find(|r| r.pack_id == "example.fx")
+                .unwrap()
+                .clone()
+        };
+        assert!(!fx_row(&list).required, "a cosmetic pack is never required");
+        assert!(fx_row(&list).switchable());
+
+        // Off: the cosmetic pack stops, the other runs on.
+        assert_eq!(
+            list.set_cosmetics_hidden(true),
+            [Choice::TurnOff {
+                pack_id: "example.fx".into()
+            }]
+        );
+        assert_eq!(fx_row(&list).state, State::Held);
+        assert!(list.is_off("example.fx"));
+        assert!(!list.is_off("example.hud"));
+        assert!(fx_row(&list).state_text().contains("Show cosmetics"));
+        assert!(
+            !fx_row(&list).switchable(),
+            "Show cosmetics turns it back on"
+        );
+
+        // One that arrives while it is off doesn't start.
+        let late = listing("example.aura", false, 3);
+        list.listed(std::slice::from_ref(&late));
+        assert!(!list.ready(&late, &cosmetic("example.aura"), true));
+        assert!(
+            list.ready(&late, &pack("example.aura"), true),
+            "not cosmetic: starts"
+        );
+        assert!(!list.ready(&late, &cosmetic("example.aura"), true));
+
+        // The player turns the aura off on its own, while held back: it
+        // stays off when Show cosmetics comes back on.
+        list.selected = list
+            .rows
+            .iter()
+            .position(|r| r.pack_id == "example.aura")
+            .unwrap();
+        assert_eq!(list.rows[list.selected].state, State::Held);
+        assert_eq!(list.toggle_selected(), None, "held: not switchable");
+        list.rows[list.selected].state = State::Off;
+        list.prefs.off.insert("example.aura".into());
+
+        // On: the one it held back starts again.
+        assert_eq!(
+            list.set_cosmetics_hidden(false),
+            [Choice::TurnOn {
+                pack_id: "example.fx".into(),
+                pack_idx: 1
+            }]
+        );
+        assert_eq!(fx_row(&list).state, State::On);
+        assert!(list.is_off("example.aura"));
+
+        // Turned on in the menu while Show cosmetics is off, a cosmetic pack
+        // is held back rather than started.
+        list.set_cosmetics_hidden(true);
+        assert_eq!(list.toggle_selected(), None);
+        assert_eq!(list.rows[list.selected].state, State::Held);
+        assert!(!list.prefs.off.contains("example.aura"));
     }
 }

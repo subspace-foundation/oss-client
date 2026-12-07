@@ -725,7 +725,7 @@ impl Sandbox {
                     self.ship_radius(id, kind),
                     stock_radius,
                     sheet,
-                    self.cosmetics.stock_ships,
+                    self.cosmetics.hidden,
                 )
             })
             .and_then(|sp| {
@@ -3743,9 +3743,9 @@ mod tests {
         wear(&mut s, 3, 0);
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 3));
         // ... and drawn stock for a viewer who asked for stock ships.
-        s.cosmetics.stock_ships = true;
+        s.cosmetics.hidden = true;
         assert_eq!(s.ship_frame(0, 0, direction, roll), stock, "stock ships");
-        s.cosmetics.stock_ships = false;
+        s.cosmetics.hidden = false;
 
         // A Javelin skin on a Warbird is drawn stock.
         wear(&mut s, 4, 0);
@@ -3764,7 +3764,7 @@ mod tests {
         assert_eq!(s.ship_frame(0, 0, direction, roll), stock, "not a skin");
         wear(&mut s, 5, 40);
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
-        s.cosmetics.stock_ships = true;
+        s.cosmetics.hidden = true;
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
     }
 

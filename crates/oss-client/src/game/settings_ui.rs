@@ -138,7 +138,8 @@ enum Row {
     /// Client-only effects ([`crate::config::Cosmetics`]).
     Trails,
     RadarView,
-    StockShips,
+    /// "Show cosmetics" (pack-format, "Cosmetic packs").
+    ShowCosmetics,
     EnginePitch,
     Mute,
     Volume,
@@ -203,7 +204,7 @@ impl Row {
             | Row::Vsync
             | Row::Trails
             | Row::RadarView
-            | Row::StockShips
+            | Row::ShowCosmetics
             | Row::EnginePitch
             | Row::PackMusicAllowed
             | Row::Mute => Kind::Toggle,
@@ -412,7 +413,7 @@ impl SettingsUi {
                 Row::Vsync,
                 Row::Trails,
                 Row::RadarView,
-                Row::StockShips,
+                Row::ShowCosmetics,
             ],
             Section::Audio => [Row::Mute, Row::Volume]
                 .into_iter()
@@ -641,7 +642,7 @@ impl SettingsUi {
             Row::Vsync => self.cfg.vsync = !self.cfg.vsync,
             Row::Trails => self.cfg.cosmetics.trails = !self.cfg.cosmetics.trails,
             Row::RadarView => self.cfg.cosmetics.radar_view = !self.cfg.cosmetics.radar_view,
-            Row::StockShips => self.cfg.cosmetics.stock_ships = !self.cfg.cosmetics.stock_ships,
+            Row::ShowCosmetics => self.cfg.cosmetics.hidden = !self.cfg.cosmetics.hidden,
             Row::EnginePitch => {
                 self.cfg.cosmetics.engine_pitch = !self.cfg.cosmetics.engine_pitch;
             }
@@ -767,7 +768,7 @@ impl SettingsUi {
             Row::Vsync => "Vsync".into(),
             Row::Trails => "Bomb trails".into(),
             Row::RadarView => "Radar view box".into(),
-            Row::StockShips => "Stock ships only".into(),
+            Row::ShowCosmetics => "Show cosmetics".into(),
             Row::EnginePitch => "Engine pitch".into(),
             Row::Mute => "Mute".into(),
             Row::Volume => "Volume".into(),
@@ -807,7 +808,7 @@ impl SettingsUi {
             Row::Vsync => on(self.cfg.vsync),
             Row::Trails => on(self.cfg.cosmetics.trails),
             Row::RadarView => on(self.cfg.cosmetics.radar_view),
-            Row::StockShips => on(self.cfg.cosmetics.stock_ships),
+            Row::ShowCosmetics => on(!self.cfg.cosmetics.hidden),
             Row::EnginePitch => on(self.cfg.cosmetics.engine_pitch),
             Row::Mute => on(self.cfg.mute),
             Row::Volume => self.cfg.volume.to_string(),
@@ -867,8 +868,8 @@ impl SettingsUi {
                 "Outlines the part of the map on screen. Only you see it. Applies when saved."
                     .into()
             }
-            Row::StockShips => {
-                "Draws every ship skin, yours included, as the stock ship. Only you see it. Applies when saved."
+            Row::ShowCosmetics => {
+                "Off: every ship skin, yours included, is drawn as the stock ship, and no cosmetic pack (name effects, auras) runs. Only you see it. Applies when saved."
                     .into()
             }
             Row::EnginePitch => {
@@ -1299,7 +1300,7 @@ mod tests {
         press(&mut ui, &[KeyCode::ArrowUp]);
         assert_eq!(
             ui.current(),
-            Some(Row::StockShips),
+            Some(Row::ShowCosmetics),
             "Up from the top goes round"
         );
         press(&mut ui, &[KeyCode::ArrowDown]);
@@ -1319,17 +1320,18 @@ mod tests {
         assert_eq!(ui.cfg.scale, None);
     }
 
-    /// The client-only effects are toggles, off by default: trails, the
-    /// radar view box and stock ships at the foot of Video, engine pitch at
-    /// the foot of Audio.
+    /// The client-only effects are toggles: trails, the radar view box (off
+    /// by default) and Show cosmetics (on) at the foot of Video, engine
+    /// pitch at the foot of Audio.
     #[test]
     fn the_effects_toggle() {
         let mut ui = SettingsUi::new(Config::default());
         press(&mut ui, &[KeyCode::ArrowUp]);
-        assert_eq!(ui.current(), Some(Row::StockShips));
-        assert_eq!(ui.value(Row::StockShips), "Off");
+        assert_eq!(ui.current(), Some(Row::ShowCosmetics));
+        assert_eq!(ui.value(Row::ShowCosmetics), "On");
         press(&mut ui, &[KeyCode::Enter]);
-        assert!(ui.cfg.cosmetics.stock_ships);
+        assert!(ui.cfg.cosmetics.hidden);
+        assert_eq!(ui.value(Row::ShowCosmetics), "Off");
         press(&mut ui, &[KeyCode::ArrowUp, KeyCode::ArrowUp]);
         assert_eq!(ui.current(), Some(Row::Trails));
         assert_eq!(ui.value(Row::Trails), "Off");
