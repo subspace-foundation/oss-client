@@ -610,6 +610,7 @@ impl Sandbox {
                             frame_width: sheet.frame_width,
                             frame_height: sheet.frame_height,
                             roll,
+                            skin: sheet.skin.clone(),
                         },
                     );
                     self.pack_sheets_changed = true;
@@ -644,8 +645,10 @@ impl Sandbox {
 
     /// The frame to draw player `id`'s ship with, a `kind` facing `direction`
     /// and rolled `roll` steps (0 for level): its `SHIP_VISUAL`'s pack sheet
-    /// if that is loaded, else the stock (or LVZ) sheet. A sheet without roll
-    /// frames draws level.
+    /// if that is loaded and drawn (spec page `ship-visual`, "Drawing a
+    /// skin": with the stock radius only a skin for `kind`, and no skins with
+    /// the stock-ships option), else the stock (or LVZ) sheet. A sheet
+    /// without roll frames draws level.
     pub(super) fn ship_frame(
         &self,
         id: u16,
@@ -653,9 +656,23 @@ impl Sandbox {
         direction: u8,
         roll: i8,
     ) -> crate::gfx::Region {
+        let stock_radius = self.world.settings.ships[kind as usize % 8].radius_pixels();
         self.ship_visual(id)
             .filter(|v| v.ship_kind == kind)
             .and_then(|v| v.sprite)
+            .filter(|sp| {
+                let sheet = self
+                    .pack_sheets
+                    .get(&(sp.sheet_pack_idx, sp.sprite_id))
+                    .map(|s| s.skin.as_deref());
+                oss_session::pack::draws_sheet(
+                    kind,
+                    self.ship_radius(id, kind),
+                    stock_radius,
+                    sheet,
+                    self.cosmetics.stock_ships,
+                )
+            })
             .and_then(|sp| {
                 self.art
                     .pack_ship_rolled(sp.sheet_pack_idx, sp.sprite_id, direction, roll)

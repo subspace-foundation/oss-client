@@ -192,6 +192,53 @@ class Files(unittest.TestCase):
                 ss.write_pack(d, "x", [(1, "a", big, big_roll)])
 
 
+    def test_pack_skin(self):
+        def hull(size, r):
+            # An opaque disc of radius r centred in a size x size frame.
+            f = np.zeros((size, size, 4), np.uint8)
+            yy, xx = np.mgrid[0:size, 0:size] + 0.5
+            f[(xx - size / 2) ** 2 + (yy - size / 2) ** 2 <= r * r] = (200, 60, 40, 255)
+            return f
+        sheet = ss.assemble([hull(36, 10)] * 40)
+        roll = ss.assemble_roll([[hull(36, 9)] * 40] * len(ss.ROLL_ANGLES))
+        fewest, furthest = ss.frame_stats(sheet, 36, 36)
+        self.assertGreaterEqual(fewest, ss.SKIN_MIN_OPAQUE)
+        self.assertLess(furthest, 0.01)
+        self.assertEqual(ss.skin_problems(sheet, roll), [])
+        with tempfile.TemporaryDirectory() as d:
+            ss.write_pack(d, "skins.test", [
+                (1, "ember", sheet, roll, {"skin_ships": [0, 1], "name": "Ember"}),
+                (2, "plain", sheet)])
+            with open(os.path.join(d, "manifest.toml"), encoding="utf-8") as f:
+                text = f.read()
+            self.assertIn("skin_ships = [0, 1]\nname = \"Ember\"\n", text)
+            self.assertEqual(text.count("skin_ships"), 1)
+            self.assertIn('name = "skins.test"\n', text, "the pack keeps its own name")
+            # Too thin, off centre, the wrong frame size, bad ships or name.
+            thin = ss.assemble([hull(36, 7)] * 40)
+            self.assertIn("opaque pixels", ss.skin_problems(thin)[0])
+            off = ss.assemble([np.roll(hull(36, 10), 6, axis=1)] * 40)
+            self.assertIn("off centre", ss.skin_problems(off)[0])
+            big = ss.assemble([hull(48, 14)] * 40)
+            for bad in ([(1, "a", thin, None, {"skin_ships": [0]})],
+                        [(1, "a", sheet, ss.assemble_roll([[hull(36, 6)] * 40] * 10),
+                          {"skin_ships": [0]})],
+                        [(1, "a", big, None, {"skin_ships": [0]})],
+                        [(1, "a", sheet, None, {"skin_ships": []})],
+                        [(1, "a", sheet, None, {"skin_ships": [8]})],
+                        [(1, "a", sheet, None, {"skin_ships": [0, 0]})],
+                        [(1, "a", sheet, None, {"name": "x" * 33})]):
+                with self.assertRaises(ValueError):
+                    ss.write_pack(d, "x", bad)
+
+    def test_parse_ships(self):
+        self.assertEqual(ss.parse_ships("warbird Javelin"), [0, 1])
+        self.assertEqual(ss.parse_ships("7,0,7"), [7, 0])
+        for bad in ("", "8", "frigate"):
+            with self.assertRaises(ValueError):
+                ss.parse_ships(bad)
+
+
 def _unlzw(data, min_code):
     clear, end = 1 << min_code, (1 << min_code) + 1
     size, pos, out = min_code + 1, 0, []

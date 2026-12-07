@@ -75,6 +75,9 @@ pub struct Cosmetics {
     pub engine_pitch: bool,
     /// The radar outlines the part of the map on screen.
     pub radar_view: bool,
+    /// Every player's ship skin is drawn as the stock ship (spec page
+    /// `ship-visual`, "Skins"). Other visuals, such as a larger hull, stay.
+    pub stock_ships: bool,
 }
 
 /// The player's caps on a zone's lighting (spec page `lighting`), each a
@@ -289,6 +292,7 @@ impl Config {
                 ("effects", "trails") => flag(value).map(|b| c.cosmetics.trails = b),
                 ("effects", "engine_pitch") => flag(value).map(|b| c.cosmetics.engine_pitch = b),
                 ("effects", "radar_view") => flag(value).map(|b| c.cosmetics.radar_view = b),
+                ("effects", "stock_ships") => flag(value).map(|b| c.cosmetics.stock_ships = b),
                 ("lighting", "light") => number(value, 0, 100).map(|n| c.lighting.light = n),
                 ("lighting", "bloom") => number(value, 0, 100).map(|n| c.lighting.bloom = n),
                 ("lighting", "flash") => number(value, 0, 100).map(|n| c.lighting.flash = n),
@@ -432,8 +436,12 @@ impl Config {
              ; Seen and heard by you only: nothing is sent to the zone.\n\
              trails = {}        ; bombs, mines and thors leave a trail\n\
              engine_pitch = {}  ; the engine sound rises with speed\n\
-             radar_view = {}    ; outline the part of the map on screen on the radar\n\n",
-            self.cosmetics.trails, self.cosmetics.engine_pitch, self.cosmetics.radar_view
+             radar_view = {}    ; outline the part of the map on screen on the radar\n\
+             stock_ships = {}   ; draw every player's ship skin as the stock ship\n\n",
+            self.cosmetics.trails,
+            self.cosmetics.engine_pitch,
+            self.cosmetics.radar_view,
+            self.cosmetics.stock_ships
         );
         s += &format!(
             "[lighting]\n\
@@ -771,6 +779,7 @@ mod tests {
                 trails: true,
                 engine_pitch: false,
                 radar_view: true,
+                stock_ships: true,
             },
             lighting: LightingCaps {
                 light: 70,

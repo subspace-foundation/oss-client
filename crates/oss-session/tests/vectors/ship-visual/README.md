@@ -9,5 +9,9 @@ checks the case counts.
 - `resolve.json`: the client rules, which `oss_session::visual::ShipVisuals`
   implements.
 - `sheets.json`: the `load_sheets` operation, `oss_session::pack::load_sheets`.
+- `choose.json`: the `choose_sprite` operation, `oss_session::pack::draws_sheet`.
+
+`sheets.json` and `choose.json` are copied again with each ship-visual version
+the client implements; they are now at ship-visual 0.3.0 (skins).
 
 `fanout.json` is the server's operation and runs in oss-server.

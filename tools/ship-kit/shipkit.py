@@ -111,6 +111,13 @@ def parse_args(argv):
     p.add_argument("--pack-id", help="pack id (default ships.<model name>)")
     p.add_argument("--pack-name", help="pack display name")
     p.add_argument("--pack-version", default="1.0.0")
+    p.add_argument("--pack-description", help="pack description (default: made up)")
+    p.add_argument("--skin-ships", metavar="SHIPS",
+                   help="make every sheet in the pack a skin for these ships, e.g. 'warbird' or "
+                        "'warbird javelin' (spec page ship-visual, Skins): 36-pixel frames, "
+                        "checked so the skin can't hide the ship")
+    p.add_argument("--skin-name", help="with --skin-ships, the untinted sheet's name (a tint's "
+                                       "sheet is named after the tint)")
     p.add_argument("--sheet-id", type=int, default=1,
                    help="first [[ship_sheet]] id in the pack (default 1); tints follow on")
     p.add_argument("--author", action="append", default=[], help="pack author (repeatable)")
@@ -153,6 +160,17 @@ def parse_args(argv):
         p.error("--palette must be 0-256")
     if not 5 <= a.fov <= 120:
         p.error("--fov must be 5-120")
+    if a.skin_ships:
+        try:
+            ss.parse_ships(a.skin_ships)
+        except ValueError as e:
+            p.error(f"--skin-ships: {e}")
+        if a.frame != ss.SKIN_FRAME:
+            p.error(f"--skin-ships needs --frame {ss.SKIN_FRAME}: a skin is the stock ship size")
+        if not a.pack:
+            p.error("--skin-ships needs --pack")
+    if a.skin_name and not 1 <= len(a.skin_name) <= 32:
+        p.error("--skin-name must be 1-32 characters")
     return a
 
 
@@ -790,6 +808,9 @@ def render_model(args, model):
         ss.write_gif(gif, written[0][2], scale=max(1, 108 // args.frame))
         log(f"wrote {gif}")
 
+    skin_ships = None
+    if args.pack and args.skin_ships:
+        skin_ships = ss.parse_ships(args.skin_ships)
     far, radius = suggest_radius(written[0][2])
     if args.pack and args.roll_sheet and args.frame > ss.ROLL_FRAME_MAX:
         log(f"note: the pack leaves the roll sheet out: a pack roll image needs frames of "
@@ -806,18 +827,36 @@ def render_model(args, model):
                             for c in os.path.splitext(os.path.basename(path))[0].lower())
             if args.frame > ss.ROLL_FRAME_MAX:
                 roll_sheet = None
-            sheets.append((args.sheet_id + i, fstem, sheet, roll_sheet))
+            extras = {}
+            if skin_ships is not None:
+                extras["skin_ships"] = skin_ships
+                label = args.skin_name if tag == "base" else tag.replace("-", " ").title()
+                if label:
+                    extras["name"] = label[:32]
+            sheets.append((args.sheet_id + i, fstem, sheet, roll_sheet, extras))
         import shipprompt
-        ss.write_pack(args.pack, pack_id, sheets, name=args.pack_name,
-                      version=args.pack_version, description=shipprompt.provenance(model),
-                      authors=tuple(args.author) or ("Open SubSpace contributors",),
-                      license_id=args.license)
+        try:
+            ss.write_pack(args.pack, pack_id, sheets, name=args.pack_name,
+                          version=args.pack_version,
+                          description=args.pack_description or shipprompt.provenance(model),
+                          authors=tuple(args.author) or ("Open SubSpace contributors",),
+                          license_id=args.license)
+        except ValueError as e:
+            fail(str(e))
         log(f"wrote pack folder {os.path.abspath(args.pack)} ({pack_id})")
-        for sid, fstem, _, roll_sheet in sheets:
+        for sid, fstem, _, roll_sheet, _ in sheets:
             roll = f" (roll: assets/ships/{fstem}-roll.png)" if roll_sheet is not None else ""
             log(f"  sheet {sid}: assets/ships/{fstem}.png{roll}")
-        log(f"next: oss-pack pack {args.pack}   then in arena.conf, for example:")
-        log(f"  [ShipVisual]  JavelinSheet = {pack_id}:{args.sheet_id}   JavelinRadius = {radius}")
+        if skin_ships is not None:
+            ships = " ".join(ss.SHIP_NAMES[s].title() for s in skin_ships)
+            log(f"next: oss-pack pack {args.pack}   then in the zone's global.conf (skins module):")
+            log(f"  [Skins]  Pack = {pack_id}")
+            for sid, _, _, _, extras in sheets:
+                log(f"  Skin{sid} = {ships}, {extras.get('name') or 'Skin ' + str(sid)}")
+        else:
+            log(f"next: oss-pack pack {args.pack}   then in arena.conf, for example:")
+            log(f"  [ShipVisual]  JavelinSheet = {pack_id}:{args.sheet_id}   "
+                f"JavelinRadius = {radius}")
         if shipprompt.provenance(model):
             log("the model came from a generation service: check its terms for your plan "
                 "before a zone serves this pack")

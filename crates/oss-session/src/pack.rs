@@ -521,6 +521,11 @@ pub struct SheetDecl {
     pub has_height: bool,
     /// `roll_asset`, if present and text.
     pub roll_asset: Option<String>,
+    /// `skin_ships`: `None` when absent, `Some(None)` when it is not a list
+    /// of integers.
+    pub skin_ships: Option<Option<Vec<i64>>>,
+    /// `name`: `None` when absent, `Some(None)` when it is not text.
+    pub name: Option<Option<String>>,
 }
 
 /// A ship sheet that can be used: 40 frames of `frame_width` ×
@@ -535,6 +540,102 @@ pub struct ShipSheet {
     /// 10 columns and 4 rows stacked top to bottom (10 × `frame_width` by
     /// 40 × `frame_height`). `None` draws the ship level.
     pub roll_asset: Option<String>,
+    /// For a skin sheet, the ships (0–7) that may wear it; `None` for a sheet
+    /// that is not a skin.
+    pub skin: Option<Vec<u8>>,
+    /// The sheet's `name`, if it has one.
+    pub name: Option<String>,
+}
+
+/// Frame size of a skin sheet, in pixels: the stock ships' (spec page
+/// `ship-visual`, "Skins").
+pub const SKIN_FRAME: u32 = 36;
+
+/// Fewest opaque pixels any frame of a skin sheet may have.
+pub const SKIN_MIN_OPAQUE: u32 = 200;
+
+/// Furthest the centre of a skin frame's opaque pixels may be from the
+/// frame's centre, in pixels.
+pub const SKIN_MAX_OFFSET: f64 = 5.0;
+
+/// Longest `name` of a ship sheet, in characters.
+pub const SHEET_NAME_MAX: usize = 32;
+
+/// The pixel figures of an image's frames that the skin rules check: the
+/// fewest opaque pixels (alpha 128 or more) in any frame, and the largest
+/// distance of any frame's opaque centre from that frame's centre
+/// (infinite for a frame with none).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameStats {
+    pub min_opaque: u32,
+    pub max_offset: f64,
+}
+
+impl FrameStats {
+    /// Whether the frames keep the skin rules.
+    pub fn skin_ok(&self) -> bool {
+        self.min_opaque >= SKIN_MIN_OPAQUE && self.max_offset <= SKIN_MAX_OFFSET
+    }
+}
+
+/// The [`FrameStats`] of an RGBA8 image `width` × `height` cut into frames of
+/// `fw` × `fh`, or `None` if it isn't a whole number of frames.
+pub fn frame_stats(rgba: &[u8], width: u32, height: u32, fw: u32, fh: u32) -> Option<FrameStats> {
+    if fw == 0 || fh == 0 || !width.is_multiple_of(fw) || !height.is_multiple_of(fh) {
+        return None;
+    }
+    if rgba.len() != width as usize * height as usize * 4 {
+        return None;
+    }
+    let mut out = FrameStats {
+        min_opaque: u32::MAX,
+        max_offset: 0.0,
+    };
+    let (cx, cy) = (f64::from(fw) / 2.0, f64::from(fh) / 2.0);
+    for fy in 0..height / fh {
+        for fx in 0..width / fw {
+            let (mut n, mut sx, mut sy) = (0u32, 0.0f64, 0.0f64);
+            for y in 0..fh {
+                let row = (fy * fh + y) as usize * width as usize;
+                for x in 0..fw {
+                    let i = (row + (fx * fw + x) as usize) * 4;
+                    if rgba[i + 3] >= 128 {
+                        n += 1;
+                        sx += f64::from(x) + 0.5;
+                        sy += f64::from(y) + 0.5;
+                    }
+                }
+            }
+            out.min_opaque = out.min_opaque.min(n);
+            let off = if n == 0 {
+                f64::INFINITY
+            } else {
+                (sx / f64::from(n) - cx).hypot(sy / f64::from(n) - cy)
+            };
+            out.max_offset = out.max_offset.max(off);
+        }
+    }
+    Some(out)
+}
+
+/// The page's `choose_sprite`: whether a client draws a player's sheet
+/// (`true`) or the stock sprite. `sheet` is `None` with no usable sheet, else
+/// the sheet's skin ships (`None` for a sheet that is not a skin). A radius
+/// other than the stock one is a visual such as a larger hull, and draws its
+/// sheet; with the stock radius, only a skin for `ship` is drawn, and not
+/// when the viewer asked to see stock ships.
+pub fn draws_sheet(
+    ship: u8,
+    radius: i32,
+    stock_radius: i32,
+    sheet: Option<Option<&[u8]>>,
+    show_stock: bool,
+) -> bool {
+    match sheet {
+        None => false,
+        Some(_) if radius != stock_radius => true,
+        Some(skin) => !show_stock && skin.is_some_and(|s| s.contains(&ship)),
+    }
 }
 
 /// The page's `load_sheets`: the usable sheets in input order, and the
@@ -566,6 +667,11 @@ fn sheet_decls(doc: &toml_edit::Table) -> Vec<SheetDecl> {
                 .get("roll_asset")
                 .and_then(|i| i.as_str())
                 .map(str::to_string),
+            skin_ships: t.get("skin_ships").map(|i| {
+                i.as_array()
+                    .and_then(|a| a.iter().map(|v| v.as_integer()).collect())
+            }),
+            name: t.get("name").map(|i| i.as_str().map(str::to_string)),
         })
         .collect()
 }
@@ -624,10 +730,60 @@ fn roll_image(
     (size(roll)? == (fw * 10, fh * 40)).then(|| roll.to_string())
 }
 
+/// A skin sheet's ships, if `skin_ships` keeps the page's rules: a
+/// non-empty list of distinct ships 0–7.
+fn skin_ships(list: &[i64]) -> Option<Vec<u8>> {
+    let mut out: Vec<u8> = Vec::new();
+    for &s in list {
+        let s = u8::try_from(s).ok().filter(|&s| s < 8)?;
+        if out.contains(&s) {
+            return None;
+        }
+        out.push(s);
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+/// The sheet's `name` and skin ships, if they keep the page's rules (spec
+/// page `ship-visual`, "Skins"); `Err` makes the sheet invalid.
+#[allow(clippy::type_complexity)]
+fn skin_and_name(
+    d: &SheetDecl,
+    asset: &str,
+    fw: u32,
+    fh: u32,
+    stats: &impl Fn(&str, u32, u32) -> Option<FrameStats>,
+) -> Result<(Option<Vec<u8>>, Option<String>), ()> {
+    let name = match &d.name {
+        None => None,
+        Some(Some(n)) if (1..=SHEET_NAME_MAX).contains(&n.chars().count()) => Some(n.clone()),
+        Some(_) => return Err(()),
+    };
+    let skin = match &d.skin_ships {
+        None => None,
+        Some(list) => {
+            let ships = list.as_deref().and_then(skin_ships).ok_or(())?;
+            if (fw, fh) != (SKIN_FRAME, SKIN_FRAME)
+                || !stats(asset, fw, fh).is_some_and(|s| s.skin_ok())
+            {
+                return Err(());
+            }
+            Some(ships)
+        }
+    };
+    Ok((skin, name))
+}
+
 /// Checks ship sheets (the page's `load_sheets`). `size` gives the width and
 /// height of a PNG the pack holds, by pack path, or `None` if it holds no
-/// such image. Every sheet sharing an id with another is invalid.
-pub fn load_sheets(decls: &[SheetDecl], size: impl Fn(&str) -> Option<(u32, u32)>) -> Sheets {
+/// such image; `stats` gives the [`FrameStats`] of one, cut into frames of
+/// the given size (asked only for skin sheets and their roll images). Every
+/// sheet sharing an id with another is invalid.
+pub fn load_sheets(
+    decls: &[SheetDecl],
+    size: impl Fn(&str) -> Option<(u32, u32)>,
+    stats: impl Fn(&str, u32, u32) -> Option<FrameStats>,
+) -> Sheets {
     let mut count: BTreeMap<i64, usize> = BTreeMap::new();
     for d in decls {
         if let Some(id) = d.id {
@@ -638,14 +794,26 @@ pub fn load_sheets(decls: &[SheetDecl], size: impl Fn(&str) -> Option<(u32, u32)
     for (i, d) in decls.iter().enumerate() {
         let shared =
             d.id.is_some_and(|id| count.get(&id).copied().unwrap_or(0) > 1);
-        match sheet_frames(d, &size).filter(|_| !shared) {
-            Some((id, asset, frame_width, frame_height)) => out.valid.push(ShipSheet {
-                id,
-                asset,
-                frame_width,
-                frame_height,
-                roll_asset: roll_image(d, frame_width, frame_height, &size),
-            }),
+        let checked = sheet_frames(d, &size).filter(|_| !shared).and_then(|f| {
+            let (skin, name) = skin_and_name(d, &f.1, f.2, f.3, &stats).ok()?;
+            Some((f, skin, name))
+        });
+        match checked {
+            Some(((id, asset, frame_width, frame_height), skin, name)) => {
+                let roll_asset = roll_image(d, frame_width, frame_height, &size).filter(|r| {
+                    skin.is_none()
+                        || stats(r, frame_width, frame_height).is_some_and(|s| s.skin_ok())
+                });
+                out.valid.push(ShipSheet {
+                    id,
+                    asset,
+                    frame_width,
+                    frame_height,
+                    roll_asset,
+                    skin,
+                    name,
+                });
+            }
             None => out.invalid.push(i),
         }
     }
@@ -667,9 +835,18 @@ pub fn png_size(data: &[u8]) -> Option<(u32, u32)> {
 impl Pack {
     /// The pack's ship sheets, checked against the PNG files it holds.
     pub fn ship_sheets(&self) -> Sheets {
-        load_sheets(&self.manifest.ship_sheets, |path| {
-            self.files.get(path).and_then(|d| png_size(d))
-        })
+        load_sheets(
+            &self.manifest.ship_sheets,
+            |path| self.files.get(path).and_then(|d| png_size(d)),
+            |path, fw, fh| {
+                let data = self.files.get(path)?;
+                if !data.starts_with(b"\x89PNG") {
+                    return None;
+                }
+                let image = oss_assets::decode_image(data).ok()?;
+                frame_stats(&image.rgba, image.width, image.height, fw, fh)
+            },
+        )
     }
 }
 

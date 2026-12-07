@@ -206,6 +206,24 @@ A pack ship sheet takes the roll sheet as its `roll_asset` (spec page
 client draws it while the ship thrusts across its travel. Roll images are
 limited to frames of 64 pixels or less.
 
+## Skins
+
+A skin is a look a zone gives one player's ship, which stays the same ship: same size,
+same speed, same everything (spec page `ship-visual`, "Skins"). Team colours make good skins:
+
+```bash
+blender -b --python shipkit.py -- --model my-ship.glb --out my-ship.png --frame 36 \
+  --no-base --tint ember=#e0602a --tint gold=#e8c040 --roll-sheet \
+  --pack my-skins --pack-id myzone.skins --skin-ships warbird
+```
+
+Every sheet in the pack becomes a skin for the ships named (names or numbers 0-7), named
+after its tint (`--skin-name` names the untinted one). A skin has the stock 36-pixel frames,
+and every frame needs at least 200 solid pixels centred within 5 pixels of the middle, so a
+skin can't make a ship hard to see or seem to be somewhere else. The kit refuses a pack that
+breaks this and says which rule; a larger `--fill` helps a thin ship. It prints the lines
+for the zone's `[Skins]` settings (oss-server's `skins` module).
+
 ## Ships from a prompt
 
 Type what you want and a generation service makes it. There are two styles:

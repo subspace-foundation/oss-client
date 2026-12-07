@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "ship-visual",
-  "spec_version": "0.2.0",
+  "spec_version": "0.3.0",
   "description": "Which [[ship_sheet]] tables a client can use.",
   "cases": [
     {
@@ -52,7 +52,8 @@
               "id": 7,
               "frame_width": 96,
               "frame_height": 96,
-              "roll": false
+              "roll": false,
+              "skin": null
             }
           ],
           "invalid": []
@@ -105,7 +106,8 @@
               "id": 1,
               "frame_width": 36,
               "frame_height": 36,
-              "roll": false
+              "roll": false,
+              "skin": null
             }
           ],
           "invalid": []
@@ -160,7 +162,8 @@
               "id": 2,
               "frame_width": 128,
               "frame_height": 64,
-              "roll": false
+              "roll": false,
+              "skin": null
             }
           ],
           "invalid": []
@@ -664,7 +667,8 @@
               "id": 7,
               "frame_width": 96,
               "frame_height": 96,
-              "roll": false
+              "roll": false,
+              "skin": null
             }
           ],
           "invalid": [
@@ -971,7 +975,8 @@
               "id": 1,
               "frame_width": 36,
               "frame_height": 36,
-              "roll": true
+              "roll": true,
+              "skin": null
             }
           ],
           "invalid": []
@@ -1063,7 +1068,8 @@
               "id": 2,
               "frame_width": 64,
               "frame_height": 32,
-              "roll": true
+              "roll": true,
+              "skin": null
             }
           ],
           "invalid": []
@@ -1145,7 +1151,8 @@
               "id": 3,
               "frame_width": 64,
               "frame_height": 64,
-              "roll": true
+              "roll": true,
+              "skin": null
             }
           ],
           "invalid": []
@@ -1227,7 +1234,8 @@
               "id": 4,
               "frame_width": 65,
               "frame_height": 65,
-              "roll": false
+              "roll": false,
+              "skin": null
             }
           ],
           "invalid": []
@@ -1309,7 +1317,8 @@
               "id": 1,
               "frame_width": 36,
               "frame_height": 36,
-              "roll": false
+              "roll": false,
+              "skin": null
             }
           ],
           "invalid": []
@@ -1393,7 +1402,8 @@
               "id": 7,
               "frame_width": 96,
               "frame_height": 96,
-              "roll": false
+              "roll": false,
+              "skin": null
             }
           ],
           "invalid": []
@@ -1475,7 +1485,8 @@
               "id": 1,
               "frame_width": 36,
               "frame_height": 36,
-              "roll": false
+              "roll": false,
+              "skin": null
             }
           ],
           "invalid": []
@@ -1557,7 +1568,8 @@
               "id": 1,
               "frame_width": 36,
               "frame_height": 36,
-              "roll": false
+              "roll": false,
+              "skin": null
             }
           ],
           "invalid": []
@@ -1639,7 +1651,8 @@
               "id": 1,
               "frame_width": 36,
               "frame_height": 36,
-              "roll": false
+              "roll": false,
+              "skin": null
             }
           ],
           "invalid": []
@@ -1802,16 +1815,1047 @@
               "id": 1,
               "frame_width": 36,
               "frame_height": 36,
-              "roll": true
+              "roll": true,
+              "skin": null
             },
             {
               "id": 7,
               "frame_width": 96,
               "frame_height": 96,
-              "roll": false
+              "roll": false,
+              "skin": null
             }
           ],
           "invalid": []
+        }
+      }
+    },
+    {
+      "id": "sheets-skin",
+      "description": "A stock-sized skin for the Warbird, with a name.",
+      "section": "skins",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 2,
+            "asset": "assets/ships/ember.png",
+            "skin_ships": [
+              0
+            ],
+            "name": "Ember"
+          }
+        ],
+        "images": {
+          "assets/ships/ember.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 2.5
+          },
+          "assets/ships/ember-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 300,
+            "max_offset": 3.0
+          },
+          "assets/ships/thin.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 199,
+            "max_offset": 1.0
+          },
+          "assets/ships/edge.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 200,
+            "max_offset": 5.0
+          },
+          "assets/ships/offset.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 5.01
+          },
+          "assets/ships/nostats.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/ships/thin-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 120,
+            "max_offset": 2.0
+          },
+          "assets/ships/big.png": {
+            "width": 480,
+            "height": 192,
+            "min_opaque": 900,
+            "max_offset": 1.0
+          },
+          "assets/ships/tall.png": {
+            "width": 360,
+            "height": 160,
+            "min_opaque": 420,
+            "max_offset": 1.0
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [
+            {
+              "id": 2,
+              "frame_width": 36,
+              "frame_height": 36,
+              "roll": false,
+              "skin": [
+                0
+              ]
+            }
+          ],
+          "invalid": []
+        }
+      }
+    },
+    {
+      "id": "sheets-skin-roll",
+      "description": "A skin with a roll image that passes the pixel rules.",
+      "section": "skins",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 2,
+            "asset": "assets/ships/ember.png",
+            "roll_asset": "assets/ships/ember-roll.png",
+            "skin_ships": [
+              0,
+              2
+            ]
+          }
+        ],
+        "images": {
+          "assets/ships/ember.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 2.5
+          },
+          "assets/ships/ember-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 300,
+            "max_offset": 3.0
+          },
+          "assets/ships/thin.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 199,
+            "max_offset": 1.0
+          },
+          "assets/ships/edge.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 200,
+            "max_offset": 5.0
+          },
+          "assets/ships/offset.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 5.01
+          },
+          "assets/ships/nostats.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/ships/thin-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 120,
+            "max_offset": 2.0
+          },
+          "assets/ships/big.png": {
+            "width": 480,
+            "height": 192,
+            "min_opaque": 900,
+            "max_offset": 1.0
+          },
+          "assets/ships/tall.png": {
+            "width": 360,
+            "height": 160,
+            "min_opaque": 420,
+            "max_offset": 1.0
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [
+            {
+              "id": 2,
+              "frame_width": 36,
+              "frame_height": 36,
+              "roll": true,
+              "skin": [
+                0,
+                2
+              ]
+            }
+          ],
+          "invalid": []
+        }
+      }
+    },
+    {
+      "id": "sheets-skin-thin-roll",
+      "description": "A skin whose roll image has a frame with too few opaque pixels: the skin stays, drawn level.",
+      "section": "skins",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 2,
+            "asset": "assets/ships/ember.png",
+            "roll_asset": "assets/ships/thin-roll.png",
+            "skin_ships": [
+              0
+            ]
+          }
+        ],
+        "images": {
+          "assets/ships/ember.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 2.5
+          },
+          "assets/ships/ember-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 300,
+            "max_offset": 3.0
+          },
+          "assets/ships/thin.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 199,
+            "max_offset": 1.0
+          },
+          "assets/ships/edge.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 200,
+            "max_offset": 5.0
+          },
+          "assets/ships/offset.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 5.01
+          },
+          "assets/ships/nostats.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/ships/thin-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 120,
+            "max_offset": 2.0
+          },
+          "assets/ships/big.png": {
+            "width": 480,
+            "height": 192,
+            "min_opaque": 900,
+            "max_offset": 1.0
+          },
+          "assets/ships/tall.png": {
+            "width": 360,
+            "height": 160,
+            "min_opaque": 420,
+            "max_offset": 1.0
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [
+            {
+              "id": 2,
+              "frame_width": 36,
+              "frame_height": 36,
+              "roll": false,
+              "skin": [
+                0
+              ]
+            }
+          ],
+          "invalid": []
+        }
+      }
+    },
+    {
+      "id": "sheets-skin-edges",
+      "description": "Exactly 200 opaque pixels and an offset of exactly 5 pass.",
+      "section": "skins",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 3,
+            "asset": "assets/ships/edge.png",
+            "skin_ships": [
+              7
+            ]
+          }
+        ],
+        "images": {
+          "assets/ships/ember.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 2.5
+          },
+          "assets/ships/ember-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 300,
+            "max_offset": 3.0
+          },
+          "assets/ships/thin.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 199,
+            "max_offset": 1.0
+          },
+          "assets/ships/edge.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 200,
+            "max_offset": 5.0
+          },
+          "assets/ships/offset.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 5.01
+          },
+          "assets/ships/nostats.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/ships/thin-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 120,
+            "max_offset": 2.0
+          },
+          "assets/ships/big.png": {
+            "width": 480,
+            "height": 192,
+            "min_opaque": 900,
+            "max_offset": 1.0
+          },
+          "assets/ships/tall.png": {
+            "width": 360,
+            "height": 160,
+            "min_opaque": 420,
+            "max_offset": 1.0
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [
+            {
+              "id": 3,
+              "frame_width": 36,
+              "frame_height": 36,
+              "roll": false,
+              "skin": [
+                7
+              ]
+            }
+          ],
+          "invalid": []
+        }
+      }
+    },
+    {
+      "id": "sheets-skin-thin",
+      "description": "A frame with 199 opaque pixels: the skin is invalid.",
+      "section": "skins",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 3,
+            "asset": "assets/ships/thin.png",
+            "skin_ships": [
+              0
+            ]
+          }
+        ],
+        "images": {
+          "assets/ships/ember.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 2.5
+          },
+          "assets/ships/ember-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 300,
+            "max_offset": 3.0
+          },
+          "assets/ships/thin.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 199,
+            "max_offset": 1.0
+          },
+          "assets/ships/edge.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 200,
+            "max_offset": 5.0
+          },
+          "assets/ships/offset.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 5.01
+          },
+          "assets/ships/nostats.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/ships/thin-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 120,
+            "max_offset": 2.0
+          },
+          "assets/ships/big.png": {
+            "width": 480,
+            "height": 192,
+            "min_opaque": 900,
+            "max_offset": 1.0
+          },
+          "assets/ships/tall.png": {
+            "width": 360,
+            "height": 160,
+            "min_opaque": 420,
+            "max_offset": 1.0
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-skin-offset",
+      "description": "A frame whose opaque centre is more than 5 pixels off centre: invalid.",
+      "section": "skins",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 3,
+            "asset": "assets/ships/offset.png",
+            "skin_ships": [
+              0
+            ]
+          }
+        ],
+        "images": {
+          "assets/ships/ember.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 2.5
+          },
+          "assets/ships/ember-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 300,
+            "max_offset": 3.0
+          },
+          "assets/ships/thin.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 199,
+            "max_offset": 1.0
+          },
+          "assets/ships/edge.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 200,
+            "max_offset": 5.0
+          },
+          "assets/ships/offset.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 5.01
+          },
+          "assets/ships/nostats.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/ships/thin-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 120,
+            "max_offset": 2.0
+          },
+          "assets/ships/big.png": {
+            "width": 480,
+            "height": 192,
+            "min_opaque": 900,
+            "max_offset": 1.0
+          },
+          "assets/ships/tall.png": {
+            "width": 360,
+            "height": 160,
+            "min_opaque": 420,
+            "max_offset": 1.0
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-skin-no-stats",
+      "description": "No pixel figures for a skin's image: it breaks the pixel rules.",
+      "section": "skins",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 3,
+            "asset": "assets/ships/nostats.png",
+            "skin_ships": [
+              0
+            ]
+          }
+        ],
+        "images": {
+          "assets/ships/ember.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 2.5
+          },
+          "assets/ships/ember-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 300,
+            "max_offset": 3.0
+          },
+          "assets/ships/thin.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 199,
+            "max_offset": 1.0
+          },
+          "assets/ships/edge.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 200,
+            "max_offset": 5.0
+          },
+          "assets/ships/offset.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 5.01
+          },
+          "assets/ships/nostats.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/ships/thin-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 120,
+            "max_offset": 2.0
+          },
+          "assets/ships/big.png": {
+            "width": 480,
+            "height": 192,
+            "min_opaque": 900,
+            "max_offset": 1.0
+          },
+          "assets/ships/tall.png": {
+            "width": 360,
+            "height": 160,
+            "min_opaque": 420,
+            "max_offset": 1.0
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-skin-big-frames",
+      "description": "A skin with 48-pixel frames is invalid; the same image without skin_ships is a valid sheet.",
+      "section": "skins",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 3,
+            "asset": "assets/ships/big.png",
+            "skin_ships": [
+              0
+            ]
+          },
+          {
+            "id": 4,
+            "asset": "assets/ships/big.png"
+          }
+        ],
+        "images": {
+          "assets/ships/ember.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 2.5
+          },
+          "assets/ships/ember-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 300,
+            "max_offset": 3.0
+          },
+          "assets/ships/thin.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 199,
+            "max_offset": 1.0
+          },
+          "assets/ships/edge.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 200,
+            "max_offset": 5.0
+          },
+          "assets/ships/offset.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 5.01
+          },
+          "assets/ships/nostats.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/ships/thin-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 120,
+            "max_offset": 2.0
+          },
+          "assets/ships/big.png": {
+            "width": 480,
+            "height": 192,
+            "min_opaque": 900,
+            "max_offset": 1.0
+          },
+          "assets/ships/tall.png": {
+            "width": 360,
+            "height": 160,
+            "min_opaque": 420,
+            "max_offset": 1.0
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [
+            {
+              "id": 4,
+              "frame_width": 48,
+              "frame_height": 48,
+              "roll": false,
+              "skin": null
+            }
+          ],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-skin-explicit-frames",
+      "description": "A skin whose explicit frame size is not 36 x 36 is invalid.",
+      "section": "skins",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 3,
+            "asset": "assets/ships/tall.png",
+            "frame_width": 36,
+            "frame_height": 40,
+            "skin_ships": [
+              0
+            ]
+          }
+        ],
+        "images": {
+          "assets/ships/ember.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 2.5
+          },
+          "assets/ships/ember-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 300,
+            "max_offset": 3.0
+          },
+          "assets/ships/thin.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 199,
+            "max_offset": 1.0
+          },
+          "assets/ships/edge.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 200,
+            "max_offset": 5.0
+          },
+          "assets/ships/offset.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 5.01
+          },
+          "assets/ships/nostats.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/ships/thin-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 120,
+            "max_offset": 2.0
+          },
+          "assets/ships/big.png": {
+            "width": 480,
+            "height": 192,
+            "min_opaque": 900,
+            "max_offset": 1.0
+          },
+          "assets/ships/tall.png": {
+            "width": 360,
+            "height": 160,
+            "min_opaque": 420,
+            "max_offset": 1.0
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [],
+          "invalid": [
+            0
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-skin-ships-bad",
+      "description": "skin_ships must be a non-empty list of distinct ships 0-7.",
+      "section": "skins",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 1,
+            "asset": "assets/ships/ember.png",
+            "skin_ships": []
+          },
+          {
+            "id": 2,
+            "asset": "assets/ships/ember.png",
+            "skin_ships": [
+              8
+            ]
+          },
+          {
+            "id": 3,
+            "asset": "assets/ships/ember.png",
+            "skin_ships": [
+              1,
+              1
+            ]
+          },
+          {
+            "id": 4,
+            "asset": "assets/ships/ember.png",
+            "skin_ships": 0
+          },
+          {
+            "id": 5,
+            "asset": "assets/ships/ember.png",
+            "skin_ships": [
+              -1
+            ]
+          },
+          {
+            "id": 6,
+            "asset": "assets/ships/ember.png",
+            "skin_ships": [
+              0,
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7
+            ]
+          }
+        ],
+        "images": {
+          "assets/ships/ember.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 2.5
+          },
+          "assets/ships/ember-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 300,
+            "max_offset": 3.0
+          },
+          "assets/ships/thin.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 199,
+            "max_offset": 1.0
+          },
+          "assets/ships/edge.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 200,
+            "max_offset": 5.0
+          },
+          "assets/ships/offset.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 5.01
+          },
+          "assets/ships/nostats.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/ships/thin-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 120,
+            "max_offset": 2.0
+          },
+          "assets/ships/big.png": {
+            "width": 480,
+            "height": 192,
+            "min_opaque": 900,
+            "max_offset": 1.0
+          },
+          "assets/ships/tall.png": {
+            "width": 360,
+            "height": 160,
+            "min_opaque": 420,
+            "max_offset": 1.0
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [
+            {
+              "id": 6,
+              "frame_width": 36,
+              "frame_height": 36,
+              "roll": false,
+              "skin": [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                7
+              ]
+            }
+          ],
+          "invalid": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        }
+      }
+    },
+    {
+      "id": "sheets-skin-name",
+      "description": "name is a string of 1-32 characters; any other name makes the sheet invalid.",
+      "section": "ship-sheets",
+      "op": "load_sheets",
+      "input": {
+        "sheets": [
+          {
+            "id": 1,
+            "asset": "assets/ships/ember.png",
+            "skin_ships": [
+              0
+            ],
+            "name": ""
+          },
+          {
+            "id": 2,
+            "asset": "assets/ships/ember.png",
+            "skin_ships": [
+              0
+            ],
+            "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          },
+          {
+            "id": 3,
+            "asset": "assets/ships/ember.png",
+            "skin_ships": [
+              0
+            ],
+            "name": 5
+          },
+          {
+            "id": 4,
+            "asset": "assets/ships/ember.png",
+            "skin_ships": [
+              0
+            ],
+            "name": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          },
+          {
+            "id": 5,
+            "asset": "assets/ships/ember.png",
+            "name": "Not a skin"
+          }
+        ],
+        "images": {
+          "assets/ships/ember.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 2.5
+          },
+          "assets/ships/ember-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 300,
+            "max_offset": 3.0
+          },
+          "assets/ships/thin.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 199,
+            "max_offset": 1.0
+          },
+          "assets/ships/edge.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 200,
+            "max_offset": 5.0
+          },
+          "assets/ships/offset.png": {
+            "width": 360,
+            "height": 144,
+            "min_opaque": 420,
+            "max_offset": 5.01
+          },
+          "assets/ships/nostats.png": {
+            "width": 360,
+            "height": 144
+          },
+          "assets/ships/thin-roll.png": {
+            "width": 360,
+            "height": 1440,
+            "min_opaque": 120,
+            "max_offset": 2.0
+          },
+          "assets/ships/big.png": {
+            "width": 480,
+            "height": 192,
+            "min_opaque": 900,
+            "max_offset": 1.0
+          },
+          "assets/ships/tall.png": {
+            "width": 360,
+            "height": 160,
+            "min_opaque": 420,
+            "max_offset": 1.0
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "valid": [
+            {
+              "id": 4,
+              "frame_width": 36,
+              "frame_height": 36,
+              "roll": false,
+              "skin": [
+                0
+              ]
+            },
+            {
+              "id": 5,
+              "frame_width": 36,
+              "frame_height": 36,
+              "roll": false,
+              "skin": null
+            }
+          ],
+          "invalid": [
+            0,
+            1,
+            2
+          ]
         }
       }
     }
