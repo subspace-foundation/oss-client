@@ -646,6 +646,42 @@ mod tests {
         assert_eq!(a.len(), (SECONDS * RATE as f32) as usize * 2);
     }
 
+    /// The loop is the piece it was when it was first made (#185): its overall
+    /// level and energy, and samples spread across it, as they were then. Not
+    /// to the bit, since `sin`, `tanh` and `powf` may differ in their last bit
+    /// from one platform's maths library to another's, but far closer than any
+    /// change to a note, the delay or the mix would leave it.
+    #[test]
+    fn the_loop_is_the_piece_it_was_first_made_as() {
+        let s = night_shift();
+        assert_eq!(s.len(), 2_116_800);
+        let abs: f64 = s.iter().map(|&v| f64::from(v).abs()).sum();
+        let sq: f64 = s.iter().map(|&v| f64::from(v) * f64::from(v)).sum();
+        let close = |got: f64, want: f64, what: &str| {
+            assert!(
+                (got - want).abs() <= want.abs() * 1e-4,
+                "{what}: {got}, was {want}"
+            );
+        };
+        close(abs, 285_394.727_321_482, "sum of magnitudes");
+        close(sq, 60_170.328_705_867_716, "energy");
+        for (i, want) in [
+            (0, -0.116_302_78),
+            (1, -0.085_954_06),
+            (12_345, -0.052_746_806),
+            (529_200, -0.073_742_52),
+            (1_058_401, -0.137_143_52),
+            (1_587_600, -0.107_395_13),
+            (2_116_799, -0.071_087_89),
+        ] {
+            assert!(
+                (s[i] - want).abs() < 1e-4,
+                "sample {i}: {}, was {want}",
+                s[i]
+            );
+        }
+    }
+
     #[test]
     fn the_loop_made_a_slice_at_a_time_is_the_loop_made_in_one_go() {
         let whole = night_shift();

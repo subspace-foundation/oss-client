@@ -895,10 +895,6 @@ mod tests {
         }
     }
 
-    /// The start-up screen is a way into a zone like any other, so what the command
-    /// line asked for has to reach it. Every one of these was dropped on the floor
-    /// by the version that built the screen its own options: a player who typed
-    /// `--record` and then used the form got no recording and no complaint.
     #[test]
     fn the_title_and_music_flags_parse() {
         let o = parse("").unwrap().unwrap();
@@ -971,6 +967,10 @@ mod tests {
         assert!(!o("--mute").wants_music());
     }
 
+    /// The start-up screen is a way into a zone like any other, so what the command
+    /// line asked for has to reach it. Every one of these was dropped on the floor
+    /// by the version that built the screen its own options: a player who typed
+    /// `--record` and then used the form got no recording and no complaint.
     #[test]
     fn the_start_up_screen_is_given_what_the_command_line_asked_for() {
         let o = parse(
