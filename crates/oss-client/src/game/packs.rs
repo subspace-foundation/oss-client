@@ -280,6 +280,8 @@ struct Running {
     /// doesn't inherit them.
     gone: [HashSet<u16>; pack_fx::LAYERS],
     told_disabled: bool,
+    /// What it cost since the last [`Packs::take_stats`], for the preview.
+    tally: Tally,
     /// The player muted it in the Packs menu: its sounds are not played.
     muted: bool,
     /// Saved data not yet written to disk, and when it was last written.
@@ -539,6 +541,7 @@ impl Packs {
             live: [false; pack_fx::LAYERS],
             gone: Default::default(),
             told_disabled: false,
+            tally: Tally::default(),
             muted: self.muted.contains(&pack.manifest.pack_id),
             unsaved: None,
             written: None,
@@ -1421,6 +1424,32 @@ impl Packs {
         out
     }
 
+    /// What each pack cost since the last call (the browser preview's
+    /// stats), and starts counting afresh.
+    pub fn take_stats(&mut self) -> Vec<crate::game::preview::Stat> {
+        self.list
+            .iter_mut()
+            .map(|p| {
+                let t = std::mem::take(&mut p.tally);
+                let particles = [Layer::World, Layer::Hud, Layer::Under]
+                    .iter()
+                    .map(|l| p.fx.particles(*l).count())
+                    .sum();
+                crate::game::preview::Stat {
+                    pack_id: p.pack_id.clone(),
+                    draws: p.hud.len() + p.world.len() + p.under.len(),
+                    keyed: p.fx.keyed(),
+                    particles,
+                    area: t.area,
+                    sounds: t.sounds,
+                    errors: t.errors,
+                    overruns: t.overruns,
+                    disabled: (!p.script.is_running()).then(|| p.why_stopped()),
+                }
+            })
+            .collect()
+    }
+
     /// Draws what the packs drew, on `ui`. HUD-layer positions are `ui` pixels;
     /// world-layer positions are world pixels, placed where `world` draws them,
     /// so they stay on the thing they mark when the interface is scaled up.
@@ -1503,6 +1532,11 @@ impl Packs {
                 r.set_look(None);
                 let (left, spent) = r.set_area_budget(None);
                 p.fx.set_area_left(left.unwrap_or(0.0));
+                let screen = sw as f64 * sh as f64;
+                if screen > 0.0 {
+                    let used = (full_area - left.unwrap_or(0.0)) / screen;
+                    p.tally.area = p.tally.area.max(used);
+                }
                 if spent && !p.fx.capped {
                     p.fx.capped = true;
                     console.push(
@@ -2045,6 +2079,16 @@ fn line_runs(a: (f32, f32), b: (f32, f32), view: (f32, f32)) -> Vec<(f32, f32, f
     runs
 }
 
+/// What a pack cost over a stretch of time, for [`Packs::take_stats`].
+#[derive(Debug, Default)]
+struct Tally {
+    sounds: u32,
+    errors: u32,
+    overruns: u32,
+    /// The most area drawn in one frame, in screens.
+    area: f64,
+}
+
 impl Running {
     /// Why the script is not running, in the words the player is told.
     fn why_stopped(&self) -> String {
@@ -2078,16 +2122,19 @@ impl Running {
                     volume,
                     pos,
                     opts,
-                } if !failed_hard && !self.muted => out.push(Request::Sound {
-                    pack: self.pack_id.clone(),
-                    key: sound_key(&self.pack_id, self.generation, asset),
-                    data: self.files.get(asset).cloned().unwrap_or_default(),
-                    volume: *volume as f32,
-                    at: pos.map(|(x, y)| (x as f32, y as f32)),
-                    pitch: opts.as_ref().map_or(1.0, |o| o.pitch as f32),
-                    name: opts.as_ref().and_then(|o| o.key.clone()),
-                    ogg: is_ogg(asset, self.api2),
-                }),
+                } if !failed_hard && !self.muted => {
+                    self.tally.sounds += 1;
+                    out.push(Request::Sound {
+                        pack: self.pack_id.clone(),
+                        key: sound_key(&self.pack_id, self.generation, asset),
+                        data: self.files.get(asset).cloned().unwrap_or_default(),
+                        volume: *volume as f32,
+                        at: pos.map(|(x, y)| (x as f32, y as f32)),
+                        pitch: opts.as_ref().map_or(1.0, |o| o.pitch as f32),
+                        name: opts.as_ref().and_then(|o| o.key.clone()),
+                        ogg: is_ogg(asset, self.api2),
+                    })
+                }
                 Effect::StopSound(name) if !failed_hard => out.push(Request::StopSound {
                     pack: self.pack_id.clone(),
                     name: name.clone(),
@@ -2126,6 +2173,11 @@ impl Running {
         if let Err(f) = &o.result
             && f.class != ErrorClass::Disabled
         {
+            if matches!(f.class, ErrorClass::Budget | ErrorClass::Memory) {
+                self.tally.overruns += 1;
+            } else {
+                self.tally.errors += 1;
+            }
             log::warn!("[{}] {}: {}", self.pack_id, f.class, f.message);
             console.push(
                 &self.name,
@@ -2844,6 +2896,41 @@ end",
                 .ends_with("freq,freq,name,name,pid,pid,ship,ship"),
             "{got:?}"
         );
+    }
+
+    /// The browser preview's `fire`: each event reaches its hook, the
+    /// player's kill and death the right way round.
+    #[test]
+    fn preview_events_reach_the_hooks() {
+        use crate::game::preview::{Fired, event, parse};
+        let src = "function on_kill(ev) print('kill ' .. ev.killer.pid .. '>' .. ev.killed.pid) end\nfunction on_goal(ev) print('goal ' .. ev.freq) end\nfunction on_flag_victory(ev) print('won ' .. ev.freq .. ' ' .. ev.points) end\nfunction on_chat(ev) print('chat ' .. ev.kind .. ' ' .. ev.text) end";
+        let mut packs = Packs::default();
+        let mut pack = script_pack(src);
+        pack.manifest.api_version = 2;
+        packs.start(&pack, 3, reserved());
+        let me = player(7, 0);
+        for (kind, arg) in [
+            ("kill.mine", ""),
+            ("death", ""),
+            ("goal", "2"),
+            ("flag_victory", "1 500"),
+            ("arena", "gg"),
+        ] {
+            let fired: Fired = parse(kind, arg).unwrap();
+            packs.game(&event(&fired, me.clone()));
+        }
+        let got = packs.console_text();
+        let tail: Vec<&str> = got.iter().rev().take(5).rev().map(|l| l.as_str()).collect();
+        let want = [
+            "kill 7>1000",
+            "kill 1000>7",
+            "goal 2",
+            "won 1 500",
+            "chat arena gg",
+        ];
+        for (line, w) in tail.iter().zip(want) {
+            assert!(line.ends_with(w), "{got:?}");
+        }
     }
 
     /// The player's own state reaches `oss.me()`; other players never carry

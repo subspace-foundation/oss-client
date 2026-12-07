@@ -145,6 +145,9 @@ pub struct Sandbox {
     pack_pending: Vec<oss_session::pack::Pack>,
     /// `--pack-watch`: the `--pack` paths to reload when their files change.
     pack_watch: Option<scripts::PackWatch>,
+    /// The browser preview (`start_preview`): when its stats were last
+    /// reported. `None` outside a preview.
+    preview: Option<web_time::Instant>,
     /// The Packs menu: every pack, its state, and the player's choices.
     pack_list: PackList,
     pub(super) flags: Flags,
@@ -537,6 +540,7 @@ impl Sandbox {
             pack_list: PackList::default(),
             pack_pending: Vec::new(),
             pack_watch: None,
+            preview: None,
             flags: Flags::new(flag_tiles),
             flag_deadline: None,
             dropped_for_silence: false,
@@ -1017,6 +1021,7 @@ impl Sandbox {
             self.start_pack(&pack, LOCAL_PACK_IDX);
         }
         self.poll_pack_watch();
+        self.poll_preview();
         // Esc while a pack holds the key capture closes the pack's menu, not
         // the game's.
         // So does Esc in a pack's focused text field: it gives focus back.

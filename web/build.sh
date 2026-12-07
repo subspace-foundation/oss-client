@@ -65,7 +65,7 @@ elif [ "$scripts" = true ]; then
 	die "the game was built with Lua but imports no WASI functions: was the WASI SDK used?"
 fi
 
-for f in index.html play.css "$here"/*.mjs; do cp "$here/$(basename "$f")" "$out/"; done
+for f in index.html preview.html play.css "$here"/*.mjs; do cp "$here/$(basename "$f")" "$out/"; done
 [ -f "$out/config.json" ] || cp "$here/config.example.json" "$out/config.json"
 cp "$repo/LICENSE" "$out/LICENSE.txt"
 cp "$repo/assets/classic/README.md" "$out/ASSETS.md"

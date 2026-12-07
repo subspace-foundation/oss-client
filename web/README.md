@@ -32,6 +32,7 @@ web/build.sh <out>                                  # or: web/build.sh --no-scri
 | File | What |
 |---|---|
 | `index.html`, `play.css`, `play.mjs`, `setup.mjs`, `transport.mjs` | the page |
+| `preview.html`, `preview.mjs` | the offline pack preview's example page (see "Pack preview") |
 | `wasi.mjs` | the handful of system calls the Lua engine's C library makes (a clock, the console) |
 | `pkg/oss_client.js`, `pkg/oss_client_bg.wasm` | the game; the classic graphics are built into it |
 | `config.json` | copied from `config.example.json` only if `<out>` has none, since it is the operator's file |
@@ -51,6 +52,48 @@ share one heap, and Luau's C++ start-up code runs once as the page loads the gam
 The browser must support WebAssembly exception handling (exnref): current Chrome, Edge and Firefox
 do. `--no-scripts` builds without the SDK: packs still load, their scripts do not run, and the packs
 panel says so.
+
+## Pack preview
+
+A page can also run the game **offline on a pack it hands over**, with no zone and no network,
+to show a pack drawing in the real client: a pack editor's live preview. `preview.html` (built
+beside `index.html`) is a working example: pick a pack's zip, then press the event buttons.
+
+```js
+import init, * as game from "./pkg/oss_client.js";
+await init({ module_or_path: new URL("pkg/oss_client_bg.wasm", import.meta.url) });
+globalThis.ossPreviewStats = (json) => console.log(JSON.parse(json)); // optional
+game.start_preview(zipBytes, "solo");   // a Uint8Array; the scene "solo" is the built-in map
+game.reload_pack(newZipBytes);          // later: swap in a new version
+game.fire("kill.mine", "");             // a preview event for the pack's hooks
+```
+
+- **`start_preview(pack, scene)`** starts the sandbox (as `--sandbox` does) and loads the pack the
+  way `--pack` does. The pack is checked like a downloaded one, so a pack that fails is refused
+  with the same message. `scene` is `"solo"` for now: the built-in map, the player's ship alone.
+  Like `start`, it adds the game's canvas to the page and returns at once. Call it once.
+- **`reload_pack(pack)`** swaps in a new version of the pack, as `--pack-watch` does. If the new
+  version fails its checks or its script, the running one stays and the packs' console says why. A
+  zip with another pack id runs beside the first.
+- **`fire(kind, arg)`** sends preview events to the packs' hooks:
+  - `kill.mine`: the player kills a rival;
+  - `death`: a rival kills the player;
+  - `kill`: a rival kills another player;
+  - `goal` (`arg` the freq);
+  - `flag_victory` (`arg` `"<freq> <points>"`);
+  - `arena` (`arg` the text of an arena message).
+
+  The rival and the other player aren't in the arena: they carry only a pid, a name, a ship and a
+  freq. An unknown kind throws.
+- **`globalThis.ossPreviewStats(json)`**, if the page defines it, gets a JSON array about once a
+  second, one object per pack:
+  - `pack_id`;
+  - `draws` (shapes its draw hooks keep), `keyed` (keyed shapes) and `particles` (alive);
+  - `area` (the most it drew in one frame, in screens; the cap is 4);
+  - `sounds` started, script `errors`, and `overruns` (calls that ran out of time or memory);
+  - `disabled` (why it stopped, or `null`).
+
+The preview needs the scripts build (the WASI SDK) for anything but a pack without Lua.
 
 ## Configure
 
