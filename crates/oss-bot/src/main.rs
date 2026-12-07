@@ -70,6 +70,9 @@ Options:
                          does: for a zone that objects to them
   --no-extensions        Send no extension CAPS after login: stay a classic
                          client, for a zone that objects to the unknown packet
+  --no-pack-list         Offer extensions without pack_list, as a client from
+                         before it: the zone lists only the packs that fit in
+                         its CAPS_ACK
   --duration <secs>      Disconnect after this long (default: run until Ctrl+C)
   --map-cache <dir>      Where downloaded maps are kept
   --pack-cache <dir>     Where downloaded packs are kept; a pack found there
@@ -144,6 +147,7 @@ struct Options {
     new_user: bool,
     no_client_features: bool,
     no_extensions: bool,
+    no_pack_list: bool,
     manoeuvre: Option<Manoeuvre>,
     fire_every: u32,
     start: Option<(i32, i32)>,
@@ -193,6 +197,7 @@ fn parse_args(
         new_user: false,
         no_client_features: false,
         no_extensions: false,
+        no_pack_list: false,
         manoeuvre: None,
         fire_every: 0,
         start: None,
@@ -212,6 +217,7 @@ fn parse_args(
             "--new-user" => o.new_user = true,
             "--no-client-features" => o.no_client_features = true,
             "--no-extensions" => o.no_extensions = true,
+            "--no-pack-list" => o.no_pack_list = true,
             "--ship" => {
                 let v = value("--ship")?;
                 o.ship = if v.eq_ignore_ascii_case("spec") {
@@ -998,7 +1004,12 @@ fn main() {
             extensions: if opts.no_extensions {
                 None
             } else {
-                SessionConfig::default().extensions
+                SessionConfig::default()
+                    .extensions
+                    .map(|c| oss_proto::ext::Capabilities {
+                        pack_list: c.pack_list && !opts.no_pack_list,
+                        ..c
+                    })
             },
             ..Default::default()
         };
@@ -1286,6 +1297,13 @@ mod tests {
                 .no_extensions
         );
         assert!(usage(&MechanismRegistry::builtin()).contains("\n  --no-extensions "));
+        assert!(
+            parse("--server x:1 --no-pack-list")
+                .unwrap()
+                .unwrap()
+                .no_pack_list
+        );
+        assert!(usage(&MechanismRegistry::builtin()).contains("\n  --no-pack-list "));
     }
 
     /// `--version` is the version, wherever it comes on the line, as `--help`
