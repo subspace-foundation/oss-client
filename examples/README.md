@@ -17,6 +17,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Time Trial](time-trial) | `foundation.time-trial` | 1.2.1 | `bbd4271ee05364a5c2b05efc56912baa2c32e608e80359c2c6153b40e2b91458` |
 | [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.0 | `dff77bae16e67dbdf9aa5ffba560b270eb230a1f7e1b82f0996b1427fe04427f` |
+| [Name Effects](name-fx) | `foundation.name-fx` | 1.0.0 | `c450ae078e5a32775e5f50d5d0ac0add153e444f1690f79b65d995283cd68ea4` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -98,13 +99,27 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   see it without a fight. Its font and images are drawn by
   [scripts/example-art.py](../scripts/example-art.py) and its tones by `example-tones.py`;
   nothing is copied. It needs a client that supports API 2; an older client refuses it.
+- **Name Effects** (a showcase pack, `api_version = 2`, `cosmetic = true`): animated effects
+  on other players' names, chosen in the zone: 1 flames, 2 sparkles, 3 smoke, 4 electric
+  arcs, 5 frost, and 6 stars and a comet in orbit. The zone says who wears which in `DATA`
+  (spec page `name-effects`); oss-server's `nameeffects` module does that from
+  `[NameEffects]` in global.conf, staff grant earned ones with `?grant name-effect`, and
+  players pick one with `?nameeffect`. The pack draws only round the name labels the client
+  draws, on the under layer, so an effect never covers a ship or a name; and it keeps to a
+  budget: the full effect on the 4 labels nearest the middle of the screen, a glow alone on
+  the next 8 (the spec allows 8 and 16; the client runs the under hook on every tick, so the
+  pack stays well inside a pack's CPU time), at most 24 particles per name, and a
+  half-second fade when a label goes. It asks the zone for the table when it starts, so it
+  works when turned on mid-game. Classic clients and players without it see plain names. Its
+  images are drawn by [scripts/example-art.py](../scripts/example-art.py); nothing is copied.
 
-All eleven are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins and Hill
-need nothing from a zone but to be offered (Zone Commands shows an empty list without command
+All twelve are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill
+and Name Effects need nothing from a zone but to be offered (Zone Commands shows an empty list without command
 discovery). `scripts/playtest.sh` offers those but Hill to its local zone as optional
 packs, so the Packs menu (Esc, then P) can turn each one off. Hill needs a zone running
 oss-server's `hill` module with an arena that sets `[Hill] Radius` (its
-`zone/arenas/scf/arena.conf` has one to uncomment). oss-server's test zone kit offers Big
+`zone/arenas/scf/arena.conf` has one to uncomment). Name Effects needs a zone running
+oss-server's `nameeffects` module (after `grants`) with some effects in `[NameEffects]`. oss-server's test zone kit offers Big
 Ship with `prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
 
 A zone names a pack by the SHA-256 of its zip, so the hashes above are what a zone that

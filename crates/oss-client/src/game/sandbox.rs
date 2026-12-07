@@ -131,6 +131,10 @@ pub struct Sandbox {
     pack_sheets: std::collections::HashMap<(u16, u16), art::PackSheet>,
     /// Set when `pack_sheets` changed and the atlas needs rebuilding.
     pack_sheets_changed: bool,
+    /// Tests only: `SHIP_VISUAL`s by player id, standing in for a zone's, so
+    /// the drawing decisions can be tested without a connection.
+    #[cfg(test)]
+    test_visuals: std::collections::HashMap<u16, oss_proto::ext::ShipVisual>,
     /// Every ship's drawn roll (spec page `ship-visual`): drawing only.
     rolls: super::roll::Rolls,
     /// The packs' scripts, running in the sandbox.
@@ -521,6 +525,8 @@ impl Sandbox {
             packs: Vec::new(),
             pack_sheets: std::collections::HashMap::new(),
             pack_sheets_changed: false,
+            #[cfg(test)]
+            test_visuals: std::collections::HashMap::new(),
             rolls: super::roll::Rolls::default(),
             pack_host: Packs::default(),
             pack_reserved: packs::always_reserved(),
@@ -672,6 +678,10 @@ impl Sandbox {
 
     /// The `SHIP_VISUAL` that applies to player `id` now, if any.
     fn ship_visual(&self, id: u16) -> Option<oss_proto::ext::ShipVisual> {
+        #[cfg(test)]
+        if let Some(v) = self.test_visuals.get(&id) {
+            return Some(*v);
+        }
         self.net.as_ref()?.session.ship_visual(id as i16)
     }
 
@@ -3676,6 +3686,87 @@ fn buffer_update(
 
 #[cfg(test)]
 mod tests {
+    /// `ship_frame` with a pack sheet in the atlas (spec page `ship-visual`,
+    /// "Drawing a skin"): a skin is drawn on the ship it lists, and stock on
+    /// any other ship or when the viewer asked for stock ships; a sheet that
+    /// is not a skin is drawn only at a radius other than the stock one.
+    #[test]
+    fn ship_frame_draws_a_skin_only_on_its_own_ship() {
+        use oss_proto::ext::{ShipSprite, ShipVisual};
+        let mut s = super::Sandbox::for_test();
+        // Sheet 3 of pack 0 is a skin for the Warbird (0); sheet 4 is a skin
+        // for the Javelin (1); sheet 5 is not a skin.
+        let sheet = |skin: Option<Vec<u8>>| super::art::PackSheet {
+            image: oss_assets::Image::filled(360, 144, [200, 40, 40, 255]).unwrap(),
+            frame_width: 36,
+            frame_height: 36,
+            roll: None,
+            skin,
+        };
+        s.pack_sheets.insert((0, 3), sheet(Some(vec![0])));
+        s.pack_sheets.insert((0, 4), sheet(Some(vec![1])));
+        s.pack_sheets.insert((0, 5), sheet(None));
+        let (art, _, _) = super::art::load_full(
+            &s.asset_dirs,
+            None,
+            &std::collections::HashMap::new(),
+            &s.pack_sheets,
+        )
+        .expect("the atlas with the sheets");
+        s.art = art;
+        let wear = |s: &mut super::Sandbox, sprite_id: u16, radius_px: u16| {
+            s.test_visuals.insert(
+                0,
+                ShipVisual {
+                    pid: 0,
+                    radius_px,
+                    ship_kind: 0,
+                    sprite: Some(ShipSprite {
+                        sprite_id,
+                        sheet_pack_idx: 0,
+                    }),
+                },
+            );
+        };
+        let (direction, roll) = (7, 0);
+        let stock = s.art.ship_rolled(0, direction, roll);
+        let sheet_frame = |s: &super::Sandbox, id: u16| {
+            s.art
+                .pack_ship_rolled(0, id, direction, roll)
+                .expect("the sheet is in the atlas")
+        };
+        assert_ne!(stock, sheet_frame(&s, 3));
+        assert_eq!(s.ship_frame(0, 0, direction, roll), stock, "no visual");
+
+        // A Warbird skin on a Warbird is drawn.
+        wear(&mut s, 3, 0);
+        assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 3));
+        // ... and drawn stock for a viewer who asked for stock ships.
+        s.cosmetics.stock_ships = true;
+        assert_eq!(s.ship_frame(0, 0, direction, roll), stock, "stock ships");
+        s.cosmetics.stock_ships = false;
+
+        // A Javelin skin on a Warbird is drawn stock.
+        wear(&mut s, 4, 0);
+        assert_eq!(s.ship_frame(0, 0, direction, roll), stock, "wrong ship");
+
+        // A visual for another ship than the one flown draws nothing of it.
+        wear(&mut s, 3, 0);
+        assert_eq!(
+            s.ship_frame(0, 1, direction, roll),
+            s.art.ship_rolled(1, direction, roll)
+        );
+
+        // A sheet that is not a skin can't disguise a stock-sized ship, but
+        // is drawn at another radius (a larger hull), stock-ships option or not.
+        wear(&mut s, 5, 0);
+        assert_eq!(s.ship_frame(0, 0, direction, roll), stock, "not a skin");
+        wear(&mut s, 5, 40);
+        assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
+        s.cosmetics.stock_ships = true;
+        assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
+    }
+
     /// A one-shot key (portal, warp, a toggle) pressed in an update that runs
     /// no tick still reaches the next tick, and only that one. Updates run
     /// more often than ticks in a browser, so most of them run none.
