@@ -23,7 +23,8 @@ for API 2 packs) is from spec commit `5b815f2`.
 state for API 2 packs) is from spec commit `07a1e5e`.
 
 `lua-client-api/widgets.json` (the client API page at 0.12.0: widgets for
-API 2 packs) is from spec commit `47036a4`.
+API 2 packs) is from spec commit `94c61f8`, which fixes one window case
+of `47036a4`.
 
 `source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.
 The server module API vectors (`lua-server-api/`) are not vendored: the client
