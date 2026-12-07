@@ -537,3 +537,34 @@ fn ship_sheets_are_described_and_a_bad_one_is_not_fatal() {
     assert_eq!(notes.len(), 2);
     assert!(notes.iter().all(|n| n.contains("is invalid")), "{notes:?}");
 }
+
+/// Just enough of a PNG for `png_size`: the signature and an `IHDR` size.
+fn png_header(w: u32, h: u32) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    b.extend(w.to_be_bytes());
+    b.extend(h.to_be_bytes());
+    b
+}
+
+/// `validate` names a sheet's usable roll image, and says when one won't be
+/// drawn without making the sheet invalid.
+#[test]
+fn roll_images_are_described() {
+    let mut pack = validate(&examples().join("big-ship")).expect("valid");
+    pack.manifest.ship_sheets[0].roll_asset = Some("assets/big-ship-roll.png".into());
+    pack.files
+        .insert("assets/big-ship-roll.png".into(), png_header(560, 2240));
+    assert_eq!(
+        ship_sheet_notes(&pack),
+        [
+            "ship sheet id 1: assets/big-ship.png, 40 frames of 56x56, roll image assets/big-ship-roll.png"
+        ]
+    );
+    pack.files
+        .insert("assets/big-ship-roll.png".into(), png_header(560, 224));
+    let notes = ship_sheet_notes(&pack);
+    assert!(
+        notes[0].starts_with("ship sheet id 1: assets/big-ship.png, 40 frames of 56x56; roll image assets/big-ship-roll.png won't be drawn"),
+        "{notes:?}"
+    );
+}

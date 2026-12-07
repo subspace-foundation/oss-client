@@ -504,6 +504,10 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
 /// Least and most frame width or height of a ship sheet, in pixels.
 pub const SHEET_FRAME_RANGE: std::ops::RangeInclusive<u32> = 8..=1024;
 
+/// Most frame width or height of a ship sheet that has a roll image, in
+/// pixels.
+pub const ROLL_FRAME_MAX: u32 = 64;
+
 /// One `[[ship_sheet]]` table as written: a field of the wrong type is
 /// `None`, which makes the sheet invalid.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -515,6 +519,8 @@ pub struct SheetDecl {
     /// Whether `frame_width` / `frame_height` were present at all.
     pub has_width: bool,
     pub has_height: bool,
+    /// `roll_asset`, if present and text.
+    pub roll_asset: Option<String>,
 }
 
 /// A ship sheet that can be used: 40 frames of `frame_width` ×
@@ -525,6 +531,10 @@ pub struct ShipSheet {
     pub asset: String,
     pub frame_width: u32,
     pub frame_height: u32,
+    /// The usable roll image: the same frames at 10 roll angles, blocks of
+    /// 10 columns and 4 rows stacked top to bottom (10 × `frame_width` by
+    /// 40 × `frame_height`). `None` draws the ship level.
+    pub roll_asset: Option<String>,
 }
 
 /// The page's `load_sheets`: the usable sheets in input order, and the
@@ -552,6 +562,10 @@ fn sheet_decls(doc: &toml_edit::Table) -> Vec<SheetDecl> {
             frame_height: int(t, "frame_height"),
             has_width: t.contains_key("frame_width"),
             has_height: t.contains_key("frame_height"),
+            roll_asset: t
+                .get("roll_asset")
+                .and_then(|i| i.as_str())
+                .map(str::to_string),
         })
         .collect()
 }
@@ -592,6 +606,24 @@ fn sheet_frames(
     (in_range(fw) && in_range(fh)).then(|| (id, asset.to_string(), fw, fh))
 }
 
+/// The roll image of a usable sheet with frames `fw` × `fh`, if it keeps the
+/// page's rules (spec page `ship-visual`, "Roll images").
+fn roll_image(
+    d: &SheetDecl,
+    fw: u32,
+    fh: u32,
+    size: &impl Fn(&str) -> Option<(u32, u32)>,
+) -> Option<String> {
+    let roll = d.roll_asset.as_deref()?;
+    if !(is_pack_path(roll) && roll.starts_with("assets/") && roll.ends_with(".png")) {
+        return None;
+    }
+    if fw > ROLL_FRAME_MAX || fh > ROLL_FRAME_MAX {
+        return None;
+    }
+    (size(roll)? == (fw * 10, fh * 40)).then(|| roll.to_string())
+}
+
 /// Checks ship sheets (the page's `load_sheets`). `size` gives the width and
 /// height of a PNG the pack holds, by pack path, or `None` if it holds no
 /// such image. Every sheet sharing an id with another is invalid.
@@ -612,6 +644,7 @@ pub fn load_sheets(decls: &[SheetDecl], size: impl Fn(&str) -> Option<(u32, u32)
                 asset,
                 frame_width,
                 frame_height,
+                roll_asset: roll_image(d, frame_width, frame_height, &size),
             }),
             None => out.invalid.push(i),
         }

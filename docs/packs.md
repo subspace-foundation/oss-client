@@ -422,6 +422,28 @@ sheet and a collision radius, and sends it with `SHIP_VISUAL` to clients that ho
 `scripts/example-ship.py`. Give a sheet a frame size close to twice the radius the zone
 uses with it. A sheet too large for the client's 4096-pixel texture atlas is drawn stock.
 
+### Roll frames
+
+Classic ships bank: a ship that thrusts with its nose turned across its travel is drawn
+rolled, up to 45 degrees, towards the side its nose is turned to, and eases back to level
+when the thrust stops. The client draws the stock roll files (`wbroll.bm2` to `shroll.bm2`)
+for ships with stock graphics, and a pack sheet can have its own roll image:
+
+```toml
+[[ship_sheet]]
+id = 1
+asset = "assets/big-ship.png"
+roll_asset = "assets/big-ship-roll.png"  # optional
+```
+
+The roll image holds the 40 headings at 10 roll angles, each a block laid out like the sheet,
+stacked top to bottom: left 45, 36, 27, 18 and 9 degrees, then right 9 to 45 (left means the
+left wing goes down). So it is 10 frames wide and 40 high, at the sheet's frame size, and its
+frames may be at most 64 pixels. The [ship kit](../tools/ship-kit) writes one with
+`--roll-sheet`. A roll image that breaks a rule, or doesn't fit the atlas, is not used: the
+ship is drawn level. `oss-pack validate` says which. Roll is drawing only and changes
+nothing in the game.
+
 ## Lighting
 
 A pack with a `[lighting]` table turns on the client's lighting in the zone that offers it:

@@ -201,9 +201,10 @@ pixels; `--camera perspective` does the same. Keep some ambient light
 (`--ambient`): a rolled ship should never go dark on one side. Rolling also
 widens the ship, so the kit fits the whole roll in the frame.
 
-This client does not draw roll frames yet, and pack ship sheets
-(`[[ship_sheet]]`) have no roll image, so for now the roll sheet is for
-classic-style ship sets and for when the client and pack format learn roll.
+A pack ship sheet takes the roll sheet as its `roll_asset` (spec page
+`ship-visual`; see [docs/packs.md](../../docs/packs.md#roll-frames)), and the
+client draws it while the ship thrusts across its travel. Roll images are
+limited to frames of 64 pixels or less.
 
 ## Tests
 

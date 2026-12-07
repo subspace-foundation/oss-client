@@ -408,33 +408,53 @@ def _toml_str(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+# Most frame width or height a pack sheet's roll image may have (spec page
+# ship-visual, "Roll images").
+ROLL_FRAME_MAX = 64
+
+
 def write_pack(pack_dir, pack_id, sheets, name=None, version="1.0.0",
                description=None, authors=("Open SubSpace contributors",),
                license_id=None):
     """Writes an asset-only pack folder: manifest.toml with one [[ship_sheet]]
     per sheet and the [files] SHA-256 table, plus assets/ships/<file>.png.
-    `sheets` is a list of (id, file_stem, uint8 sheet). `oss-pack pack
-    <pack_dir>` then makes the zip a zone serves."""
-    for sid, stem, _ in sheets:
+    `sheets` is a list of (id, file_stem, uint8 sheet) or (id, file_stem,
+    sheet, roll sheet or None); a roll sheet is written as
+    assets/ships/<file>-roll.png and named by the sheet's roll_asset.
+    `oss-pack pack <pack_dir>` then makes the zip a zone serves."""
+    sheets = [tuple(s) + (None,) * (4 - len(s)) for s in sheets]
+    for sid, stem, sheet, roll in sheets:
         if not 1 <= sid <= 65535:
             raise ValueError(f"sheet id {sid} is outside 1-65535")
         if not stem or any(c not in "abcdefghijklmnopqrstuvwxyz0123456789._-" for c in stem):
             raise ValueError(f"file name {stem!r}: lower-case letters, digits, . _ - only")
+        if roll is not None:
+            fh, fw = sheet.shape[0] // ROWS, sheet.shape[1] // COLUMNS
+            if roll.shape[:2] != (fh * ROWS * len(ROLL_ANGLES), fw * COLUMNS):
+                raise ValueError(f"sheet {sid}: the roll sheet is not 10 blocks of its frames")
+            if max(fw, fh) > ROLL_FRAME_MAX:
+                raise ValueError(f"sheet {sid}: roll images need frames of {ROLL_FRAME_MAX} px or less")
     files = {}
     blocks = []
-    for sid, stem, sheet in sheets:
-        rel = f"assets/ships/{stem}.png"
-        data = png_bytes(sheet)
+    def put(rel, image):
+        data = png_bytes(image)
         path = os.path.join(pack_dir, *rel.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f:
             f.write(data)
         files[rel] = hashlib.sha256(data).hexdigest()
+
+    for sid, stem, sheet, roll in sheets:
+        rel = f"assets/ships/{stem}.png"
+        put(rel, sheet)
         fh, fw = sheet.shape[0] // ROWS, sheet.shape[1] // COLUMNS
-        blocks.append(
-            f"[[ship_sheet]]\nid = {sid}\nasset = {_toml_str(rel)}\n"
-            f"frame_width = {fw}\nframe_height = {fh}\n"
-        )
+        block = (f"[[ship_sheet]]\nid = {sid}\nasset = {_toml_str(rel)}\n"
+                 f"frame_width = {fw}\nframe_height = {fh}\n")
+        if roll is not None:
+            roll_rel = f"assets/ships/{stem}-roll.png"
+            put(roll_rel, roll)
+            block += f"roll_asset = {_toml_str(roll_rel)}\n"
+        blocks.append(block)
     name = name or pack_id
     description = description or f"Ship sheets made with the ship kit: {len(sheets)} sheet(s)."
     lines = [

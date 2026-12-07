@@ -607,7 +607,8 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
                 // Decoys mirror their owner's turning.
                 let rot = (2 * pr.launch_rotation as i64 - owner.rotation as i64)
                     .rem_euclid(ROTATION_UNITS as i64);
-                s.ship_frame(owner.id, owner.kind, (rot / 1000) as u8)
+                // Level: a decoy copies the turn, not the roll.
+                s.ship_frame(owner.id, owner.kind, (rot / 1000) as u8, 0)
             }
         };
         c.world_centered(r, region, x, y);
@@ -677,7 +678,7 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
         let (x, y) = lerp_pos(ship.prev_pos, ship.pos, alpha);
         let dir = lerp_direction(ship.prev_rotation, ship.rotation, alpha);
         let alpha_tint = if cloaked { 0.35 } else { 1.0 };
-        let region = s.ship_frame(ship.id, ship.kind, dir);
+        let region = s.ship_frame(ship.id, ship.kind, dir, s.ship_roll(ship.id));
         if !is_me && let Some(label) = s.player_label(ship.id) {
             // Continuum puts the name and bounty at the ship's lower right, in team
             // colour (yellow for your team, blue for enemies).

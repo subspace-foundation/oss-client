@@ -64,7 +64,22 @@ pub struct Art {
     /// Packs' ship sheets (spec page `ship-visual`), by the session's
     /// `pack_idx` and the sheet id: region and frame width and height.
     pub pack_ships: HashMap<(u16, u16), (Region, u32, u32)>,
+    /// The stock roll files (`wbroll.bm2` .. `shroll.bm2`), by ship: the 10
+    /// roll blocks of 36-pixel frames. `None` where the file is missing or
+    /// the ship's flat frames are replaced, so the ship is drawn level.
+    pub ship_rolls: [Option<RollBlocks>; 8],
+    /// Packs' roll images, keyed like [`Art::pack_ships`].
+    pub pack_rolls: HashMap<(u16, u16), RollBlocks>,
 }
+
+/// A roll image in the atlas: one region per roll block (left 45 .. left 9,
+/// right 9 .. right 45), each 40 headings in 10 columns and 4 rows.
+pub type RollBlocks = [Region; 10];
+
+/// The stock roll files, by ship (Warbird .. Shark), without extension.
+pub const ROLL_FILES: [&str; 8] = [
+    "wbroll", "jvroll", "sproll", "lvroll", "teroll", "weroll", "nwroll", "shroll",
+];
 
 /// A pack's ship sheet ready for the atlas: the image and its frame width and
 /// height (10 columns and 4 rows of them).
@@ -73,6 +88,8 @@ pub struct PackSheet {
     pub image: Image,
     pub frame_width: u32,
     pub frame_height: u32,
+    /// The sheet's roll image (10 × 40 frames of the same size), if usable.
+    pub roll: Option<Image>,
 }
 
 /// Sheets an LVZ file can replace, by file name without extension (lowercase),
@@ -108,11 +125,41 @@ impl Art {
             .frame(36, 36, kind as u32 * 40 + direction as u32 % 40)
     }
 
+    /// [`Art::ship`] rolled `roll` steps of 9 degrees (negative: left),
+    /// from the stock roll file; level when there is none.
+    pub fn ship_rolled(&self, kind: u8, direction: u8, roll: i8) -> Region {
+        if let (Some(Some(blocks)), Some(b)) =
+            (self.ship_rolls.get(kind as usize), super::roll::block(roll))
+        {
+            return blocks[b as usize].frame(36, 36, direction as u32 % 40);
+        }
+        self.ship(kind, direction)
+    }
+
     /// Frame `direction` (0..40) of a pack's ship sheet, if it is in the
     /// atlas.
     pub fn pack_ship(&self, pack_idx: u16, sprite_id: u16, direction: u8) -> Option<Region> {
         let (sheet, fw, fh) = self.pack_ships.get(&(pack_idx, sprite_id))?;
         Some(sheet.frame(*fw, *fh, direction as u32 % 40))
+    }
+
+    /// [`Art::pack_ship`] rolled `roll` steps, from the sheet's roll image;
+    /// level when it has none.
+    pub fn pack_ship_rolled(
+        &self,
+        pack_idx: u16,
+        sprite_id: u16,
+        direction: u8,
+        roll: i8,
+    ) -> Option<Region> {
+        let (_, fw, fh) = self.pack_ships.get(&(pack_idx, sprite_id))?;
+        if let (Some(blocks), Some(b)) = (
+            self.pack_rolls.get(&(pack_idx, sprite_id)),
+            super::roll::block(roll),
+        ) {
+            return Some(blocks[b as usize].frame(*fw, *fh, direction as u32 % 40));
+        }
+        self.pack_ship(pack_idx, sprite_id, direction)
     }
 }
 
@@ -124,6 +171,26 @@ impl Art {
 pub fn lvz_ship_frame(width: u32, height: u32) -> Option<(u32, u32)> {
     let side = ((f64::from(width) * f64::from(height) / 40.0).sqrt()) as u32;
     (side > 0).then_some((side, side))
+}
+
+/// Adds a roll image of `fw` × `fh` frames to the atlas a block at a time:
+/// blocks pack better than one tall image. `None` if a block doesn't fit.
+fn add_roll(atlas: &mut AtlasBuilder, roll: &Image, fw: u32, fh: u32) -> Option<RollBlocks> {
+    let blocks: Option<Vec<Region>> = (0..10)
+        .map(|b| atlas.add(&roll.crop(0, b * 4 * fh, 10 * fw, 4 * fh)))
+        .collect();
+    blocks.and_then(|b| RollBlocks::try_from(b).ok())
+}
+
+/// The pack sheets with a roll image whose flat sheet made it into the atlas.
+fn sheets_with_roll<'a>(
+    pack_sheets: &'a HashMap<(u16, u16), PackSheet>,
+    art: &Art,
+) -> Vec<(&'a (u16, u16), &'a PackSheet)> {
+    pack_sheets
+        .iter()
+        .filter(|(k, s)| s.roll.is_some() && art.pack_ships.contains_key(k))
+        .collect()
 }
 
 /// Picks the frame of a looping animation of `count` frames lasting `duration` seconds.
@@ -285,6 +352,26 @@ pub fn load_full(
             *slot = Some((add(img)?, fw, fh));
         }
     }
+    // The stock roll files, for ships whose flat frames are stock.
+    let ships_replaced = overrides.contains_key("ships");
+    let mut stock_rolls = Vec::new();
+    for (k, name) in ROLL_FILES.iter().enumerate() {
+        if ships_replaced || art.ship_sheets[k].is_some() {
+            continue;
+        }
+        match dir.load_graphic(name) {
+            Ok(mut img) if img.width == 360 && img.height == 1440 => {
+                img.key_black_transparent();
+                stock_rolls.push((k, img));
+            }
+            Ok(img) => log::warn!(
+                "{name} is {}x{}, not 360x1440; that ship is drawn level",
+                img.width,
+                img.height
+            ),
+            Err(e) => log::debug!("no roll frames: {e}"),
+        }
+    }
     drop(add);
     // Biggest first, so one sheet that won't fit doesn't push out the rest.
     let mut sheets: Vec<(&(u16, u16), &PackSheet)> = pack_sheets.iter().collect();
@@ -301,6 +388,32 @@ pub fn load_full(
                 key.0,
                 sheet.image.width,
                 sheet.image.height
+            ),
+        }
+    }
+    // Roll frames are a nicety: they go in after every flat sheet, stock
+    // ones first, and a roll image that doesn't fit is drawn level.
+    for (k, img) in stock_rolls {
+        match add_roll(&mut atlas, &img, 36, 36) {
+            Some(blocks) => art.ship_rolls[k] = Some(blocks),
+            None => log::warn!(
+                "{} doesn't fit the texture atlas; drawn level",
+                ROLL_FILES[k]
+            ),
+        }
+    }
+    let mut rolls: Vec<(&(u16, u16), &PackSheet)> = sheets_with_roll(pack_sheets, &art);
+    rolls.sort_by_key(|(k, s)| (std::cmp::Reverse(s.image.width * s.image.height), **k));
+    for (&key, sheet) in rolls {
+        let Some(roll) = &sheet.roll else { continue };
+        match add_roll(&mut atlas, roll, sheet.frame_width, sheet.frame_height) {
+            Some(blocks) => {
+                art.pack_rolls.insert(key, blocks);
+            }
+            None => log::warn!(
+                "the roll image of ship sheet {} of pack {} doesn't fit the texture atlas; drawn level",
+                key.1,
+                key.0
             ),
         }
     }
@@ -353,6 +466,7 @@ mod tests {
                 image,
                 frame_width: 56,
                 frame_height: 56,
+                roll: None,
             },
         );
         packs.insert(
@@ -361,6 +475,7 @@ mod tests {
                 image: Image::filled(ATLAS_SIZE + 10, 40, [1; 4]).expect("image"),
                 frame_width: (ATLAS_SIZE + 10) / 10,
                 frame_height: 10,
+                roll: None,
             },
         );
         let (art, _, _) = load_full(&dirs, None, &HashMap::new(), &packs).expect("atlas");
@@ -370,5 +485,118 @@ mod tests {
         assert_ne!((up.x, up.y), (right.x, right.y));
         assert_eq!(art.pack_ship(2, 9, 0), None, "too big: drawn stock");
         assert_eq!(art.pack_ship(3, 1, 0), None, "another pack_idx");
+    }
+
+    fn bundled() -> AssetDirs {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        AssetDirs::locate(&oss_assets::AssetSearch {
+            dev_dir: Some(root.join("assets/classic")),
+            ..Default::default()
+        })
+        .expect("the bundled assets")
+    }
+
+    /// The summed difference of two equal-sized regions of the atlas.
+    fn difference(pixels: &[u8], size: u32, a: Region, b: Region) -> u64 {
+        let mut d = 0;
+        for y in 0..a.h.min(b.h) {
+            for x in 0..a.w.min(b.w) {
+                let pa = (((a.y + y) * size + a.x + x) * 4) as usize;
+                let pb = (((b.y + y) * size + b.x + x) * 4) as usize;
+                for c in 0..4 {
+                    d += u64::from(pixels[pa + c].abs_diff(pixels[pb + c]));
+                }
+            }
+        }
+        d
+    }
+
+    /// Every bundled roll file loads in 10 blocks, and each belongs to its
+    /// ship: its slightest roll looks more like that ship than any other.
+    #[test]
+    fn stock_roll_files_load_for_their_ships() {
+        let (art, size, pixels) = load(&bundled(), None).expect("atlas");
+        for kind in 0..8u8 {
+            let blocks = art.ship_rolls[kind as usize].expect("a roll file");
+            assert!(blocks.iter().all(|b| (b.w, b.h) == (360, 144)));
+            assert_eq!(art.ship_rolled(kind, 7, 0), art.ship(kind, 7), "level");
+            let right9 = art.ship_rolled(kind, 7, 1);
+            assert_eq!((right9.w, right9.h), (36, 36));
+            assert_ne!(right9, art.ship(kind, 7));
+            let closest = (0..8u8)
+                .min_by_key(|&k| difference(&pixels, size, right9, art.ship(k, 7)))
+                .unwrap();
+            assert_eq!(closest, kind, "{}", ROLL_FILES[kind as usize]);
+        }
+        // Left 45 is the top block, right 45 the bottom one.
+        let wb = art.ship_rolls[0].unwrap();
+        assert_eq!(art.ship_rolled(0, 0, -5), wb[0].frame(36, 36, 0));
+        assert_eq!(art.ship_rolled(0, 39, 5), wb[9].frame(36, 36, 39));
+    }
+
+    /// A zone's own ship graphics have no matching roll frames: drawn level.
+    #[test]
+    fn replaced_ships_have_no_stock_roll() {
+        let lvz = Image::filled(360, 144, [9; 4]).expect("image");
+        let mut overrides = HashMap::new();
+        overrides.insert("ship2".to_string(), lvz.clone());
+        let (art, _, _) = load_with(&bundled(), None, &overrides).expect("atlas");
+        assert!(art.ship_rolls[1].is_none());
+        assert!(art.ship_rolls[0].is_some());
+        assert_eq!(art.ship_rolled(1, 3, 4), art.ship(1, 3));
+        overrides.insert(
+            "ships".to_string(),
+            Image::filled(360, 1152, [9; 4]).unwrap(),
+        );
+        let (art, _, _) = load_with(&bundled(), None, &overrides).expect("atlas");
+        assert!(art.ship_rolls.iter().all(Option::is_none));
+    }
+
+    /// A pack sheet's roll image goes into the atlas a block at a time, at
+    /// the largest frames a roll image may have, beside the stock roll files.
+    #[test]
+    fn pack_roll_images_join_the_atlas() {
+        let (fw, fh) = (64, 64);
+        let mut roll = Image::filled(10 * fw, 40 * fh, [0; 4]).expect("image");
+        // Mark each block with its own colour.
+        for b in 0..10u32 {
+            for y in b * 4 * fh..(b + 1) * 4 * fh {
+                for x in 0..10 * fw {
+                    let p = ((y * 10 * fw + x) * 4) as usize;
+                    roll.rgba[p..p + 4].copy_from_slice(&[b as u8 + 1, 0, 0, 255]);
+                }
+            }
+        }
+        let mut packs = HashMap::new();
+        packs.insert(
+            (1, 4),
+            PackSheet {
+                image: Image::filled(10 * fw, 4 * fh, [200; 4]).expect("image"),
+                frame_width: fw,
+                frame_height: fh,
+                roll: Some(roll),
+            },
+        );
+        packs.insert(
+            (1, 5),
+            PackSheet {
+                image: Image::filled(360, 144, [100; 4]).expect("image"),
+                frame_width: 36,
+                frame_height: 36,
+                roll: None,
+            },
+        );
+        let (art, size, pixels) =
+            load_full(&bundled(), None, &HashMap::new(), &packs).expect("atlas");
+        let at = |r: Region| pixels[((r.y * size + r.x) * 4) as usize];
+        assert_eq!(art.pack_ship_rolled(1, 4, 3, 0), art.pack_ship(1, 4, 3));
+        for (step, colour) in [(-5, 1), (-1, 5), (1, 6), (5, 10)] {
+            let r = art.pack_ship_rolled(1, 4, 3, step).expect("rolled");
+            assert_eq!((r.w, r.h), (fw, fh));
+            assert_eq!(at(r), colour, "roll step {step}");
+        }
+        // No roll image: level.
+        assert_eq!(art.pack_ship_rolled(1, 5, 3, 5), art.pack_ship(1, 5, 3));
+        assert_eq!(art.pack_ship_rolled(1, 6, 3, 5), None, "no such sheet");
     }
 }
