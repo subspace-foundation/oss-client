@@ -28,6 +28,46 @@ impl Sandbox {
         self.pack_list.use_prefs(path);
     }
 
+    /// The player's client-only effects, from the settings. Turning "Show
+    /// cosmetics" off stops every cosmetic pack (they stay held back, and
+    /// cosmetic packs that arrive later don't start); turning it on starts
+    /// them again, except those the player turned off one by one.
+    pub fn set_cosmetics(&mut self, cosmetics: crate::config::Cosmetics) {
+        self.cosmetics = cosmetics;
+        if cosmetics.hidden == self.pack_list.cosmetics_hidden {
+            return;
+        }
+        let choices = self.pack_list.set_cosmetics_hidden(cosmetics.hidden);
+        let changed = !choices.is_empty();
+        for choice in choices {
+            match choice {
+                Choice::TurnOff { pack_id } => {
+                    let out = self.pack_host.stop(&pack_id);
+                    self.pack_requests(out);
+                }
+                Choice::TurnOn { pack_id, pack_idx } => {
+                    let pack = self
+                        .packs
+                        .iter()
+                        .find(|p| p.manifest.pack_id == pack_id)
+                        .cloned();
+                    if let Some(pack) = pack {
+                        self.start_pack(&pack, pack_idx);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if changed {
+            let text = if cosmetics.hidden {
+                "Show cosmetics is off: cosmetic packs are stopped."
+            } else {
+                "Show cosmetics is on: cosmetic packs are running again."
+            };
+            self.message(text, color::YELLOW);
+        }
+    }
+
     /// Starts a pack's script, muted from its first call if the player
     /// muted it.
     pub(super) fn start_pack(&mut self, pack: &Pack, pack_idx: u16) {
@@ -282,7 +322,7 @@ fn row_lines(row: &Row, chosen: bool) -> (String, String) {
 fn state_colour(state: &State) -> u32 {
     match state {
         State::On => color::GREEN,
-        State::Fetching | State::Off => color::WHITE,
+        State::Fetching | State::Off | State::Held => color::WHITE,
         State::Stopped(_) | State::Failed(_) => color::RED,
     }
 }
@@ -310,6 +350,7 @@ mod tests {
             state: State::Off,
             muted: true,
             letter_off: false,
+            cosmetic: false,
         };
         let (head, detail) = row_lines(&row, true);
         assert_eq!(head, "> Lights 0.2.1 (optional, downloaded, 40 KB)");
@@ -324,10 +365,45 @@ mod tests {
             state: State::Fetching,
             muted: false,
             letter_off: false,
+            cosmetic: false,
             ..row
         };
         let (head, detail) = row_lines(&fetching, false);
         assert_eq!(head, "  example.voice 0.2.1 (required, zone)");
         assert_eq!(detail, "    example.lights: fetching");
+    }
+
+    /// "Show cosmetics" off stops a running cosmetic pack (`examples/name-fx`)
+    /// and leaves another (`examples/arena-clock`) running; on starts it again.
+    #[test]
+    fn show_cosmetics_stops_and_restarts_cosmetic_packs() {
+        use crate::game::input::InputState;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let mut s = super::Sandbox::for_test();
+        s.load_local_pack(&examples.join("name-fx"));
+        s.load_local_pack(&examples.join("arena-clock"));
+        let mut input = InputState::default();
+        s.update(&mut input);
+        let running = |s: &super::Sandbox, id: &str| s.pack_host.is_running(id);
+        assert!(running(&s, "foundation.name-fx"));
+        assert!(running(&s, "example.arena-clock"));
+
+        let mut c = s.cosmetics;
+        c.hidden = true;
+        s.set_cosmetics(c);
+        assert!(!running(&s, "foundation.name-fx"), "held back");
+        assert!(running(&s, "example.arena-clock"), "not cosmetic");
+        let row = s
+            .pack_list
+            .rows
+            .iter()
+            .find(|r| r.pack_id == "foundation.name-fx")
+            .unwrap();
+        assert_eq!(row.state, State::Held);
+
+        c.hidden = false;
+        s.set_cosmetics(c);
+        assert!(running(&s, "foundation.name-fx"), "running again");
+        assert!(running(&s, "example.arena-clock"));
     }
 }

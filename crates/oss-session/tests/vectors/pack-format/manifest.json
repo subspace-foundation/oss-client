@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "pack-format",
-  "spec_version": "0.1.0",
+  "spec_version": "0.3.0",
   "description": "Validating manifest.toml, with the message each problem must produce.",
   "cases": [
     {
@@ -28,6 +28,7 @@
             "min_ext_protocol": 1,
             "requires": [],
             "conflicts": [],
+            "cosmetic": false,
             "files": null
           }
         }
@@ -64,6 +65,7 @@
             "conflicts": [
               "example.old-voice"
             ],
+            "cosmetic": false,
             "files": {
               "scripts/main.lua": "abababababababababababababababababababababababababababababababab"
             }
@@ -95,6 +97,7 @@
             "min_ext_protocol": 1,
             "requires": [],
             "conflicts": [],
+            "cosmetic": false,
             "files": null
           }
         }
@@ -464,6 +467,7 @@
             "min_ext_protocol": 1,
             "requires": [],
             "conflicts": [],
+            "cosmetic": false,
             "files": null
           }
         }
@@ -749,6 +753,58 @@
           "code": "invalid_pack_id",
           "where": "pack_id",
           "message": "pack_id \"Bad\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "cosmetic-true",
+      "description": "A cosmetic pack.",
+      "section": "cosmetic-packs",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.name-glow\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"Name glow\"\ndescription = \"Makes names glow.\"\ncosmetic = true\n",
+        "api_version": 2
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "manifest": {
+            "pack_id": "example.name-glow",
+            "version": "1.0.0",
+            "api_version": 2,
+            "name": "Name glow",
+            "description": "Makes names glow.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": true,
+            "files": null
+          }
+        }
+      }
+    },
+    {
+      "id": "cosmetic-not-boolean",
+      "description": "cosmetic must be a boolean, not text.",
+      "section": "cosmetic-packs",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.radio\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"Radio\"\ndescription = \"Plays a looping track.\"\ncosmetic = \"yes\"\n",
+        "api_version": 2
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "wrong_type",
+          "where": "cosmetic",
+          "message": "cosmetic must be true or false."
         }
       },
       "tags": [

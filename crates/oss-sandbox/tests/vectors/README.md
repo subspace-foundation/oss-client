@@ -26,6 +26,10 @@ state for API 2 packs) is from spec commit `07a1e5e`.
 API 2 packs) is from spec commit `94c61f8`, which fixes one window case
 of `47036a4`.
 
+`lua-client-api/sound-music.json` (the client API page at 0.13.0: sound
+and music for API 2 packs) is from spec commit `0af2ccb`
+(subspace-extensions#81).
+
 `source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.
 The server module API vectors (`lua-server-api/`) are not vendored: the client
 has no server profile. All of it is synthetic test data made for the spec.

@@ -83,9 +83,24 @@ fn effect_json(e: &Effect) -> Json {
         Effect::Send { pack_idx, payload } => {
             json!({ "send": { "pack_idx": pack_idx, "payload_hex": hex(payload) } })
         }
-        Effect::Sound { asset, volume, pos } => {
-            json!({ "sound": { "asset": asset, "volume": volume, "x": pos.map(|p| p.0), "y": pos.map(|p| p.1) } })
+        Effect::Sound {
+            asset,
+            volume,
+            pos,
+            opts,
+        } => {
+            let mut s = json!({ "asset": asset, "volume": volume, "x": pos.map(|p| p.0), "y": pos.map(|p| p.1) });
+            if let Some(o) = opts {
+                s["pitch"] = json!(o.pitch);
+                s["key"] = json!(o.key);
+            }
+            json!({ "sound": s })
         }
+        Effect::StopSound(key) => json!({ "stop_sound": { "key": key } }),
+        Effect::Music(m) => json!({ "music": {
+            "asset": m.asset, "volume": m.volume, "loop": m.looped,
+            "fade": m.fade, "crossfade": m.crossfade,
+        }}),
         Effect::Burst(b) => json!({ "burst": {
             "layer": b.layer.name(),
             "x": b.x, "y": b.y, "image": b.image, "count": b.count,
@@ -779,5 +794,6 @@ fn client_pack_api() {
         "lua-client-api/graphics-2.json",
         "lua-client-api/game-state.json",
         "lua-client-api/widgets.json",
+        "lua-client-api/sound-music.json",
     ]);
 }

@@ -111,13 +111,29 @@ pub(super) enum Request {
     /// A `DATA` payload, already stamped with the pack's own index.
     Send { pack_idx: u16, payload: Vec<u8> },
     /// One of the pack's sounds: the audio cache key, the volume and an
-    /// optional world position.
+    /// optional world position, and (API 2) its pitch and its own key.
     Sound {
+        pack: String,
         key: String,
         data: Vec<u8>,
         volume: f32,
         at: Option<(f32, f32)>,
+        pitch: f32,
+        name: Option<String>,
+        /// Decode it as Ogg Vorbis ([`is_ogg`]).
+        ogg: bool,
     },
+    /// `oss.stop_sound` (API 2): stop the pack's sound named `name`.
+    StopSound { pack: String, name: String },
+    /// `oss.music` (API 2): the pack's track changes.
+    Music {
+        pack: String,
+        track: Option<Track>,
+        /// Seconds a stop fades over.
+        fade: f32,
+    },
+    /// The pack stopped or reloaded: its sounds and music stop.
+    StopAudio { pack: String },
     /// A line for the chat log.
     Message { text: String, color: u32 },
     /// `oss.chat_input`: put this text in the chat line, unsent.
@@ -128,6 +144,18 @@ pub(super) enum Request {
         pack_idx: u16,
         changes: BTreeMap<String, Vec<u8>>,
     },
+}
+
+/// A pack's new music track.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Track {
+    pub data: Vec<u8>,
+    /// Decode it as Ogg Vorbis ([`is_ogg`]).
+    pub ogg: bool,
+    pub volume: f32,
+    pub looped: bool,
+    pub fade: f32,
+    pub crossfade: f32,
 }
 
 /// The audio cache key a pack's sound plays under. `generation` counts the
@@ -153,9 +181,15 @@ fn readable(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, Vec<u8>> {
 /// ends by itself.
 pub(super) const CAPTURE_IDLE_MS: u64 = 4000;
 
+/// Whether a pack's sound is decoded as Ogg Vorbis: a `.ogg` file, and only
+/// in an API 2 pack. Anything else is read as WAV, whatever its bytes are.
+fn is_ogg(path: &str, api2: bool) -> bool {
+    api2 && path.to_ascii_lowercase().ends_with(".ogg")
+}
+
 fn is_sound(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
-    p.ends_with(".wav") || p.ends_with(".wa2")
+    p.ends_with(".wav") || p.ends_with(".wa2") || p.ends_with(".ogg")
 }
 
 /// Keys a pack may never bind besides the game's own bindings: every key that
@@ -260,6 +294,9 @@ pub(super) struct Packs {
     /// Pack ids the player muted, so a pack started later is muted from its
     /// first call (`on_load` included).
     muted: BTreeSet<String>,
+    /// Packs muted since the last [`Packs::tick`]: their sounds and music
+    /// stop on it.
+    silenced: Vec<String>,
     /// Frame time not yet given to the packs' `on_tick` (see [`TICK_SECS`]).
     tick_due: f64,
     /// The zone's command list, as `oss.commands()` returns it.
@@ -351,6 +388,7 @@ impl Default for Packs {
             stale: Vec::new(),
             console: Console::default(),
             muted: BTreeSet::new(),
+            silenced: Vec::new(),
             tick_due: 0.0,
             commands: Vec::new(),
             settings: BTreeMap::new(),
@@ -526,6 +564,9 @@ impl Packs {
             p.told_disabled = true;
             let o = p.script.unload(now);
             p.take(&o, now, &mut out, &mut self.console);
+            out.push(Request::StopAudio {
+                pack: p.pack_id.clone(),
+            });
             self.write_saved(&mut p, true);
         }
         out
@@ -661,12 +702,19 @@ impl Packs {
         }
     }
 
-    /// Plays or silences one pack's sounds, now and after it is started again.
+    /// Plays or silences one pack's sounds, now and after it is started
+    /// again. Muting stops what it is playing, its music too, on the next
+    /// [`Packs::tick`].
     pub fn set_muted(&mut self, pack_id: &str, muted: bool) {
         if muted {
             self.muted.insert(pack_id.to_string());
+            if self.list.iter().any(|p| p.pack_id == pack_id) {
+                self.silenced.push(pack_id.to_string());
+            }
         } else {
             self.muted.remove(pack_id);
+            // Unmuted before the stop went out: nothing stops.
+            self.silenced.retain(|p| p != pack_id);
         }
         for p in self.list.iter_mut().filter(|p| p.pack_id == pack_id) {
             p.muted = muted;
@@ -710,6 +758,9 @@ impl Packs {
                 p.files.clone_from(&pack.files);
                 p.generation += 1;
                 p.told_disabled = false;
+                out.push(Request::StopAudio {
+                    pack: p.pack_id.clone(),
+                });
                 p.hud.clear();
                 p.world.clear();
                 p.under.clear();
@@ -807,13 +858,16 @@ impl Packs {
         arena: Option<&str>,
         reserved: &BTreeSet<String>,
     ) -> Vec<Request> {
+        let mut out: Vec<Request> = std::mem::take(&mut self.silenced)
+            .into_iter()
+            .map(|pack| Request::StopAudio { pack })
+            .collect();
         self.tick_due += dt;
         if self.tick_due < TICK_SECS {
-            return Vec::new();
+            return out;
         }
         let dt = std::mem::take(&mut self.tick_due);
         let now = self.now();
-        let mut out = Vec::new();
         for p in &mut self.list {
             if !p.script.is_running() {
                 continue;
@@ -1217,6 +1271,9 @@ impl Packs {
         let now = self.now();
         for p in &mut self.list {
             p.fx.clear();
+            // `oss.arena_name()` gives the new arena in its `on_arena_enter`
+            // (and nil in `on_arena_leave`), not only from the next tick.
+            p.api.update(|s| s.arena_name = entered.map(String::from));
             let o = match entered {
                 Some(name) => {
                     p.script
@@ -1237,6 +1294,9 @@ impl Packs {
             let o = p.script.unload(now);
             p.take(&o, now, &mut out, &mut self.console);
             p.told_disabled = true;
+            out.push(Request::StopAudio {
+                pack: p.pack_id.clone(),
+            });
         }
         self.flush_saved();
         self.list.clear();
@@ -1921,13 +1981,39 @@ impl Running {
                     pack_idx: *pack_idx,
                     payload: payload.clone(),
                 }),
-                Effect::Sound { asset, volume, pos } if !failed_hard && !self.muted => {
-                    out.push(Request::Sound {
-                        key: sound_key(&self.pack_id, self.generation, asset),
-                        data: self.files.get(asset).cloned().unwrap_or_default(),
-                        volume: *volume as f32,
-                        at: pos.map(|(x, y)| (x as f32, y as f32)),
-                    })
+                Effect::Sound {
+                    asset,
+                    volume,
+                    pos,
+                    opts,
+                } if !failed_hard && !self.muted => out.push(Request::Sound {
+                    pack: self.pack_id.clone(),
+                    key: sound_key(&self.pack_id, self.generation, asset),
+                    data: self.files.get(asset).cloned().unwrap_or_default(),
+                    volume: *volume as f32,
+                    at: pos.map(|(x, y)| (x as f32, y as f32)),
+                    pitch: opts.as_ref().map_or(1.0, |o| o.pitch as f32),
+                    name: opts.as_ref().and_then(|o| o.key.clone()),
+                    ogg: is_ogg(asset, self.api2),
+                }),
+                Effect::StopSound(name) if !failed_hard => out.push(Request::StopSound {
+                    pack: self.pack_id.clone(),
+                    name: name.clone(),
+                }),
+                // A muted pack starts no music, but may stop its own.
+                Effect::Music(m) if !failed_hard && (!self.muted || m.asset.is_none()) => {
+                    out.push(Request::Music {
+                        pack: self.pack_id.clone(),
+                        track: m.asset.as_ref().map(|a| Track {
+                            data: self.files.get(a).cloned().unwrap_or_default(),
+                            ogg: is_ogg(a, self.api2),
+                            volume: m.volume as f32,
+                            looped: m.looped,
+                            fade: m.fade as f32,
+                            crossfade: m.crossfade as f32,
+                        }),
+                        fade: m.fade as f32,
+                    });
                 }
                 Effect::Burst(b) if !failed_hard => self.fx.burst(b),
                 Effect::ChatInput(text) if !failed_hard => {
@@ -1958,6 +2044,9 @@ impl Running {
         }
         if !self.script.is_running() && !self.told_disabled {
             self.told_disabled = true;
+            out.push(Request::StopAudio {
+                pack: self.pack_id.clone(),
+            });
             let why = self.why_stopped();
             out.push(Request::Message {
                 text: format!("Pack {} stopped: {why}. You fly on without it.", self.name),
@@ -2181,6 +2270,59 @@ mod tests {
         assert!(packs.any_running("test.script"));
     }
 
+    /// Muting a pack stops what it plays, its looping music too, and a
+    /// muted pack may still stop its own music, though it starts none.
+    /// Only an API 2 pack's `.ogg` file is decoded as Ogg Vorbis.
+    #[test]
+    fn muting_a_pack_stops_its_music() {
+        let mut packs = Packs::default();
+        let mut pack = script_pack(
+            "local n = 0
+function on_tick()
+  n = n + 1
+  if n == 1 then oss.music('sounds/m.ogg', { loop = true }) end
+  if n == 2 then oss.music(nil) end
+  if n == 3 then oss.music('sounds/m.ogg') end
+end",
+        );
+        pack.manifest.api_version = 2;
+        pack.files.insert("sounds/m.ogg".into(), vec![0; 64]);
+        packs.start(&pack, 0, reserved());
+        let tick =
+            |packs: &mut Packs| packs.tick(1.0, None, &[], Shown::default(), None, &reserved());
+        let out = tick(&mut packs);
+        assert!(
+            matches!(&out[..], [Request::Music { track: Some(t), .. }] if t.ogg && t.looped),
+            "{out:?}"
+        );
+        packs.set_muted("test.script", true);
+        let out = tick(&mut packs);
+        assert!(
+            matches!(&out[..], [Request::StopAudio { pack }, Request::Music { track: None, .. }] if pack == "test.script"),
+            "{out:?}"
+        );
+        assert!(tick(&mut packs).is_empty(), "a muted pack starts no music");
+        packs.set_muted("test.script", false);
+        packs.set_muted("test.script", true);
+        packs.set_muted("test.script", false);
+        assert!(
+            !tick(&mut packs)
+                .iter()
+                .any(|r| matches!(r, Request::StopAudio { .. })),
+            "muted and unmuted between ticks: nothing stops"
+        );
+
+        packs.set_muted("test.script", false);
+        let mut api1 = script_pack("oss.sound('sounds/x.ogg')");
+        api1.files.insert("sounds/x.ogg".into(), vec![0; 64]);
+        let out = packs.start(&api1, 1, reserved());
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, Request::Sound { ogg: false, .. })),
+            "{out:?}"
+        );
+    }
+
     /// A script that loops forever is stopped after three overruns and says
     /// so; the ship flies the whole time.
     #[test]
@@ -2392,6 +2534,55 @@ mod tests {
         let got = lines(&packs);
         assert_eq!(got.len(), 4, "{got:?}");
         assert!(got[3].ends_with("enter Arena One"), "{got:?}");
+    }
+
+    /// Online, the way `Sandbox` calls `Packs`: the game is built in the
+    /// connection's first arena (`Sandbox::new_online` tells the packs), the
+    /// zone's packs start on the first pump, then an arena change leaves and
+    /// enters. Each pack hears `on_load`, then `on_arena_enter` with the
+    /// arena's name (which `oss.arena_name()` gives in both), and
+    /// `on_arena_leave` only after an enter, with no arena name.
+    #[test]
+    fn online_packs_hear_the_first_arena() {
+        let src = "function on_load() print('load ' .. tostring(oss.arena_name())) end\n\
+                   function on_arena_enter(n) print('enter ' .. n .. ' ' .. tostring(oss.arena_name())) end\n\
+                   function on_arena_leave() print('leave ' .. tostring(oss.arena_name())) end";
+        let lines = |packs: &Packs| {
+            packs
+                .console_text()
+                .into_iter()
+                .filter_map(|l| {
+                    let (_, said) = l.split_once("] ")?;
+                    ["load", "enter", "leave"]
+                        .iter()
+                        .any(|w| said.starts_with(w))
+                        .then(|| said.to_owned())
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut packs = Packs::default();
+        // `Sandbox::new_online`, before any pack runs.
+        packs.arena(Some("Arena One"));
+        // The first pump starts the zone's pack.
+        packs.start(&script_pack(src), 3, reserved());
+        assert_eq!(
+            lines(&packs),
+            ["load Arena One", "enter Arena One Arena One"]
+        );
+        // An arena change: `leave_arena`, then `enter_arena` once the map
+        // is in.
+        packs.arena(None);
+        packs.map_loaded();
+        packs.arena(Some("Arena Two"));
+        assert_eq!(
+            lines(&packs),
+            [
+                "load Arena One",
+                "enter Arena One Arena One",
+                "leave nil",
+                "enter Arena Two Arena Two",
+            ]
+        );
     }
 
     /// `oss.is_wall` is nil until the client has a map, then reads the
@@ -3426,9 +3617,9 @@ mod tests {
     }
 
     /// Time Trial's "inside a wall" check as the game runs it online: the
-    /// packs are started after the game is built with the arena's map, and
-    /// are never told `on_arena_enter` (the pack takes the arena from
-    /// `oss.arena_name()`). They see that map's walls from the first tick,
+    /// packs are started after the game is built with the arena's map (the
+    /// pack takes the arena from `oss.arena_name()`). They see that map's
+    /// walls from the first tick,
     /// so a course with a gate in a wall is "for another map". After an
     /// arena change they see no walls until the new map is in, so the check
     /// does not judge the new arena's course by the old arena's map.

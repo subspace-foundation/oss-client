@@ -19,7 +19,7 @@ they are written from, copied unchanged from the Open SubSpace extension spec
 repository, `subspace-foundation/subspace-extensions`, at commit `ee69224`:
 
 - `lua-sandbox.md`: `lua-sandbox` 0.2.0
-- `lua-client-api.md`: `lua-client-api` 0.12.0, copied from commit `47036a4`, the change that adds API 2's widgets
+- `lua-client-api.md`: `lua-client-api` 0.13.0, copied from commit `0af2ccb`, the change that adds API 2's sound and music
 - `lua-server-api.md`: `lua-server-api` 0.2.0
 
 `tests/luals.rs` checks the stubs against these pages in both directions, so

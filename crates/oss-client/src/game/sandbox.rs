@@ -405,6 +405,10 @@ impl Sandbox {
         for (name, data) in files {
             s.load_lvz(&name, &data);
         }
+        // The first arena of the connection: packs hear `on_arena_enter`
+        // here, and ones started later (the zone's, on the first pump) hear
+        // it right after `on_load`. Later arenas go through `enter_arena`.
+        s.packs_enter_arena();
         for ev in early_chat {
             if let SessionEvent::Chat {
                 kind, name, text, ..
@@ -721,7 +725,7 @@ impl Sandbox {
                     self.ship_radius(id, kind),
                     stock_radius,
                     sheet,
-                    self.cosmetics.stock_ships,
+                    self.cosmetics.hidden,
                 )
             })
             .and_then(|sp| {
@@ -2769,10 +2773,7 @@ impl Sandbox {
             self.map_revision,
         );
         self.message(format!("Entered arena {arena}."), color::GREEN);
-        let out = self
-            .pack_host
-            .arena(Some(&self.pack_arena_name().unwrap_or_default()));
-        self.pack_requests(out);
+        self.packs_enter_arena();
     }
 
     /// Adds an LVZ file's objects (logged and skipped if it doesn't parse).
@@ -3742,9 +3743,9 @@ mod tests {
         wear(&mut s, 3, 0);
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 3));
         // ... and drawn stock for a viewer who asked for stock ships.
-        s.cosmetics.stock_ships = true;
+        s.cosmetics.hidden = true;
         assert_eq!(s.ship_frame(0, 0, direction, roll), stock, "stock ships");
-        s.cosmetics.stock_ships = false;
+        s.cosmetics.hidden = false;
 
         // A Javelin skin on a Warbird is drawn stock.
         wear(&mut s, 4, 0);
@@ -3763,7 +3764,7 @@ mod tests {
         assert_eq!(s.ship_frame(0, 0, direction, roll), stock, "not a skin");
         wear(&mut s, 5, 40);
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
-        s.cosmetics.stock_ships = true;
+        s.cosmetics.hidden = true;
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
     }
 

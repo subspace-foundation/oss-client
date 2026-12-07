@@ -82,6 +82,9 @@ pub struct Manifest {
     pub min_ext_protocol: u8,
     pub requires: Vec<String>,
     pub conflicts: Vec<String>,
+    /// The pack only changes how players look: always optional, and the
+    /// player can turn every cosmetic pack off. Self-declared.
+    pub cosmetic: bool,
     /// `[files]`: pack path to lower-case hex SHA-256, if present.
     pub files: Option<BTreeMap<String, String>>,
     /// The `[[ship_sheet]]` tables as written. A bad one doesn't make the
@@ -184,7 +187,8 @@ fn file_type_ok(path: &str) -> bool {
     };
     let allowed: &[&str] = match path.split('/').next() {
         Some("scripts") => &["lua"],
-        Some("sounds") => &["wav", "wa2"],
+        // `ogg` needs script API 2: checked with the manifest.
+        Some("sounds") => &["wav", "wa2", "ogg"],
         Some("assets") => &["png", "bmp", "bm2", "wav", "wa2", "json", "txt"],
         _ => &[],
     };
@@ -426,6 +430,12 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
     };
     let requires = m.id_list("requires", &pack_id)?;
     let conflicts = m.id_list("conflicts", &pack_id)?;
+    let cosmetic = match m.item("cosmetic") {
+        None => false,
+        Some(item) => item
+            .as_bool()
+            .ok_or_else(|| wrong_type("cosmetic", "true or false"))?,
+    };
     let files = match m.item("files") {
         None => None,
         Some(item) => {
@@ -493,6 +503,7 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
         min_ext_protocol,
         requires,
         conflicts,
+        cosmetic,
         files,
         ship_sheets: sheet_decls(doc.as_table()),
         lighting: crate::lighting::LightingDecl::from_manifest(doc.as_table()),
@@ -1033,15 +1044,19 @@ pub fn validate_archive(bytes: &[u8], api: u8, ext: u8) -> Result<Pack, PackErro
     }
     let mut manifest_bytes = Vec::new();
     let mut files = BTreeMap::new();
+    let mut oggs = Vec::new();
     for e in entries.iter().filter(|e| !e.is_dir()) {
         let data = read_entry(bytes, e)?;
         if e.name == "manifest.toml" {
             manifest_bytes = data;
         } else {
+            if is_ogg(&e.name) {
+                oggs.push(e.name.clone());
+            }
             files.insert(e.name.clone(), data);
         }
     }
-    let mut pack = finish(&manifest_bytes, files, api, ext, true)?;
+    let mut pack = finish(&manifest_bytes, files, &oggs, api, ext, true)?;
     pack.archive_sha256 = Some(sha256(bytes));
     Ok(pack)
 }
@@ -1054,11 +1069,17 @@ fn missing_manifest() -> PackError {
     )
 }
 
-/// Steps 8 to 10 of the archive checks: the manifest, `[files]` (required
-/// in an archive, optional in a loose directory) and the entry script.
+fn is_ogg(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| e == "ogg")
+}
+
+/// Steps 8 to 11 of the archive checks: the manifest, Ogg files in an API 1
+/// pack (`oggs` in the zip directory's order), `[files]` (required in an
+/// archive, optional in a loose directory) and the entry script.
 fn finish(
     manifest_bytes: &[u8],
     files: BTreeMap<String, Vec<u8>>,
+    oggs: &[String],
     api: u8,
     ext: u8,
     archive: bool,
@@ -1071,6 +1092,15 @@ fn finish(
         )
     })?;
     let manifest = validate_manifest(text, api, ext)?;
+    if manifest.api_version < 2
+        && let Some(p) = oggs.first()
+    {
+        return Err(PackError::new(
+            "needs_api_2",
+            Some(p),
+            format!("{p} is Ogg Vorbis audio, which needs api_version 2 or later."),
+        ));
+    }
     match &manifest.files {
         None if archive => {
             return Err(PackError::new(
@@ -1220,7 +1250,8 @@ pub fn load_dir(dir: &Path, api: u8, ext: u8) -> Result<Pack, PackError> {
         }
     }
     let manifest_bytes = manifest_bytes.ok_or_else(missing_manifest)?;
-    finish(&manifest_bytes, files, api, ext, false)
+    let oggs: Vec<String> = files.keys().filter(|p| is_ogg(p)).cloned().collect();
+    finish(&manifest_bytes, files, &oggs, api, ext, false)
 }
 
 /// Loads `--pack <dir|zip>`: a directory as a loose pack, anything else as

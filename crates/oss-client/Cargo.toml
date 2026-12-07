@@ -36,6 +36,9 @@ png = "0.18"
 # Rasterises the title wordmark's typeface (fonts/, OFL) at start-up.
 ab_glyph = "0.2"
 cpal = "0.18"
+# Ogg Vorbis for packs' music and sounds: pure Rust, so the browser build
+# decodes it too.
+lewton = "0.10"
 env_logger = "0.11"
 # The clock above the radar. Already in the tree under env_logger; this only asks
 # it for the system time zone, which std has no way to read.

@@ -22,6 +22,7 @@ pub mod client;
 pub mod graphics;
 #[cfg(feature = "lua")]
 mod guards;
+pub mod sound;
 pub mod store;
 mod value;
 pub mod widgets;
@@ -312,12 +313,20 @@ pub enum Effect {
     Print(String),
     /// `oss.send`: a `DATA` payload, stamped with the pack's own index.
     Send { pack_idx: u16, payload: Vec<u8> },
-    /// `oss.sound`: play one of the pack's sounds.
+    /// `oss.sound`: play one of the pack's sounds. `opts` holds an API 2
+    /// pack's pitch and key (the defaults when it gave none); an API 1
+    /// pack's sounds have none.
     Sound {
         asset: String,
         volume: f64,
         pos: Option<(f64, f64)>,
+        opts: Option<Box<sound::Options>>,
     },
+    /// `oss.stop_sound` (API 2): stop the pack's sound with this key, if it
+    /// is still playing.
+    StopSound(String),
+    /// `oss.music` (API 2): the pack's music track changes.
+    Music(Box<sound::Music>),
     /// A drawing call. `style` holds an API 2 pack's options for it (empty
     /// when it gave none); an API 1 pack's draws have none.
     Draw {

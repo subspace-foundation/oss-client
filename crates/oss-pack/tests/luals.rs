@@ -552,6 +552,16 @@ fn the_client_stub_matches_the_spec() {
         );
         set.extend(widget_style.iter().cloned());
     }
+    // Sound and music (API 2): the options of `oss.sound` and `oss.music`.
+    for (heading, class) in [
+        ("### Sound options", "oss.SoundOptions"),
+        ("### Music", "oss.MusicOptions"),
+    ] {
+        let set = options.entry(class.to_string()).or_default();
+        for row in spec.table_after(heading) {
+            set.extend(cell_names(&row[0]));
+        }
+    }
     let stub_options: BTreeMap<String, BTreeSet<String>> = stub
         .classes
         .iter()

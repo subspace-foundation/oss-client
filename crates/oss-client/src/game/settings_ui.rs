@@ -138,12 +138,15 @@ enum Row {
     /// Client-only effects ([`crate::config::Cosmetics`]).
     Trails,
     RadarView,
-    StockShips,
+    /// "Show cosmetics" (pack-format, "Cosmetic packs").
+    ShowCosmetics,
     EnginePitch,
     Mute,
     Volume,
     /// The loudness of one kind of sound, on top of the volume.
     Mix(Category),
+    /// "Allow pack music".
+    PackMusicAllowed,
     Palette,
     InterfaceSize,
     Key(Action),
@@ -201,8 +204,9 @@ impl Row {
             | Row::Vsync
             | Row::Trails
             | Row::RadarView
-            | Row::StockShips
+            | Row::ShowCosmetics
             | Row::EnginePitch
+            | Row::PackMusicAllowed
             | Row::Mute => Kind::Toggle,
             Row::Palette => Kind::Choice,
             Row::Key(_) | Row::Pad(_) | Row::Macro(_) => Kind::Parts,
@@ -409,12 +413,12 @@ impl SettingsUi {
                 Row::Vsync,
                 Row::Trails,
                 Row::RadarView,
-                Row::StockShips,
+                Row::ShowCosmetics,
             ],
             Section::Audio => [Row::Mute, Row::Volume]
                 .into_iter()
                 .chain(Category::ALL.into_iter().map(Row::Mix))
-                .chain([Row::EnginePitch])
+                .chain([Row::PackMusicAllowed, Row::EnginePitch])
                 .collect(),
             Section::Accessibility => vec![Row::Palette, Row::InterfaceSize],
             Section::Keys => Action::ALL
@@ -638,11 +642,14 @@ impl SettingsUi {
             Row::Vsync => self.cfg.vsync = !self.cfg.vsync,
             Row::Trails => self.cfg.cosmetics.trails = !self.cfg.cosmetics.trails,
             Row::RadarView => self.cfg.cosmetics.radar_view = !self.cfg.cosmetics.radar_view,
-            Row::StockShips => self.cfg.cosmetics.stock_ships = !self.cfg.cosmetics.stock_ships,
+            Row::ShowCosmetics => self.cfg.cosmetics.hidden = !self.cfg.cosmetics.hidden,
             Row::EnginePitch => {
                 self.cfg.cosmetics.engine_pitch = !self.cfg.cosmetics.engine_pitch;
             }
             Row::Mute => self.cfg.mute = !self.cfg.mute,
+            Row::PackMusicAllowed => {
+                self.cfg.mix.pack_music_allowed = !self.cfg.mix.pack_music_allowed;
+            }
             _ => {}
         }
     }
@@ -761,7 +768,7 @@ impl SettingsUi {
             Row::Vsync => "Vsync".into(),
             Row::Trails => "Bomb trails".into(),
             Row::RadarView => "Radar view box".into(),
-            Row::StockShips => "Stock ships only".into(),
+            Row::ShowCosmetics => "Show cosmetics".into(),
             Row::EnginePitch => "Engine pitch".into(),
             Row::Mute => "Mute".into(),
             Row::Volume => "Volume".into(),
@@ -771,8 +778,10 @@ impl SettingsUi {
                 Category::Voice => "Voice",
                 Category::Engine => "Engine",
                 Category::Packs => "Pack sounds",
+                Category::PackMusic => "Pack music",
             }
             .into(),
+            Row::PackMusicAllowed => "Allow pack music".into(),
             Row::Palette => "Colour palette".into(),
             Row::InterfaceSize => "Interface size".into(),
             Row::Key(a) | Row::Pad(a) => action_title(a),
@@ -799,11 +808,12 @@ impl SettingsUi {
             Row::Vsync => on(self.cfg.vsync),
             Row::Trails => on(self.cfg.cosmetics.trails),
             Row::RadarView => on(self.cfg.cosmetics.radar_view),
-            Row::StockShips => on(self.cfg.cosmetics.stock_ships),
+            Row::ShowCosmetics => on(!self.cfg.cosmetics.hidden),
             Row::EnginePitch => on(self.cfg.cosmetics.engine_pitch),
             Row::Mute => on(self.cfg.mute),
             Row::Volume => self.cfg.volume.to_string(),
             Row::Mix(cat) => self.cfg.mix.get(cat).to_string(),
+            Row::PackMusicAllowed => on(self.cfg.mix.pack_music_allowed),
             Row::Palette => self.cfg.palette.name().replace('_', " "),
             Row::InterfaceSize => match self.cfg.ui_scale {
                 0 => "normal".into(),
@@ -858,8 +868,8 @@ impl SettingsUi {
                 "Outlines the part of the map on screen. Only you see it. Applies when saved."
                     .into()
             }
-            Row::StockShips => {
-                "Draws every ship skin, yours included, as the stock ship. Only you see it. Applies when saved."
+            Row::ShowCosmetics => {
+                "Off: every ship skin, yours included, is drawn as the stock ship, and no cosmetic pack (name effects, auras) runs. Only you see it. Applies when saved."
                     .into()
             }
             Row::EnginePitch => {
@@ -877,10 +887,12 @@ impl SettingsUi {
                 Category::Voice => "Voice clips from packs. Applies when saved.",
                 Category::Engine => "Thrust. Applies when saved.",
                 Category::Packs => {
-                    "Sounds from the zone's packs, other than voice clips. Applies when saved."
+                    "Sounds from packs, as a share of Weapons. Applies when saved."
                 }
+                Category::PackMusic => "Music from packs. Applies when saved.",
             }
             .into(),
+            Row::PackMusicAllowed => "Off: no pack plays music. Applies when saved.".into(),
             Row::Palette => match self.cfg.palette {
                 PaletteKind::Standard => "Continuum's own colours.",
                 PaletteKind::Deuteranopia => "For red-green colour blindness (green-weak).",
@@ -1288,7 +1300,7 @@ mod tests {
         press(&mut ui, &[KeyCode::ArrowUp]);
         assert_eq!(
             ui.current(),
-            Some(Row::StockShips),
+            Some(Row::ShowCosmetics),
             "Up from the top goes round"
         );
         press(&mut ui, &[KeyCode::ArrowDown]);
@@ -1308,17 +1320,18 @@ mod tests {
         assert_eq!(ui.cfg.scale, None);
     }
 
-    /// The client-only effects are toggles, off by default: trails, the
-    /// radar view box and stock ships at the foot of Video, engine pitch at
-    /// the foot of Audio.
+    /// The client-only effects are toggles: trails, the radar view box (off
+    /// by default) and Show cosmetics (on) at the foot of Video, engine
+    /// pitch at the foot of Audio.
     #[test]
     fn the_effects_toggle() {
         let mut ui = SettingsUi::new(Config::default());
         press(&mut ui, &[KeyCode::ArrowUp]);
-        assert_eq!(ui.current(), Some(Row::StockShips));
-        assert_eq!(ui.value(Row::StockShips), "Off");
+        assert_eq!(ui.current(), Some(Row::ShowCosmetics));
+        assert_eq!(ui.value(Row::ShowCosmetics), "On");
         press(&mut ui, &[KeyCode::Enter]);
-        assert!(ui.cfg.cosmetics.stock_ships);
+        assert!(ui.cfg.cosmetics.hidden);
+        assert_eq!(ui.value(Row::ShowCosmetics), "Off");
         press(&mut ui, &[KeyCode::ArrowUp, KeyCode::ArrowUp]);
         assert_eq!(ui.current(), Some(Row::Trails));
         assert_eq!(ui.value(Row::Trails), "Off");

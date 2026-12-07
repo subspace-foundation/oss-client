@@ -1,0 +1,1148 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.13.0",
+  "description": "Sound and music for API 2 packs: sound options, keyed sounds, oss.stop_sound and oss.music.",
+  "cases": [
+    {
+      "id": "v1-has-no-music",
+      "description": "An API 1 pack has no oss.music or oss.stop_sound, and its sound effect has no pitch or key.",
+      "section": "sound-and-music-api-2",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 1,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "local ok = oss.sound('sounds/zap.wav', 0.5)\nreturn oss.music == nil, oss.stop_sound == nil, ok"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true,
+              true,
+              true
+            ],
+            "effects": [
+              {
+                "sound": {
+                  "asset": "sounds/zap.wav",
+                  "volume": 0.5,
+                  "x": null,
+                  "y": null
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "v1-sound-table-is-an-error",
+      "description": "In an API 1 pack a table as oss.sound's second argument is still a wrong type.",
+      "section": "sound-and-music-api-2",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 1,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "function f() return oss.sound('sounds/zap.wav', { volume = 0.5 }) end",
+        "steps": [
+          {
+            "call": "f",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "sound-options",
+      "description": "Every sound option, given in a table.",
+      "section": "sound-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "return oss.sound('sounds/hum.wav', { volume = 0.25, x = 4000, y = 5000, pitch = 1.5, key = 'engine' })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "sound": {
+                  "asset": "sounds/hum.wav",
+                  "volume": 0.25,
+                  "x": 4000,
+                  "y": 5000,
+                  "pitch": 1.5,
+                  "key": "engine"
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "sound-options-defaults",
+      "description": "An empty table plays at full volume, unplaced, at pitch 1, with no key.",
+      "section": "sound-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "return oss.sound('sounds/zap.wav', {})"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "sound": {
+                  "asset": "sounds/zap.wav",
+                  "volume": 1,
+                  "x": null,
+                  "y": null,
+                  "pitch": 1,
+                  "key": null
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "sound-api-1-form-in-api-2",
+      "description": "The API 1 form still works in an API 2 pack, its volume still clamped, and its effect has pitch and key.",
+      "section": "sound-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "oss.sound('sounds/zap.wav', 3, 10, 20)\noss.sound('sounds/hum.wav')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "sound": {
+                  "asset": "sounds/zap.wav",
+                  "volume": 1,
+                  "x": 10,
+                  "y": 20,
+                  "pitch": 1,
+                  "key": null
+                }
+              },
+              {
+                "sound": {
+                  "asset": "sounds/hum.wav",
+                  "volume": 1,
+                  "x": null,
+                  "y": null,
+                  "pitch": 1,
+                  "key": null
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "sound-ogg",
+      "description": "An Ogg Vorbis sound plays like any other.",
+      "section": "sound-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "return oss.sound('sounds/theme.ogg', { pitch = 0.5 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "sound": {
+                  "asset": "sounds/theme.ogg",
+                  "volume": 1,
+                  "x": null,
+                  "y": null,
+                  "pitch": 0.5,
+                  "key": null
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "sound-option-errors",
+      "description": "A value out of range, a wrong type, or only one of x and y is a runtime error, and plays nothing.",
+      "section": "sound-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "function pitch_low() return oss.sound('sounds/zap.wav', { pitch = 0.4 }) end\nfunction pitch_high() return oss.sound('sounds/zap.wav', { pitch = 2.5 }) end\nfunction volume_high() return oss.sound('sounds/zap.wav', { volume = 1.5 }) end\nfunction volume_text() return oss.sound('sounds/zap.wav', { volume = 'loud' }) end\nfunction x_only() return oss.sound('sounds/zap.wav', { x = 10 }) end\nfunction x_nan() return oss.sound('sounds/zap.wav', { x = 0/0, y = 1 }) end\nfunction key_number() return oss.sound('sounds/zap.wav', { key = 7 }) end",
+        "steps": [
+          {
+            "call": "pitch_low",
+            "args": []
+          },
+          {
+            "call": "pitch_high",
+            "args": []
+          },
+          {
+            "call": "volume_high",
+            "args": []
+          },
+          {
+            "call": "volume_text",
+            "args": []
+          },
+          {
+            "call": "x_only",
+            "args": []
+          },
+          {
+            "call": "x_nan",
+            "args": []
+          },
+          {
+            "call": "key_number",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "sound-key-length",
+      "description": "A key is 1 to 64 bytes.",
+      "section": "sound-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "function empty() return oss.sound('sounds/zap.wav', { key = '' }) end\nfunction long() return oss.sound('sounds/zap.wav', { key = string.rep('k', 65) }) end\nfunction max() return oss.sound('sounds/zap.wav', { key = string.rep('k', 64) }) end",
+        "steps": [
+          {
+            "call": "empty",
+            "args": []
+          },
+          {
+            "call": "long",
+            "args": []
+          },
+          {
+            "call": "max",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "sound": {
+                    "asset": "sounds/zap.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "sound-unknown-keyed",
+      "description": "A keyed sound the pack does not contain returns false and gives no effect.",
+      "section": "sound-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "return oss.sound('sounds/missing.ogg', { key = 'engine' })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "stop-sound",
+      "description": "oss.stop_sound returns nothing and gives its effect; a key that is not 1 to 64 bytes is a runtime error.",
+      "section": "sound-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "function stop() return oss.stop_sound('engine') end\nfunction bad() oss.stop_sound(nil) end\nfunction empty() oss.stop_sound('') end",
+        "steps": [
+          {
+            "call": "stop",
+            "args": []
+          },
+          {
+            "call": "bad",
+            "args": []
+          },
+          {
+            "call": "empty",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "stop_sound": {
+                    "key": "engine"
+                  }
+                }
+              ]
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "sound-quota-counts-keyed",
+      "description": "Keyed and unkeyed sounds share the 8 a second, which start again in the next second.",
+      "section": "sound-options",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "function burst()\n  local n = 0\n  for i = 1, 5 do if oss.sound('sounds/hum.wav', { key = 'engine' }) then n = n + 1 end end\n  for i = 1, 5 do if oss.sound('sounds/zap.wav') then n = n + 1 end end\n  return n\nend",
+        "steps": [
+          {
+            "call": "burst",
+            "args": [],
+            "at_ms": 0
+          },
+          {
+            "call": "burst",
+            "args": [],
+            "at_ms": 1000
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                8
+              ],
+              "effects": [
+                {
+                  "sound": {
+                    "asset": "sounds/hum.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": "engine"
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/hum.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": "engine"
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/hum.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": "engine"
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/hum.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": "engine"
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/hum.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": "engine"
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/zap.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": null
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/zap.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": null
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/zap.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": null
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                8
+              ],
+              "effects": [
+                {
+                  "sound": {
+                    "asset": "sounds/hum.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": "engine"
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/hum.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": "engine"
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/hum.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": "engine"
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/hum.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": "engine"
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/hum.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": "engine"
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/zap.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": null
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/zap.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": null
+                  }
+                },
+                {
+                  "sound": {
+                    "asset": "sounds/zap.wav",
+                    "volume": 1,
+                    "x": null,
+                    "y": null,
+                    "pitch": 1,
+                    "key": null
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "music-plays",
+      "description": "A track with the defaults filled in.",
+      "section": "music",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "return oss.music('sounds/theme.ogg')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "music": {
+                  "asset": "sounds/theme.ogg",
+                  "volume": 1,
+                  "loop": true,
+                  "fade": 0,
+                  "crossfade": 0
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "music-options",
+      "description": "Every music option.",
+      "section": "music",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "return oss.music('sounds/calm.ogg', { volume = 0.5, loop = false, fade = 2, crossfade = 1.5 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "music": {
+                  "asset": "sounds/calm.ogg",
+                  "volume": 0.5,
+                  "loop": false,
+                  "fade": 2,
+                  "crossfade": 1.5
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "music-wav",
+      "description": "A WAV sound can be the track too.",
+      "section": "music",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "return oss.music('sounds/hum.wav', { volume = 0.1 })"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              true
+            ],
+            "effects": [
+              {
+                "music": {
+                  "asset": "sounds/hum.wav",
+                  "volume": 0.1,
+                  "loop": true,
+                  "fade": 0,
+                  "crossfade": 0
+                }
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "music-stop",
+      "description": "oss.music(nil) stops the track over fade; crossfade is ignored.",
+      "section": "music",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "function stop() return oss.music(nil, { fade = 3, crossfade = 9 }) end\nfunction stop_now() return oss.music(nil) end",
+        "steps": [
+          {
+            "call": "stop",
+            "args": [],
+            "at_ms": 0
+          },
+          {
+            "call": "stop_now",
+            "args": [],
+            "at_ms": 1000
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "music": {
+                    "asset": null,
+                    "volume": 1,
+                    "loop": true,
+                    "fade": 3,
+                    "crossfade": 0
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "music": {
+                    "asset": null,
+                    "volume": 1,
+                    "loop": true,
+                    "fade": 0,
+                    "crossfade": 0
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "music-unknown",
+      "description": "A track the pack does not contain returns false and changes nothing.",
+      "section": "music",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "return oss.music('sounds/missing.ogg')"
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "music-quota",
+      "description": "At most 2 music changes in a second of host time, counted in whole seconds.",
+      "section": "music",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "function play(a) return oss.music(a) end\nfunction three() return oss.music('sounds/theme.ogg'), oss.music('sounds/calm.ogg'), oss.music(nil) end",
+        "steps": [
+          {
+            "call": "three",
+            "args": [],
+            "at_ms": 0
+          },
+          {
+            "call": "play",
+            "args": [
+              "sounds/theme.ogg"
+            ],
+            "at_ms": 999
+          },
+          {
+            "call": "play",
+            "args": [
+              "sounds/calm.ogg"
+            ],
+            "at_ms": 1000
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true,
+                true,
+                false
+              ],
+              "effects": [
+                {
+                  "music": {
+                    "asset": "sounds/theme.ogg",
+                    "volume": 1,
+                    "loop": true,
+                    "fade": 0,
+                    "crossfade": 0
+                  }
+                },
+                {
+                  "music": {
+                    "asset": "sounds/calm.ogg",
+                    "volume": 1,
+                    "loop": true,
+                    "fade": 0,
+                    "crossfade": 0
+                  }
+                }
+              ]
+            },
+            {
+              "values": [
+                false
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "music": {
+                    "asset": "sounds/calm.ogg",
+                    "volume": 1,
+                    "loop": true,
+                    "fade": 0,
+                    "crossfade": 0
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "music-option-errors",
+      "description": "A wrong type or a value out of range is a runtime error, and changes nothing.",
+      "section": "music",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "api_version": 2,
+          "sounds": [
+            "sounds/hum.wav",
+            "sounds/zap.wav",
+            "sounds/theme.ogg",
+            "sounds/calm.ogg"
+          ]
+        },
+        "source": "function fade_long() return oss.music('sounds/theme.ogg', { fade = 10.5 }) end\nfunction cross_neg() return oss.music('sounds/theme.ogg', { crossfade = -1 }) end\nfunction loop_text() return oss.music('sounds/theme.ogg', { loop = 'yes' }) end\nfunction vol_neg() return oss.music('sounds/theme.ogg', { volume = -0.1 }) end\nfunction asset_num() return oss.music(5) end\nfunction stop_fade_long() return oss.music(nil, { fade = 11 }) end\nfunction edge() return oss.music('sounds/theme.ogg', { fade = 10, crossfade = 0, volume = 0 }) end",
+        "steps": [
+          {
+            "call": "fade_long",
+            "args": []
+          },
+          {
+            "call": "cross_neg",
+            "args": []
+          },
+          {
+            "call": "loop_text",
+            "args": []
+          },
+          {
+            "call": "vol_neg",
+            "args": []
+          },
+          {
+            "call": "asset_num",
+            "args": []
+          },
+          {
+            "call": "stop_fade_long",
+            "args": []
+          },
+          {
+            "call": "edge",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "values": [
+                true
+              ],
+              "effects": [
+                {
+                  "music": {
+                    "asset": "sounds/theme.ogg",
+                    "volume": 0,
+                    "loop": true,
+                    "fade": 10,
+                    "crossfade": 0
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}

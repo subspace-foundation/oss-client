@@ -66,7 +66,7 @@ A pack folder looks like this:
 my-pack/
   manifest.toml        required: the pack's id, version, name, description...
   scripts/main.lua     the script that runs when the pack loads
-  sounds/...           .wav or .wa2
+  sounds/...           .wav or .wa2 (and .ogg in an API 2 pack)
   assets/...           .png, .bmp, .bm2, .wav, .wa2, .json, .txt
   .luarc.json          editor settings (see below); not part of the pack
   .luals/              the API stubs the editor completes from; not part of the pack
@@ -472,6 +472,48 @@ end
 - **Limits.** At most 64 widgets, 8 of them windows, in one hook call, each
   counting as one of the 1000 drawing calls. A list holds at most 1000 rows
   and draws only the ones in view.
+
+## Sound and music (API 2)
+
+An API 2 pack can shape its sounds and play music. The player's levels always come
+first: pack sounds play under the Weapons level, as a share of it ("Pack sounds");
+music has its own "Pack music" level, 30 by default; and "Allow pack music" turns all
+pack music off. A pack never learns any of them.
+
+```lua
+-- A hum that a new start replaces instead of stacking, a little higher.
+oss.sound('sounds/hum.wav', { key = 'hum', pitch = 1.2, volume = 0.5 })
+oss.stop_sound('hum')
+-- A track that fades in over 2 seconds; a later one crossfades it out.
+oss.music('sounds/theme.ogg', { volume = 0.6, fade = 2 })
+oss.music('sounds/calm.ogg', { crossfade = 3 })
+oss.music(nil, { fade = 2 })   -- fade the music out
+```
+
+- `pitch` is 0.5 to 2. `key` is 1 to 64 bytes and belongs to the pack.
+- A placed sound (`x`, `y`) is heard from the nearest edge of the screen when it is
+  off screen.
+- At most 16 of a pack's sounds play at once, and the oldest stops first. When the
+  mixer is full, the game's own sounds take a pack's voice.
+- Each pack has one track. Of all packs' tracks, the one started most recently is
+  heard, and the others play on in silence. At most 2 music changes a second.
+- Music may be Ogg Vorbis (`.ogg`), which only an API 2 pack may contain
+  (`needs_api_2` otherwise). A sound is at most 10 seconds, 1 or 2 channels, 8 to
+  48 kHz; a pack's decoded sounds are at most 16 MiB. Music has no length limit: it
+  is decoded as it plays.
+- A pack's sounds and music stop when it stops or reloads.
+
+A pack whose manifest says `cosmetic = true` only changes how players look (name
+effects, ship auras). For the player that means:
+- it is always optional: a zone that lists it as required gets it as optional, and the
+  Packs menu can turn it off like any optional pack;
+- Settings, Video, **Show cosmetics** (on by default; `[effects] show_cosmetics` in the
+  settings file) turns off all of them at once, along with ship skins. With it off, no
+  cosmetic pack runs, ones that arrive later don't start, and the Packs menu shows them
+  as "off: Show cosmetics is off". Turning it back on starts them again, except any the
+  player turned off one by one.
+
+The flag is the pack's own claim; it gives the pack no extra trust.
 
 ## The selected ship and the chat line
 
