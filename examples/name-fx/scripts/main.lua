@@ -58,41 +58,57 @@ local ASKED = false    -- HELLO sent in this arena
 
 -- ---- the zone's messages ---------------------------------------------------
 
-local function entries(payload, all)
+-- Reads a message by the spec's rules, checked in its order: the message
+-- ({ msg = 'hello' }, or { msg = 'all' or 'set', entries = { { pid =,
+-- effect = }, ... } }), or nil and 'truncated', 'unknown_msg' or
+-- 'malformed'. A global, so the tests can run the spec's vectors through it.
+function decode(payload)
+  local kind = payload:byte(1)
+  if not kind then
+    return nil, 'truncated'
+  end
+  if kind == HELLO then
+    return { msg = 'hello' }
+  end
+  if kind ~= ALL and kind ~= SET then
+    return nil, 'unknown_msg'
+  end
+  local all = kind == ALL
   local count = payload:byte(2)
-  if not count or count > MAX_ENTRIES or (not all and count == 0) then
-    return nil
+  if not count then
+    return nil, 'truncated'
+  end
+  if count > MAX_ENTRIES or (not all and count == 0) then
+    return nil, 'malformed'
   end
   if #payload < 2 + 3 * count then
-    return nil
+    return nil, 'truncated'
   end
   local out, seen = {}, {}
   for i = 0, count - 1 do
     local lo, hi, effect = payload:byte(3 + 3 * i, 5 + 3 * i)
     local pid = lo + hi * 256
     if pid == 0xFFFF or seen[pid] or (all and effect == 0) then
-      return nil
+      return nil, 'malformed'
     end
     seen[pid] = true
-    out[#out + 1] = { pid, effect }
+    out[#out + 1] = { pid = pid, effect = effect }
   end
-  return out
+  return { msg = all and 'all' or 'set', entries = out }
 end
 
+-- ALL replaces the table and SET changes it; anything else, or a message
+-- that breaks the rules, is ignored.
 function on_ext(payload)
-  local kind = payload:byte(1)
-  if kind ~= ALL and kind ~= SET then
+  local m = decode(payload)
+  if not m or m.msg == 'hello' then
     return
   end
-  local list = entries(payload, kind == ALL)
-  if not list then
-    return
-  end
-  if kind == ALL then
+  if m.msg == 'all' then
     WORN = {}
   end
-  for _, e in ipairs(list) do
-    WORN[e[1]] = e[2] ~= 0 and e[2] or nil
+  for _, e in ipairs(m.entries) do
+    WORN[e.pid] = e.effect ~= 0 and e.effect or nil
   end
 end
 
@@ -111,7 +127,8 @@ local function step()
   MEASURE = true
   BUDGET = math.min(BURSTS_PER_SEC, BUDGET + STEP * BURSTS_PER_SEC)
   -- A label measured since the last step holds its effect up; one that has
-  -- gone fades out where it was last drawn.
+  -- gone fades out, at its ship while the client draws that, else where it
+  -- was last drawn.
   for pid, s in pairs(SEEN) do
     if not (LABELS[pid] and WORN[pid]) then
       s.fade = s.fade - STEP / FADE
@@ -434,7 +451,7 @@ function on_draw_under(g)
   end
   for _, p in ipairs(oss.visible_players()) do
     local s = p.pid and SEEN[p.pid]
-    if s and p.on_screen and LABELS[p.pid] then
+    if s and p.on_screen then
       s.x, s.y = p.x + s.dx, p.y + s.dy
     end
   end

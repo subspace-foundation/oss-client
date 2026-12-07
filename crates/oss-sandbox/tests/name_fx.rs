@@ -3,13 +3,14 @@
 //! `name-effects`) run against the client API with a pretend clock: it asks
 //! the zone for the table, draws only round the labels of players who wear
 //! an effect and only on the under layer, keeps to its budget, takes an
-//! effect off when the zone says so, and ignores malformed `DATA`.
+//! effect off when the zone says so, and ignores malformed `DATA`. Its
+//! decoder passes the spec's vectors (`vectors/name-effects/`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use oss_sandbox::client::{ClientApi, ClientState, Player, Screen};
-use oss_sandbox::{Effect, Layer, Limits, Outcome, Script};
+use oss_sandbox::{DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
 
 const IDX: u16 = 3;
 const HELLO: u8 = 0x01;
@@ -68,6 +69,8 @@ struct Run {
     hud_draws: usize,
     /// What the last run of the under hook drew: each shape's key.
     under: Vec<String>,
+    /// Where: each image's x, in the order of `under`.
+    under_x: Vec<f64>,
 }
 
 impl Run {
@@ -104,6 +107,7 @@ impl Run {
             bursts: Vec::new(),
             hud_draws: 0,
             under: Vec::new(),
+            under_x: Vec::new(),
         };
         run.take(&load);
         run
@@ -143,18 +147,22 @@ impl Run {
                 .count();
             let o = self.script.draw(Layer::Under, screen(), self.now);
             self.take(&o);
-            self.under = o
+            (self.under, self.under_x) = o
                 .effects
                 .iter()
                 .filter_map(|e| match e {
-                    Effect::Draw { layer, style, .. } => {
+                    Effect::Draw { layer, style, op } => {
                         assert_eq!(*layer, Layer::Under);
                         let key = style.as_ref().and_then(|s| s.key.clone());
-                        Some(key.expect("every shape is keyed"))
+                        let x = match op {
+                            DrawOp::Image { x, .. } => *x,
+                            _ => f64::NAN,
+                        };
+                        Some((key.expect("every shape is keyed"), x))
                     }
                     _ => None,
                 })
-                .collect();
+                .unzip();
         }
     }
 
@@ -282,4 +290,115 @@ fn it_keeps_to_its_budget() {
     assert!((10..14).all(|p| !halo_only(p)), "{:?}", r.under);
     assert!((14..22).all(halo_only), "{:?}", r.under);
     assert!(r.under.len() <= 4 * 5 + 8, "{} shapes", r.under.len());
+}
+
+/// A label that drops out of the nearest 12 while still on screen fades out
+/// at its ship, following it, not at a fixed place in the world.
+#[test]
+fn a_label_leaving_the_nearest_twelve_fades_at_its_ship() {
+    let mut visible = Vec::new();
+    let mut worn = Vec::new();
+    for i in 0..12u16 {
+        visible.push(pilot(i64::from(10 + i), f64::from(i) * 8.0, 0.0));
+        worn.push((10 + i, 1));
+    }
+    worn.push((99, 1));
+    let mut r = Run::new(visible.clone());
+    r.ext(&entries(ALL, &worn));
+    r.run(1000);
+    assert!(r.drawn().contains(&21), "the 12th nearest is drawn");
+    let x_of = |r: &Run, pid: i64| {
+        r.under
+            .iter()
+            .zip(&r.under_x)
+            .filter(|(k, _)| k.starts_with(&format!("{pid}:")))
+            .map(|(_, x)| *x)
+            .fold(f64::INFINITY, f64::min)
+    };
+    // Pilot 99 comes in at the middle, so 21 is 13th and starts to fade.
+    visible.push(pilot(99, 0.0, 0.0));
+    r.script
+        .api()
+        .update(|s| s.visible_players = visible.clone());
+    r.run(100);
+    assert!(r.drawn().contains(&21), "fading");
+    let before = x_of(&r, 21);
+
+    // Fading, 21 moves 150 pixels to the right, still on screen.
+    visible[11] = pilot(21, 11.0 * 8.0 + 150.0, 0.0);
+    r.script.api().update(|s| s.visible_players = visible);
+    r.run(50);
+    assert!(r.drawn().contains(&21), "still fading");
+    let during = x_of(&r, 21);
+    assert!(
+        (during - before - 150.0).abs() < 1.0,
+        "it moved with its ship: {before} then {during}"
+    );
+    r.run(600);
+    assert!(!r.drawn().contains(&21), "faded out");
+    assert!(r.drawn().contains(&99));
+}
+
+/// The spec's decode vectors through the pack's own decoder (`decode`, a
+/// global): every message it accepts, and every error, as the spec has it.
+#[test]
+fn the_decoder_passes_the_spec_vectors() {
+    let path =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/name-effects/messages.json");
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut r = Run::new(Vec::new());
+    let mut n = 0;
+    for case in file["cases"].as_array().unwrap() {
+        if case["op"] != "decode" {
+            continue;
+        }
+        n += 1;
+        let id = case["id"].as_str().unwrap();
+        let hex = case["input"]["payload_hex"].as_str().unwrap();
+        let payload: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let o = r.script.call("decode", &[Value::String(payload)], r.now);
+        let got = o.result.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        let want = &case["expect"];
+        if let Some(err) = want.get("error") {
+            assert_eq!(got.first(), Some(&Value::Nil), "{id}");
+            assert_eq!(got.get(1).and_then(Value::as_str), err.as_str(), "{id}");
+            continue;
+        }
+        let ok = &want["ok"];
+        let Some(Value::Object(m)) = got.first() else {
+            panic!("{id}: {got:?}");
+        };
+        assert_eq!(
+            m.get("msg").and_then(Value::as_str),
+            ok["msg"].as_str(),
+            "{id}"
+        );
+        let entries: Vec<(f64, f64)> = match m.get("entries") {
+            None => Vec::new(),
+            Some(Value::Array(list)) => list
+                .iter()
+                .map(|e| match e {
+                    Value::Object(e) => (e["pid"].as_f64().unwrap(), e["effect"].as_f64().unwrap()),
+                    _ => panic!("{id}: {e:?}"),
+                })
+                .collect(),
+            Some(Value::Object(o)) if o.is_empty() => Vec::new(),
+            Some(other) => panic!("{id}: {other:?}"),
+        };
+        let want_entries: Vec<(f64, f64)> = ok
+            .get("entries")
+            .and_then(|e| e.as_array())
+            .map(|list| {
+                list.iter()
+                    .map(|e| (e["pid"].as_f64().unwrap(), e["effect"].as_f64().unwrap()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(entries, want_entries, "{id}");
+    }
+    assert_eq!(n, 19, "decode cases");
 }

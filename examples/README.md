@@ -17,7 +17,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Time Trial](time-trial) | `foundation.time-trial` | 1.2.1 | `bbd4271ee05364a5c2b05efc56912baa2c32e608e80359c2c6153b40e2b91458` |
 | [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.0 | `dff77bae16e67dbdf9aa5ffba560b270eb230a1f7e1b82f0996b1427fe04427f` |
-| [Name Effects](name-fx) | `foundation.name-fx` | 1.0.0 | `a2452080e52fa63b87ffbe5599860c86a2f66049862bc700acd2cefd1849c20c` |
+| [Name Effects](name-fx) | `foundation.name-fx` | 1.0.0 | `c450ae078e5a32775e5f50d5d0ac0add153e444f1690f79b65d995283cd68ea4` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
