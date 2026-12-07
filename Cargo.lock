@@ -2344,6 +2344,7 @@ dependencies = [
 name = "oss-client"
 version = "0.1.0-dev11"
 dependencies = [
+ "ab_glyph",
  "bytemuck",
  "cpal",
  "env_logger",

@@ -109,6 +109,12 @@ suits you without zooming the game. `--scale <n>` sets the integer pixel scale f
 is borderless. `--vsync` caps the frame rate to the display refresh; `--mute` turns the sound
 off.
 
+The client opens with a short title (about four seconds; any key or click skips it) and plays
+its own music on the start-up screen, fading it out on the way into a zone. `--no-intro` goes
+straight to the start-up screen and `--no-music` keeps the music off; `--mute` silences both.
+A scripted run (`--screenshot`, `--quit-at`, `--press`, `--click`) skips the title and the
+music unless `--intro` asks for them.
+
 ## View size
 
 A larger window would otherwise show more of the map. A zone can cap how much a player sees
