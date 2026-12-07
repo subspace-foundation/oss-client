@@ -118,6 +118,9 @@ pub struct View<'a> {
     pub cursor: Option<(f32, f32)>,
     /// Physical pixels per UI pixel: what [`Spots`] are measured in.
     pub scale: u32,
+    /// Whether the form is written to `login.ini` when a zone is played: not
+    /// in a browser, nor where no settings folder was found.
+    pub form_kept: bool,
     /// What the front end is playing, if anything, for the credit.
     pub music: Option<crate::music::Track>,
     pub art: &'a Art,
@@ -934,7 +937,7 @@ impl Lobby {
             f.x(974.0),
             f.y(64.0),
             FAINT,
-            kept_line(login.remember),
+            kept_line(v.form_kept, login.remember),
         );
         let field_box = |lobby: &mut Self,
                          r: &mut Renderer,
@@ -1281,13 +1284,15 @@ fn bars(r: &mut Renderer, atlas: TextureId, white: Region, f: Frame, x: f32, y: 
 }
 
 /// What this computer keeps of the form, under the Pilot heading. The name,
-/// zone, arena and ship go to `login.ini` when a zone is played; the password
-/// is kept (in the system's password store) only while Remember is ticked.
-fn kept_line(remember: bool) -> &'static str {
-    if remember {
-        "Name, zone and password saved here."
-    } else {
-        "Name and zone saved here, not the password."
+/// zone, arena and ship go to `login.ini` when a zone is played, if there is a
+/// settings folder for it (`form_kept`; a browser has none); the password is
+/// kept, in the system's password store, only while Remember is ticked.
+fn kept_line(form_kept: bool, remember: bool) -> &'static str {
+    match (form_kept, remember) {
+        (true, true) => "Name, zone and password saved here.",
+        (true, false) => "Name and zone saved here, not the password.",
+        (false, true) => "Only the password is saved here.",
+        (false, false) => "Nothing here is saved for next time.",
     }
 }
 
@@ -1306,6 +1311,7 @@ fn group(n: u32) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn ping_is_coloured_by_how_far_the_zone_is() {
@@ -1325,10 +1331,12 @@ mod tests {
 
     #[test]
     fn the_kept_line_says_whether_the_password_is_kept() {
-        assert!(kept_line(true).contains("and password saved"));
-        assert!(kept_line(false).contains("not the password"));
+        assert!(kept_line(true, true).contains("and password saved"));
+        assert!(kept_line(true, false).contains("not the password"));
+        // A browser keeps no login.ini: the line must not say it does.
+        assert!(!kept_line(false, false).contains("Name"));
+        assert!(kept_line(false, true).starts_with("Only the password"));
     }
-    use super::*;
 
     #[test]
     fn the_layout_fits_any_window_and_stays_centred() {
