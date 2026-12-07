@@ -467,16 +467,23 @@ fn the_client_stub_matches_the_spec() {
     );
     assert_eq!(stub.fields("oss.ChatEvent"), &spec.brace_after("`ev` is"));
 
-    // Input events: the fields of both shapes.
+    // Input events: the fields of every shape, API 2's widget events among
+    // them.
     let start = spec.find("`on_ui_event(ev)` receives:");
     let end = spec.find("A pack asks for a key");
+    let widget_events = spec.table_after("| Event | When |");
     let ui_event: BTreeSet<String> = spec.lines[start..end]
         .iter()
         .flat_map(|l| spans(l))
+        .chain(widget_events.iter().flat_map(|r| spans(&r[0])))
         .filter(|s| s.starts_with('{'))
         .flat_map(|s| brace_fields(&s))
         .collect();
     assert_eq!(stub.fields("oss.UiEvent"), &ui_event);
+    assert_eq!(
+        stub.fields("oss.ListRow"),
+        &spec.brace_after("`items` is a list of rows")
+    );
 
     // The drawing context's fields: `ui.width` and the like, but not the
     // functions.
@@ -524,6 +531,26 @@ fn the_client_stub_matches_the_spec() {
                 .or_default()
                 .insert(option.clone());
         }
+    }
+    // Widgets: the controls table's options (the names in it that are not
+    // the call's own arguments or values), and the widget style options.
+    let at = spec.find("### Widget style");
+    let style_text = spec.lines[at..].join(" ");
+    let style_text = &style_text[..style_text
+        .find("Every other option")
+        .expect("the widget style paragraph ends with what is ignored")];
+    let widget_style = cell_names(style_text);
+    let draw_calls = spec.calls(&["Draw"]);
+    for row in spec.table_after("| Call | Options |") {
+        let f = cell_names(&row[0]).remove(0);
+        let args = &draw_calls[&format!("Draw.{f}")];
+        let set = options.entry(class_of(&f)).or_default();
+        set.extend(
+            cell_names(&row[1])
+                .into_iter()
+                .filter(|n| !args.contains(n) && !["true", "false", "nil"].contains(&n.as_str())),
+        );
+        set.extend(widget_style.iter().cloned());
     }
     let stub_options: BTreeMap<String, BTreeSet<String>> = stub
         .classes

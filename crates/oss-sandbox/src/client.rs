@@ -21,6 +21,9 @@ use crate::graphics::{Blend, Burst, Motion, Paint, Pulse, Style, Takes};
 use crate::store::Saved;
 use crate::store::Store;
 #[cfg(feature = "lua")]
+use crate::widgets::Kind;
+use crate::widgets::{self, Widget};
+#[cfg(feature = "lua")]
 use crate::{Align, Api, Color, DrawOp, Effect, Host, Layer, Outcome, Release, Value, limit};
 
 /// The largest `oss.send` payload: the default frame limit minus the header.
@@ -538,6 +541,15 @@ pub struct ClientState {
     pub balls: Vec<BallSeen>,
     /// API 2: the scoreboard and timer the client shows.
     pub scores: Scores,
+    /// API 2: the window places the client remembers for this pack
+    /// ([`widgets::Places`]). A drop changes them; the host takes them with
+    /// [`ClientApi::take_window_places`] to store.
+    pub windows: widgets::Places,
+    /// The chat line is open: `focus = true` gives no field focus.
+    pub chat_open: bool,
+    /// Another pack's text field has focus: `oss.capture_keys` returns
+    /// false.
+    pub focus_elsewhere: bool,
 }
 
 impl ClientState {
@@ -607,7 +619,53 @@ struct Inner {
     capture: bool,
     /// An `oss.configure` request has no answer yet.
     configure_waiting: bool,
+    /// The widgets of the `on_draw_hud` call running now (API 2).
+    drawing: Option<Drawing>,
+    /// The widgets the last `on_draw_hud` call drew: what the player can
+    /// use.
+    shown: Vec<Widget>,
+    /// Where each window the last `on_draw_hud` call drew is, by `id`.
+    places: BTreeMap<String, Place>,
+    /// The HUD's size at the last `on_draw_hud` call.
+    hud: (f64, f64),
+    /// A drop changed `state.windows`.
+    places_changed: bool,
+    /// The text field that has focus, by `id`.
+    focus: Option<String>,
+    /// A fresh press of a bound key or menu key: the next `on_draw_hud`
+    /// call may give a field focus with `focus = true`.
+    grant: bool,
+    /// The keys the host delivered down and not yet up.
+    keys_down: BTreeSet<String>,
 }
+
+/// A window's place: where the pack drew it, and where it is.
+#[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(not(feature = "lua"), allow(dead_code))]
+struct Place {
+    asked: (f64, f64),
+    at: (f64, f64),
+}
+
+/// The widgets of one `on_draw_hud` call so far.
+#[derive(Default)]
+#[cfg_attr(not(feature = "lua"), allow(dead_code))]
+struct Drawing {
+    list: Vec<Widget>,
+    windows: usize,
+    ids: BTreeSet<String>,
+    /// The area of the widgets so far, toward [`widgets::CLICK_SHARE`].
+    area: f64,
+    /// The area passed it: this widget and every later one take no clicks.
+    past: bool,
+    /// The call may give a field focus with `focus = true`.
+    grant: bool,
+    places: BTreeMap<String, Place>,
+}
+
+/// Keys no pack may ever bind, with `oss.bind_key` or `oss.bind_menu_key`:
+/// the ones that leave a text field, and the modifiers.
+pub const FOCUS_KEYS: [&str; 6] = ["Esc", "Enter", "Tab", "Shift", "Ctrl", "Alt"];
 
 /// The client profile. Cloning shares the state, so a host can keep a handle
 /// to update the game state each frame.
@@ -690,6 +748,48 @@ impl ClientApi {
     /// and `Esc` go to it alone ([`is_captured_key`]).
     pub fn has_capture(&self) -> bool {
         self.0.borrow().capture
+    }
+
+    /// The text field of this pack that has focus, by `id`: the host sends
+    /// it the chat line's keys ([`Script::widget`]).
+    pub fn focused(&self) -> Option<String> {
+        self.0.borrow().focus.clone()
+    }
+
+    /// Takes focus from the pack's field without telling the pack (its
+    /// widgets were hidden, or another pack's field took focus).
+    pub fn drop_focus(&self) {
+        self.0.borrow_mut().focus = None;
+    }
+
+    /// The host saw `key` go up without delivering it (a host that
+    /// delivers only presses): its next press is fresh.
+    pub fn key_released(&self, key: &str) {
+        self.0.borrow_mut().keys_down.remove(key);
+    }
+
+    /// Whether the pack's next `on_draw_hud` call may give a field focus
+    /// with `focus = true`.
+    pub fn focus_allowed(&self) -> bool {
+        self.0.borrow().grant
+    }
+
+    /// Sets [`ClientApi::focus_allowed`]: the host takes it back after a key
+    /// that must never allow it (a digit for a pack panel).
+    pub fn set_focus_allowed(&self, allowed: bool) {
+        self.0.borrow_mut().grant = allowed;
+    }
+
+    /// The widgets the last `on_draw_hud` call drew, as placed.
+    pub fn widgets(&self) -> Vec<Widget> {
+        self.0.borrow().shown.clone()
+    }
+
+    /// The window places, if a drop changed them since the last call: the
+    /// host stores them for the pack.
+    pub fn take_window_places(&self) -> Option<widgets::Places> {
+        let mut i = self.0.borrow_mut();
+        std::mem::take(&mut i.places_changed).then(|| i.state.windows.clone())
     }
 
     /// Ends the capture without telling the pack (the pack stopped). The
@@ -1502,8 +1602,12 @@ impl Api for ClientApi {
                 h.effect(Effect::ChatInput(
                     String::from_utf8_lossy(&bytes).into_owned(),
                 ));
-                // The chat line takes the keys back.
-                if std::mem::take(&mut inner.borrow_mut().capture) {
+                // The chat line takes the keys back, from a capture or a
+                // text field.
+                let mut i = inner.borrow_mut();
+                i.focus = None;
+                i.state.chat_open = true;
+                if std::mem::take(&mut i.capture) {
                     h.effect(Effect::ReleaseKeys);
                 }
                 Ok(true)
@@ -1606,7 +1710,10 @@ impl Api for ClientApi {
                 };
                 let key = key.to_string_lossy();
                 let mut i = inner.borrow_mut();
-                if !is_key_name(&key) || i.state.reserved_keys.contains(&key) {
+                if !is_key_name(&key)
+                    || i.state.reserved_keys.contains(&key)
+                    || FOCUS_KEYS.contains(&&*key)
+                {
                     return Ok(false);
                 }
                 i.bound_keys.insert(key);
@@ -1625,7 +1732,9 @@ impl Api for ClientApi {
                 };
                 let key = key.to_string_lossy();
                 let mut i = inner.borrow_mut();
-                let ok = if is_letter_key(&key) {
+                let ok = if FOCUS_KEYS.contains(&&*key) {
+                    false
+                } else if is_letter_key(&key) {
                     // One letter per pack, never one another pack holds, and
                     // none where the player (or a required pack) says no.
                     !i.state.no_letter_menu_key
@@ -1650,6 +1759,10 @@ impl Api for ClientApi {
                     return Err(mlua::Error::runtime(
                         "oss.capture_keys: only while the pack handles the player's own key or click",
                     ));
+                }
+                // A text field has the keys.
+                if i.focus.is_some() || i.state.focus_elsewhere {
+                    return Ok(false);
                 }
                 if !i.capture {
                     i.capture = true;
@@ -1702,7 +1815,11 @@ impl Api for ClientApi {
     }
 
     fn reloaded(&self) {
-        self.0.borrow_mut().bound_keys.clear();
+        let mut i = self.0.borrow_mut();
+        i.bound_keys.clear();
+        i.focus = None;
+        i.shown.clear();
+        i.grant = false;
     }
 
     /// A pack that starts or reloads inside an arena is told it entered.
@@ -1824,24 +1941,7 @@ fn draw_context(
         ctx.raw_set(
             name,
             lua.create_function(move |_, args: MultiValue| {
-                {
-                    let mut i = inner.borrow_mut();
-                    match &mut i.draw {
-                        Some((g, count)) if *g == generation => {
-                            if *count >= MAX_DRAWS {
-                                return Err(limit(format!(
-                                    "more than {MAX_DRAWS} drawing calls in one hook"
-                                )));
-                            }
-                            *count += 1;
-                        }
-                        _ => {
-                            return Err(mlua::Error::runtime(
-                                "a drawing context is valid only during its hook",
-                            ));
-                        }
-                    }
-                }
+                count_draw(&inner, generation)?;
                 let op = build(&args, api2)?;
                 let style = if api2 {
                     let mut i = inner.borrow_mut();
@@ -1868,6 +1968,32 @@ fn draw_context(
                 Ok(())
             })?,
         )?;
+    }
+    // API 2's widgets, on the HUD only.
+    if api2 && layer == Layer::Hud {
+        for name in ["window", "toggle", "slider", "input", "list"] {
+            let (inner, host) = (inner.clone(), host.clone());
+            ctx.raw_set(
+                name,
+                lua.create_function(move |_, args: MultiValue| {
+                    count_draw(&inner, generation)?;
+                    let (widget, style, ret) =
+                        build_widget(name, &args, &mut inner.borrow_mut(), &host, &screen)?;
+                    let mut i = inner.borrow_mut();
+                    let d = i.drawing.as_mut().ok_or_else(|| {
+                        mlua::Error::runtime("a drawing context is valid only during its hook")
+                    })?;
+                    d.list.push(widget.clone());
+                    drop(i);
+                    host.effect(Effect::Draw {
+                        layer,
+                        op: DrawOp::Widget(Box::new(widget)),
+                        style: Some(Box::new(style)),
+                    });
+                    Ok(ret)
+                })?,
+            )?;
+        }
     }
     // Measures: they draw nothing and are not counted, but are valid only
     // during the hook too.
@@ -1961,6 +2087,387 @@ fn draw_context(
 }
 
 #[cfg(feature = "lua")]
+/// Counts one drawing call of the hook `generation` toward [`MAX_DRAWS`].
+fn count_draw(inner: &Rc<RefCell<Inner>>, generation: u64) -> mlua::Result<()> {
+    let mut i = inner.borrow_mut();
+    match &mut i.draw {
+        Some((g, count)) if *g == generation => {
+            if *count >= MAX_DRAWS {
+                return Err(limit(format!(
+                    "more than {MAX_DRAWS} drawing calls in one hook"
+                )));
+            }
+            *count += 1;
+            Ok(())
+        }
+        _ => Err(mlua::Error::runtime(
+            "a drawing context is valid only during its hook",
+        )),
+    }
+}
+
+#[cfg(feature = "lua")]
+/// A Lua number, as an integer when it is one.
+fn lua_number(v: f64) -> LuaValue {
+    if v.fract() == 0.0 && v.abs() < 9.0e15 {
+        LuaValue::Integer(v as mlua::Integer)
+    } else {
+        LuaValue::Number(v)
+    }
+}
+
+#[cfg(feature = "lua")]
+fn finite(v: &LuaValue, what: &str) -> mlua::Result<f64> {
+    let n = number(v, what)?;
+    if !n.is_finite() {
+        return Err(bad(what, "a finite number"));
+    }
+    Ok(n)
+}
+
+#[cfg(feature = "lua")]
+/// A widget's text: a string (or a number, as text) of at most `max`
+/// characters, or a limit error.
+fn capped(v: &LuaValue, what: &str, max: usize, numbers: bool) -> mlua::Result<String> {
+    let s = match v {
+        LuaValue::String(s) => {
+            let b = s.as_bytes();
+            // Each character is at most 4 bytes, and each bad byte one.
+            if b.len() > max * 4 {
+                return Err(limit(format!("{what} over {max} characters")));
+            }
+            String::from_utf8_lossy(&b).into_owned()
+        }
+        LuaValue::Integer(i) if numbers => i.to_string(),
+        LuaValue::Number(n) if numbers => n.to_string(),
+        _ => return Err(bad(what, "a string")),
+    };
+    if s.chars().count() > max {
+        return Err(limit(format!("{what} over {max} characters")));
+    }
+    Ok(s)
+}
+
+#[cfg(feature = "lua")]
+fn opt_capped(opts: &LuaValue, key: &str, max: usize) -> mlua::Result<Option<String>> {
+    match option(opts, key)? {
+        LuaValue::Nil => Ok(None),
+        v => capped(&v, &format!("opts.{key}"), max, false).map(Some),
+    }
+}
+
+#[cfg(feature = "lua")]
+fn paint(v: &LuaValue, what: &str) -> mlua::Result<Option<Paint>> {
+    match v {
+        LuaValue::Nil => Ok(None),
+        LuaValue::String(c) => Paint::parse(&c.to_string_lossy())
+            .map(Some)
+            .ok_or_else(|| bad(what, "a colour name or #rrggbb or #rrggbbaa")),
+        _ => Err(bad(what, "a colour name or #rrggbb or #rrggbbaa")),
+    }
+}
+
+#[cfg(feature = "lua")]
+/// One widget call: checks it, places it, and works out what it returns.
+/// Every widget takes `color` (its accent), `alpha`, `font` and
+/// `font_advance`; nothing else is read.
+fn build_widget(
+    name: &'static str,
+    a: &MultiValue,
+    i: &mut Inner,
+    host: &Host,
+    screen: &Screen,
+) -> mlua::Result<(Widget, Style, MultiValue)> {
+    let f = |k: &str| format!("ui.{name}: {k}");
+    let id = match arg(a, 0) {
+        LuaValue::String(s)
+            if !s.as_bytes().is_empty() && s.as_bytes().len() <= widgets::MAX_ID =>
+        {
+            String::from_utf8_lossy(&s.as_bytes()).into_owned()
+        }
+        _ => {
+            return Err(bad(
+                &f("id"),
+                &format!("a string of 1 to {} bytes", widgets::MAX_ID),
+            ));
+        }
+    };
+    {
+        let d = i.drawing.as_mut().ok_or_else(|| {
+            mlua::Error::runtime("a drawing context is valid only during its hook")
+        })?;
+        if d.ids.contains(&id) {
+            return Err(mlua::Error::runtime(format!(
+                "ui.{name}: the id {id} is used twice in one hook"
+            )));
+        }
+        if d.ids.len() >= widgets::MAX_WIDGETS {
+            return Err(limit(format!(
+                "more than {} widgets in one hook",
+                widgets::MAX_WIDGETS
+            )));
+        }
+        if name == "window" {
+            if d.windows >= widgets::MAX_WINDOWS {
+                return Err(limit(format!(
+                    "more than {} windows in one hook",
+                    widgets::MAX_WINDOWS
+                )));
+            }
+            d.windows += 1;
+        }
+        d.ids.insert(id.clone());
+    }
+    let x = finite(&arg(a, 1), &f("x"))?;
+    let y = finite(&arg(a, 2), &f("y"))?;
+    let opts = arg(
+        a,
+        match name {
+            "list" => 6,
+            _ => 5,
+        },
+    );
+    let accent = paint(&option(&opts, "color")?, "opts.color")?;
+    let (font, font_advance) = font_options(&opts, &i.state.images)?;
+    let style = Style {
+        alpha: ranged(&option(&opts, "alpha")?, "opts.alpha", 0.0, 1.0)?,
+        font,
+        font_advance,
+        ..Style::default()
+    };
+    let flag = |k: &str| opt_bool(&opts, k).map(|b| b.unwrap_or(false));
+    let pair = |w: f64, h: f64| MultiValue::from_vec(vec![lua_number(w), lua_number(h)]);
+    let hud = (screen.width, screen.height);
+    let mut want_focus = false;
+    let (mut kind, ret) = match name {
+        "window" => {
+            let w = finite(&arg(a, 3), &f("w"))?;
+            let h = finite(&arg(a, 4), &f("h"))?;
+            let title = opt_capped(&opts, "title", widgets::MAX_LABEL)?;
+            let collapsed = flag("collapsed")?;
+            // A place kept while the pack draws the same x, y; the one the
+            // client remembers when it first draws the window.
+            let at = match i.places.get(&id) {
+                Some(p) if p.asked == (x, y) => p.at,
+                Some(_) => {
+                    if i.state.windows.forget(&id) {
+                        i.places_changed = true;
+                    }
+                    (x, y)
+                }
+                None => i
+                    .state
+                    .windows
+                    .get(&id)
+                    .map_or((x, y), |p| widgets::hold_place(p, w, hud)),
+            };
+            if let Some(d) = i.drawing.as_mut() {
+                d.places.insert(id.clone(), Place { asked: (x, y), at });
+            }
+            let ret = match widgets::content_box(at.0, at.1, w, h, collapsed) {
+                Some(b) => MultiValue::from_vec(b.iter().map(|v| lua_number(*v)).collect()),
+                None => MultiValue::from_vec(vec![LuaValue::Nil]),
+            };
+            (
+                Kind::Window {
+                    x: at.0,
+                    y: at.1,
+                    w,
+                    h,
+                    title,
+                    draggable: flag("draggable")?,
+                    closable: flag("closable")?,
+                    collapsible: flag("collapsible")?,
+                    collapsed,
+                },
+                ret,
+            )
+        }
+        "toggle" => {
+            let label = capped(&arg(a, 3), &f("label"), widgets::MAX_LABEL, true)?;
+            let on = match arg(a, 4) {
+                LuaValue::Boolean(b) => b,
+                _ => return Err(bad(&f("on"), "true or false")),
+            };
+            let advance = match (style.font_advance, &style.font) {
+                (Some(v), _) => v,
+                (None, Some(font)) => graphics::font_cell(i.state.images[font]).0 as f64,
+                (None, None) => screen.glyph_width,
+            };
+            let w = widgets::SWITCH + label.chars().count() as f64 * advance;
+            (Kind::Toggle { x, y, w, label, on }, pair(w, widgets::ROW))
+        }
+        "slider" => {
+            let w = finite(&arg(a, 3), &f("w"))?;
+            let value = finite(&arg(a, 4), &f("value"))?;
+            let num = |k: &str, d: f64| match option(&opts, k)? {
+                LuaValue::Nil => Ok(d),
+                v => finite(&v, &format!("opts.{k}")),
+            };
+            let (min, max, step) = (num("min", 0.0)?, num("max", 1.0)?, num("step", 0.0)?);
+            if max <= min {
+                return Err(bad("opts.max", "above opts.min"));
+            }
+            if step < 0.0 {
+                return Err(bad("opts.step", "0 or more"));
+            }
+            (
+                Kind::Slider {
+                    x,
+                    y,
+                    w,
+                    value: widgets::hold(value, min, max, step),
+                    min,
+                    max,
+                    step,
+                },
+                pair(w, widgets::ROW),
+            )
+        }
+        "input" => {
+            let w = finite(&arg(a, 3), &f("w"))?;
+            let text = capped(&arg(a, 4), &f("text"), widgets::MAX_TEXT, true)?;
+            let max = match option(&opts, "max")? {
+                LuaValue::Nil => widgets::MAX_TEXT,
+                v => {
+                    let n = number(&v, "opts.max")?;
+                    if n.fract() != 0.0 || !(1.0..=widgets::MAX_TEXT as f64).contains(&n) {
+                        return Err(bad(
+                            "opts.max",
+                            &format!("a whole number from 1 to {}", widgets::MAX_TEXT),
+                        ));
+                    }
+                    n as usize
+                }
+            };
+            want_focus = opt_bool(&opts, "focus")?.unwrap_or(false);
+            (
+                Kind::Input {
+                    x,
+                    y,
+                    w,
+                    text: text.chars().take(max).collect(),
+                    max,
+                    placeholder: opt_capped(&opts, "placeholder", widgets::MAX_TEXT)?,
+                    focused: false,
+                },
+                pair(w, widgets::FIELD),
+            )
+        }
+        _ => {
+            let w = finite(&arg(a, 3), &f("w"))?;
+            let h = finite(&arg(a, 4), &f("h"))?;
+            let LuaValue::Table(items) = arg(a, 5) else {
+                return Err(bad(&f("items"), "a list"));
+            };
+            let n = items.raw_len();
+            if n > widgets::MAX_ROWS {
+                return Err(limit(format!(
+                    "ui.list: more than {} rows",
+                    widgets::MAX_ROWS
+                )));
+            }
+            let mut rows = Vec::with_capacity(n);
+            for k in 1..=n {
+                let row = match items.raw_get::<LuaValue>(k)? {
+                    v @ LuaValue::String(_) => widgets::Row {
+                        text: capped(&v, "ui.list: a row", widgets::MAX_TEXT, false)?,
+                        color: Paint::Name(Color::White),
+                        icon: None,
+                    },
+                    LuaValue::Table(t) => {
+                        let text = match t.raw_get::<LuaValue>("text")? {
+                            v @ LuaValue::String(_) => {
+                                capped(&v, "ui.list: a row's text", widgets::MAX_TEXT, false)?
+                            }
+                            _ => return Err(bad("ui.list: a row's text", "a string")),
+                        };
+                        let icon = match t.raw_get::<LuaValue>("icon")? {
+                            LuaValue::Nil => None,
+                            LuaValue::String(s)
+                                if i.state.images.contains_key(&*s.to_string_lossy()) =>
+                            {
+                                Some(s.to_string_lossy().to_string())
+                            }
+                            _ => {
+                                return Err(bad(
+                                    "ui.list: a row's icon",
+                                    "one of the pack's images",
+                                ));
+                            }
+                        };
+                        widgets::Row {
+                            text,
+                            color: paint(
+                                &t.raw_get::<LuaValue>("color")?,
+                                "ui.list: a row's color",
+                            )?
+                            .unwrap_or(Paint::Name(Color::White)),
+                            icon,
+                        }
+                    }
+                    _ => return Err(bad("ui.list: a row", "a string or a table with text")),
+                };
+                rows.push(row);
+            }
+            let selected = match option(&opts, "selected")? {
+                LuaValue::Nil => None,
+                v => {
+                    let s = number(&v, "opts.selected")?;
+                    if s.fract() != 0.0 || s < 1.0 || s > n as f64 {
+                        return Err(bad("opts.selected", "the index of a row"));
+                    }
+                    Some(s as usize)
+                }
+            };
+            (
+                Kind::List {
+                    x,
+                    y,
+                    w,
+                    h,
+                    rows,
+                    selected,
+                },
+                MultiValue::new(),
+            )
+        }
+    };
+    // Clicks: not on a nearly clear widget, and over at most half the HUD.
+    let clickable = {
+        let d = i.drawing.as_mut().expect("checked above");
+        d.area += kind.area();
+        if d.area > widgets::CLICK_SHARE * hud.0.max(0.0) * hud.1.max(0.0) {
+            d.past = true;
+        }
+        !d.past && style.alpha.unwrap_or(1.0) >= widgets::CLICK_ALPHA
+    };
+    if let Kind::Input { focused, .. } = &mut kind {
+        let d = i.drawing.as_mut().expect("checked above");
+        // `focus = true` works once after the player's own fresh press of a
+        // bound key, and never while the chat line is open.
+        if want_focus && d.grant && clickable && !i.state.chat_open {
+            d.grant = false;
+            i.focus = Some(id.clone());
+            if std::mem::take(&mut i.capture) {
+                host.effect(Effect::ReleaseKeys);
+            }
+        }
+        *focused = i.focus.as_deref() == Some(&*id);
+    }
+    Ok((
+        Widget {
+            id,
+            kind,
+            accent,
+            clickable,
+        },
+        style,
+        ret,
+    ))
+}
+
+#[cfg(feature = "lua")]
 fn end_draw(inner: &Rc<RefCell<Inner>>) {
     inner.borrow_mut().draw = None;
 }
@@ -1986,25 +2493,73 @@ impl Script<ClientApi> {
         if layer == Layer::Under && !self.api().0.borrow().state.game_state() {
             return Outcome::values(Vec::new());
         }
-        let Some(host) = self.host() else {
-            return self.call(hook, &[], now_ms);
-        };
         let inner = self.api().0.clone();
-        let out = self.call_with(hook, now_ms, |lua| {
-            Ok(MultiValue::from_vec(vec![LuaValue::Table(draw_context(
-                lua, &inner, host, layer, screen,
-            )?)]))
-        });
+        let widgets = layer == Layer::Hud && inner.borrow().state.graphics();
+        if widgets {
+            // The press that allowed `focus = true` is used up by this call.
+            let mut i = inner.borrow_mut();
+            let grant = std::mem::take(&mut i.grant);
+            i.hud = (screen.width, screen.height);
+            i.drawing = Some(Drawing {
+                grant,
+                ..Drawing::default()
+            });
+        }
+        let out = match self.host() {
+            None => self.call(hook, &[], now_ms),
+            Some(host) => self.call_with(hook, now_ms, |lua| {
+                Ok(MultiValue::from_vec(vec![LuaValue::Table(draw_context(
+                    lua, &inner, host, layer, screen,
+                )?)]))
+            }),
+        };
         end_draw(&inner);
+        if widgets {
+            let mut i = inner.borrow_mut();
+            let d = i.drawing.take().unwrap_or_default();
+            if out.result.is_ok() {
+                i.shown = d.list;
+                i.places = d.places;
+            } else {
+                i.shown.clear();
+            }
+            // A field the pack no longer draws loses focus, silently.
+            let drawn = i.focus.as_ref().is_some_and(|f| {
+                i.shown
+                    .iter()
+                    .any(|w| w.id == *f && matches!(w.kind, Kind::Input { .. }))
+            });
+            if !drawn {
+                i.focus = None;
+            }
+        }
         out
     }
 
     /// Calls `on_ui_event(ev)` with the player's own key or click: during
     /// it, `oss.chat_input` is allowed.
+    ///
+    /// A fresh key-down of a bound key or menu key, while the pack holds no
+    /// capture and no field has focus, lets the next `on_draw_hud` call give
+    /// a field focus with `focus = true`. A held key's repeats count once.
     pub fn ui_event(&mut self, ev: &UiEvent, now_ms: u64) -> Outcome {
         let ev = ev.clone();
         let inner = self.api().0.clone();
-        inner.borrow_mut().input_call = true;
+        {
+            let mut i = inner.borrow_mut();
+            if let UiEvent::Key { key, down } = &ev {
+                if *down {
+                    let fresh = i.keys_down.insert(key.clone());
+                    let bound = i.bound_keys.contains(key) || i.menu_keys.contains(key);
+                    if fresh && bound && !i.capture && i.focus.is_none() {
+                        i.grant = true;
+                    }
+                } else {
+                    i.keys_down.remove(key);
+                }
+            }
+            i.input_call = true;
+        }
         let out = self.call_with("on_ui_event", now_ms, move |lua| {
             let t = lua.create_table()?;
             match ev {
@@ -2017,6 +2572,126 @@ impl Script<ClientApi> {
                     t.raw_set("kind", "click")?;
                     t.raw_set("id", id)?;
                 }
+            }
+            Ok(MultiValue::from_vec(vec![LuaValue::Table(t)]))
+        });
+        inner.borrow_mut().input_call = false;
+        out
+    }
+
+    /// The player used one of the widgets the last `on_draw_hud` call drew:
+    /// delivers the widget event, if the action fits the widget and the
+    /// widget takes clicks; otherwise nothing (empty values). `oss.chat_input`
+    /// is allowed during it. Typing and Enter reach only the field with
+    /// focus; Enter then takes focus from it.
+    pub fn widget(&mut self, id: &str, action: &widgets::Action, now_ms: u64) -> Outcome {
+        let inner = self.api().0.clone();
+        let ev = {
+            let mut i = inner.borrow_mut();
+            let Some(w) = i.shown.iter().find(|w| w.id == id && w.clickable).cloned() else {
+                return Outcome::values(Vec::new());
+            };
+            let action = match (&w.kind, action) {
+                (Kind::Window { w, .. }, widgets::Action::Drop(x, y)) => {
+                    let (x, y) = widgets::hold_place((*x, *y), *w, i.hud);
+                    widgets::Action::Drop(x, y)
+                }
+                _ => action.clone(),
+            };
+            let focused = i.focus.as_deref() == Some(id);
+            let Some(ev) = widgets::event(&w, &action, focused) else {
+                return Outcome::values(Vec::new());
+            };
+            match &ev {
+                widgets::Event::Move(id, x, y) => {
+                    if let Some(p) = i.places.get_mut(id) {
+                        p.at = (*x, *y);
+                    }
+                    i.state.windows.remember(id, (*x, *y));
+                    i.places_changed = true;
+                }
+                widgets::Event::Submit(..) => i.focus = None,
+                _ => {}
+            }
+            ev
+        };
+        self.widget_event(ev, now_ms)
+    }
+
+    /// The player gave focus to the field `id` (a click on it), or took it
+    /// away (`None`: Esc, or a click elsewhere). Taking focus closes the
+    /// chat line and ends the pack's key capture with no release event.
+    /// Delivers `focus` events; a field that cannot take focus, or no
+    /// change, delivers nothing (empty values).
+    pub fn focus(&mut self, id: Option<&str>, now_ms: u64) -> Outcome {
+        let inner = self.api().0.clone();
+        let Some(id) = id else {
+            let Some(old) = inner.borrow_mut().focus.take() else {
+                return Outcome::values(Vec::new());
+            };
+            return self.widget_event(widgets::Event::Focus(old, false), now_ms);
+        };
+        let (old, released) = {
+            let mut i = inner.borrow_mut();
+            let field = i
+                .shown
+                .iter()
+                .any(|w| w.id == id && w.clickable && matches!(w.kind, Kind::Input { .. }));
+            if !field || i.focus.as_deref() == Some(id) {
+                return Outcome::values(Vec::new());
+            }
+            i.state.chat_open = false;
+            (
+                i.focus.replace(id.to_string()),
+                std::mem::take(&mut i.capture),
+            )
+        };
+        let mut effects = Vec::new();
+        if released {
+            effects.push(Effect::ReleaseKeys);
+        }
+        if let Some(old) = old {
+            let out = self.widget_event(widgets::Event::Focus(old, false), now_ms);
+            effects.extend(out.effects);
+        }
+        let mut out = self.widget_event(widgets::Event::Focus(id.to_string(), true), now_ms);
+        effects.append(&mut out.effects);
+        out.effects = effects;
+        out
+    }
+
+    /// Calls `on_ui_event` with a widget event: the player's own input.
+    fn widget_event(&mut self, ev: widgets::Event, now_ms: u64) -> Outcome {
+        use widgets::{Event, Value as V};
+        let inner = self.api().0.clone();
+        inner.borrow_mut().input_call = true;
+        let out = self.call_with("on_ui_event", now_ms, move |lua| {
+            let t = lua.create_table()?;
+            let (kind, id) = match &ev {
+                Event::Change(id, _) => ("change", id),
+                Event::Submit(id, _) => ("submit", id),
+                Event::Pick(id, _) => ("pick", id),
+                Event::Move(id, ..) => ("move", id),
+                Event::Close(id) => ("close", id),
+                Event::Collapse(id, _) => ("collapse", id),
+                Event::Focus(id, _) => ("focus", id),
+            };
+            t.raw_set("kind", kind)?;
+            t.raw_set("id", id.as_str())?;
+            match &ev {
+                Event::Change(_, V::Bool(b)) | Event::Collapse(_, b) | Event::Focus(_, b) => {
+                    t.raw_set("value", *b)?
+                }
+                Event::Change(_, V::Number(n)) => t.raw_set("value", lua_number(*n))?,
+                Event::Change(_, V::Text(s)) | Event::Submit(_, s) => {
+                    t.raw_set("value", s.as_str())?
+                }
+                Event::Pick(_, n) => t.raw_set("index", *n)?,
+                Event::Move(_, x, y) => {
+                    t.raw_set("x", lua_number(*x))?;
+                    t.raw_set("y", lua_number(*y))?;
+                }
+                Event::Close(_) => {}
             }
             Ok(MultiValue::from_vec(vec![LuaValue::Table(t)]))
         });

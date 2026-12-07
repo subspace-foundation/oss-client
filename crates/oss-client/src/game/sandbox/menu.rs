@@ -111,7 +111,7 @@ impl Sandbox {
             return None;
         }
         if !self.menu {
-            if !self.click_pack(x, y) {
+            if !self.press_widget(x, y) && !self.click_pack(x, y) {
                 self.click_ship(x, y);
             }
             return None;

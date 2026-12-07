@@ -39,6 +39,7 @@
 %Y %KB_ZOOM_IN %WZoom in
 %Y %KB_ZOOM_OUT %WZoom out
 %Y %KB_SCREENSHOT %WScreenshot
+%Y %KB_HIDE_PACK_WIDGETS %WPacks' widgets: hide or show
 # Help: chat (F1 for more)
 %WThere is no key to start a message. Type, and the
 %Wletters go to the chat line; Enter sends it.

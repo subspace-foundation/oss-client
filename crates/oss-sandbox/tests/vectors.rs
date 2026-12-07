@@ -11,6 +11,7 @@ use oss_sandbox::client::{
 };
 use oss_sandbox::graphics::{Motion, Style, hex_text};
 use oss_sandbox::store::{Saved, Store};
+use oss_sandbox::widgets::{Action, Kind, Places, Widget};
 use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Release, Script, Value};
 use serde_json::{Value as Json, json};
 
@@ -132,6 +133,7 @@ fn effect_json(e: &Effect) -> Json {
                     json!({ "op": "button", "x": x, "y": y, "w": w, "h": h, "label": label, "id": id }),
                 DrawOp::Image { asset, x, y, w, h } =>
                     json!({ "op": "image", "asset": asset, "x": x, "y": y, "w": w, "h": h }),
+                DrawOp::Widget(w) => return widget_json(w, style.as_deref()),
             });
             if let Some(st) = style {
                 if let Some(c) = st.color {
@@ -143,6 +145,66 @@ fn effect_json(e: &Effect) -> Json {
         }
         _ => json!({ "unknown": format!("{e:?}") }),
     }
+}
+
+/// A widget's effect: its accent is the style's `color`.
+fn widget_json(w: &Widget, style: Option<&Style>) -> Json {
+    let mut ui = match &w.kind {
+        Kind::Window {
+            x,
+            y,
+            w: ww,
+            h,
+            title,
+            draggable,
+            closable,
+            collapsible,
+            collapsed,
+        } => json!({ "op": "window", "x": x, "y": y, "w": ww, "h": h, "title": title,
+            "draggable": draggable, "closable": closable, "collapsible": collapsible, "collapsed": collapsed }),
+        Kind::Toggle {
+            x, y, label, on, ..
+        } => {
+            json!({ "op": "toggle", "x": x, "y": y, "label": label, "on": on })
+        }
+        Kind::Slider {
+            x,
+            y,
+            w: ww,
+            value,
+            min,
+            max,
+            step,
+        } => {
+            json!({ "op": "slider", "x": x, "y": y, "w": ww, "value": value, "min": min, "max": max, "step": step })
+        }
+        Kind::Input {
+            x,
+            y,
+            w: ww,
+            text,
+            max,
+            placeholder,
+            focused,
+        } => json!({ "op": "input", "x": x, "y": y, "w": ww, "text": text, "max": max,
+            "placeholder": placeholder, "focused": focused }),
+        Kind::List {
+            x,
+            y,
+            w: ww,
+            h,
+            rows,
+            selected,
+        } => json!({ "op": "list", "x": x, "y": y, "w": ww, "h": h, "selected": selected,
+            "items": rows.iter().map(|r| json!({ "text": r.text, "color": r.color.text(), "icon": r.icon })).collect::<Vec<_>>() }),
+    };
+    ui["id"] = json!(w.id);
+    let mut st = style.map_or_else(|| json!({}), style_json);
+    if let Some(c) = w.accent {
+        st["color"] = json!(c.text());
+    }
+    ui["style"] = st;
+    json!({ "ui": ui })
 }
 
 /// The API 2 options a draw was given, as the vectors write them.
@@ -432,6 +494,16 @@ fn client_api(host: &Json) -> ClientApi {
         flags: flags_seen(&host["flags"]),
         balls: balls_seen(&host["balls"]),
         scores: scores(&host["scores"]),
+        windows: Places::new(
+            host["windows"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), (v[0].as_f64().unwrap(), v[1].as_f64().unwrap())))
+                .collect(),
+        ),
+        chat_open: host["chat_open"].as_bool().unwrap_or(false),
+        focus_elsewhere: false,
     })
 }
 
@@ -558,6 +630,24 @@ impl Runner for Script<ClientApi> {
         }
         if kind == "select" {
             return self.select(data["pid"].as_i64(), now);
+        }
+        if kind == "widget" {
+            let n = |k: &str| data[k].as_f64().unwrap();
+            let action = match data["action"].as_str().unwrap() {
+                "switch" => Action::Switch,
+                "slide" => Action::Slide(n("value")),
+                "type" => Action::Type(data["text"].as_str().unwrap().to_string()),
+                "enter" => Action::Enter,
+                "pick" => Action::Pick(data["index"].as_i64().unwrap()),
+                "drop" => Action::Drop(n("x"), n("y")),
+                "close" => Action::Close,
+                "collapse" => Action::Collapse,
+                a => panic!("widget action {a:?}"),
+            };
+            return self.widget(data["id"].as_str().unwrap(), &action, now);
+        }
+        if kind == "focus" {
+            return self.focus(data["id"].as_str(), now);
         }
         if kind == "release" {
             let reason = data["reason"]
@@ -688,5 +778,6 @@ fn client_pack_api() {
         "lua-client-api/settings.json",
         "lua-client-api/graphics-2.json",
         "lua-client-api/game-state.json",
+        "lua-client-api/widgets.json",
     ]);
 }
