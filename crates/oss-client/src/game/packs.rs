@@ -713,6 +713,8 @@ impl Packs {
             }
         } else {
             self.muted.remove(pack_id);
+            // Unmuted before the stop went out: nothing stops.
+            self.silenced.retain(|p| p != pack_id);
         }
         for p in self.list.iter_mut().filter(|p| p.pack_id == pack_id) {
             p.muted = muted;
@@ -2297,6 +2299,15 @@ end",
             "{out:?}"
         );
         assert!(tick(&mut packs).is_empty(), "a muted pack starts no music");
+        packs.set_muted("test.script", false);
+        packs.set_muted("test.script", true);
+        packs.set_muted("test.script", false);
+        assert!(
+            !tick(&mut packs)
+                .iter()
+                .any(|r| matches!(r, Request::StopAudio { .. })),
+            "muted and unmuted between ticks: nothing stops"
+        );
 
         packs.set_muted("test.script", false);
         let mut api1 = script_pack("oss.sound('sounds/x.ogg')");

@@ -52,7 +52,7 @@ impl std::fmt::Display for Refused {
     }
 }
 
-/// The bytes a sound takes as 16-bit PCM: what the per-pack budget counts.
+/// The bytes a sound takes as 16-bit PCM: what the one-sound limit counts.
 pub fn pcm_bytes(snd: &Sound) -> usize {
     snd.samples.len() * 2
 }
@@ -146,6 +146,7 @@ const MAX_COMMENTS: u64 = 1024;
 /// channels and sample rate, its comment counts and lengths, and its
 /// codebooks' sizes. Nothing is allocated from those numbers here.
 fn check_headers(data: &[u8]) -> Result<(), Refused> {
+    one_stream(data)?;
     let [ident, comment, setup] = header_packets(data)?;
     let bad = |e: &str| Refused::Format(e.to_string());
     let is = |p: &[u8], kind: u8| p.len() >= 7 && p[0] == kind && &p[1..7] == b"vorbis";
@@ -162,6 +163,43 @@ fn check_headers(data: &[u8]) -> Result<(), Refused> {
         return Err(bad("no Vorbis setup header"));
     }
     check_codebooks(&setup[7..])
+}
+
+/// Refuses a file that is anything but one logical stream of whole pages:
+/// the decoder reads a second stream's headers (a chained file) unchecked,
+/// and could find one in bytes between or after pages. Every page has the
+/// first page's serial, only the first begins a stream, and nothing follows
+/// the page that ends it.
+fn one_stream(data: &[u8]) -> Result<(), Refused> {
+    let bad = |e: &str| Refused::Format(e.to_string());
+    let (mut i, mut serial, mut ended) = (0usize, None, false);
+    while i < data.len() {
+        if ended {
+            return Err(bad("more after the stream's last page"));
+        }
+        let page = data.get(i..i + 27).ok_or_else(|| bad("a page cut short"))?;
+        if &page[0..4] != b"OggS" || page[4] != 0 {
+            return Err(bad("not an Ogg page"));
+        }
+        let this = u32::from_le_bytes([page[14], page[15], page[16], page[17]]);
+        let first = serial.is_none();
+        if *serial.get_or_insert(this) != this {
+            return Err(bad("more than one stream"));
+        }
+        if (page[5] & 2 != 0) != first {
+            return Err(bad("a stream begins after the first page"));
+        }
+        ended = page[5] & 4 != 0;
+        let segs = page[26] as usize;
+        let lacing = data
+            .get(i + 27..i + 27 + segs)
+            .ok_or_else(|| bad("a page cut short"))?;
+        i += 27 + segs + lacing.iter().map(|&l| l as usize).sum::<usize>();
+    }
+    if i > data.len() {
+        return Err(bad("a page cut short"));
+    }
+    Ok(())
 }
 
 /// The first three packets of the file: its Vorbis headers. A file whose
@@ -785,6 +823,12 @@ pub(crate) mod tests {
 
     /// An Ogg file of the given packets, one page each.
     fn ogg_file(packets: &[Vec<u8>]) -> Vec<u8> {
+        ogg_stream(packets, 7)
+    }
+
+    /// One logical stream of the given packets, one page each, with this
+    /// serial.
+    fn ogg_stream(packets: &[Vec<u8>], serial: u32) -> Vec<u8> {
         let crc = |d: &[u8]| {
             let mut c = 0u32;
             for &b in d {
@@ -804,9 +848,15 @@ pub(crate) mod tests {
             let mut lacing = vec![255u8; p.len() / 255];
             lacing.push((p.len() % 255) as u8);
             let mut page = b"OggS\0".to_vec();
-            page.push(if n == 0 { 2 } else { 0 });
+            page.push(if n == 0 {
+                2
+            } else if n + 1 == packets.len() {
+                4
+            } else {
+                0
+            });
             page.extend_from_slice(&0u64.to_le_bytes());
-            page.extend_from_slice(&7u32.to_le_bytes());
+            page.extend_from_slice(&serial.to_le_bytes());
             page.extend_from_slice(&(n as u32).to_le_bytes());
             page.extend_from_slice(&0u32.to_le_bytes());
             page.push(lacing.len() as u8);
@@ -873,6 +923,49 @@ pub(crate) mod tests {
             (0, 1),
             (0, 1),
         ]
+    }
+
+    /// A chained file, a second stream after the first, is refused before
+    /// decoding, as sound and as music: the decoder would read the second
+    /// stream's headers unchecked. So is a second stream interleaved with
+    /// the first, a stream begun again, and bytes after the last page.
+    #[test]
+    fn chained_and_interleaved_streams_are_refused() {
+        let hostile = [
+            ident(),
+            comments(0, 0, &[]),
+            setup(&book(64, (1 << 24) - 1)),
+        ];
+        let mut chained = TONE.to_vec();
+        chained.extend(ogg_stream(&hostile, 99));
+        let refused = |f: &[u8]| {
+            assert!(
+                matches!(decode_sound(f, true), Err(Refused::Format(_))),
+                "{:?}",
+                decode_sound(f, true)
+            );
+            assert!(Stream::open(f.into(), true, true, 8_000).is_err());
+        };
+        refused(&chained);
+        // The same serial again, or junk after the end.
+        let mut again = TONE.to_vec();
+        again.extend(ogg_stream(
+            &hostile,
+            u32::from_le_bytes([TONE[14], TONE[15], TONE[16], TONE[17]]),
+        ));
+        refused(&again);
+        let mut trailing = TONE.to_vec();
+        trailing.extend_from_slice(b"junk");
+        refused(&trailing);
+        // Another stream's page between the first's.
+        let a = ogg_stream(&[ident(), comments(0, 0, &[]), setup(&book(1, 1))], 1);
+        let b = ogg_stream(&[ident()], 2);
+        let mut mixed = a[..58].to_vec();
+        mixed.extend(&b);
+        mixed.extend(&a[58..]);
+        assert_eq!(one_stream(&a), Ok(()));
+        assert!(one_stream(&mixed).is_err());
+        assert_eq!(one_stream(TONE), Ok(()));
     }
 
     /// Headers whose numbers would have the decoder hold gigabytes are

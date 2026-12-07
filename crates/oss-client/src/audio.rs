@@ -36,7 +36,57 @@ pub const MAX_PACK_VOICES: usize = 16;
 /// or to rise again when it is, in seconds.
 const DUCK_SECONDS: f32 = 1.0;
 
-type Samples = Arc<[f32]>;
+/// A sound held for the mixer, mono at the rate it plays at: the game's own
+/// as `f32`, a pack's as 16-bit, so what a pack holds is what its budget
+/// counts.
+#[derive(Clone)]
+enum Samples {
+    F32(Arc<[f32]>),
+    I16(Arc<[i16]>),
+}
+
+impl Samples {
+    fn len(&self) -> usize {
+        match self {
+            Self::F32(s) => s.len(),
+            Self::I16(s) => s.len(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Sample `i`, -1 to 1.
+    fn get(&self, i: usize) -> Option<f32> {
+        match self {
+            Self::F32(s) => s.get(i).copied(),
+            Self::I16(s) => s.get(i).map(|&v| f32::from(v) / 32768.0),
+        }
+    }
+
+    /// The bytes it holds.
+    fn bytes(&self) -> usize {
+        match self {
+            Self::F32(s) => s.len() * 4,
+            Self::I16(s) => s.len() * 2,
+        }
+    }
+
+    fn same(&self, other: &Samples) -> bool {
+        match (self, other) {
+            (Self::F32(a), Self::F32(b)) => Arc::ptr_eq(a, b),
+            (Self::I16(a), Self::I16(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+impl From<Vec<f32>> for Samples {
+    fn from(v: Vec<f32>) -> Self {
+        Self::F32(v.into())
+    }
+}
 
 /// What a sound is, for its volume slider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -307,8 +357,8 @@ impl Voice {
     /// The sample at the voice's place, between two recorded ones.
     fn sample(&self) -> Option<f32> {
         let i = self.pos as usize;
-        let a = *self.samples.get(i)?;
-        let b = self.samples.get(i + 1).copied().unwrap_or(a);
+        let a = self.samples.get(i)?;
+        let b = self.samples.get(i + 1).unwrap_or(a);
         let t = (self.pos - i as f64) as f32;
         Some(a * (1.0 - t) + b * t)
     }
@@ -452,7 +502,7 @@ impl Mixer {
                 } => {
                     if let Some(l) = self.loops.get_mut(channel) {
                         let same = match (&l.samples, &samples) {
-                            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                            (Some(a), Some(b)) => a.same(b),
                             _ => false,
                         };
                         if !same {
@@ -500,7 +550,7 @@ impl Mixer {
                     && !samples.is_empty()
                 {
                     let n = samples.len();
-                    let s = samples[lp.pos as usize % n] * lp.gain * engine;
+                    let s = samples.get(lp.pos as usize % n).unwrap_or(0.0) * lp.gain * engine;
                     l += s;
                     r += s;
                     lp.pos = (lp.pos + f64::from(lp.rate.clamp(0.25, 4.0))) % n as f64;
@@ -533,7 +583,7 @@ pub struct Audio {
     /// Packs' decoded sounds by cache key (`None`: refused), held as
     /// [`hold_pack_sound`] keeps them, with the rate each plays at.
     pack_cache: HashMap<String, Option<(Samples, f32)>>,
-    /// The decoded sounds each pack holds, in bytes as 16-bit PCM.
+    /// The bytes of decoded sounds each pack holds.
     held: HashMap<String, usize>,
 }
 
@@ -624,7 +674,7 @@ impl Audio {
             return s.clone();
         }
         let loaded = match self.dir.load_sound(name) {
-            Ok(snd) => Some(to_mono_resampled(&snd, self.rate)),
+            Ok(snd) => Some(Samples::F32(to_mono_resampled(&snd, self.rate))),
             // The browser build has no game sounds of its own (only packs'),
             // so a missing one there is expected, not worth a warning each.
             Err(e) if cfg!(target_arch = "wasm32") => {
@@ -675,14 +725,17 @@ impl Audio {
     pub fn play_pack(&mut self, s: &PackSound) {
         if !self.pack_cache.contains_key(s.cache_key) {
             let held = self.held.get(s.pack).copied().unwrap_or(0);
-            let decoded = match pack::decode_sound(s.data, s.ogg) {
-                Ok(snd) if held + pack::pcm_bytes(&snd) > pack::MAX_PACK_BYTES => {
+            // The budget counts what is held.
+            let decoded = match pack::decode_sound(s.data, s.ogg)
+                .map(|snd| hold_pack_sound(&snd, self.rate))
+            {
+                Ok((samples, _)) if held + samples.bytes() > pack::MAX_PACK_BYTES => {
                     log::warn!("{}: over the pack's decoded sound budget", s.cache_key);
                     None
                 }
-                Ok(snd) => {
-                    *self.held.entry(s.pack.to_string()).or_default() += pack::pcm_bytes(&snd);
-                    Some(hold_pack_sound(&snd, self.rate))
+                Ok(h) => {
+                    *self.held.entry(s.pack.to_string()).or_default() += h.0.bytes();
+                    Some(h)
                 }
                 Err(e) => {
                     log::warn!("{}: {e}", s.cache_key);
@@ -797,16 +850,24 @@ const MIN_SOURCE_RATE: u32 = 1000;
 const MAX_SECONDS: u32 = 60;
 
 /// Mixes to mono f32 and linearly resamples to `rate`.
-/// A pack's sound as it is held: mono at its own sample rate, with the rate
-/// it plays at on a `device_rate` output (resampled as it plays). So what a
-/// pack holds is at most twice what its budget counts as 16-bit PCM (a mono
-/// sound's 2 bytes a sample become 4), whatever the device's rate.
+/// A pack's sound as it is held: 16-bit mono at its own sample rate, with
+/// the rate it plays at on a `device_rate` output (resampled as it plays).
+/// So it holds no more than the 16-bit PCM the budget counts, whatever the
+/// device's rate.
 fn hold_pack_sound(snd: &Sound, device_rate: u32) -> (Samples, f32) {
-    let samples = to_mono_resampled(snd, snd.sample_rate);
-    (samples, snd.sample_rate as f32 / device_rate.max(1) as f32)
+    let ch = snd.channels.max(1) as usize;
+    let mono: Vec<i16> = snd
+        .samples
+        .chunks(ch)
+        .map(|f| (f.iter().map(|&s| i32::from(s)).sum::<i32>() / f.len() as i32) as i16)
+        .collect();
+    (
+        Samples::I16(mono.into()),
+        snd.sample_rate as f32 / device_rate.max(1) as f32,
+    )
 }
 
-pub fn to_mono_resampled(snd: &Sound, rate: u32) -> Samples {
+pub fn to_mono_resampled(snd: &Sound, rate: u32) -> Arc<[f32]> {
     // A file can declare any rate (a pack's sound comes off the network), and
     // the output grows by the ratio: 1 Hz played at 48 kHz is 48 000 times
     // the input. Below MIN_SOURCE_RATE it is played as that rate instead, and
@@ -845,7 +906,13 @@ mod tests {
         let snd = oss_assets::decode_wave(&pack::tests::wav(2, 8_000, 8_000)).unwrap();
         let (held, rate) = hold_pack_sound(&snd, 48_000);
         assert_eq!(held.len(), 8_000);
-        assert!(held.len() * 4 <= 2 * pack::pcm_bytes(&snd));
+        assert_eq!(held.bytes(), 16_000, "16-bit mono");
+        assert!(held.bytes() <= pack::pcm_bytes(&snd));
+        let mono = oss_assets::decode_wave(&pack::tests::wav(1, 8_000, 8_000)).unwrap();
+        assert_eq!(
+            hold_pack_sound(&mono, 48_000).0.bytes(),
+            pack::pcm_bytes(&mono)
+        );
         assert!((rate - 1.0 / 6.0).abs() < 1e-6);
     }
 
