@@ -196,3 +196,34 @@ fn option_errors_are_unchanged() {
         }
     }
 }
+
+#[test]
+fn a_pack_that_replaces_next_or_pairs_still_draws() {
+    for api in [1, 2] {
+        for globals in [
+            "next = 5",
+            "pairs = 5",
+            "next = nil pairs = nil ipairs = nil",
+            // A replacement that would see the context's own tables.
+            "local real = next seen = 0 \
+             next = function(t, k) seen = seen + 1 return real(t, k) end \
+             pairs = function(t) seen = seen + 1 return real, t, nil end",
+        ] {
+            let src = format!(
+                "{globals}
+                 function on_draw_hud(ui)
+                   ui.line(0, 0, 1, 1)
+                   ui.text(0, 0, 'x')
+                   assert(ui.width == 640 and ui.height == 480, 'the size')
+                   assert(seen == nil or seen == 0, 'the pack saw the context being made')
+                 end"
+            );
+            let mut pack = load(api, &src);
+            for now in [0, 10] {
+                let out = draw(&mut pack, now);
+                assert!(out.result.is_ok(), "API {api}, {globals}: {out:?}");
+                assert_eq!(out.effects.len(), 2, "API {api}, {globals}");
+            }
+        }
+    }
+}

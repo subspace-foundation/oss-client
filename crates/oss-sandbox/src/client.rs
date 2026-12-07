@@ -2109,7 +2109,10 @@ impl Api for ClientApi {
 /// invalid in every later one. Its functions are small Lua closures that
 /// pass the run's generation on to Rust functions made once per script and
 /// layer ([`context_maker`]): making a Rust function costs far more, and a
-/// hook may run 100 times a second.
+/// hook may run 100 times a second. The maker is kept in the Lua registry,
+/// and the closures are made by a chunk with an environment of its own, so
+/// the pack's globals play no part and the pack never holds the shared
+/// functions' list.
 fn draw_context(
     lua: &Lua,
     inner: &Rc<RefCell<Inner>>,
@@ -2409,19 +2412,31 @@ fn context_maker(
         })?,
     )?;
     // Each run's table: the size, and a closure per function that passes
-    // the run's generation on.
+    // the run's generation on. The names and functions go in as lists, and
+    // the chunk runs in an empty environment of its own: it looks nothing
+    // up in the pack's globals (a pack may replace `next` or `pairs`), and
+    // the pack never gets these lists.
+    let (names, fns) = (lua.create_table()?, lua.create_table()?);
+    for pair in ctx.pairs::<LuaValue, Function>() {
+        let (name, f) = pair?;
+        names.raw_push(name)?;
+        fns.raw_push(f)?;
+    }
     lua.load(
-        "local fns = ...\n\
+        "local names, fns = ...\n\
+         local n = #names\n\
          return function(generation, width, height, scale)\n\
            local ui = { width = width, height = height, scale = scale }\n\
-           for name, f in next, fns do\n\
-             ui[name] = function(...) return f(generation, ...) end\n\
+           for i = 1, n do\n\
+             local f = fns[i]\n\
+             ui[names[i]] = function(...) return f(generation, ...) end\n\
            end\n\
            return ui\n\
          end",
     )
     .set_name("=drawing context")
-    .call(ctx)
+    .set_environment(lua.create_table()?)
+    .call((names, fns))
 }
 
 #[cfg(feature = "lua")]
