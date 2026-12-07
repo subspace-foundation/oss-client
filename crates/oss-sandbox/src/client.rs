@@ -444,7 +444,7 @@ pub struct ClientState {
     /// is told.
     pub settings: Option<PackSettings>,
     /// The manifest's `api_version`: 2 or more gives the pack the
-    /// [graphics](crate::graphics) of API 2. 0 is taken as 1.
+    /// graphics of API 2 ([`crate::graphics`]). 0 is taken as 1.
     pub api_version: u8,
     /// The pack's images and their sizes in pixels, by pack path: what
     /// `ui.image_size`, grid fonts and `oss.burst` know of them.
