@@ -1,0 +1,42 @@
+pack_id = "example.skins"
+version = "1.0.0"
+api_version = 1
+name = "Skins"
+description = "Three Warbird skins, made with the ship kit from its test fighter: ids 1 Ember, 2 Glacier, 3 Gold, each with a roll image. A zone gives them to players with oss-server's skins module."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[[ship_sheet]]
+id = 1
+asset = "assets/ships/ember.png"
+frame_width = 36
+frame_height = 36
+roll_asset = "assets/ships/ember-roll.png"
+skin_ships = [0]
+name = "Ember"
+
+[[ship_sheet]]
+id = 2
+asset = "assets/ships/glacier.png"
+frame_width = 36
+frame_height = 36
+roll_asset = "assets/ships/glacier-roll.png"
+skin_ships = [0]
+name = "Glacier"
+
+[[ship_sheet]]
+id = 3
+asset = "assets/ships/gold.png"
+frame_width = 36
+frame_height = 36
+roll_asset = "assets/ships/gold-roll.png"
+skin_ships = [0]
+name = "Gold"
+
+[files]
+"assets/ships/ember-roll.png" = "0dad85cef31c32feb70fdd3fe3f43dc24272d318670b1d45ed6c373b4d3fe653"
+"assets/ships/ember.png" = "704b19830687dce85619fc1c0c2558e8d6698b5505c1f64f42feb5e7493a6e87"
+"assets/ships/glacier-roll.png" = "07527bc51eb16f92d4df6f499ccdca007144337780f74537aeb2b60a33803f7e"
+"assets/ships/glacier.png" = "0dbdb89d99623a9716a549de307631d30f3bc24b2732c792d7ef95bcd15956ba"
+"assets/ships/gold-roll.png" = "64dcece76d9bc9503e33ade04da5eb83793d255d617e745e52cf209f6fb82253"
+"assets/ships/gold.png" = "9b22d7f314b284b3dc64c515e780286defff21247bb8fb2aa3708443ca79d5d4"

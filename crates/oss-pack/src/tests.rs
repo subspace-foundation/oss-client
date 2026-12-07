@@ -616,3 +616,28 @@ fn roll_images_are_described() {
         "{notes:?}"
     );
 }
+
+/// The example skins pack: three Warbird skins with roll images. A sheet
+/// that claims to be a skin but isn't stock-sized is invalid, and the note
+/// says what a skin needs.
+#[test]
+fn skins_are_described() {
+    let mut pack = validate(&examples().join("skins")).expect("valid");
+    let notes = ship_sheet_notes(&pack);
+    assert_eq!(
+        notes[0],
+        "ship sheet id 1 \"Ember\": assets/ships/ember.png, 40 frames of 36x36, a skin for Warbird, roll image assets/ships/ember-roll.png"
+    );
+    assert_eq!(notes.len(), 3);
+    let big = validate(&examples().join("big-ship")).expect("valid");
+    pack.files.insert(
+        "assets/ships/ember.png".into(),
+        big.files["assets/big-ship.png"].clone(),
+    );
+    let notes = ship_sheet_notes(&pack);
+    assert!(
+        notes[0].starts_with("ship sheet 1 is invalid")
+            && notes[0].contains("as a skin (skin_ships)"),
+        "{notes:?}"
+    );
+}

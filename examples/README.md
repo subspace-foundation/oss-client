@@ -13,6 +13,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Big Ship](big-ship) | `example.big-ship` | 1.0.0 | `ca081921b7af909b87b43a91469e163faa42cd0a34620bb50eb1bb5af5d0e52d` |
 | [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.0 | `751b8331799e15a58bdfe7c5fdad43eb130b77aee668be02d79c1bd2650f1d84` |
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
+| [Skins](skins) | `example.skins` | 1.0.0 | `dd4a2567cce42e5d50d97634d41db5e3a1afa5a69b5bb3bfb44826fd0402901c` |
 | [Time Trial](time-trial) | `foundation.time-trial` | 1.2.1 | `bbd4271ee05364a5c2b05efc56912baa2c32e608e80359c2c6153b40e2b91458` |
 | [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.0 | `dff77bae16e67dbdf9aa5ffba560b270eb230a1f7e1b82f0996b1427fe04427f` |
@@ -44,6 +45,18 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   section (`JavelinRadius = 28`, `JavelinSheet = example.big-ship:1`). Clients holding the pack
   draw that ship with this sheet; others draw the stock ship. The sheet is drawn from polygons
   by [scripts/example-ship.py](../scripts/example-ship.py); nothing is copied.
+- **Skins**: no script, three Warbird skins (`[[ship_sheet]]` ids 1 Ember, 2 Glacier and 3 Gold,
+  each with `skin_ships = [0]` and a roll image). A skin changes how one player's ship looks
+  to everyone, and nothing else: the ship keeps its radius and settings (spec page
+  `ship-visual`, "Skins"). oss-server's `skins` module gives them to players: the zone lists
+  them in `[Skins]` and says who may wear each, staff grant earned ones with `?grant skin`, and
+  players pick one with `?skin`. Clients holding the pack draw the skin; others, and players
+  who turn on "Stock ships only", draw the stock Warbird. The sheets were rendered by
+  [tools/ship-kit](../tools/ship-kit) from its own test fighter, one team-colour tint each:
+  `blender -b --python shipkit.py -- --model examples/test-fighter.glb --out fighter.png
+  --frame 36 --no-base --tint ember=#e0602a --tint glacier=#58b8f0 --tint gold=#e8c040
+  --roll-sheet --camera perspective --outline '#101018' --pack skins --pack-id example.skins
+  --skin-ships warbird`.
 - **Lighting**: no script, a `[lighting]` table and one look file. Holding it turns on the
   client's lighting: shots, mines, explosions, thrust, portals and ships light the walls,
   bricks and map objects round them; the sources and the HUD are drawn as always. The look
@@ -86,7 +99,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   [scripts/example-art.py](../scripts/example-art.py) and its tones by `example-tones.py`;
   nothing is copied. It needs a client that supports API 2; an older client refuses it.
 
-All ten are GPL-2.0-or-later, like the rest of this repository. All but Big Ship and Hill
+All eleven are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins and Hill
 need nothing from a zone but to be offered (Zone Commands shows an empty list without command
 discovery). `scripts/playtest.sh` offers those but Hill to its local zone as optional
 packs, so the Packs menu (Esc, then P) can turn each one off. Hill needs a zone running
