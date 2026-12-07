@@ -69,6 +69,7 @@
 pub mod app;
 pub mod cli;
 
+mod ambience;
 mod audio;
 mod config;
 mod game;

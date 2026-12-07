@@ -22,8 +22,8 @@ use crate::game::online::{Online, ServerOptions, Supplied};
 use crate::game::remember;
 use crate::game::sandbox::Sandbox;
 use crate::game::settings_ui::{SettingsUi, UiAction};
-use crate::game::start_spots::{Rect, Spot, Spots};
-use crate::game::view::{self, Canvas, color, ui_color};
+use crate::game::start_spots::{Spot, Spots};
+use crate::game::view::{self, Canvas, color};
 use crate::gfx::{FrameError, Renderer, TextureId};
 
 /// An in-game screen `--screen` can put up at start, so that a screenshot can
@@ -333,7 +333,7 @@ struct LoginScreen {
     /// The zone list, which is part of this screen rather than a screen of its own.
     browser: crate::game::zones::ZoneBrowser,
     /// Where everything was drawn last frame, so the pointer can find it.
-    /// Filled by [`draw_start_screen`] as it draws; see
+    /// Filled by [`crate::game::lobby::Lobby::draw`] as it draws; see
     /// [`crate::game::start_spots`].
     spots: Spots,
     /// Fills in a saved password when the name and zone have one.
@@ -372,6 +372,9 @@ struct Running {
     /// The opening title and when it began, while it plays over the start-up
     /// screen (see [`crate::game::intro`]).
     intro: Option<(crate::game::intro::Intro, web_time::Instant)>,
+    /// The lobby's pictures, made for this window's size and kept between
+    /// visits to the start-up screen (see [`crate::game::lobby`]).
+    lobby: crate::game::lobby::Lobby,
 }
 
 struct App {
@@ -414,11 +417,19 @@ struct App {
     titled: Option<String>,
     /// The front end's music, while it plays (see [`crate::music`]).
     music: Option<crate::music::Music>,
-    /// The music's samples, made the first time it plays and kept, so coming
-    /// back to the front end does not make them again.
-    music_loop: Option<Arc<[f32]>>,
-    /// The loop while it is being made.
+    /// Which loop the front end plays: the music or the shipyard ambience.
+    /// The player switches between them on the start-up screen (F4).
+    music_track: crate::music::Track,
+    /// Each track's samples, made the first time it plays and kept, so coming
+    /// back to it does not make them again.
+    music_loops: [Option<Arc<[f32]>>; 2],
+    /// The playing track's loop while it is being made.
     music_making: Option<crate::music::Making>,
+    /// The track switched away from, fading out, and when it began to.
+    music_parting: Option<(crate::music::Music, web_time::Instant)>,
+    /// The player asked to switch tracks this frame ([`Self::switch_track`]
+    /// runs from [`Self::tend_music`], outside the screen's borrow).
+    music_switch: bool,
     /// When the music began fading on the way into a zone.
     music_leaving: Option<web_time::Instant>,
     /// No music this run: not wanted, or there was nothing to play it on.
@@ -533,8 +544,11 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
         zone_names: Vec::new(),
         titled: None,
         music: None,
-        music_loop: None,
+        music_track: crate::music::Track::default(),
+        music_loops: [None, None],
         music_making: None,
+        music_parting: None,
+        music_switch: false,
         music_leaving: None,
         music_off: false,
     };
@@ -661,29 +675,55 @@ impl App {
         if self.music.as_ref().is_some_and(|m| m.given()) {
             return;
         }
-        if self.music_loop.is_none() {
+        let slot = self.music_track.index();
+        if self.music_loops[slot].is_none() {
             let Some(making) = self.music_making.as_mut() else {
-                self.music_making = crate::music::Making::begin();
+                self.music_making = crate::music::Making::begin(self.music_track);
                 if self.music_making.is_none() {
                     self.music = None;
                     self.music_off = true;
                 }
                 return;
             };
-            self.music_loop = making.poll();
-            if self.music_loop.is_some() {
+            self.music_loops[slot] = making.poll();
+            if self.music_loops[slot].is_some() {
                 self.music_making = None;
             }
         }
-        if let (Some(m), Some(samples)) = (self.music.as_mut(), self.music_loop.as_ref()) {
+        if let (Some(m), Some(samples)) = (self.music.as_mut(), self.music_loops[slot].as_ref()) {
             m.give(samples.clone());
-            log::info!("music: playing");
+            log::info!("music: playing {}", self.music_track.title());
         }
+    }
+
+    /// Switches the front end between the music and the shipyard ambience:
+    /// the one playing fades out while the other fades in.
+    fn switch_track(&mut self) {
+        if self.music_off {
+            return;
+        }
+        self.music_track = self.music_track.other();
+        self.music_making = None;
+        if let Some(m) = self.music.take() {
+            m.fade_out(0.8);
+            self.music_parting = Some((m, web_time::Instant::now()));
+        }
+        self.start_music();
     }
 
     /// Keeps the music to the front end: it fades on the way into a zone (or
     /// the sandbox) and comes back with the start-up screen.
     fn tend_music(&mut self) {
+        if std::mem::take(&mut self.music_switch) {
+            self.switch_track();
+        }
+        if self
+            .music_parting
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed().as_secs_f32() > 1.0)
+        {
+            self.music_parting = None;
+        }
         let on_front_end = self
             .running
             .as_ref()
@@ -860,6 +900,7 @@ impl App {
             occluded: false,
             last_run: web_time::Instant::now(),
             intro,
+            lobby: crate::game::lobby::Lobby::new(),
         });
         if on_front_end {
             self.start_music();
@@ -1072,6 +1113,7 @@ impl ApplicationHandler<AppEvent> for App {
                     ls.login.focus_zones();
                     if let Some(z) = ls.browser.zones.get(ls.browser.selected) {
                         ls.login.server.clone_from(&z.address);
+                        ls.login.follow_list = false;
                         ls.login.error = None;
                     }
                     run.window.request_redraw();
@@ -1234,6 +1276,7 @@ impl App {
         // Login: wait for a choice.
         if let Screen::Login(ls) = &mut run.screen {
             ls.browser.pump();
+            ls.browser.lead(&mut ls.login);
             // The Remember line appears once the store has said it is there.
             self.vault.poll();
             ls.login.set_vault(self.vault.store().is_some());
@@ -1294,10 +1337,15 @@ impl App {
                         ls.login.focus_zones();
                         if let Some(z) = ls.browser.zones.get(row) {
                             ls.login.server.clone_from(&z.address);
+                            ls.login.follow_list = false;
                             ls.login.error = None;
                         }
                     }
+                    // A tab over the list: order it that way. The zone picked
+                    // stays picked, wherever it moves to.
+                    Some(Spot::Order(order)) => ls.browser.set_order(order),
                     Some(Spot::RefreshZones)
+                    | Some(Spot::Track)
                     | Some(Spot::Play)
                     | Some(Spot::Quit)
                     | Some(Spot::Options)
@@ -1314,6 +1362,7 @@ impl App {
                 Some(Spot::Options) => Some(Choice::Options),
                 Some(Spot::Sandbox) => Some(Choice::Sandbox),
                 Some(Spot::RefreshZones) => Some(Choice::RefreshZones),
+                Some(Spot::Track) => Some(Choice::SwitchTrack),
                 _ => ls.login.input(&strokes, self.input.shift()),
             };
             // A waiting Play gives way to the player's next key or click: the
@@ -1376,6 +1425,7 @@ impl App {
                 Some(Choice::Options) => {
                     self.settings = Some(SettingsUi::new(current_config(&self.options)));
                 }
+                Some(Choice::SwitchTrack) => self.music_switch = true,
                 Some(Choice::RefreshZones) => {
                     // Keeps the zones on screen while the directories are asked
                     // again; the line under the list says a refresh is running.
@@ -1673,15 +1723,24 @@ impl App {
             }
             Screen::Connecting(_) | Screen::Login(_) if !draw => None,
             Screen::Login(ls) => {
-                draw_start_screen(ls, &mut run.renderer, run.scale, cursor);
+                let c = Canvas::new(
+                    &ls.art,
+                    ls.atlas,
+                    run.renderer.size(),
+                    run.scale,
+                    (0.0, 0.0),
+                );
+                let view = crate::game::lobby::View {
+                    login: &ls.login,
+                    browser: &ls.browser,
+                    cursor,
+                    scale: run.scale,
+                    music: self.music.is_some().then_some(self.music_track),
+                    art: &ls.art,
+                    canvas: &c,
+                };
+                run.lobby.draw(&mut run.renderer, &view, &mut ls.spots);
                 if let Some((intro, since)) = run.intro.as_mut() {
-                    let c = Canvas::new(
-                        &ls.art,
-                        ls.atlas,
-                        run.renderer.size(),
-                        run.scale,
-                        (0.0, 0.0),
-                    );
                     intro.draw(&mut run.renderer, &c, since.elapsed().as_secs_f32());
                 }
                 None
@@ -1936,323 +1995,6 @@ fn utc_stamp(secs: u64) -> String {
     )
 }
 
-/// How wide the start-up screen is, in characters of the 8x12 font.
-const START_COLS: f32 = 72.0;
-/// The profile and ships take the left of it; the zone list has the rest.
-const START_LEFT_COLS: f32 = 30.0;
-
-/// Colour for a zone's round trip, banded good / usable / poor, as the originals
-/// coloured them. A zone that has not answered is dimmed rather than coloured: no
-/// answer is not the same as a bad answer.
-///
-/// The exact thresholds the original used are not recorded here, so these are picked
-/// to be useful against what live zones actually return — the ones measured today sat
-/// between 72 and 115 ms. The fidelity point is that the column is coloured at all.
-fn ping_color(ping_ms: Option<u32>) -> u32 {
-    match ping_ms {
-        None => color::DARK_RED,
-        Some(ms) if ms <= 100 => color::GREEN,
-        Some(ms) if ms <= 250 => color::YELLOW,
-        Some(_) => color::RED,
-    }
-}
-
-/// The start-up screen: profile, ship, zone list and the way through to the
-/// options, on one screen.
-///
-/// Continuum's start-up screen is a single skinned window carrying all of that --
-/// its skin format names `profile`, `ship1`..`ship8`, `spectate`, `zones`, `trace`,
-/// `play`, `quit`, `macros`, `keydefs` and `options` as hot spots on one surface --
-/// where this client had three screens and made the player walk between them. The
-/// art of that window is Continuum's own and not ours to copy, so this is its
-/// arrangement drawn in the box the game draws for itself.
-fn draw_start_screen(
-    ls: &mut LoginScreen,
-    r: &mut Renderer,
-    scale: u32,
-    cursor: Option<(f32, f32)>,
-) {
-    let c = Canvas::new(&ls.art, ls.atlas, r.size(), scale, (0.0, 0.0));
-    let (login, b) = (&ls.login, &ls.browser);
-    let focus = login.focused();
-    // The regions are collected here, as each thing is drawn, so what a pointer
-    // can click is the same rectangle a player can see. Last frame's are thrown
-    // away first.
-    let spots = &mut ls.spots;
-    spots.clear();
-    let hovered = |rect: Rect| cursor.is_some_and(|(mx, my)| rect.holds(mx, my));
-
-    let w = START_COLS * 8.0;
-    let left_w = START_LEFT_COLS * 8.0;
-    let list_x_off = left_w + 16.0;
-    let list_w = w - list_x_off;
-
-    // Tall enough for whichever column needs more, and for a list worth reading.
-    let rows = b.zones.len().clamp(8, 14);
-    let list_h = 14.0 + rows as f32 * 12.0;
-    // Heading, the profile lines (four, or five with Remember), the gap, the
-    // ship heading, and the ship grid: three rows of forty, the third of them
-    // spectator's own cell.
-    let profile_lines = login
-        .fields()
-        .iter()
-        .filter(|f| profile_label(**f).is_some())
-        .count() as f32;
-    let left_h = 14.0 + profile_lines * 14.0 + 10.0 + 14.0 + 3.0 * 40.0;
-    let body_h = list_h.max(left_h);
-    // The foot carries the zone's blurb, two lines for anything that went wrong,
-    // and the two key lines.
-    let h = 20.0 + body_h + 68.0;
-    let x = ((c.view_w - w) / 2.0).floor();
-    let top = ((c.view_h - h) / 2.0).floor().max(4.0);
-
-    c.panel(r, x, top, w, h);
-    c.text_center(
-        r,
-        x + w / 2.0,
-        top + 1.0,
-        color::GREEN,
-        "-= Open SubSpace =-",
-    );
-    c.separator(r, x, top + 13.0, w);
-
-    // --- Profile -------------------------------------------------------------------
-    let mut y = top + 20.0;
-    c.text(r, x + 4.0, y, color::DARK_RED, "Profile");
-    y += 14.0;
-    let value_x = x + 4.0 + 10.0 * 8.0;
-    for &field in login.fields() {
-        let Some(label) = profile_label(field) else {
-            continue;
-        };
-        let row = Rect::new(x + 2.0, y - 1.0, left_w - 4.0, 13.0);
-        spots.add(row, Spot::Field(field));
-        if focus == field || hovered(row) {
-            c.color_rect(r, ui_color::HIGHLIGHT, row.x, row.y, row.w, row.h);
-        }
-        c.text(r, x + 4.0, y, color::GREEN, label);
-        let mut value = login.value(field);
-        if focus == field && field != crate::game::login::Field::Remember {
-            value.push('_');
-        }
-        let max = ((left_w - 4.0 - (value_x - x)) / 8.0).max(1.0) as usize;
-        let shown: String = if value.chars().count() > max {
-            value.chars().skip(value.chars().count() - max).collect()
-        } else {
-            value
-        };
-        c.text(r, value_x, y, color::WHITE, &shown);
-        y += 14.0;
-    }
-
-    // --- Ships, as the originals show them: the ships themselves ------------------
-    y += 10.0;
-    // The heading names the chosen ship beside it, and that word -- "Spectator",
-    // when you are spectating -- is the only place on this screen the choice
-    // appears in writing, so it is the first thing a pointer goes for. It was
-    // not a region at all: the click landed on nothing, changed nothing and said
-    // nothing, which is what "you can't directly click Spectator" was. It takes
-    // the focus now, exactly as clicking a line of the profile does.
-    let ship_row = Rect::new(x + 2.0, y - 1.0, left_w - 4.0, 13.0);
-    spots.add(ship_row, Spot::Field(crate::game::login::Field::Ship));
-    if focus == crate::game::login::Field::Ship || hovered(ship_row) {
-        c.color_rect(
-            r,
-            ui_color::HIGHLIGHT,
-            ship_row.x,
-            ship_row.y,
-            ship_row.w,
-            ship_row.h,
-        );
-    }
-    c.text(r, x + 4.0, y, color::DARK_RED, "Ship");
-    c.text(
-        r,
-        x + 4.0 + 6.0 * 8.0,
-        y,
-        if focus == crate::game::login::Field::Ship {
-            color::YELLOW
-        } else {
-            color::WHITE
-        },
-        ship_title(login.ship),
-    );
-    y += 14.0;
-    let pitch = 56.0;
-    let cols = Login::SHIP_COLUMNS;
-    // The eight ships and spectator, as one grid of nine cells.
-    //
-    // Spectator used to be a line of text under the grid reading `S = Spectator`:
-    // the same choice the eight beside it offer as a picture you click, offered
-    // instead as a keystroke to type. Two kinds of thing for one action, and the
-    // one that looks like a label is the one that is not. Worse, the key it named
-    // was never implemented here -- nothing on this screen answered to S -- so the
-    // one instruction it did give was false.
-    for slot in 0..=cols * 2 {
-        let (row, col) = ((slot / cols) as f32, (slot % cols) as f32);
-        let (sx, sy) = (x + 6.0 + col * pitch, y + row * 40.0);
-        // `ship1`..`ship8` and `spectate`: the skin's own hot spots, and the
-        // reason this screen was never meant to be driven from the keyboard.
-        let spectate = slot == cols * 2;
-        let kind = if spectate {
-            oss_session::SPECTATOR
-        } else {
-            slot
-        };
-        let box_ = Rect::new(sx - 2.0, sy - 2.0, 40.0, 40.0);
-        spots.add(
-            box_,
-            if spectate {
-                Spot::Spectate
-            } else {
-                Spot::Ship(slot)
-            },
-        );
-        if login.ship == kind || hovered(box_) {
-            c.color_rect(r, ui_color::HIGHLIGHT, box_.x, box_.y, box_.w, box_.h);
-        }
-        if spectate {
-            // There is no spectator sprite to draw -- the whole point is that
-            // there is no ship -- so the cell carries the word instead, in the
-            // same box, the same size, with the same highlight.
-            c.text_center(r, box_.x + box_.w / 2.0, sy + 12.0, color::WHITE, "SPEC");
-        } else {
-            c.ui(r, ls.art.ship(slot, 0), sx, sy, None, [1.0; 4]);
-        }
-    }
-
-    // --- Zones ---------------------------------------------------------------------
-    let lx = x + list_x_off;
-    let mut ly = top + 20.0;
-    // `zones`: the whole list, so the wheel can stand in for `zoneup`/`zonedown`.
-    spots.set_list(Rect::new(lx - 2.0, ly - 1.0, list_w + 2.0, body_h));
-    let head = Rect::new(lx - 2.0, ly - 1.0, list_w + 2.0, 13.0);
-    spots.add(head, Spot::Field(crate::game::login::Field::Zones));
-    if focus == crate::game::login::Field::Zones || hovered(head) {
-        c.color_rect(r, ui_color::HIGHLIGHT, head.x, head.y, head.w, head.h);
-    }
-    c.text(r, lx, ly, color::DARK_RED, "Zone");
-    c.text_right(r, x + w - 4.0, ly, color::DARK_RED, "Players  Ping");
-    ly += 14.0;
-    let first = b.selected.saturating_sub(rows - 1);
-    let name_chars = ((list_w - 18.0 * 8.0) / 8.0).max(4.0) as usize;
-    for (i, z) in b.zones.iter().enumerate().skip(first).take(rows) {
-        let row = Rect::new(lx - 2.0, ly - 1.0, list_w + 2.0, 12.0);
-        spots.add(row, Spot::Zone(i));
-        if i == b.selected || hovered(row) {
-            c.color_rect(r, ui_color::HIGHLIGHT, row.x, row.y, row.w, 13.0);
-        }
-        let name: String = z.name.chars().take(name_chars).collect();
-        c.text(r, lx, ly, color::WHITE, &name);
-        // Players and ping are drawn separately so the ping can carry its own
-        // colour, as SubSpace and Continuum did.
-        c.text_right(
-            r,
-            x + w - 4.0 - 6.0 * 8.0,
-            ly,
-            color::WHITE,
-            &format!("{:>7}", z.players),
-        );
-        let ping = z.ping_ms.map_or_else(|| "-".to_string(), |p| p.to_string());
-        c.text_right(
-            r,
-            x + w - 4.0,
-            ly,
-            ping_color(z.ping_ms),
-            &format!("{ping:>4}"),
-        );
-        ly += 12.0;
-    }
-
-    // --- The foot: what the selected zone is, then what to press -------------------
-    let foot = top + 20.0 + body_h;
-    c.separator(r, x, foot, w);
-    let width = (w / 8.0 - 1.0) as usize;
-    let described: String = b
-        .zones
-        .get(b.selected)
-        .map(|z| z.description.as_str())
-        .unwrap_or_default()
-        .chars()
-        .take(width)
-        .collect();
-    c.text(r, x + 4.0, foot + 6.0, color::GREEN, &described);
-
-    // The key lines are buttons as well as reminders. Continuum's `play`, `quit`
-    // and `options` are visible buttons on its own start-up screen; ours were a
-    // line of footer text, which is why the options could be in the client for a
-    // week without the person who asked for them finding them.
-    let lines: [&[(&str, Option<Spot>)]; 2] = [
-        &[
-            ("Enter = Play", Some(Spot::Play)),
-            ("Tab/arrows = Move", None),
-            ("F2 = Options", Some(Spot::Options)),
-        ],
-        &[
-            ("F3 = Zone Refresh", Some(Spot::RefreshZones)),
-            ("F5 = Sandbox", Some(Spot::Sandbox)),
-            ("Esc = Quit", Some(Spot::Quit)),
-        ],
-    ];
-    for (n, items) in lines.iter().enumerate() {
-        let ky = foot + 44.0 + n as f32 * 12.0;
-        // Four spaces between items, which is the spacing these two lines were
-        // written with when they were one string each.
-        let total: f32 = items
-            .iter()
-            .map(|(t, _)| t.chars().count() as f32 * 8.0)
-            .sum::<f32>()
-            + 32.0 * (items.len() - 1) as f32;
-        let mut kx = (x + w / 2.0 - total / 2.0).floor();
-        for (text, spot) in items.iter() {
-            let tw = text.chars().count() as f32 * 8.0;
-            if let Some(spot) = *spot {
-                let rect = Rect::new(kx - 2.0, ky - 1.0, tw + 4.0, 13.0);
-                spots.add(rect, spot);
-                if hovered(rect) {
-                    c.color_rect(r, ui_color::HIGHLIGHT, rect.x, rect.y, rect.w, rect.h);
-                }
-            }
-            c.text(r, kx, ky, color::YELLOW, text);
-            kx += tw + 32.0;
-        }
-    }
-
-    // The second line is whichever matters most: what went wrong, what the
-    // pointer is over, or how the zone list is getting on. The middle one is the
-    // job Continuum's `infobox` does, in the place it does it. Drawn after the
-    // key lines so that their regions are in before this asks what is under the
-    // pointer.
-    let hint = cursor.and_then(|(mx, my)| spots.at(mx, my)).map(Spot::hint);
-    let welcome = login.welcome();
-    let (second, colour) = match (&login.error, hint) {
-        (Some(err), _) => (err.as_str(), color::RED),
-        // While a directory is still being waited on, how the list is getting on
-        // beats what the pointer is over. Clicking "F3 = Zone Refresh" leaves the
-        // pointer on the button, so the button's own description would otherwise
-        // sit there for the whole fetch and the refresh would have no answer at
-        // all -- which is the half of this the wording never fixed.
-        (None, Some(hint)) if !b.busy() => (hint, color::YELLOW),
-        // A cold install says what Enter will do there, over how the zone list
-        // is getting on: the list is no use to someone with no name yet.
-        (None, _) => match welcome {
-            Some(w) => (w, color::GREEN),
-            None => (b.status.as_str(), color::WHITE),
-        },
-    };
-    // Wrapped, not cut. A refused connection explains itself in a sentence and a
-    // half -- "the zone didn't prove the key on record; remove its line from
-    // known_servers.txt" -- and truncating that at the panel edge throws away the
-    // half that says what to do about it.
-    for (i, line) in crate::game::chat::wrap(second, width, true)
-        .iter()
-        .take(2)
-        .enumerate()
-    {
-        c.text(r, x + 4.0, foot + 18.0 + i as f32 * 12.0, colour, line);
-    }
-}
-
 /// The connecting screen while nothing is being asked: where the connection has
 /// got to, how to give up, and a bar for the arena's downloads.
 fn draw_progress(c: &Canvas, r: &mut Renderer, net: &Online) {
@@ -2284,33 +2026,6 @@ fn draw_progress(c: &Canvas, r: &mut Renderer, net: &Online) {
             [0.25, 0.8, 0.35, 1.0],
         );
     }
-}
-
-/// The label for a field of the profile block, or `None` for the fields that are
-/// drawn as something other than a line of text.
-fn profile_label(field: crate::game::login::Field) -> Option<&'static str> {
-    use crate::game::login::Field;
-    match field {
-        Field::Name | Field::Password | Field::Remember | Field::Arena | Field::Server => {
-            Some(field.label())
-        }
-        Field::Ship | Field::Zones => None,
-    }
-}
-
-/// The selected ship's name, for the line under the ships.
-fn ship_title(ship: u8) -> &'static str {
-    const NAMES: [&str; 8] = [
-        "Warbird",
-        "Javelin",
-        "Spider",
-        "Leviathan",
-        "Terrier",
-        "Weasel",
-        "Lancaster",
-        "Shark",
-    ];
-    NAMES.get(ship as usize).copied().unwrap_or("Spectator")
 }
 
 /// The parts of a connection that come from the settings file rather than from the
@@ -2559,21 +2274,5 @@ scale = 3
         assert_eq!(utc_stamp(0), "1970-01-01-000000");
         assert_eq!(utc_stamp(951_782_400), "2000-02-29-000000");
         assert_eq!(utc_stamp(1_798_765_432), "2027-01-01-010352");
-    }
-
-    #[test]
-    fn ping_is_banded_by_quality() {
-        use crate::game::view::color;
-        // Unanswered is dimmed, not red: it is not a bad ping, it is no ping.
-        assert_eq!(super::ping_color(None), color::DARK_RED);
-        assert_eq!(super::ping_color(Some(0)), color::GREEN);
-        // The zones measured against live servers sit around here.
-        assert_eq!(super::ping_color(Some(72)), color::GREEN);
-        assert_eq!(super::ping_color(Some(115)), color::YELLOW);
-        // Band edges land on the better side.
-        assert_eq!(super::ping_color(Some(100)), color::GREEN);
-        assert_eq!(super::ping_color(Some(101)), color::YELLOW);
-        assert_eq!(super::ping_color(Some(250)), color::YELLOW);
-        assert_eq!(super::ping_color(Some(251)), color::RED);
     }
 }

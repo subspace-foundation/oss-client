@@ -19,6 +19,7 @@
 //! expects them now.
 
 use super::login::Field;
+use super::zones::Order;
 
 /// A rectangle in UI pixels -- game pixels from the top-left of the window,
 /// which is what every position in the drawing code is in.
@@ -64,6 +65,10 @@ pub enum Spot {
     RefreshZones,
     /// The offline sandbox, which is ours and has no skin name either.
     Sandbox,
+    /// One of the lobby's tabs over the zone list: order it this way.
+    Order(Order),
+    /// The credit for what is playing: switch to the other track.
+    Track,
 }
 
 impl Spot {
@@ -88,6 +93,10 @@ impl Spot {
             Spot::Options => "Settings: keys, sound, display.",
             Spot::RefreshZones => "Ask the directory servers again.",
             Spot::Sandbox => "Fly offline, with no zone.",
+            Spot::Track => "Switch between the music and the shipyard ambience.",
+            Spot::Order(Order::Busiest) => "List the busiest zones first.",
+            Spot::Order(Order::Nearest) => "List the zones with the shortest round trip first.",
+            Spot::Order(Order::Name) => "List the zones by name.",
         }
     }
 }
