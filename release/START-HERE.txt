@@ -1,0 +1,54 @@
+SubSpace Foundation Client -- play SubSpace
+============================================
+
+1. START IT
+
+   Windows   double-click  oss-client.exe
+             If Windows SmartScreen says it protected your PC, click
+             "More info", then "Run anyway" (the program is not signed yet).
+   macOS     double-click  oss-client
+             The first time, macOS may say it cannot check the program for
+             malware (it is not signed yet). See "macOS" below.
+   Linux     run  ./oss-client
+
+   Keep the assets folder beside the program: the graphics and sounds are
+   in it. You do not need Continuum installed.
+
+2. PICK A ZONE
+
+   On the login screen, press F3 for the list of live zones, pick one, type
+   a name and a password, and press Enter. A new name on most zones keeps
+   the password it first uses, so remember it.
+
+   Your own zone, or a friend's: type its address in the zone box, for
+   example 127.0.0.1:5000 for a zone on this computer.
+
+   No zone? Press F5 to fly in the offline sandbox.
+
+3. IN THE GAME
+
+   F1 lists the keys. The keys are Continuum's, so a returning player
+   already knows them. To chat, just type, and press Enter to send.
+   Zones can add things to the game with packs; Esc, then P, shows yours.
+
+WHAT IS IN THIS FOLDER
+
+   oss-client        the game
+   assets/classic    the original SubSpace/Continuum graphics and sounds.
+                     They are not this project's work and the GPL does not
+                     cover them; assets/classic/README.md says so in full.
+   README.md         the full client documentation
+   LICENSE           GPL-2.0-or-later (the code)
+   THIRD-PARTY-NOTICES.txt   the libraries compiled in, and their licences
+   ABOUT.txt         which download this is
+
+MACOS
+
+   This build is not signed or notarised by Apple yet, so macOS blocks it the
+   first time. Either:
+     * open System Settings > Privacy & Security, scroll down, and click
+       "Open Anyway" next to the message about oss-client; or
+     * in Terminal, once:  xattr -dr com.apple.quarantine <this folder>
+       (drag the folder onto the Terminal window to type its path).
+
+More help: https://subspacefoundation.com/download/
