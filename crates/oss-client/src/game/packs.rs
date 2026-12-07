@@ -111,13 +111,27 @@ pub(super) enum Request {
     /// A `DATA` payload, already stamped with the pack's own index.
     Send { pack_idx: u16, payload: Vec<u8> },
     /// One of the pack's sounds: the audio cache key, the volume and an
-    /// optional world position.
+    /// optional world position, and (API 2) its pitch and its own key.
     Sound {
+        pack: String,
         key: String,
         data: Vec<u8>,
         volume: f32,
         at: Option<(f32, f32)>,
+        pitch: f32,
+        name: Option<String>,
     },
+    /// `oss.stop_sound` (API 2): stop the pack's sound named `name`.
+    StopSound { pack: String, name: String },
+    /// `oss.music` (API 2): the pack's track changes.
+    Music {
+        pack: String,
+        track: Option<Track>,
+        /// Seconds a stop fades over.
+        fade: f32,
+    },
+    /// The pack stopped or reloaded: its sounds and music stop.
+    StopAudio { pack: String },
     /// A line for the chat log.
     Message { text: String, color: u32 },
     /// `oss.chat_input`: put this text in the chat line, unsent.
@@ -128,6 +142,16 @@ pub(super) enum Request {
         pack_idx: u16,
         changes: BTreeMap<String, Vec<u8>>,
     },
+}
+
+/// A pack's new music track.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Track {
+    pub data: Vec<u8>,
+    pub volume: f32,
+    pub looped: bool,
+    pub fade: f32,
+    pub crossfade: f32,
 }
 
 /// The audio cache key a pack's sound plays under. `generation` counts the
@@ -155,7 +179,7 @@ pub(super) const CAPTURE_IDLE_MS: u64 = 4000;
 
 fn is_sound(path: &str) -> bool {
     let p = path.to_ascii_lowercase();
-    p.ends_with(".wav") || p.ends_with(".wa2")
+    p.ends_with(".wav") || p.ends_with(".wa2") || p.ends_with(".ogg")
 }
 
 /// Keys a pack may never bind besides the game's own bindings: every key that
@@ -526,6 +550,9 @@ impl Packs {
             p.told_disabled = true;
             let o = p.script.unload(now);
             p.take(&o, now, &mut out, &mut self.console);
+            out.push(Request::StopAudio {
+                pack: p.pack_id.clone(),
+            });
             self.write_saved(&mut p, true);
         }
         out
@@ -710,6 +737,9 @@ impl Packs {
                 p.files.clone_from(&pack.files);
                 p.generation += 1;
                 p.told_disabled = false;
+                out.push(Request::StopAudio {
+                    pack: p.pack_id.clone(),
+                });
                 p.hud.clear();
                 p.world.clear();
                 p.under.clear();
@@ -1237,6 +1267,9 @@ impl Packs {
             let o = p.script.unload(now);
             p.take(&o, now, &mut out, &mut self.console);
             p.told_disabled = true;
+            out.push(Request::StopAudio {
+                pack: p.pack_id.clone(),
+            });
         }
         self.flush_saved();
         self.list.clear();
@@ -1921,14 +1954,35 @@ impl Running {
                     pack_idx: *pack_idx,
                     payload: payload.clone(),
                 }),
-                Effect::Sound { asset, volume, pos } if !failed_hard && !self.muted => {
-                    out.push(Request::Sound {
-                        key: sound_key(&self.pack_id, self.generation, asset),
-                        data: self.files.get(asset).cloned().unwrap_or_default(),
-                        volume: *volume as f32,
-                        at: pos.map(|(x, y)| (x as f32, y as f32)),
-                    })
-                }
+                Effect::Sound {
+                    asset,
+                    volume,
+                    pos,
+                    opts,
+                } if !failed_hard && !self.muted => out.push(Request::Sound {
+                    pack: self.pack_id.clone(),
+                    key: sound_key(&self.pack_id, self.generation, asset),
+                    data: self.files.get(asset).cloned().unwrap_or_default(),
+                    volume: *volume as f32,
+                    at: pos.map(|(x, y)| (x as f32, y as f32)),
+                    pitch: opts.as_ref().map_or(1.0, |o| o.pitch as f32),
+                    name: opts.as_ref().and_then(|o| o.key.clone()),
+                }),
+                Effect::StopSound(name) if !failed_hard => out.push(Request::StopSound {
+                    pack: self.pack_id.clone(),
+                    name: name.clone(),
+                }),
+                Effect::Music(m) if !failed_hard && !self.muted => out.push(Request::Music {
+                    pack: self.pack_id.clone(),
+                    track: m.asset.as_ref().map(|a| Track {
+                        data: self.files.get(a).cloned().unwrap_or_default(),
+                        volume: m.volume as f32,
+                        looped: m.looped,
+                        fade: m.fade as f32,
+                        crossfade: m.crossfade as f32,
+                    }),
+                    fade: m.fade as f32,
+                }),
                 Effect::Burst(b) if !failed_hard => self.fx.burst(b),
                 Effect::ChatInput(text) if !failed_hard => {
                     out.push(Request::ChatInput(text.clone()));
@@ -1958,6 +2012,9 @@ impl Running {
         }
         if !self.script.is_running() && !self.told_disabled {
             self.told_disabled = true;
+            out.push(Request::StopAudio {
+                pack: self.pack_id.clone(),
+            });
             let why = self.why_stopped();
             out.push(Request::Message {
                 text: format!("Pack {} stopped: {why}. You fly on without it.", self.name),
