@@ -264,6 +264,9 @@ pub struct Options {
     pub packs: Vec<PathBuf>,
     /// `--pack-watch`: reload `--pack` packs when their files change.
     pub pack_watch: bool,
+    /// The browser's offline pack preview (`start_preview`): the sandbox
+    /// takes packs and events from the page. Not a command-line option.
+    pub preview: bool,
     /// Player name from the settings file (the login screen's default).
     pub player_name: Option<String>,
     /// Where the login screen remembers the last zone and name.
@@ -794,6 +797,9 @@ impl App {
                         s.set_pack_prefs(pack_prefs_path(&self.options));
                         if self.options.pack_watch {
                             s.watch_packs();
+                        }
+                        if self.options.preview {
+                            s.preview();
                         }
                         for path in &self.options.packs {
                             s.load_local_pack(path);

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pack preview</title>
+<style>
+  body { margin: 0; background: #000; color: #ccc; font: 14px system-ui, sans-serif; }
+  #bar { position: fixed; top: 0; left: 0; right: 0; z-index: 2; display: flex; gap: 6px; align-items: center;
+         padding: 6px; background: rgba(0, 0, 0, 0.8); flex-wrap: wrap; }
+  #stats { position: fixed; bottom: 0; left: 0; z-index: 2; margin: 0; padding: 6px; background: rgba(0, 0, 0, 0.8);
+           font: 12px ui-monospace, monospace; white-space: pre; }
+  body > canvas { position: fixed; inset: 0; width: 100vw !important; height: 100vh !important; display: block; outline: none; }
+  .error { color: #f66; }
+</style>
+</head>
+<body>
+<!-- The browser client's offline pack preview (web/README.md, "Pack preview"): pick a pack's zip,
+     then fire events at it. No zone and no network. -->
+<div id="bar">
+  <input type="file" id="pack" accept=".zip">
+  <button data-fire="kill.mine">My kill</button>
+  <button data-fire="death">My death</button>
+  <button data-fire="kill">Other kill</button>
+  <button data-fire="goal" data-arg="1">Goal</button>
+  <button data-fire="flag_victory" data-arg="1 1000">Flag win</button>
+  <button data-fire="arena" data-arg="gg">Arena "gg"</button>
+  <span id="status"></span>
+</div>
+<pre id="stats"></pre>
+<script type="module" src="preview.mjs"></script>
+</body>
+</html>

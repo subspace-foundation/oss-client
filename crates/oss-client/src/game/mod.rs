@@ -21,6 +21,7 @@ pub mod pack_ui;
 pub mod packs;
 pub mod palette;
 pub mod playout;
+pub mod preview;
 pub mod remember;
 pub mod roll;
 pub mod sandbox;

@@ -95,5 +95,9 @@ pub use game::palette::PaletteKind;
 /// (`examples/playout_replay.rs`); not a stable interface.
 #[doc(hidden)]
 pub use game::playout;
+/// The browser's offline pack preview: its queue, events and stats, here
+/// so they can be driven natively too; not a stable interface.
+#[doc(hidden)]
+pub use game::preview;
 pub use oss_session::security::{Mechanism, MechanismRegistry, SecurityMode};
 pub use oss_session::{ClientProfile, Profile};

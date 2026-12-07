@@ -5,6 +5,8 @@
 //! The page (`web/` at the top of this repository) loads the wasm, calls
 //! [`configure_zone`] once with the zone it was set up for, then [`start`]
 //! with the player's name and password. Nothing here knows a zone of its own.
+//! A page that only shows a pack calls [`start_preview`] instead: offline,
+//! no zone.
 
 pub(crate) mod link;
 mod log;
@@ -105,6 +107,58 @@ pub fn start(name: &str, password: &str, arena: &str) -> Result<(), JsValue> {
     crate::run(options).map_err(|error| JsValue::from_str(&error))
 }
 
+/// Starts the game offline on a pack the page hands over, for a preview:
+/// no zone, no network. `pack` is the pack's zip, checked like a downloaded
+/// pack; `scene` is `"solo"` (the built-in map, the player's ship alone).
+/// The game draws on a canvas it adds to the page and returns at once.
+///
+/// While it runs, [`reload_pack`] swaps in a new version of the pack,
+/// [`fire`] sends its hooks preview events, and about once a second the
+/// page's `globalThis.ossPreviewStats(json)`, if there is one, gets what each
+/// pack cost: a JSON array of `{pack_id, draws, keyed, particles, area,
+/// sounds, errors, overruns, disabled}`.
+#[wasm_bindgen]
+pub fn start_preview(pack: &[u8], scene: &str) -> Result<(), JsValue> {
+    log::install();
+    match scene.trim() {
+        "" | "solo" => {}
+        other => {
+            return Err(JsValue::from_str(&format!(
+                "no preview scene '{other}': use \"solo\""
+            )));
+        }
+    }
+    crate::preview::set_sink(preview_stats);
+    crate::preview::push(crate::preview::Command::Pack(pack.to_vec()));
+    let mut options = crate::options(["--sandbox".to_string()].into_iter())
+        .map_err(|error| JsValue::from_str(&error))?
+        .ok_or_else(|| JsValue::from_str("the game's options are unavailable"))?;
+    options.preview = true;
+    crate::run(options).map_err(|error| JsValue::from_str(&error))
+}
+
+/// A new version of the previewed pack (or another pack to run beside it),
+/// as `--pack-watch` reloads one: if it fails its checks or its script, the
+/// running version stays and the packs' console says why.
+#[wasm_bindgen]
+pub fn reload_pack(pack: &[u8]) {
+    crate::preview::push(crate::preview::Command::Pack(pack.to_vec()));
+}
+
+/// A preview event for the running packs' hooks: `kind` is `kill`,
+/// `kill.mine`, `death`, `goal` (`arg` the freq), `flag_victory` (`arg`
+/// `"<freq> <points>"`) or `arena` (`arg` the message's text).
+#[wasm_bindgen]
+pub fn fire(kind: &str, arg: &str) -> Result<(), JsValue> {
+    let fired = crate::preview::parse(kind, arg).map_err(|e| JsValue::from_str(&e))?;
+    crate::preview::push(crate::preview::Command::Fire(fired));
+    Ok(())
+}
+
+fn preview_stats(json: &str) {
+    let _ = js_preview_stats(json.to_string());
+}
+
 /// Tells the page the game has ended (the player left, or the connection
 /// was lost), with why if it ended on its own. A page without the hook
 /// (`globalThis.ossGameEnded`) is fine: nothing happens.
@@ -116,4 +170,6 @@ pub(crate) fn game_ended(reason: Option<&str>) {
 extern "C" {
     #[wasm_bindgen(js_namespace = globalThis, js_name = ossGameEnded, catch)]
     fn js_game_ended(reason: Option<String>) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_namespace = globalThis, js_name = ossPreviewStats, catch)]
+    fn js_preview_stats(json: String) -> Result<(), JsValue>;
 }

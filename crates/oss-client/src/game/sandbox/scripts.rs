@@ -20,6 +20,7 @@ use crate::game::balls::BallState;
 use crate::game::flags::NEUTRAL;
 use crate::game::input::{Action, InputState, Stroke, key_name};
 use crate::game::packs::{self, Request, View};
+use crate::game::preview;
 use crate::game::view::Canvas;
 use crate::game::{hud, statbox};
 use crate::gfx::Renderer;
@@ -161,6 +162,12 @@ impl Sandbox {
             return;
         }
         w.hash = Some(pack.content_hash);
+        self.swap_in_pack(pack);
+    }
+
+    /// Swaps `pack` in for the running version of the same pack id, or
+    /// starts it if there is none.
+    fn swap_in_pack(&mut self, pack: oss_session::pack::Pack) {
         let id = pack.manifest.pack_id.clone();
         match self.packs.iter_mut().find(|p| p.manifest.pack_id == id) {
             Some(old) => *old = pack.clone(),
@@ -179,6 +186,58 @@ impl Sandbox {
         } else {
             self.start_pack(&pack, LOCAL_PACK_IDX);
         }
+    }
+
+    /// Makes this game a browser preview (`start_preview`): it takes packs
+    /// and events from [`preview`] every frame and reports what its packs
+    /// cost once a second.
+    pub fn preview(&mut self) {
+        self.preview = Some(Instant::now());
+    }
+
+    /// Runs what the preview's page queued, and reports stats when due.
+    pub(super) fn poll_preview(&mut self) {
+        let Some(last) = self.preview else { return };
+        for command in preview::take() {
+            match command {
+                preview::Command::Pack(bytes) => self.preview_pack(&bytes),
+                preview::Command::Fire(fired) => {
+                    let me = self
+                        .world
+                        .ship_index(self.me_id)
+                        .map(|i| self.pack_player(i))
+                        .unwrap_or_else(|| Player {
+                            pid: Some(self.me_id as i64),
+                            ..Player::default()
+                        });
+                    self.pack_game(preview::event(&fired, me));
+                }
+            }
+        }
+        if last.elapsed() >= Duration::from_secs(1) {
+            self.preview = Some(Instant::now());
+            let stats = self.pack_host.take_stats();
+            preview::report(&preview::json(&stats));
+        }
+    }
+
+    /// A pack's zip from the preview's page, checked like a downloaded one.
+    /// A pack that fails its checks leaves the running version alone.
+    fn preview_pack(&mut self, bytes: &[u8]) {
+        use oss_session::pack::{API_VERSION, validate_archive};
+        let pack = match validate_archive(bytes, API_VERSION, oss_proto::ext::PROTO) {
+            Ok(pack) => pack,
+            Err(e) => {
+                let text = format!("{e} The previous version keeps running.");
+                self.pack_host.console_error("preview", &text);
+                return;
+            }
+        };
+        let id = pack.manifest.pack_id.clone();
+        if !self.packs.iter().any(|p| p.manifest.pack_id == id) {
+            self.pack_list.local(&pack, LOCAL_PACK_IDX);
+        }
+        self.swap_in_pack(pack);
     }
 
     /// The player is in an arena whose map is in: packs hear

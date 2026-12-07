@@ -333,6 +333,11 @@ impl Fx {
         self.particles.drain(..over);
     }
 
+    /// How many keyed elements it keeps, on all layers.
+    pub fn keyed(&self) -> usize {
+        self.elements.iter().map(HashMap::len).sum()
+    }
+
     /// The layer's live particles.
     pub fn particles(&self, layer: Layer) -> impl Iterator<Item = &Particle> {
         self.particles.iter().filter(move |p| p.layer == layer)
