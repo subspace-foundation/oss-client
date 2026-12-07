@@ -107,9 +107,10 @@ local function state()
         kills = p.kills, deaths = p.deaths, points = p.points }
     end
     players[#players + 1] = { pid = me.pid, name = me.name or 'You', freq = mf, kills = 8, deaths = 3, points = 1490 }
-    visible = { { pid = me.pid, freq = mf, x = me.x, y = me.y, on_screen = true } }
+    visible = { { pid = me.pid, name = me.name or 'You', ship = me.ship or 0, freq = mf, x = me.x, y = me.y, on_screen = true } }
     for i = 1, 5 do
-      visible[#visible + 1] = { pid = 100 + i, freq = i % 2 == 0 and mf or mf + 1, x = me.x, y = me.y }
+      visible[#visible + 1] = { pid = 100 + i, name = PRETEND[i].name, ship = 0, freq = i % 2 == 0 and mf or mf + 1,
+        x = me.x, y = me.y }
     end
     -- The flags and balls stay where the preview began, so flying away
     -- shows their arrows at the edge of the screen.
