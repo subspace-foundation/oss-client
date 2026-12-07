@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Writes the images of the example packs that draw their own art
+(examples/<pack>/assets/).
+
+Every image is made here from code: nothing is drawn by hand, recorded or
+copied, and running this again writes the same bytes. Images are 8-bit RGBA
+PNG, white on transparent, so a pack colours them with `tint`, `color` and
+`blend = "add"` (API 2).
+
+Usage: scripts/example-art.py
+Then run `oss-pack pack examples/<pack>` to refresh [files] and the zip.
+"""
+import math
+import os
+import struct
+import zlib
+
+
+def png(path, w, h, pixels):
+    """Writes `pixels` (rows of (r, g, b, a) tuples) as an RGBA PNG."""
+    raw = b"".join(b"\x00" + bytes(c for px in row for c in px) for row in pixels)
+
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    data = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(raw, 9))
+        + chunk(b"IEND", b"")
+    )
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+def white(a):
+    return (255, 255, 255, max(0, min(255, round(a * 255))))
+
+
+# A 5 by 7 pixel font: each glyph is 7 rows of 5 bits, the top row first.
+# Lower case letters draw as capitals: a display face.
+GLYPHS = {
+    " ": "00000 00000 00000 00000 00000 00000 00000",
+    "!": "00100 00100 00100 00100 00100 00000 00100",
+    '"': "01010 01010 00000 00000 00000 00000 00000",
+    "#": "01010 11111 01010 01010 01010 11111 01010",
+    "%": "11001 11010 00010 00100 01000 01011 10011",
+    "'": "00100 00100 00000 00000 00000 00000 00000",
+    "(": "00010 00100 01000 01000 01000 00100 00010",
+    ")": "01000 00100 00010 00010 00010 00100 01000",
+    "*": "00000 10101 01110 11111 01110 10101 00000",
+    "+": "00000 00100 00100 11111 00100 00100 00000",
+    ",": "00000 00000 00000 00000 00110 00100 01000",
+    "-": "00000 00000 00000 11111 00000 00000 00000",
+    ".": "00000 00000 00000 00000 00000 00110 00110",
+    "/": "00001 00010 00010 00100 01000 01000 10000",
+    "0": "01110 10001 10011 10101 11001 10001 01110",
+    "1": "00100 01100 00100 00100 00100 00100 01110",
+    "2": "01110 10001 00001 00110 01000 10000 11111",
+    "3": "11110 00001 00001 01110 00001 00001 11110",
+    "4": "00010 00110 01010 10010 11111 00010 00010",
+    "5": "11111 10000 11110 00001 00001 10001 01110",
+    "6": "00110 01000 10000 11110 10001 10001 01110",
+    "7": "11111 00001 00010 00100 01000 01000 01000",
+    "8": "01110 10001 10001 01110 10001 10001 01110",
+    "9": "01110 10001 10001 01111 00001 00010 01100",
+    ":": "00000 00110 00110 00000 00110 00110 00000",
+    ";": "00000 00110 00110 00000 00110 00100 01000",
+    "<": "00010 00100 01000 10000 01000 00100 00010",
+    "=": "00000 00000 11111 00000 11111 00000 00000",
+    ">": "01000 00100 00010 00001 00010 00100 01000",
+    "?": "01110 10001 00001 00010 00100 00000 00100",
+    "@": "01110 10001 10111 10101 10110 10000 01110",
+    "A": "01110 10001 10001 11111 10001 10001 10001",
+    "B": "11110 10001 10001 11110 10001 10001 11110",
+    "C": "01110 10001 10000 10000 10000 10001 01110",
+    "D": "11100 10010 10001 10001 10001 10010 11100",
+    "E": "11111 10000 10000 11110 10000 10000 11111",
+    "F": "11111 10000 10000 11110 10000 10000 10000",
+    "G": "01110 10001 10000 10111 10001 10001 01111",
+    "H": "10001 10001 10001 11111 10001 10001 10001",
+    "I": "01110 00100 00100 00100 00100 00100 01110",
+    "J": "00111 00010 00010 00010 00010 10010 01100",
+    "K": "10001 10010 10100 11000 10100 10010 10001",
+    "L": "10000 10000 10000 10000 10000 10000 11111",
+    "M": "10001 11011 10101 10101 10001 10001 10001",
+    "N": "10001 11001 10101 10011 10001 10001 10001",
+    "O": "01110 10001 10001 10001 10001 10001 01110",
+    "P": "11110 10001 10001 11110 10000 10000 10000",
+    "Q": "01110 10001 10001 10001 10101 10010 01101",
+    "R": "11110 10001 10001 11110 10100 10010 10001",
+    "S": "01111 10000 10000 01110 00001 00001 11110",
+    "T": "11111 00100 00100 00100 00100 00100 00100",
+    "U": "10001 10001 10001 10001 10001 10001 01110",
+    "V": "10001 10001 10001 10001 10001 01010 00100",
+    "W": "10001 10001 10001 10101 10101 10101 01010",
+    "X": "10001 10001 01010 00100 01010 10001 10001",
+    "Y": "10001 10001 01010 00100 00100 00100 00100",
+    "Z": "11111 00001 00010 00100 01000 10000 11111",
+    "[": "01110 01000 01000 01000 01000 01000 01110",
+    "]": "01110 00010 00010 00010 00010 00010 01110",
+    "_": "00000 00000 00000 00000 00000 00000 11111",
+    "|": "00100 00100 00100 00100 00100 00100 00100",
+}
+
+
+def glyph(c):
+    if c in GLYPHS:
+        return GLYPHS[c]
+    if c.upper() in GLYPHS:
+        return GLYPHS[c.upper()]
+    return GLYPHS["?"]
+
+
+def grid_font(path, px, cell_w, cell_h):
+    """A grid font (16 by 6 cells, characters 32 to 127): each 5 by 7 glyph
+    at `px` image pixels a font pixel, in a cell_w by cell_h cell, with a
+    faint edge one pixel out so it reads on any background."""
+    w, h = 16 * cell_w, 6 * cell_h
+    alpha = [[0.0] * w for _ in range(h)]
+    for code in range(32, 128):
+        bits = glyph(chr(code)).split()
+        i = code - 32
+        x0 = (i % 16) * cell_w + (cell_w - 5 * px) // 2
+        y0 = (i // 16) * cell_h + (cell_h - 7 * px) // 2
+        for gy, row in enumerate(bits):
+            for gx, b in enumerate(row):
+                if b != "1":
+                    continue
+                for dy in range(px):
+                    for dx in range(px):
+                        alpha[y0 + gy * px + dy][x0 + gx * px + dx] = 1.0
+    # The edge: a quarter alpha around every lit pixel, inside its cell.
+    edge = [r[:] for r in alpha]
+    for y in range(h):
+        for x in range(w):
+            if alpha[y][x] > 0:
+                continue
+            near = any(
+                0 <= y + dy < h and 0 <= x + dx < w and alpha[y + dy][x + dx] == 1.0
+                and (x + dx) // cell_w == x // cell_w and (y + dy) // cell_h == y // cell_h
+                for dy in (-1, 0, 1)
+                for dx in (-1, 0, 1)
+            )
+            if near:
+                edge[y][x] = 0.22
+    png(path, w, h, [[white(a) for a in row] for row in edge])
+
+
+def glow(path, size):
+    """A soft round glow: bright in the middle, gone at the edge."""
+    c = (size - 1) / 2
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            d = math.hypot(x - c, y - c) / (size / 2)
+            row.append(white(max(0.0, 1 - d) ** 2.2))
+        rows.append(row)
+    png(path, size, size, rows)
+
+
+def bar_glow(path, w, h):
+    """A soft horizontal streak: a glow stretched wide, for banners."""
+    cx, cy = (w - 1) / 2, (h - 1) / 2
+    rows = []
+    for y in range(h):
+        row = []
+        for x in range(w):
+            dx, dy = (x - cx) / (w / 2), (y - cy) / (h / 2)
+            row.append(white(max(0.0, 1 - math.hypot(dx, dy)) ** 1.6))
+        rows.append(row)
+    png(path, w, h, rows)
+
+
+def ring(path, size, segments, thick):
+    """A ring of `segments` dashes with soft edges, for an arc that spins."""
+    c = (size - 1) / 2
+    r = size / 2 - thick - 1
+    rows = []
+    for y in range(size):
+        row = []
+        for x in range(size):
+            d = math.hypot(x - c, y - c)
+            a = math.atan2(y - c, x - c) % (2 * math.pi)
+            band = max(0.0, 1 - abs(d - r) / (thick / 2))
+            seg = (a / (2 * math.pi) * segments) % 1
+            dash = 1.0 if seg < 0.72 else 0.0
+            row.append(white(min(1.0, band * 1.6) * dash))
+        rows.append(row)
+    png(path, size, size, rows)
+
+
+def neon_hud(root):
+    grid_font(os.path.join(root, "assets/fonts/display.png"), 2, 12, 16)
+    glow(os.path.join(root, "assets/img/glow.png"), 64)
+    glow(os.path.join(root, "assets/img/spark.png"), 12)
+    bar_glow(os.path.join(root, "assets/img/streak.png"), 256, 64)
+    ring(os.path.join(root, "assets/img/ring.png"), 96, 24, 5)
+
+
+PACKS = {"neon-hud": neon_hud}
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name, make in PACKS.items():
+        make(os.path.join(here, "..", "examples", name))
+        print("wrote", name)
+
+
+if __name__ == "__main__":
+    main()
