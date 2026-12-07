@@ -1,5 +1,5 @@
 pack_id = "foundation.time-trial"
-version = "1.0.0"
+version = "1.1.0"
 api_version = 1
 name = "Time Trial"
 description = "Race the clock through gates drawn in the arena: live splits against your best lap, and a ghost of that lap flying beside you. Includes a course editor."
@@ -7,8 +7,8 @@ authors = ["Open SubSpace contributors"]
 license = "GPL-2.0-or-later"
 
 [files]
-"scripts/courses.lua" = "910131893510809cc0e889b4b68313c6571e709ce84131b3c7a79fd0473a5b49"
-"scripts/main.lua" = "0d384cd271e43b7c1b1b9e99fbf9031dbbb75cba73e2554db2a2285d007741ed"
+"scripts/courses.lua" = "744fe6f53ce821a23f88394e93dd1cc00f3448ceb57a440b1077a4ac000d753a"
+"scripts/main.lua" = "8bdc6be9f6e395de84418c953d30d352e3488cbb096f1d471b46f404ed7ddd52"
 "sounds/best.wav" = "1d96fe07150711bf2e512f45fcd39dcf6012d162ba50d9eea6bce224cb4faedd"
 "sounds/gate.wav" = "a9dd973a9f7e6d01b69adca5703e29ab3b3a9ab449e4c29f844d731fc1e4b232"
 "sounds/lap.wav" = "a9958b379f5578c3e0b968588506bca5b87425a5b6880aca667cfe40e9df0db7"

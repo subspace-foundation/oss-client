@@ -2257,6 +2257,119 @@ mod tests {
         assert!(hud_text(&mut packs).contains(&"Lap over".to_owned()));
     }
 
+    /// A course in `examples/time-trial`'s courses.lua: name, gates (x, y)
+    /// and finish gate.
+    type Course = (String, Vec<(f64, f64)>, (f64, f64));
+
+    /// The `race` arena's courses, read from courses.lua so the test follows
+    /// the gates if they are traced again.
+    fn race_courses() -> Vec<Course> {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../examples/time-trial/scripts/courses.lua");
+        let src = std::fs::read_to_string(path).expect("courses.lua");
+        let body = &src[src.find("\n  race = {").expect("a race entry") + 1..];
+        let xy = |s: &str| {
+            let v: Vec<f64> = s
+                .trim_matches(|c: char| !c.is_ascii_digit())
+                .split(',')
+                .map(|n| n.trim().parse().expect("a number"))
+                .collect();
+            (v[0], v[1])
+        };
+        let (mut out, mut name, mut gates) = (Vec::new(), String::new(), Vec::new());
+        for line in body.lines().skip(1) {
+            let t = line.trim();
+            if line == "  }," {
+                break;
+            } else if let Some(n) = t.strip_prefix("name = '") {
+                name = n.trim_end_matches("',").to_owned();
+            } else if let Some(f) = t.strip_prefix("finish = ") {
+                out.push((name.clone(), std::mem::take(&mut gates), xy(f)));
+            } else if t.starts_with("{ ") && t.ends_with("},") {
+                gates.push(xy(t));
+            }
+        }
+        out
+    }
+
+    /// An arena with a list of courses: every START is live between laps,
+    /// the one flown through is raced, a course with its own finish ends the
+    /// lap there (gate 1 does not), each course keeps its own best, and
+    /// skipping a gate doesn't finish.
+    #[test]
+    fn time_trial_races_the_course_whose_start_is_flown() {
+        let courses = race_courses();
+        let names: Vec<&str> = courses.iter().map(|c| c.0.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Witch Doom West", "Witch Doom East", "Witch Doom South"]
+        );
+        let mut packs = Packs::default();
+        packs.start(&load_example("time-trial"), 4, reserved());
+        packs.arena(Some("race"));
+        let r = reserved();
+        let go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
+            sounds(&packs.tick(dt, Some(me.clone()), &[me], Some("race"), &r))
+        };
+        let hub = (8192.0, 7200.0);
+        go(&mut packs, 0.5, at(hub.0, hub.1));
+        go(&mut packs, 0.5, at(hub.0, hub.1));
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"Fly through a START".to_owned()), "{text:?}");
+        assert!(
+            text.contains(&"Witch Doom map by ZiGNoTZaG".to_owned()),
+            "{text:?}"
+        );
+        assert_eq!(
+            text.iter().filter(|t| *t == "START").count(),
+            0,
+            "off screen"
+        );
+
+        // East: its START starts it; every gate, then its finish, is a lap.
+        let (_, east, east_finish) = &courses[1];
+        assert_eq!(
+            go(&mut packs, 0.5, at(east[0].0, east[0].1)),
+            ["sounds/start.wav"]
+        );
+        assert!(hud_text(&mut packs).contains(&"Witch Doom East".to_owned()));
+        let n = east.len();
+        for (i, &(x, y)) in east[1..].iter().enumerate() {
+            go(&mut packs, 1.0, at(x, y));
+            let want = if i + 2 == n {
+                "finish".to_owned()
+            } else {
+                format!("gate {}/{}", i + 2, n - 1)
+            };
+            assert!(hud_text(&mut packs).contains(&want), "{want}");
+        }
+        // Gate 1 again is not the finish on a course with its own.
+        go(&mut packs, 1.0, at(east[0].0, east[0].1));
+        assert!(hud_text(&mut packs).contains(&"finish".to_owned()));
+        go(&mut packs, 1.0, at(east_finish.0, east_finish.1));
+        let text = hud_text(&mut packs);
+        let lap = format!("First lap  0:{:05.2}", n as f64 + 1.0);
+        assert!(text.contains(&lap), "{lap}: {text:?}");
+        // The lap is over: back to the STARTs, not straight into another.
+        go(&mut packs, 0.5, at(hub.0, hub.1));
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"Fly through a START".to_owned()), "{text:?}");
+
+        // West has a best of its own, and its finish is no use before its
+        // gates.
+        let (_, west, west_finish) = &courses[0];
+        go(&mut packs, 0.5, at(west[0].0, west[0].1));
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"Witch Doom West".to_owned()), "{text:?}");
+        assert!(text.contains(&"best -:--.--".to_owned()), "{text:?}");
+        assert!(text.contains(&format!("gate 1/{}", west.len() - 1)));
+        go(&mut packs, 0.5, at(west_finish.0, west_finish.1));
+        assert!(
+            hud_text(&mut packs).contains(&format!("gate 1/{}", west.len() - 1)),
+            "skipping the gates doesn't finish"
+        );
+    }
+
     /// A hill `STATE` (spec page `hill`): ring at 7936,6752 radius 160,
     /// `owner` and `capturing` as given, contested if asked, target 300,
     /// freq 0 on 90 and freq 1 on 40.

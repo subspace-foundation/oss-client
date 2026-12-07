@@ -3,7 +3,9 @@
 --
 -- Gates are rings in the arena. Fly through gate 1 to start, then every gate
 -- in order and back through gate 1: that is a lap, and the next one starts at
--- once. The panel at the top shows the lap time and, at each gate, how far
+-- once. A course with a finish gate of its own ends there instead, and the
+-- next lap starts at gate 1 again. An arena may have several courses: the one
+-- whose START you fly through is the one you race. The panel at the top shows the lap time and, at each gate, how far
 -- ahead (green) or behind (red) of your best lap you are. Your best lap flies
 -- beside you as a ghost. Dying, changing ship or leaving the arena ends the
 -- lap. Best times and the ghost are kept on your machine, per zone.
@@ -21,8 +23,13 @@ local ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 
 local KEYS = {}            -- action -> the key bound for it
 local arena                -- the arena's name, or nil
-local course               -- { name, gates = { {x, y, r}, ... }, own = bool }
-local fits                 -- nil until checked against the map, then true/false
+-- The arena's courses, each { name, gates = { {x, y, r}, ... }, finish =
+-- {x, y, r} or nil, id = string or nil, credit = string or nil, own = bool,
+-- fits = nil/true/false, and from saved data best (seconds or nil),
+-- best_splits and ghost (the best lap's samples, 5 characters each, or nil) }.
+local courses = {}
+local course               -- the course raced, or (between laps) the nearest
+local fits                 -- nil until checked against the map, then true if any course fits
 local clock = 0            -- seconds since the pack started, for pulsing
 
 -- The lap in progress.
@@ -35,11 +42,6 @@ local since_sample = 0
 local last_x, last_y       -- where the ship was last tick
 local last_ship
 
--- The best lap, from saved data.
-local best                 -- seconds, or nil
-local best_splits = {}
-local ghost                -- the best lap's samples as saved (5 characters each), or nil
-
 -- Messages on the panel.
 local delta, delta_left = nil, 0
 local banner, banner_color, banner_left = nil, 'white', 0
@@ -50,8 +52,10 @@ local draft = {}
 
 ---------------------------------------------------------------- saved data
 
-local function key(what)
-  return what .. ':' .. (arena or '')
+-- A course from an arena's list is saved under its id; a lone course (and the
+-- player's own) under the arena alone, as before courses could be listed.
+local function key(what, c)
+  return what .. ':' .. (arena or '') .. ((c and c.id) and ('/' .. c.id) or '')
 end
 
 -- A number 0..4095 as two characters.
@@ -134,30 +138,65 @@ local function decode_course(s)
   return gates
 end
 
--- The course for this arena: the player's own if they saved one, else the
--- zone's from courses.lua.
+-- A course from courses.lua (or the editor) as this pack keeps it.
+local function make_course(c, id)
+  local n = #c.gates + (c.finish and 1 or 0)
+  if n < 2 then return nil end
+  return { name = c.name or arena, gates = c.gates, finish = c.finish, id = id, credit = c.credit, own = c.own }
+end
+
+-- The courses for this arena: the player's own if they saved one, else the
+-- zone's from courses.lua. An arena's entry there is one course ({ name,
+-- gates, ... }) or a list of them.
 local function load_course()
-  course, fits = nil, nil
+  courses, course, fits = {}, nil, nil
   if not arena then return end
   local own = decode_course(oss.load(key('course')))
   if #own >= 2 then
-    course = { name = 'Your course', gates = own, own = true }
+    courses[1] = make_course({ name = 'Your course', gates = own, own = true })
   else
-    local c = COURSES[arena] or COURSES[arena:lower()]
-    if c and #c.gates >= 2 then
-      course = { name = c.name or arena, gates = c.gates }
+    local entry = COURSES[arena] or COURSES[arena:lower()]
+    if entry and entry.gates then
+      courses[1] = make_course(entry)
+    elseif entry then
+      for i, c in ipairs(entry) do
+        if type(c) == 'table' and c.gates then
+          courses[#courses + 1] = make_course(c, c.name or tostring(i))
+        end
+      end
     end
   end
-  best = oss.load(key('best'))
-  best_splits = decode_splits(oss.load(key('splits')))
-  ghost = oss.load(key('ghost'))
+  for _, c in ipairs(courses) do
+    c.best = oss.load(key('best', c))
+    c.best_splits = decode_splits(oss.load(key('splits', c)))
+    c.ghost = oss.load(key('ghost', c))
+  end
+  course = courses[1]
 end
 
 local function forget_best()
   oss.save(key('best'), nil)
   oss.save(key('splits'), nil)
   oss.save(key('ghost'), nil)
-  best, best_splits, ghost = nil, {}, nil
+end
+
+-- The courses that can be raced: on the map, as far as is known yet.
+local function raceable()
+  local out = {}
+  for _, c in ipairs(courses) do
+    if c.fits ~= false then out[#out + 1] = c end
+  end
+  return out
+end
+
+-- Gate i of a course; one past its last gate is its finish, if it has one.
+local function gate(c, i)
+  return c.gates[i] or (i == #c.gates + 1 and c.finish) or nil
+end
+
+-- The gate that ends a lap: the course's finish, or gate 1 again.
+local function finish_index(c)
+  return c.finish and #c.gates + 1 or 1
 end
 
 ---------------------------------------------------------------- the lap
@@ -191,19 +230,19 @@ local function finish_lap()
   local t = lap
   local n = #course.gates
   splits[n + 1] = t
+  local best = course.best
   if not best or t < best then
-    local was = best
-    best = t
-    best_splits = {}
-    for i = 2, n + 1 do best_splits[i] = splits[i] end
-    ghost = table.concat(samples)
-    oss.save(key('best'), t)
-    oss.save(key('splits'), encode_splits(best_splits, n + 1))
-    if t <= MAX_LAP and not oss.save(key('ghost'), ghost) then
+    course.best = t
+    course.best_splits = {}
+    for i = 2, n + 1 do course.best_splits[i] = splits[i] end
+    course.ghost = table.concat(samples)
+    oss.save(key('best', course), t)
+    oss.save(key('splits', course), encode_splits(course.best_splits, n + 1))
+    if t <= MAX_LAP and not oss.save(key('ghost', course), course.ghost) then
       print('Time Trial: no room left to keep the ghost of this lap')
     end
-    if was then
-      show('New best  ' .. clock_text(t) .. '  ' .. signed(t - was), 'green', 4)
+    if best then
+      show('New best  ' .. clock_text(t) .. '  ' .. signed(t - best), 'green', 4)
     else
       show('First lap  ' .. clock_text(t), 'green', 4)
     end
@@ -212,7 +251,11 @@ local function finish_lap()
     show('Lap  ' .. clock_text(t) .. '  ' .. signed(t - best), 'red', 3)
     oss.sound('sounds/lap.wav')
   end
-  start_lap()
+  if course.finish then
+    stop() -- back to START for the next one
+  else
+    start_lap()
+  end
 end
 
 -- Whether the segment from (ax, ay) to (bx, by) passes within r of (cx, cy).
@@ -227,37 +270,72 @@ local function crosses(ax, ay, bx, by, cx, cy, r)
   return px * px + py * py <= r * r
 end
 
+-- Between laps: the raceable course whose START is nearest (x, y).
+local function nearest(x, y)
+  local pick, d2 = nil, nil
+  for _, c in ipairs(raceable()) do
+    local g = c.gates[1]
+    local d = (g[1] - x) ^ 2 + (g[2] - y) ^ 2
+    if not d2 or d < d2 then pick, d2 = c, d end
+  end
+  return pick
+end
+
 local function through_gate(x, y)
-  local g = course.gates[nextg]
-  if not crosses(last_x, last_y, x, y, g[1], g[2], g[3]) then return end
   if not running then
-    start_lap()
-    show('Go!', 'green', 1)
-    oss.sound('sounds/start.wav')
-  elseif nextg == 1 then
+    -- Any course's START starts its lap.
+    for _, c in ipairs(raceable()) do
+      local g = c.gates[1]
+      if crosses(last_x, last_y, x, y, g[1], g[2], g[3]) then
+        course = c
+        start_lap()
+        show('Go!', 'green', 1)
+        oss.sound('sounds/start.wav')
+        return
+      end
+    end
+    course = nearest(x, y) or course
+    return
+  end
+  local g = gate(course, nextg)
+  if not crosses(last_x, last_y, x, y, g[1], g[2], g[3]) then return end
+  if nextg == finish_index(course) then
     finish_lap()
   else
     splits[nextg] = lap
-    if best_splits[nextg] then
-      delta, delta_left = lap - best_splits[nextg], 3
+    if course.best_splits[nextg] then
+      delta, delta_left = lap - course.best_splits[nextg], 3
     end
     oss.sound('sounds/gate.wav')
-    nextg = nextg % #course.gates + 1
+    if course.finish then
+      nextg = nextg + 1
+    else
+      nextg = nextg % #course.gates + 1
+    end
   end
 end
 
 local function check_fit()
-  if fits ~= nil or not course then return end
-  for _, g in ipairs(course.gates) do
-    local wall = oss.is_wall(g[1], g[2])
-    if wall == nil then return end -- no map yet: try again next tick
-    if wall then
-      fits = false
-      print('Time Trial: gate at ' .. g[1] .. ',' .. g[2] .. ' is inside a wall; this course is for another map')
-      return
+  if fits ~= nil or #courses == 0 then return end
+  for _, c in ipairs(courses) do
+    if c.fits == nil then
+      local all = {}
+      for i = 1, #c.gates + (c.finish and 1 or 0) do all[i] = gate(c, i) end
+      for _, g in ipairs(all) do
+        local wall = oss.is_wall(g[1], g[2])
+        if wall == nil then return end -- no map yet: try again next tick
+        if wall then
+          c.fits = false
+          print('Time Trial: gate at ' .. g[1] .. ',' .. g[2] .. ' of ' .. c.name
+            .. ' is inside a wall; this course is for another map')
+          break
+        end
+      end
+      if c.fits == nil then c.fits = true end
     end
   end
-  fits = true
+  fits = #raceable() > 0
+  if course and course.fits == false then course = raceable()[1] or course end
 end
 
 ---------------------------------------------------------------- hooks
@@ -277,7 +355,7 @@ function on_arena_enter(name)
 end
 
 function on_arena_leave()
-  arena, course = nil, nil
+  arena, course, courses = nil, nil, {}
   stop()
 end
 
@@ -382,6 +460,7 @@ end
 
 -- Where the ghost was `t` seconds into its lap, between two samples.
 local function ghost_at(t)
+  local ghost = course and course.ghost
   if not ghost then return nil end
   local n = math.floor(#ghost / 5)
   local f = t / SAMPLE
@@ -420,9 +499,21 @@ local function on_screen(ui, x, y, r)
   return x + r >= 0 and y + r >= 0 and x - r <= ui.width and y - r <= ui.height
 end
 
-local function draw_gates(ui, zoom, gates, next_i, label_all)
+-- A course's gates to draw, its finish (if it has one) last.
+local function all_gates(c)
+  if not c.finish then return c.gates end
+  if not c.all then
+    c.all = {}
+    for i, g in ipairs(c.gates) do c.all[i] = g end
+    c.all[#c.all + 1] = c.finish
+  end
+  return c.all
+end
+
+local function draw_gates(ui, zoom, gates, next_i, label_all, has_finish)
   local n = #gates
   local after = next_i and (next_i % n + 1)
+  if has_finish and next_i == n then after = nil end
   for i, g in ipairs(gates) do
     local x, y = ui.from_world(g[1], g[2])
     local r = g[3] * zoom
@@ -437,7 +528,12 @@ local function draw_gates(ui, zoom, gates, next_i, label_all)
         color = 'green'
       end
       ring(ui, x, y, r, color)
-      local text = i == 1 and (running and 'FINISH' or 'START') or tostring(i - 1)
+      local text = tostring(i - 1)
+      if i == 1 then
+        text = (running and not has_finish) and 'FINISH' or 'START'
+      elseif has_finish and i == n then
+        text = 'FINISH'
+      end
       if label_all or i == next_i or i == 1 then
         ui.text(x, y - 6, text, { color = color, align = 'center' })
       end
@@ -456,6 +552,22 @@ local function draw_gates(ui, zoom, gates, next_i, label_all)
         local t0, t1 = k / steps, (k + 0.5) / steps
         ui.line(ax + dx * t0, ay + dy * t0, ax + dx * t1, ay + dy * t1, { color = 'white' })
       end
+    end
+  end
+end
+
+-- Between laps in an arena with several courses: every START, named.
+local function draw_starts(ui, zoom)
+  for _, c in ipairs(raceable()) do
+    local g = c.gates[1]
+    local x, y = ui.from_world(g[1], g[2])
+    local r = g[3] * zoom
+    if on_screen(ui, x, y, r + 16) then
+      local color = c == course and 'yellow' or 'white'
+      if c == course then ring(ui, x, y, r + 3 + 2 * math.sin(clock * 6), 'yellow') end
+      ring(ui, x, y, r, color)
+      ui.text(x, y - 12, 'START', { color = color, align = 'center' })
+      ui.text(x, y + 2, c.name, { color = color, align = 'center' })
     end
   end
 end
@@ -484,16 +596,20 @@ local function panel(ui)
   end
   if running then
     ui.text(cx, y + 18, clock_text(lap), { color = 'yellow', align = 'center' })
-    local n = #course.gates
-    local gate = nextg == 1 and 'finish' or ('gate ' .. (nextg - 1) .. '/' .. (n - 1))
-    ui.text(x + 8, y + 34, gate)
+    local label = nextg == finish_index(course) and 'finish'
+      or ('gate ' .. (nextg - 1) .. '/' .. (#course.gates - 1))
+    ui.text(x + 8, y + 34, label)
     if delta_left > 0 and delta then
       ui.text(x + w - 8, y + 34, signed(delta), { color = delta < 0 and 'green' or 'red', align = 'right' })
     end
   else
-    ui.text(cx, y + 18, 'Fly through START', { color = 'yellow', align = 'center' })
+    local many = #raceable() > 1
+    ui.text(cx, y + 18, many and 'Fly through a START' or 'Fly through START', { color = 'yellow', align = 'center' })
+    if course.credit then
+      ui.text(cx, y + 33, course.credit, { align = 'center' })
+    end
   end
-  ui.text(x + 8, y + 48, 'best ' .. clock_text(best))
+  ui.text(x + 8, y + 48, 'best ' .. clock_text(course.best))
 end
 
 function on_draw_hud(ui)
@@ -502,10 +618,14 @@ function on_draw_hud(ui)
   local x1 = ui.from_world(1000, 0)
   local zoom = (x1 - x0) / 1000
   if editing then
-    draw_gates(ui, zoom, draft, nil, true)
+    draw_gates(ui, zoom, draft, nil, true, false)
   elseif course and fits ~= false then
-    draw_gates(ui, zoom, course.gates, nextg, false)
-    local g = course.gates[nextg]
+    if running or #raceable() <= 1 then
+      draw_gates(ui, zoom, all_gates(course), nextg, false, course.finish ~= nil)
+    else
+      draw_starts(ui, zoom)
+    end
+    local g = gate(course, nextg)
     local gx, gy = ui.from_world(g[1], g[2])
     if not on_screen(ui, gx, gy, 0) then
       local me = oss.me()
