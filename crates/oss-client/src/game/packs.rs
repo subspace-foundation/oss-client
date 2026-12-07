@@ -3220,15 +3220,15 @@ end",
 
     /// Runs `packs` for `secs` seconds of real time the way the client does
     /// at 100 Hz: each frame `frame` (the place of the player's ship, and any
-    /// input or events), a tick, then the under, world and HUD hooks. Returns
-    /// pack 0's CPU in milliseconds a second: what the per-second cap counts.
-    fn cpu_at_100hz(
+    /// input or events), a tick, then the under, world and HUD hooks.
+    fn run_at_100hz(
         packs: &mut Packs,
         secs: f64,
         mut frame: impl FnMut(&mut Packs, f64) -> oss_sandbox::client::Player,
-    ) -> f64 {
+    ) -> Load {
         let start = web_time::Instant::now();
         let cpu = packs.list[0].script.cpu_time();
+        let mut runs = [0u32; 3];
         let r = reserved();
         let mut next = 0.0;
         while start.elapsed().as_secs_f64() < secs {
@@ -3247,8 +3247,16 @@ end",
                 camera_y: me.y.unwrap_or(0.0),
                 ..SCREEN
             };
-            for layer in [Layer::Under, Layer::World, Layer::Hud] {
+            for (n, layer) in [Layer::Under, Layer::World, Layer::Hud]
+                .into_iter()
+                .enumerate()
+            {
+                // A hook that runs is charged some CPU, however little.
+                let before = packs.list[0].script.cpu_time();
                 packs.draw_hooks(layer, screen);
+                if packs.list[0].script.cpu_time() > before {
+                    runs[n] += 1;
+                }
             }
             next += 0.01;
             let wait = next - start.elapsed().as_secs_f64();
@@ -3257,20 +3265,42 @@ end",
             }
         }
         let used = packs.list[0].script.cpu_time() - cpu;
-        used.as_secs_f64() * 1000.0 / secs
+        Load {
+            ms: used.as_secs_f64() * 1000.0 / secs,
+            world_runs: f64::from(runs[1]) / secs,
+            hud_runs: f64::from(runs[2]) / secs,
+        }
     }
 
-    /// Neon HUD stays well under the CPU cap at 100 Hz with its feed full,
-    /// a streak banner up and the energy ring shown: its hooks run after a
-    /// timer step or an event, not on every tick. 1.0.0 drew its whole HUD on
-    /// every tick and was stopped within seconds once it showed kills.
+    /// What [`run_at_100hz`] measured for pack 0.
+    struct Load {
+        /// CPU in milliseconds a second: what the per-second cap counts. It
+        /// depends on the machine, so tests hold it only to the cap.
+        ms: f64,
+        /// World and HUD hook runs a second. These do not depend on the
+        /// machine's speed: a pack whose hooks run on every tick runs them
+        /// about 100 times a second.
+        world_runs: f64,
+        hud_runs: f64,
+    }
+
+    /// The most draw-hook runs a second a pack that draws only after a step
+    /// or an event may make in these tests, out of about 100 ticks.
+    const MAX_RUNS_A_SECOND: f64 = 20.0;
+
+    /// Neon HUD draws only after a timer step or an event, not on every
+    /// tick, with its feed full, a streak banner up and the energy ring
+    /// shown, and stays under the CPU cap. 1.0.0 drew its whole HUD on every
+    /// tick and was stopped within seconds once it showed kills. The run
+    /// count, not the CPU, is the main check: it is the same on a slow
+    /// machine.
     #[test]
-    fn neon_hud_stays_well_under_the_cpu_cap() {
+    fn neon_hud_draws_after_a_step_or_an_event_not_every_tick() {
         let mut packs = Packs::default();
         packs.start(&load_example("neon-hud"), 4, reserved());
         packs.arena(Some("scf"));
         let mut kills = 0;
-        let ms = cpu_at_100hz(&mut packs, 3.0, |packs, t| {
+        let load = run_at_100hz(&mut packs, 3.0, |packs, t| {
             // A pretend kill every 0.4 s: the feed fills and a streak runs.
             if t >= kills as f64 * 0.4 {
                 kills += 1;
@@ -3285,16 +3315,22 @@ end",
                 ..player(1, 1)
             }
         });
-        eprintln!("Neon HUD: {ms:.2} ms of CPU a second at 100 Hz");
+        eprintln!(
+            "Neon HUD at 100 Hz: {:.2} ms of CPU a second, {:.1} world and {:.1} HUD runs a second",
+            load.ms, load.world_runs, load.hud_runs
+        );
+        assert!(
+            load.hud_runs < MAX_RUNS_A_SECOND && load.world_runs < MAX_RUNS_A_SECOND,
+            "the hooks run on a step or an event, not every tick: {:.1} world and {:.1} HUD runs a second",
+            load.world_runs,
+            load.hud_runs
+        );
         let p = &packs.list[0];
         assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
         let console = packs.console_text();
         assert!(!console.iter().any(|l| l.contains("error")), "{console:?}");
         assert!(kills >= 7, "{kills} pretend kills");
-        assert!(
-            ms < CPU_WELL_UNDER_CAP_MS,
-            "{ms:.1} ms of CPU a second (cap 20)"
-        );
+        assert!(load.ms < 20.0, "{:.1} ms of CPU a second (cap 20)", load.ms);
         assert!(
             p.world_style
                 .iter()
@@ -3304,11 +3340,6 @@ end",
             p.world_style
         );
     }
-
-    /// The figure a shipped pack's CPU at 100 Hz must stay under in these
-    /// tests: half the 20 ms/s cap, so the browser build (whose Lua runs
-    /// about twice as slow) still fits.
-    const CPU_WELL_UNDER_CAP_MS: f64 = 10.0;
 
     fn load_example(name: &str) -> Pack {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
