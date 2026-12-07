@@ -31,8 +31,8 @@ return {
   -- from its render as a .lvl for the Wormhole test zone; the map itself is
   -- not in this repository. Its three courses leave the hub by the West, East
   -- and South doors, each through a START bar, and come back through a FINISH
-  -- bar beside it. Gates only: traced along each route by the zone's
-  -- converter (deploy/test-zone/race-source/courses.py in dare-zone).
+  -- bar beside it. Gates only, traced along each route of the Witch Doom
+  -- race map.
   race = {
     {
       name = 'Witch Doom West',

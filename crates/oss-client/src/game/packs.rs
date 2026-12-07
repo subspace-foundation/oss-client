@@ -2257,6 +2257,57 @@ mod tests {
         assert!(hud_text(&mut packs).contains(&"Lap over".to_owned()));
     }
 
+    /// A best lap that Time Trial 1.0.0 saved for its one course (under
+    /// `best:<arena>`, no course id) is still the best in 1.1.0, and a
+    /// faster lap is measured against it.
+    #[test]
+    fn time_trial_keeps_a_best_saved_by_1_0_0() {
+        use oss_sandbox::store::{Saved, Store};
+        let root = std::env::temp_dir().join(format!("oss-tt-carry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut old = Store::default();
+        old.set(b"best:scf", Some(Saved::Number(16.0)));
+        let splits = b"3.00,6.00,9.00,12.00,15.00,16.00".to_vec();
+        old.set(b"splits:scf", Some(Saved::Text(splits)));
+        let dir = root.join("zone.test_5000");
+        std::fs::create_dir_all(&dir).expect("data folder");
+        std::fs::write(dir.join("pack-foundation.time-trial.dat"), old.to_bytes())
+            .expect("saved data");
+
+        let mut packs = Packs::default();
+        packs.set_data_root(Some(root.clone()));
+        packs.set_zone(Some("zone.test:5000"));
+        packs.start(&load_example("time-trial"), 4, reserved());
+        packs.arena(Some("scf"));
+        let r = reserved();
+        let go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
+            packs.tick(dt, Some(me.clone()), &[me], Some("scf"), &r);
+        };
+        go(&mut packs, 0.5, at(7968.0, 7800.0));
+        go(&mut packs, 0.5, at(7968.0, 7800.0));
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"best 0:16.00".to_owned()), "{text:?}");
+        // A lap at two seconds a gate beats the old best.
+        go(&mut packs, 0.5, at(7968.0, 7520.0));
+        for (x, y) in [
+            (8576.0, 6800.0),
+            (8576.0, 5360.0),
+            (7968.0, 4896.0),
+            (7376.0, 5360.0),
+            (7376.0, 6800.0),
+        ] {
+            go(&mut packs, 2.0, at(x, y));
+        }
+        go(&mut packs, 1.0, at(7968.0, 7520.0));
+        let text = hud_text(&mut packs);
+        assert!(
+            text.contains(&"New best  0:11.00  -5.00".to_owned()),
+            "{text:?}"
+        );
+        drop(packs);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A course in `examples/time-trial`'s courses.lua: name, gates (x, y)
     /// and finish gate.
     type Course = (String, Vec<(f64, f64)>, (f64, f64));

@@ -5,9 +5,9 @@
 -- in order and back through gate 1: that is a lap, and the next one starts at
 -- once. A course with a finish gate of its own ends there instead, and the
 -- next lap starts at gate 1 again. An arena may have several courses: the one
--- whose START you fly through is the one you race. The panel at the top shows the lap time and, at each gate, how far
--- ahead (green) or behind (red) of your best lap you are. Your best lap flies
--- beside you as a ghost. Dying, changing ship or leaving the arena ends the
+-- whose START you fly through is the one you race. The panel at the top shows
+-- the lap time and, at each gate, how far ahead (green) or behind (red) of
+-- your best lap you are. Your best lap flies beside you as a ghost. Dying, changing ship or leaving the arena ends the
 -- lap. Best times and the ghost are kept on your machine, per zone.
 --
 -- The course comes from courses.lua, by arena name. Home opens the course
@@ -29,7 +29,7 @@ local arena                -- the arena's name, or nil
 -- best_splits and ghost (the best lap's samples, 5 characters each, or nil) }.
 local courses = {}
 local course               -- the course raced, or (between laps) the nearest
-local fits                 -- nil until checked against the map, then true if any course fits
+local fits                 -- nil until checked against the map, then whether any course fits
 local clock = 0            -- seconds since the pack started, for pulsing
 
 -- The lap in progress.
@@ -142,7 +142,10 @@ end
 local function make_course(c, id)
   local n = #c.gates + (c.finish and 1 or 0)
   if n < 2 then return nil end
-  return { name = c.name or arena, gates = c.gates, finish = c.finish, id = id, credit = c.credit, own = c.own }
+  return {
+    name = c.name or arena, gates = c.gates, finish = c.finish,
+    id = id, credit = c.credit, own = c.own,
+  }
 end
 
 -- The courses for this arena: the player's own if they saved one, else the
@@ -326,8 +329,8 @@ local function check_fit()
         if wall == nil then return end -- no map yet: try again next tick
         if wall then
           c.fits = false
-          print('Time Trial: gate at ' .. g[1] .. ',' .. g[2] .. ' of ' .. c.name
-            .. ' is inside a wall; this course is for another map')
+          print('Time Trial: gate at ' .. g[1] .. ',' .. g[2] .. ' of '
+            .. c.name .. ' is inside a wall; this course is for another map')
           break
         end
       end
