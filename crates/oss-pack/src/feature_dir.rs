@@ -88,6 +88,7 @@ pub fn compile_scripts(files: &BTreeMap<String, Vec<u8>>) -> Result<(), Bad> {
         } else {
             lua.load(src.as_slice())
                 .set_name(format!("={path}"))
+                .set_mode(oss_sandbox::mlua::chunk::ChunkMode::Text)
                 .into_function()
                 .err()
                 .map(|e| e.to_string().lines().next().unwrap_or_default().to_string())

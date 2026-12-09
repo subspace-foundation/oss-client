@@ -146,6 +146,10 @@ fn bytecode_is_not_source() {
     files.insert("server/main.lua".to_string(), b"\x1bLua".to_vec());
     let b = feature_dir::compile_scripts(&files).unwrap_err();
     assert_eq!(b.code, "syntax");
+    // Luau bytecode starts with its version byte, not 0x1B.
+    files.insert("server/main.lua".to_string(), vec![6, 3, 0, 0]);
+    let b = feature_dir::compile_scripts(&files).unwrap_err();
+    assert_eq!(b.code, "syntax");
 }
 
 #[test]
@@ -195,6 +199,11 @@ fn secret_keys_stay_private() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         let e = sign::read_secret(sign::SecretFrom::File(&path)).unwrap_err();
         assert!(e.contains("chmod 600"), "{e}");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = tmp.path().join("link.key");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let e = sign::read_secret(sign::SecretFrom::File(&link)).unwrap_err();
+        assert!(e.contains("plain file"), "{e}");
     }
 }
 

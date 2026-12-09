@@ -97,7 +97,9 @@ A zone's operator adds the public key to the zone's `[Features] Keys`. `build` s
 given `--key`.
 
 The secret key never goes on the command line. `--key` reads a key file that only its
-owner can read (`keygen` makes it that way and never replaces a file). In CI, keep the key
+owner can read (`keygen` makes it that way and never replaces a file). On Unix it refuses
+a key file that is a link, belongs to another user, or that others can read; on Windows it
+makes no such check, so keep the key in a folder only you can open. In CI, keep the key
 file's text in the CI's secret store and pass the name of the environment variable that
 holds it with `--key-env`:
 

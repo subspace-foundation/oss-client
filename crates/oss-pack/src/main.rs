@@ -229,7 +229,9 @@ keygen  Makes a new secret key in <file>, readable only by you (it never
         replaces a file), and prints its public key: the one zones trust.
 
 The secret key is never given on the command line. --key reads a key file
-that only its owner can read; --key-env reads the environment variable <VAR>,
+that only its owner can read (on Unix it refuses a link, another user's file,
+or one others can read; on Windows it makes no such check, so keep the file
+in a folder only you can open); --key-env reads the environment variable <VAR>,
 for CI, filled from the CI's secret store. Never commit a secret key: a
 key in a repository is a key anyone can sign with.
 

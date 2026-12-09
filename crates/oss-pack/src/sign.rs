@@ -92,7 +92,9 @@ pub fn verify(sha256: &[u8; 32], sig_file: &[u8], trusted: &[[u8; 32]]) -> Resul
         });
     }
     // RFC 8032 5.1.7, cofactorless, S below the group order: dalek's
-    // `verify` refuses a non-canonical S and checks [S]B = R + [k]A.
+    // `verify` refuses a non-canonical S and checks [S]B = R + [k]A. The
+    // S < L refusal holds only while dalek's `legacy_compatibility` feature
+    // stays off: it would accept S >= L (the s-plus-order vector catches it).
     let ok = VerifyingKey::from_bytes(&key).ok().is_some_and(|k| {
         k.verify(&message(sha256), &Signature::from_bytes(&sig))
             .is_ok()
@@ -155,16 +157,30 @@ pub enum SecretFrom<'a> {
     Env(&'a str),
 }
 
-/// Reads a secret key. A key file that other users can read is refused, as
-/// ssh refuses one.
+/// Reads a secret key. On Unix a key file that is a link, belongs to another
+/// user, or that other users can read is refused, as ssh refuses one; on
+/// Windows those checks are not made.
 pub fn read_secret(from: SecretFrom<'_>) -> Result<[u8; 32], String> {
     match from {
         SecretFrom::File(path) => {
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                let meta = std::fs::metadata(path)
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                // The file itself, not what a link points at.
+                let meta = std::fs::symlink_metadata(path)
                     .map_err(|e| format!("{}: could not read it: {e}.", path.display()))?;
+                if !meta.file_type().is_file() {
+                    return Err(format!(
+                        "{}: a key file must be a plain file, not a link or a folder.",
+                        path.display()
+                    ));
+                }
+                if meta.uid() != rustix::process::geteuid().as_raw() {
+                    return Err(format!(
+                        "{}: this key file belongs to another user; use a key file of your own.",
+                        path.display()
+                    ));
+                }
                 if meta.permissions().mode() & 0o077 != 0 {
                     return Err(format!(
                         "{}: other users can read this key file; make it private with `chmod 600`.",
