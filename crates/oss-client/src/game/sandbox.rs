@@ -192,6 +192,10 @@ pub struct Sandbox {
     keys_taken: Vec<KeyCode>,
     /// `?ignore` and Esc+I: whose lines and which lines are hidden.
     pub(super) chat_filters: chat::Filters,
+    /// The player last ticked in the stat box on purpose (PgUp/PgDn and
+    /// their Shift forms), as their id and name then; bare `?ignore` acts on
+    /// them.
+    pub(super) ticked: Option<(i16, String)>,
     /// A kill notice shown in the middle of the screen (`?kill`), its
     /// colour, and the clock time it goes at.
     centre_note: Option<(String, u32, f32)>,
@@ -583,6 +587,7 @@ impl Sandbox {
             display_changed: false,
             keys_taken: Vec::new(),
             chat_filters: chat::Filters::default(),
+            ticked: None,
             centre_note: None,
             lit_by: None,
             lit_wanted: None,
@@ -958,6 +963,27 @@ impl Sandbox {
         let text = text.into();
         log::debug!("message: {text}");
         self.chat.push(Message::received(kind, sender, text));
+    }
+
+    /// A chat line from the zone. Packs hear every line; the filters
+    /// (`?ignore`, Esc+I) decide only what this player sees, and an ignored
+    /// player's private does not become the one `::` answers.
+    pub(super) fn receive_chat(&mut self, kind: u8, pid: i16, name: Option<String>, text: String) {
+        self.pack_chat(kind, pid, &text);
+        let from_me = pid == self.viewer_pid();
+        if self.chat_filters.hides(
+            kind,
+            name.as_deref(),
+            &text,
+            from_me,
+            self.display.ignore_macros,
+        ) {
+            return;
+        }
+        if let Some(from) = chat::private_sender(kind, name.as_deref(), &text) {
+            self.chat.saw_private(&from);
+        }
+        self.chat_message(kind, name, text);
     }
 
     /// A "killed by" line, where `?kill` has put them: the chat area, the
@@ -2004,25 +2030,7 @@ impl Sandbox {
                     name,
                     text,
                     ..
-                } => {
-                    // Packs still hear every line; the filters are what this
-                    // player sees.
-                    self.pack_chat(kind, pid, &text);
-                    let from_me = pid == self.viewer_pid();
-                    if self.chat_filters.hides(
-                        kind,
-                        name.as_deref(),
-                        &text,
-                        from_me,
-                        self.display.ignore_macros,
-                    ) {
-                        continue;
-                    }
-                    if let Some(from) = chat::private_sender(kind, name.as_deref(), &text) {
-                        self.chat.saw_private(&from);
-                    }
-                    self.chat_message(kind, name, text);
-                }
+                } => self.receive_chat(kind, pid, name, text),
                 SessionEvent::News(text) => {
                     self.news = text.replace('\r', "").lines().map(str::to_string).collect();
                     self.message(
@@ -3376,6 +3384,10 @@ impl Sandbox {
         let layout = self.statbox.layout(self.viewer_pid(), &entries);
         if std::mem::take(&mut self.statbox_moved) {
             self.statbox_pick = Some(self.statbox.selected());
+            self.ticked = self.statbox.selected().and_then(|pid| {
+                let name = entries.iter().find(|e| e.pid == pid)?.name.clone();
+                Some((pid, name))
+            });
         }
         let Some(l) = layout else {
             // Measured: with the player list closed Continuum puts reference 3 at the

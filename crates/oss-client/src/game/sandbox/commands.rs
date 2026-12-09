@@ -110,20 +110,17 @@ impl Sandbox {
     }
 
     /// `?ignore [name]`: toggles hiding a player's chat. With no name it is the
-    /// player ticked in the stat box; with nobody ticked, it lists who is
-    /// hidden (ours, so the command always answers).
+    /// player the player ticked in the stat box themselves, and only while
+    /// that same player is still in the arena; otherwise it lists who is
+    /// hidden (ours, so the command always answers). The box's first row,
+    /// selected before anyone moved the tick, never counts as a tick.
+    ///
+    /// The stat box remembers its selection as a row, so whoever comes to
+    /// hold that row would be next; the tick is kept here as the player it
+    /// was given to instead.
     fn ignore_command(&mut self, name: &str) {
         let name = if name.is_empty() {
-            self.statbox
-                .selected()
-                .filter(|&pid| pid != self.viewer_pid())
-                .and_then(|pid| {
-                    self.net
-                        .as_ref()?
-                        .session
-                        .player(pid)
-                        .map(|p| p.name.clone())
-                })
+            self.ticked_name()
         } else {
             Some(name.to_string())
         };
@@ -136,6 +133,14 @@ impl Sandbox {
             None => format!("Hidden: {}", self.chat_filters.ignored().join(", ")),
         };
         self.message(reply, color::GREEN);
+    }
+
+    /// The player ticked on purpose, by name, if they are still here.
+    pub(super) fn ticked_name(&self) -> Option<String> {
+        let session = &self.net.as_ref()?.session;
+        still_ticked(self.ticked.as_ref(), self.viewer_pid(), |pid| {
+            session.player(pid).map(|p| p.name.clone())
+        })
     }
 
     /// How this session is encrypted, for a player who wants to know.
@@ -223,5 +228,39 @@ impl Sandbox {
             }
             _ => self.message(format!("> {line}"), color::WHITE),
         }
+    }
+}
+
+/// The ticked player's name if `ticked` is still the same player: someone at
+/// that id now (`name_of`) with the name they had when they were ticked, and
+/// not yourself (`me`).
+fn still_ticked(
+    ticked: Option<&(i16, String)>,
+    me: i16,
+    name_of: impl Fn(i16) -> Option<String>,
+) -> Option<String> {
+    let (pid, name) = ticked?;
+    (*pid != me && name_of(*pid).as_deref() == Some(name.as_str())).then(|| name.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::still_ticked;
+
+    /// The tick names the player it was given to: gone, or their id now
+    /// someone else's, it names nobody, and it never names yourself.
+    #[test]
+    fn a_tick_follows_its_player_not_its_row() {
+        let bob = (4, "Bob".to_string());
+        let here = |pid: i16| (pid == 4).then(|| "Bob".to_string());
+        assert_eq!(still_ticked(Some(&bob), 1, here), Some("Bob".into()));
+        assert_eq!(still_ticked(Some(&bob), 1, |_| None), None, "Bob left");
+        assert_eq!(
+            still_ticked(Some(&bob), 1, |_| Some("Ann".into())),
+            None,
+            "Ann has Bob's old id"
+        );
+        assert_eq!(still_ticked(Some(&bob), 4, here), None, "yourself");
+        assert_eq!(still_ticked(None, 1, here), None, "nobody ticked");
     }
 }

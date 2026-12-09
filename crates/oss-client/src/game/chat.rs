@@ -207,7 +207,8 @@ pub fn private_sender(kind: u8, name: Option<&str>, text: &str) -> Option<String
 }
 
 /// Who a player's line came from, for `?ignore`: the sender of public, macro,
-/// team and private lines, or the `(name)>` of a remote private. `None` for
+/// team and private lines, the `(name)>` of a remote private, or the
+/// `channel:name>` of a channel line. `None` for
 /// lines no player sent (arena and server lines), which nothing hides.
 pub fn player_sender(kind: u8, name: Option<&str>, text: &str) -> Option<String> {
     match kind {
@@ -217,6 +218,12 @@ pub fn player_sender(kind: u8, name: Option<&str>, text: &str) -> Option<String>
         | chat_type::ENEMY_FREQ
         | chat_type::PRIVATE => name.map(str::to_string),
         chat_type::REMOTE_PRIVATE => private_sender(kind, name, text),
+        // A channel line reads `channel:name> text`.
+        chat_type::CHANNEL => text
+            .split_once(':')
+            .and_then(|(_, rest)| rest.split_once("> "))
+            .map(|(n, _)| n.to_string())
+            .filter(|n| !n.is_empty()),
         _ => None,
     }
 }
@@ -1093,6 +1100,9 @@ mod tests {
             assert!(!f.hides(kind, Some("ann"), "hi", false, false), "{kind}");
         }
         assert!(f.hides(chat_type::REMOTE_PRIVATE, None, "(BOB)>hi", false, false));
+        assert!(f.hides(chat_type::CHANNEL, None, "1:Bob> hi", false, false));
+        assert!(!f.hides(chat_type::CHANNEL, None, "1:Ann> hi", false, false));
+        assert!(!f.hides(chat_type::CHANNEL, None, "1:chan", false, false));
         assert!(!f.hides(chat_type::ARENA, Some("bob"), "bob did it", false, false));
         assert_eq!(f.ignored(), ["bob"]);
         assert!(!f.toggle("BOB"), "a second ?ignore shows them again");
