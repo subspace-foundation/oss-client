@@ -175,8 +175,9 @@ nothing is copied. They need a client that supports API 2.
   refusal the zone can send shows as a plain sentence, and a reply that never comes is
   reported. Usable items get an ability bar with their cooldowns. Needs a zone running
   oss-server's `items` module with a catalogue (its `zone/conf/items.conf` is a sample).
-  Its art and sounds were generated with ChatGPT (OpenAI) and contributed by the project's
-  maintainer; see [Orbital Exchange's art and sounds](#orbital-exchanges-art-and-sounds).
+  Its art and sounds are drawn procedurally by
+  [scripts/example-shop-art.py](../scripts/example-shop-art.py); no image-generation model
+  was used. See [Orbital Exchange's art and sounds](#orbital-exchanges-art-and-sounds).
   Its memory margin is thin for the largest catalogues: every shape the page allows fits the
   client's 8 MB pack cap, but some of 3,400 to 3,900 items stop the pack under a 6 MB cap. A
   catalogue past what it can hold is dropped with "This zone's catalogue is too large".
@@ -192,25 +193,32 @@ Ship with `prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
 
 ## Orbital Exchange's art and sounds
 
-The project's maintainer generated every image and sound in `shop/` with ChatGPT (OpenAI)
-for the project, and contributed them with the pack (oss-client#236). They are licensed like
-the rest of this repository, GPL-2.0-or-later, and are used as they came. None of them was
-taken from Continuum, SubSpace or any other game. New art for the pack is made with
-[`tools/pack-art`](../tools/pack-art), and its provenance lines are added here.
+Every image and sound in `shop/` is drawn procedurally by
+[scripts/example-shop-art.py](../scripts/example-shop-art.py) (Python, Pillow), from
+gradients, polygons and synthesized tones. The script was written with an AI coding
+assistant for the project's maintainer and contributed to the project, with the pack
+(oss-client#236), under the repository's licence (GPL-2.0-or-later). No image-generation
+model was used, and nothing was taken from Continuum, SubSpace or any other game.
 
-| File | What it is | Made with |
+Run with Pillow 13.0.0, the script writes the four sounds byte for byte and every pixel of
+the seven images as committed. Only the PNGs' compressed bytes differ, by zlib build.
+
+| File | What it is | How the script makes it |
 |---|---|---|
-| `shop/assets/frame.png` | 784 x 446 window frame | ChatGPT (OpenAI) image generation |
-| `shop/assets/detail.png` | 320 x 294 detail and credits panel | ChatGPT (OpenAI) image generation |
-| `shop/assets/button.png` | 248 x 68 button | ChatGPT (OpenAI) image generation |
-| `shop/assets/active.png` | 248 x 68 selected button | ChatGPT (OpenAI) image generation |
-| `shop/assets/flare.png` | 160 x 70 activation flare | ChatGPT (OpenAI) image generation |
-| `shop/assets/equipment.png` | 1792 x 128 sheet of 14 module icons | ChatGPT (OpenAI) image generation |
-| `shop/assets/hulls.png` | 896 x 112 sheet of 8 hull silhouettes | ChatGPT (OpenAI) image generation |
-| `shop/sounds/buy.wav` | 0.40 s buy tone, 22 kHz mono | ChatGPT (OpenAI) |
-| `shop/sounds/sell.wav` | 0.36 s sell tone, 22 kHz mono | ChatGPT (OpenAI) |
-| `shop/sounds/refuse.wav` | 0.28 s refusal tone, 22 kHz mono | ChatGPT (OpenAI) |
-| `shop/sounds/ready.wav` | 0.32 s ability-ready chime, 22 kHz mono | ChatGPT (OpenAI) |
+| `shop/assets/frame.png` | 784 x 446 window frame | `plate`: a vertical gradient with a glow, scanline noise, a rounded edge, rules and hatching |
+| `shop/assets/detail.png` | 320 x 294 detail and credits panel | `plate`: gradient, glow, noise and a rounded edge |
+| `shop/assets/button.png` | 248 x 68 button | `plate` |
+| `shop/assets/active.png` | 248 x 68 selected button | `plate`, brighter |
+| `shop/assets/flare.png` | 160 x 70 activation flare | a radial alpha falloff |
+| `shop/assets/equipment.png` | 1792 x 128 sheet of 14 module icons | `equipment`: isometric boxes and tubes, drawn at 3x and downscaled |
+| `shop/assets/hulls.png` | 896 x 112 sheet of 8 hull silhouettes | `hull`: mirrored polygons per hull, drawn at 3x and downscaled |
+| `shop/sounds/buy.wav` | 0.40 s buy tone, 22 kHz mono | `audio`: three rising sine notes |
+| `shop/sounds/sell.wav` | 0.36 s sell tone, 22 kHz mono | `audio`: three falling notes |
+| `shop/sounds/refuse.wav` | 0.28 s refusal tone, 22 kHz mono | `audio`: two low notes |
+| `shop/sounds/ready.wav` | 0.32 s ability-ready chime, 22 kHz mono | `audio`: two notes, a fifth apart |
+
+New art for the pack is made with [`tools/pack-art`](../tools/pack-art), and its provenance
+lines are added here.
 
 ## Pack identity
 
