@@ -168,6 +168,19 @@ impl AssetDirs {
         decode_image(&data).map_err(|source| AssetError::Image { path, source })
     }
 
+    /// The raw bytes of `graphics/<name>` (`.bm2`, then `.bmp`), from a folder
+    /// or the browser build's own set: for what decoding to RGBA loses, such
+    /// as an 8-bit file's colour table ([`crate::image::bmp_palette`]).
+    pub fn graphic_bytes(&self, name: &str) -> Result<Vec<u8>, AssetError> {
+        if let Some((_, data)) = self.bundled("graphics", name, &["bm2", "bmp"]) {
+            return Ok(data.to_vec());
+        }
+        let path = self
+            .find("graphics", name, &["bm2", "bmp"])
+            .ok_or_else(|| AssetError::Missing(format!("graphics/{name}")))?;
+        read_file(&path)
+    }
+
     /// A file from the set built into the browser build, when no folder has
     /// it (there are none in a browser). Always `None` on the desktop.
     fn bundled(&self, subdir: &str, stem: &str, exts: &[&str]) -> Option<(PathBuf, &'static [u8])> {

@@ -46,6 +46,13 @@ use oss_proto::{C2SPosition, ClientSettings, FixedStr, Packet, S2CPacket, Weapon
 pub use client::{ClientProfile, LoginForm, Profile, SecurityAnswer, SecurityChallenge, VieClient};
 pub use oss_net::DisconnectReason as Reason;
 pub use oss_proto::common::chat_type;
+
+/// A banner's width, height and size in bytes: one palette index a pixel.
+pub const BANNER_WIDTH: usize = 12;
+/// See [`BANNER_WIDTH`].
+pub const BANNER_HEIGHT: usize = 8;
+/// See [`BANNER_WIDTH`].
+pub const BANNER_BYTES: usize = BANNER_WIDTH * BANNER_HEIGHT;
 pub use oss_proto::common::{Brick, ObjectChange, object_change};
 pub use oss_proto::s2c::BallPosition;
 
@@ -675,6 +682,9 @@ pub enum SessionEvent {
         y: i16,
         prize: i16,
     },
+    /// A player's banner arrived or changed (S2C `0x1F`); see
+    /// [`Session::banner`].
+    BannerChanged(i16),
     /// A prize from the server: `count` copies of `prize` (negative = bad).
     PrizeReceived {
         count: i16,
@@ -876,6 +886,8 @@ pub struct Session {
     /// The last few weapons raised per player, by stamp, so a duplicated
     /// update fires its weapon at most once (see [`Session::weapon_is_new`]).
     weapons_seen: BTreeMap<i16, VecDeque<(u32, WeaponInfo)>>,
+    /// Each player's banner (S2C `0x1F`), until they leave the arena.
+    banners: BTreeMap<i16, [u8; BANNER_BYTES]>,
     /// Each player's `SHIP_VISUAL`, kept beside `players`.
     visuals: visual::ShipVisuals,
     buf: Vec<u8>,
@@ -1028,6 +1040,7 @@ impl Session {
             last_now_ms: now_ms,
             position_trace: None,
             weapons_seen: BTreeMap::new(),
+            banners: BTreeMap::new(),
             visuals: visual::ShipVisuals::default(),
             buf: Vec::with_capacity(512),
             recorder: None,
@@ -1155,6 +1168,13 @@ impl Session {
 
     pub fn player(&self, pid: i16) -> Option<&Player> {
         self.players.get(&pid)
+    }
+
+    /// A player's banner, as the zone last sent it: [`BANNER_WIDTH`] by
+    /// [`BANNER_HEIGHT`] palette indices, row by row. `None` until one
+    /// arrives, and again once they leave.
+    pub fn banner(&self, pid: i16) -> Option<&[u8; BANNER_BYTES]> {
+        self.banners.get(&pid)
     }
 
     /// The `SHIP_VISUAL` that applies to `pid` now (spec page `ship-visual`):
@@ -1640,6 +1660,7 @@ impl Session {
                 self.players.clear();
                 self.jitter.clear();
                 self.weapons_seen.clear();
+                self.banners.clear();
                 self.visuals.clear();
                 self.entering_done = false;
                 self.last_position_ticks = None;
@@ -1679,6 +1700,7 @@ impl Session {
                 self.visuals.leave(p.pid as u16);
                 self.jitter.forget(p.pid);
                 self.weapons_seen.remove(&p.pid);
+                self.banners.remove(&p.pid);
                 self.events.push_back(SessionEvent::PlayerLeft(p.pid));
             }
             S2CPacket::MapFilename(m) => {
@@ -1974,6 +1996,10 @@ impl Session {
                 .events
                 .push_back(SessionEvent::WarpTo { x: w.x, y: w.y }),
             S2CPacket::ShipReset(_) => self.events.push_back(SessionEvent::ShipReset),
+            S2CPacket::Banner(b) => {
+                self.banners.insert(b.pid, b.banner.0);
+                self.events.push_back(SessionEvent::BannerChanged(b.pid));
+            }
             S2CPacket::PrizeReceive(p) => self.events.push_back(SessionEvent::PrizeReceived {
                 count: p.count,
                 prize: p.prize,
@@ -3522,6 +3548,18 @@ impl Session {
             text: text.as_bytes().to_vec(),
         };
         self.send(&c2s::C2SChat(body), true);
+    }
+
+    /// Sends your banner (C2S `0x19`): [`BANNER_WIDTH`] by [`BANNER_HEIGHT`]
+    /// palette indices, row by row. A zone takes it only while you are a
+    /// spectator, and may refuse it (for points, say) without a word.
+    pub fn set_banner(&mut self, pixels: &[u8; BANNER_BYTES]) {
+        let mut data = Vec::new();
+        c2s::SetBanner {
+            banner: oss_proto::wire::Raw(*pixels),
+        }
+        .encode(&mut data);
+        self.send_bytes(&data, true);
     }
 
     /// Asks the server to place a brick at tile (x, y) (C2S `0x1C`).
@@ -5569,6 +5607,44 @@ mod tests {
         }
         .encode(&mut buf);
         s.handle_packet(0, &buf);
+    }
+
+    /// A banner from the zone is kept for that player and forgotten when
+    /// they leave; yours goes out as C2S `0x19`.
+    #[test]
+    fn banners_are_kept_until_the_player_leaves() {
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        enter_player(&mut s, 4, 0);
+        let mut pixels = [0u8; BANNER_BYTES];
+        pixels[0] = 7;
+        pixels[BANNER_BYTES - 1] = 200;
+        let mut buf = Vec::new();
+        oss_proto::s2c::Banner {
+            pid: 4,
+            banner: oss_proto::wire::Raw(pixels),
+        }
+        .encode(&mut buf);
+        drained(&mut s);
+        s.handle_packet(0, &buf);
+        assert!(
+            drained(&mut s)
+                .iter()
+                .any(|e| matches!(e, SessionEvent::BannerChanged(4)))
+        );
+        assert_eq!(s.banner(4), Some(&pixels));
+        let mut leave = Vec::new();
+        oss_proto::s2c::PlayerLeaving { pid: 4 }.encode(&mut leave);
+        s.handle_packet(0, &leave);
+        assert_eq!(s.banner(4), None);
+
+        sent(&mut s);
+        s.set_banner(&pixels);
+        let mut frame = Vec::new();
+        c2s::SetBanner {
+            banner: oss_proto::wire::Raw(pixels),
+        }
+        .encode(&mut frame);
+        assert!(carries(&sent(&mut s), &frame));
     }
 
     fn change_ship(s: &mut Session, pid: i16, ship: i8) {
