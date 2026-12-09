@@ -184,6 +184,9 @@ pub struct StatBox {
     team_steps: isize,
     /// First row shown.
     top: usize,
+    /// First team shown in the Frequency view, which draws a row per team
+    /// and so scrolls by team.
+    team_top: usize,
     /// Player at the selection, from the last layout. The next layout finds
     /// them again wherever the sort has put them, as the original does, so
     /// the selection follows the player and not the row; before anyone is
@@ -206,6 +209,7 @@ impl Default for StatBox {
             moved: false,
             team_steps: 0,
             top: 0,
+            team_top: 0,
             selected_pid: None,
             ticked: None,
         }
@@ -337,14 +341,7 @@ impl StatBox {
         let moved = std::mem::take(&mut self.moved);
         let team_steps = std::mem::take(&mut self.team_steps);
         if moved && team_steps != 0 && self.view == View::Frequency {
-            // The teams in the order the view draws them (each team's players
-            // are together in it), from the selected player's.
-            let mut teams: Vec<i16> = Vec::new();
-            for e in &order {
-                if teams.last() != Some(&e.freq) {
-                    teams.push(e.freq);
-                }
-            }
+            let teams = team_order(&order);
             let wanted = self.selected_pid.unwrap_or(me);
             let freq = order
                 .iter()
@@ -378,6 +375,19 @@ impl StatBox {
             self.top = self.selected + 1 - self.shown_rows();
         }
         self.top = self.top.min(order.len().saturating_sub(self.shown_rows()));
+        if self.view == View::Frequency {
+            // The same for the team rows: the selected player's team in view.
+            let teams = team_order(&order);
+            let rows = self.shown_rows();
+            let freq = order.get(self.selected).map(|e| e.freq);
+            let at = teams.iter().position(|&f| Some(f) == freq).unwrap_or(0);
+            if at < self.team_top {
+                self.team_top = at;
+            } else if at >= self.team_top + rows {
+                self.team_top = at + 1 - rows;
+            }
+            self.team_top = self.team_top.min(teams.len().saturating_sub(rows));
+        }
         let mut l = Layout::default();
         let count = players.len().to_string();
         let width = match self.view {
@@ -418,6 +428,7 @@ impl StatBox {
                 &order,
                 my_freq,
                 self.selected_pid,
+                self.team_top,
                 self.shown_rows(),
             ),
             View::Hidden => unreachable!(),
@@ -548,6 +559,7 @@ fn frequency(
     order: &[&Entry],
     my_freq: i16,
     selected: Option<i16>,
+    top: usize,
     rows: usize,
 ) -> f32 {
     let mut teams: Vec<(i16, i64, i64, i64, i64)> = Vec::new();
@@ -582,7 +594,8 @@ fn frequency(
     l.text(width, y0, Align::Right, color::GREEN, "Flag");
     let selected_freq =
         selected.and_then(|pid| order.iter().find(|e| e.pid == pid).map(|e| e.freq));
-    for (row, &(freq, points, wins, losses, flags)) in teams.iter().take(rows).enumerate() {
+    let shown = teams.iter().skip(top).take(rows);
+    for (row, &(freq, points, wins, losses, flags)) in shown.enumerate() {
         let y = BORDER + HEADER_HEIGHT + 1.0 + row as f32 * ROW;
         let c = row_color(freq == my_freq);
         l.text(freq_x, y, Align::Right, c, format!("{freq:4}"));
@@ -595,6 +608,18 @@ fn frequency(
         }
     }
     width
+}
+
+/// The teams in `order`, the order the Frequency view draws them in: each
+/// team's players are together in it.
+fn team_order(order: &[&Entry]) -> Vec<i16> {
+    let mut teams: Vec<i16> = Vec::new();
+    for e in order {
+        if teams.last() != Some(&e.freq) {
+            teams.push(e.freq);
+        }
+    }
+    teams
 }
 
 /// Which of a player's numbers a view draws: (kills, deaths, points). The
@@ -841,6 +866,68 @@ mod tests {
         sb.move_selection(true);
         sb.layout(1, &ps);
         assert_eq!(sb.selected(), Some(3), "bob");
+    }
+
+    /// The Frequency view scrolls by team: the selected team's row stays in
+    /// view, as the selected player's does in the other views.
+    #[test]
+    fn the_frequency_view_keeps_the_selected_team_in_view() {
+        // Six teams: yours (0) and 1 to 5, a player each.
+        let ps: Vec<Entry> = (0..6)
+            .map(|i| p(i + 1, &format!("p{i}"), i, 0, 0, 0))
+            .collect();
+        let mut sb = StatBox {
+            view: View::Frequency,
+            ..StatBox::default()
+        };
+        sb.set_rows(3);
+        // The teams drawn, top to bottom, and the highlighted row.
+        let shown = |sb: &mut StatBox| -> (Vec<i16>, Vec<usize>) {
+            let l = sb.layout(1, &ps).unwrap();
+            let teams = l
+                .texts
+                .iter()
+                .filter(|t| t.x == 41.0 + BORDER && t.y > BORDER + 1.0)
+                .map(|t| t.text.trim().parse().unwrap())
+                .collect();
+            let rows = l
+                .markers
+                .iter()
+                .filter(|m| m.2 == Marker::Selected)
+                .map(|m| ((m.1 - 3.0 - BORDER - HEADER_HEIGHT - 1.0) / ROW).round() as usize)
+                .collect();
+            (teams, rows)
+        };
+        assert_eq!(shown(&mut sb), (vec![0, 1, 2], vec![0]));
+        for _ in 0..3 {
+            sb.move_selection(true);
+            shown(&mut sb);
+        }
+        // The fourth team: teams 2 to 4 shown, the highlight on the bottom row.
+        assert_eq!(sb.selected(), Some(4));
+        assert_eq!(shown(&mut sb), (vec![1, 2, 3], vec![2]));
+        sb.move_selection(true);
+        assert_eq!(shown(&mut sb), (vec![2, 3, 4], vec![2]));
+        // Back up: the top row follows only once the highlight reaches it.
+        sb.move_selection(false);
+        sb.move_selection(false);
+        assert_eq!(shown(&mut sb), (vec![2, 3, 4], vec![0]));
+        for _ in 0..3 {
+            sb.move_selection(false);
+            shown(&mut sb);
+        }
+        assert_eq!(
+            shown(&mut sb),
+            (vec![0, 1, 2], vec![0]),
+            "teams 1 to 3 again"
+        );
+        // Fewer teams than rows: nothing scrolls.
+        sb.set_rows(10);
+        for _ in 0..8 {
+            sb.move_selection(true);
+            shown(&mut sb);
+        }
+        assert_eq!(shown(&mut sb), (vec![0, 1, 2, 3, 4, 5], vec![5]));
     }
 
     /// The selection stays on the player through a re-sort; when they leave
