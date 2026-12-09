@@ -28,14 +28,25 @@ Plain Python and numpy.
 """
 import argparse
 import base64
+import contextlib
 import datetime
 import json
+import math
 import os
+import stat
 import struct
 import sys
+import tempfile
 import urllib.error
 import urllib.request
+import uuid
 import zlib
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 import numpy as np
 
@@ -45,6 +56,8 @@ API_BASE = "https://api.openai.com"
 ALLOW_LOCAL_FOR_TESTS = False
 USER_AGENT = "open-subspace-pack-art/1"
 TIMEOUT = 300
+# The most bytes an answer may have (one base64 PNG is a few MB).
+MAX_RESPONSE = 64 * 1024 * 1024
 
 # USD per million tokens, from https://developers.openai.com/api/docs/pricing
 # (Images, standard), read 2026-12-08. Check it before relying on a figure.
@@ -57,15 +70,17 @@ RATES = {
     "gpt-image-2": {"text_in": 5.00, "image_in": 8.00, "image_out": 30.00},
 }
 DEFAULT_MODEL = "gpt-image-2.5-sunburst"
-QUALITIES = ("low", "medium", "high", "xhigh", "max")
+# Only the qualities with published per-image figures to bound a call by:
+# the API's xhigh and max have none, so the tool does not offer them.
+QUALITIES = ("low", "medium", "high")
 
 # Image output tokens for a 1024 x 1024 image, by quality. OpenAI publishes
 # per-image costs only for earlier models (gpt-image-2: low $0.006, medium
 # $0.053, high $0.211 at 1024 x 1024, which is 200, 1767 and 7033 tokens at
-# $30 a million); these round them up, and guess xhigh and max as twice and
-# four times high. The estimate is then doubled: it only has to stop a call
+# $30 a million); these round them up. The estimate is then doubled, and
+# counts a text token per byte of the prompt: it only has to stop a call
 # that could overrun the budget. The ledger keeps the reported cost.
-OUT_TOKENS_1024 = {"low": 250, "medium": 2000, "high": 7500, "xhigh": 15000, "max": 30000}
+OUT_TOKENS_1024 = {"low": 250, "medium": 2000, "high": 7500}
 ESTIMATE_MARGIN = 2.0
 
 # The sizes every GPT image model takes. The tool asks for the one nearest
@@ -456,13 +471,19 @@ def estimate(model, quality, size, prompt):
     rates = RATES[model]
     w, h = size
     out_tokens = OUT_TOKENS_1024[quality] * (w * h) / (1024 * 1024)
-    text_tokens = len(prompt) / 3 + 50
+    text_tokens = len(prompt.encode("utf-8")) + 50
     usd = (out_tokens * rates["image_out"] + text_tokens * rates["text_in"]) / 1e6
     return round(usd * ESTIMATE_MARGIN, 4)
 
 
 def cost_of(model, usage):
-    """USD for the tokens the API reports using."""
+    """USD for the tokens the API reports using, or None when the usage does
+    not say how many tokens went in and came out."""
+    if not isinstance(usage, dict):
+        return None
+    counts = (usage.get("input_tokens"), usage.get("output_tokens"))
+    if not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in counts):
+        return None
     rates = RATES[model]
     inp = usage.get("input_tokens_details") or {}
     out = usage.get("output_tokens_details") or {}
@@ -475,15 +496,40 @@ def cost_of(model, usage):
         + image_in * rates["image_in"]
         + (image_out + text_out) * rates["image_out"]
     ) / 1e6
+    if usd < 0:
+        return None
     return round(usd, 4)
+
+
+@contextlib.contextmanager
+def locked(path):
+    """Holds the ledger's lock file (`<ledger>.lock`) while a run reads,
+    checks and writes the ledger, so two runs never drop each other's calls."""
+    with open(path + ".lock", "a+b") as lock:
+        if fcntl:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        else:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            if fcntl:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+            else:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
 def load_ledger(path):
     if not os.path.exists(path):
         return {"calls": []}
-    with open(path, encoding="utf-8") as f:
-        ledger = json.load(f)
-    if not isinstance(ledger.get("calls"), list):
+    try:
+        with open(path, encoding="utf-8") as f:
+            ledger = json.load(f)
+    except (ValueError, UnicodeDecodeError):
+        raise Refused(f"{path} is not valid JSON: fix it or move it aside") from None
+    if not isinstance(ledger, dict) or not isinstance(ledger.get("calls"), list):
         raise Refused(f"{path} is not a pack-art ledger")
     return ledger
 
@@ -493,18 +539,29 @@ def spent(ledger):
     the estimate for a call that never reported (it may still have cost)."""
     total = 0.0
     for c in ledger["calls"]:
-        cost = c.get("cost_usd")
-        total += cost if cost is not None else c.get("estimate_usd", 0.0)
+        cost = c.get("cost_usd") if isinstance(c, dict) else None
+        if not isinstance(cost, (int, float)) or not math.isfinite(cost):
+            cost = c.get("estimate_usd", 0.0) if isinstance(c, dict) else 0.0
+        if not isinstance(cost, (int, float)) or not math.isfinite(cost):
+            raise Refused("the ledger has a call without a cost: fix it before paying again")
+        total += cost
     return round(total, 4)
 
 
 def save_ledger(path, ledger):
     ledger["spent_usd"] = spent(ledger)
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(ledger, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(tmp, path)
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(ledger, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
 
 
 def provenance_line(out, model, quality, api, size, prompt, when):
@@ -518,25 +575,37 @@ def provenance_line(out, model, quality, api, size, prompt, when):
 # ---- the API ------------------------------------------------------------------
 
 
-def read_key(key_file):
-    """The key, from --key-file or OPENAI_API_KEY. Never shown."""
+def read_key(key_file, warn=None):
+    """The key, from --key-file or OPENAI_API_KEY. Never shown: a key with
+    spaces or control characters in it is refused without repeating it."""
     if key_file:
         try:
             with open(key_file, encoding="utf-8") as f:
                 key = f.read().strip()
-        except OSError as e:
-            raise Refused(f"could not read --key-file: {e.strerror}") from None
+            mode = os.stat(key_file).st_mode
+        except (OSError, UnicodeDecodeError) as e:
+            raise Refused(f"could not read --key-file: {getattr(e, 'strerror', None) or 'not text'}") from None
         if not key:
             raise Refused("--key-file is empty")
-        return key
-    key = os.environ.get("OPENAI_API_KEY", "").strip()
-    if not key:
-        raise Refused("no key: set OPENAI_API_KEY or pass --key-file")
+        if os.name == "posix" and mode & (stat.S_IRWXG | stat.S_IRWXO) and warn:
+            warn("Warning: the key file can be read by other users; chmod 600 it.")
+        where = "the --key-file"
+    else:
+        key = os.environ.get("OPENAI_API_KEY", "").strip()
+        if not key:
+            raise Refused("no key: set OPENAI_API_KEY or pass --key-file")
+        where = "OPENAI_API_KEY"
+    if any(c.isspace() or not 33 <= ord(c) <= 126 for c in key):
+        raise Refused(f"the key in {where} has spaces or control characters in it")
     return key
 
 
 def _scrub(text, key):
-    return text.replace(key, "[key]") if key else text
+    if not key:
+        return text
+    for form in (key, repr(key)[1:-1], ascii(key)[1:-1]):
+        text = text.replace(form, "[key]")
+    return text
 
 
 def _check_base():
@@ -548,8 +617,18 @@ def _check_base():
     raise Refused(f"refusing to send to {base}: only https://api.openai.com")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follows a redirect: the key would go with it."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def generate(body, key):
-    """POST the request; returns (PNG bytes, the response's usage)."""
+    """POST the request; returns the answer's bytes (at most MAX_RESPONSE)."""
     base = _check_base()
     req = urllib.request.Request(
         base + "/v1/images/generations",
@@ -562,25 +641,45 @@ def generate(body, key):
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            answer = json.loads(r.read())
+        with _OPENER.open(req, timeout=TIMEOUT) as r:
+            data = r.read(MAX_RESPONSE + 1)
     except urllib.error.HTTPError as e:
         detail = ""
-        try:
-            err = json.loads(e.read()).get("error") or {}
-            detail = f": {err.get('code') or err.get('type') or ''} {err.get('message') or ''}"
-        except Exception:
-            pass
-        finally:
-            e.close()
+        if 300 <= e.code < 400:
+            detail = ": a redirect, not followed"
+        else:
+            try:
+                err = json.loads(e.read(65536)).get("error") or {}
+                detail = f": {err.get('code') or err.get('type') or ''} {err.get('message') or ''}"
+            except Exception:
+                pass
+        e.close()
         raise Refused(_scrub(f"the API answered {e.code}{detail}".strip(), key)) from None
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        raise Refused(_scrub(f"the request failed: {e}", key)) from None
+    except ValueError:
+        # http.client's text for a bad header holds the header itself.
+        raise Refused("the request could not be made (a malformed header)") from None
+    except (urllib.error.URLError, OSError) as e:
+        reason = getattr(e, "reason", None) or type(e).__name__
+        raise Refused(_scrub(f"the request failed: {reason}", key)) from None
+    if len(data) > MAX_RESPONSE:
+        raise Refused("the API's answer was too large")
+    return data
+
+
+def image_and_usage(data):
+    """The answer's PNG bytes (or None) and its usage (or {})."""
     try:
-        png = base64.b64decode(answer["data"][0]["b64_json"])
+        answer = json.loads(data)
+    except ValueError:
+        return None, {}
+    if not isinstance(answer, dict):
+        return None, {}
+    usage = answer.get("usage") if isinstance(answer.get("usage"), dict) else {}
+    try:
+        png = base64.b64decode(answer["data"][0]["b64_json"], validate=True)
     except (KeyError, IndexError, TypeError, ValueError):
-        raise Refused("the API's answer had no image") from None
-    return png, answer.get("usage") or {}
+        png = None
+    return png, usage
 
 
 # ---- the command --------------------------------------------------------------
@@ -624,13 +723,19 @@ def parser():
 def main(argv=None, out=sys.stdout, err=sys.stderr):
     args = parser().parse_args(argv)
     try:
-        return _run(args, out)
+        return _run(args, out, err)
     except Refused as e:
         print(f"pack-art: {e}", file=err)
         return 2
 
 
-def _run(args, out):
+def raw_path(out):
+    """Where the API's own image is kept, beside the finished one."""
+    stem, _ = os.path.splitext(out)
+    return stem + ".raw.png"
+
+
+def _run(args, out, err):
     if args.prompt_file:
         with open(args.prompt_file, encoding="utf-8") as f:
             prompt = f.read().strip()
@@ -638,10 +743,15 @@ def _run(args, out):
         prompt = args.prompt.strip()
     if not prompt:
         raise Refused("the prompt is empty")
-    if os.path.exists(args.out):
-        raise Refused(f"{args.out} exists: the tool never overwrites")
+    for path in (args.out, raw_path(args.out)):
+        if os.path.exists(path):
+            raise Refused(f"{path} exists: the tool never overwrites")
     if args.colours and not 2 <= args.colours <= 256:
         raise Refused("--colours is 2 to 256")
+    if args.pad < 0 or 2 * args.pad >= min(args.size):
+        raise Refused(f"--pad {args.pad} leaves nothing of a {args.size[0]}x{args.size[1]} image")
+    if not math.isfinite(args.budget) or args.budget < 0:
+        raise Refused("--budget must be a number of USD, 0 or more")
     sent_prompt = prompt if args.allow_text else prompt + NO_TEXT
     api = api_size(*args.size)
     body = {
@@ -654,27 +764,26 @@ def _run(args, out):
         "n": 1,
     }
     cost = estimate(args.model, args.quality, api, sent_prompt)
-    ledger = load_ledger(args.ledger) if args.ledger else None
-    left = None if ledger is None else round(args.budget - spent(ledger), 4)
 
     if not args.paid:
         print("Dry run: nothing sent. With --paid this request goes to the Images API:", file=out)
         print(json.dumps(body, indent=2, ensure_ascii=False), file=out)
         print(f"Estimated cost: at most ${cost:.4f} (prices read {PRICES_READ}).", file=out)
-        if left is not None:
-            print(f"Ledger: ${args.budget - left:.4f} spent, ${left:.4f} of ${args.budget:.2f} left.", file=out)
+        if args.ledger:
+            total = spent(load_ledger(args.ledger))
+            left = args.budget - total
+            print(f"Ledger: ${total:.4f} spent, ${max(left, 0):.4f} of ${args.budget:.2f} left.", file=out)
         return 0
 
-    if ledger is None:
+    if os.environ.get("CI"):
+        raise Refused("refusing to pay in CI (the CI variable is set)")
+    if not args.ledger:
         raise Refused("--paid needs --ledger: every paid call is recorded")
-    if cost > left:
-        raise Refused(
-            f"refused: this call could cost up to ${cost:.4f} and the pack has "
-            f"${max(left, 0):.4f} of its ${args.budget:.2f} budget left"
-        )
-    key = read_key(args.key_file)
+    key = read_key(args.key_file, warn=lambda line: print(line, file=err))
     when = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    ledger_dir = os.path.dirname(os.path.abspath(args.ledger))
     entry = {
+        "id": uuid.uuid4().hex,
         "time": when.isoformat(),
         "model": args.model,
         "size": f"{args.size[0]}x{args.size[1]}",
@@ -684,37 +793,70 @@ def _run(args, out):
         "estimate_usd": cost,
         "cost_usd": None,
         "prompt": prompt,
-        "out": args.out,
+        "out": os.path.relpath(os.path.abspath(args.out), ledger_dir).replace(os.sep, "/"),
     }
-    ledger["calls"].append(entry)
-    save_ledger(args.ledger, ledger)
+    # Check and record under the lock: a run beside this one sees this call.
+    with locked(args.ledger):
+        ledger = load_ledger(args.ledger)
+        left = round(args.budget - spent(ledger), 4)
+        if cost > left:
+            raise Refused(
+                f"refused: this call could cost up to ${cost:.4f} and the pack has "
+                f"${max(left, 0):.4f} of its ${args.budget:.2f} budget left"
+            )
+        ledger["calls"].append(entry)
+        save_ledger(args.ledger, ledger)
     print(f"Sending to the Images API (estimated at most ${cost:.4f})...", file=out)
-    png, usage = generate(body, key)
-    entry["cost_usd"] = cost_of(args.model, usage) if usage else None
-    entry["usage"] = usage
-    save_ledger(args.ledger, ledger)
+    data = generate(body, key)
+    png, usage = image_and_usage(data)
 
-    img = read_png(png)
+    # The money is spent: keep what came back before anything can fail.
+    raw = raw_path(args.out)
+    os.makedirs(os.path.dirname(os.path.abspath(raw)), exist_ok=True)
+    if png is None:
+        raw = os.path.splitext(raw)[0] + ".response.json"
+        with open(raw, "xb") as f:
+            f.write(data)
+    else:
+        with open(raw, "xb") as f:
+            f.write(png)
+    reported = cost_of(args.model, usage)
+    paid = reported if reported is not None else cost
+    with locked(args.ledger):
+        ledger = load_ledger(args.ledger)
+        for e in ledger["calls"]:
+            if isinstance(e, dict) and e.get("id") == entry["id"]:
+                e["cost_usd"] = paid
+                e["cost_from"] = "usage" if reported is not None else "estimate"
+                e["usage"] = usage
+                e["raw"] = os.path.relpath(os.path.abspath(raw), ledger_dir).replace(os.sep, "/")
+                break
+        save_ledger(args.ledger, ledger)
+        total = spent(ledger)
+    if png is None:
+        raise Refused(f"the API's answer had no image; it is kept in {raw}")
+    try:
+        img = read_png(png)
+    except (ValueError, zlib.error, struct.error, TypeError):
+        raise Refused(f"the API's image could not be read; it is kept in {raw}") from None
+
     img = cover(img, *args.size)
     img = pad(img, args.pad)
     if args.transparent or args.alpha != "keep":
         img = clean_alpha(img, args.alpha)
     if args.colours:
         img = limit_palette(img, args.colours)
-    data = png_bytes(img)
-    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    finished = png_bytes(img)
     with open(args.out, "xb") as f:
-        f.write(data)
+        f.write(finished)
 
     if args.provenance:
         with open(args.provenance, "a", encoding="utf-8") as f:
             f.write(provenance_line(args.out, args.model, args.quality, api, args.size, prompt, when.date().isoformat()))
-    paid = entry["cost_usd"]
-    total = spent(ledger)
     print(
-        f"Wrote {args.out} ({args.size[0]}x{args.size[1]}, {len(data)} bytes). "
-        f"Cost ${paid if paid is not None else cost:.4f}"
-        f"{'' if paid is not None else ' (estimated: no usage reported)'}; "
+        f"Wrote {args.out} ({args.size[0]}x{args.size[1]}, {len(finished)} bytes) and the "
+        f"API's original as {raw}. Cost ${paid:.4f}"
+        f"{'' if reported is not None else ' (the estimate: the usage was incomplete)'}; "
         f"the pack has spent ${total:.4f} of ${args.budget:.2f}.",
         file=out,
     )

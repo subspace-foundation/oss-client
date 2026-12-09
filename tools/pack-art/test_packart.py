@@ -52,6 +52,9 @@ class Fake(BaseHTTPRequestHandler):
     calls = []
     image = staticmethod(panel)
     fail = None
+    # A raw answer body to send instead of an image, or a redirect target.
+    body = None
+    redirect = None
     usage = {
         "input_tokens": 60,
         "input_tokens_details": {"text_tokens": 60, "image_tokens": 0},
@@ -63,7 +66,16 @@ class Fake(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         Fake.calls.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
-        if Fake.fail:
+        if Fake.redirect:
+            self.send_response(302)
+            self.send_header("Location", Fake.redirect)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if Fake.body is not None:
+            data = Fake.body
+            self.send_response(200)
+        elif Fake.fail:
             code, text = Fake.fail
             data = json.dumps({"error": {"code": "bad", "message": text}}).encode()
             self.send_response(code)
@@ -87,6 +99,24 @@ class Fake(BaseHTTPRequestHandler):
         pass
 
 
+class Elsewhere(BaseHTTPRequestHandler):
+    """Another host: whatever reaches it was carried by a redirect."""
+
+    hits = []
+
+    def _any(self):
+        Elsewhere.hits.append(self.headers.get("Authorization"))
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    do_GET = do_POST = _any
+
+    def log_message(self, *a):
+        pass
+
+
 class PackArt(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -105,13 +135,15 @@ class PackArt(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         Fake.calls, Fake.fail, Fake.image = [], None, staticmethod(panel)
-        self.env = os.environ.pop("OPENAI_API_KEY", None)
+        Fake.body, Fake.redirect, Elsewhere.hits = None, None, []
+        self.env = {name: os.environ.pop(name, None) for name in ("OPENAI_API_KEY", "CI")}
         os.environ["OPENAI_API_KEY"] = KEY
 
     def tearDown(self):
-        os.environ.pop("OPENAI_API_KEY", None)
-        if self.env is not None:
-            os.environ["OPENAI_API_KEY"] = self.env
+        for name, value in self.env.items():
+            os.environ.pop(name, None)
+            if value is not None:
+                os.environ[name] = value
 
     def path(self, name):
         return os.path.join(self.dir, name)
@@ -327,6 +359,177 @@ class PackArt(unittest.TestCase):
         self.assertAlmostEqual(pa.cost_of("gpt-image-2.5-flare", usage), 0.0305, places=4)
         # A conservative estimate: above what the earlier model's table says.
         self.assertGreater(pa.estimate("gpt-image-2", "medium", (1024, 1024), "x"), 0.053)
+
+
+    def assert_no_key(self, *texts):
+        for text in texts:
+            self.assertNotIn(KEY, text)
+            self.assertNotIn(KEY[8:], text)
+
+    def test_a_redirect_is_not_followed(self):
+        other = ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+        threading.Thread(target=other.serve_forever, daemon=True).start()
+        try:
+            for code_url in (f"http://127.0.0.1:{other.server_port}/steal",):
+                Fake.redirect = code_url
+                code, out, err = self.paid()
+                self.assertEqual(code, 2)
+                self.assertIn("302: a redirect, not followed", err)
+                self.assertEqual(Elsewhere.hits, [], "the key went to another host")
+                self.assert_no_key(out, err)
+        finally:
+            other.shutdown()
+            other.server_close()
+
+    def test_a_budget_that_is_not_a_finite_amount_is_refused(self):
+        for budget in ("nan", "inf", "-inf", "-1"):
+            code, _, err = self.paid(f"--budget={budget}")
+            self.assertEqual(code, 2, budget)
+            self.assertIn("--budget must be", err)
+        self.assertEqual(Fake.calls, [])
+
+    def test_a_malformed_key_is_refused_without_repeating_it(self):
+        bad = [KEY + "\nX-Other: 1", KEY[:10] + " " + KEY[10:], KEY + "\u00e9", KEY[:5] + "\x01" + KEY[5:]]
+        for key in bad:
+            os.environ["OPENAI_API_KEY"] = key
+            code, out, err = self.paid()
+            self.assertEqual(code, 2, repr(key))
+            self.assertIn("spaces or control characters", err)
+            self.assert_no_key(out, err)
+        os.environ.pop("OPENAI_API_KEY")
+        key_file = self.path("key")
+        with open(key_file, "w") as f:
+            f.write(KEY[:10] + "\t" + KEY[10:])
+        code, out, err = self.paid("--key-file", key_file)
+        self.assertEqual(code, 2)
+        self.assertIn("--key-file has spaces", err)
+        self.assert_no_key(out, err)
+        self.assertEqual(Fake.calls, [])
+
+    def test_a_readable_key_file_is_warned_about(self):
+        if os.name != "posix":
+            self.skipTest("file modes are POSIX")
+        os.environ.pop("OPENAI_API_KEY")
+        key_file = self.path("key")
+        with open(key_file, "w") as f:
+            f.write(KEY)
+        os.chmod(key_file, 0o644)
+        code, _, err = self.paid("--key-file", key_file)
+        self.assertEqual(code, 0, err)
+        self.assertIn("can be read by other users", err)
+        os.chmod(key_file, 0o600)
+        code, _, err = self.paid("--key-file", key_file, out="b.png")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("other users", err)
+
+    def test_an_unreadable_image_is_kept_and_its_cost_counted(self):
+        junk = base64.b64encode(b"not a png at all").decode()
+        Fake.body = json.dumps({"data": [{"b64_json": junk}], "usage": Fake.usage}).encode()
+        code, _, err = self.paid()
+        self.assertEqual(code, 2)
+        self.assertIn("could not be read; it is kept in", err)
+        self.assertEqual(self.read("frame.raw.png", "rb"), b"not a png at all")
+        self.assertFalse(os.path.exists(self.path("frame.png")))
+        (entry,) = json.loads(self.read("ledger.json"))["calls"]
+        self.assertAlmostEqual(entry["cost_usd"], 0.1251, places=4)
+        self.assertEqual(entry["raw"], "frame.raw.png")
+
+    def test_an_answer_without_an_image_is_kept(self):
+        Fake.body = b'{"oops": true}'
+        code, _, err = self.paid()
+        self.assertEqual(code, 2)
+        self.assertIn("had no image; it is kept in", err)
+        self.assertEqual(self.read("frame.raw.response.json", "rb"), b'{"oops": true}')
+        (entry,) = json.loads(self.read("ledger.json"))["calls"]
+        self.assertEqual(entry["cost_from"], "estimate")
+        self.assertEqual(entry["cost_usd"], entry["estimate_usd"])
+
+    def test_incomplete_usage_counts_at_the_estimate(self):
+        png = pa.png_bytes(panel(64, 64))
+        for usage in ({}, {"output_tokens": "lots"}, {"input_tokens": 5}, {"input_tokens": -1, "output_tokens": 3}):
+            Fake.body = json.dumps(
+                {"data": [{"b64_json": base64.b64encode(png).decode()}], "usage": usage}
+            ).encode()
+            name = f"u{len(Fake.calls)}.png"
+            code, out, err = self.paid(out=name)
+            self.assertEqual(code, 0, err)
+            self.assertIn("the usage was incomplete", out)
+        calls = json.loads(self.read("ledger.json"))["calls"]
+        for entry in calls:
+            self.assertEqual(entry["cost_usd"], entry["estimate_usd"])
+            self.assertGreater(entry["cost_usd"], 0)
+
+    def test_paid_is_refused_in_ci(self):
+        os.environ["CI"] = "true"
+        code, _, err = self.paid()
+        self.assertEqual(code, 2)
+        self.assertIn("refusing to pay in CI", err)
+        self.assertEqual(Fake.calls, [])
+        # A dry run still works there.
+        code, out, _ = self.run_tool("--prompt", "a frame", "--size", "64x64", "--out", self.path("d.png"))
+        self.assertEqual(code, 0)
+
+    def test_a_bad_pad_is_refused_before_paying(self):
+        code, _, err = self.paid("--pad", "48")
+        self.assertEqual(code, 2)
+        self.assertIn("--pad 48 leaves nothing", err)
+        self.assertEqual(Fake.calls, [])
+        self.assertFalse(os.path.exists(self.path("ledger.json")))
+
+    def test_a_corrupt_ledger_is_a_plain_refusal(self):
+        with open(self.path("ledger.json"), "w") as f:
+            f.write("{not json")
+        code, _, err = self.paid()
+        self.assertEqual(code, 2)
+        self.assertIn("is not valid JSON", err)
+        self.assertEqual(Fake.calls, [])
+
+    def test_runs_side_by_side_keep_every_call(self):
+        results = []
+
+        def one(i):
+            out, err = io.StringIO(), io.StringIO()
+            code = pa.main(
+                ["--prompt", "a frame", "--size", "64x64", "--out", self.path(f"c{i}.png"),
+                 "--ledger", self.path("ledger.json"), "--paid"],
+                out=out, err=err,
+            )
+            results.append((code, err.getvalue()))
+
+        threads = [threading.Thread(target=one, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertTrue(all(code == 0 for code, _ in results), results)
+        calls = json.loads(self.read("ledger.json"))["calls"]
+        self.assertEqual(len(calls), 6)
+        self.assertTrue(all(c["cost_usd"] is not None for c in calls))
+        self.assertEqual(sorted(c["out"] for c in calls), sorted(f"c{i}.png" for i in range(6)))
+        leftovers = [n for n in os.listdir(self.dir) if n.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
+
+    def test_the_budget_is_checked_under_the_lock(self):
+        # Room for one call only: of six side by side, one is paid for.
+        one = pa.estimate(pa.DEFAULT_MODEL, "high", (1024, 1024), "a frame" + pa.NO_TEXT)
+        results = []
+
+        def go(i):
+            out, err = io.StringIO(), io.StringIO()
+            code = pa.main(
+                ["--prompt", "a frame", "--size", "64x64", "--out", self.path(f"r{i}.png"),
+                 "--ledger", self.path("ledger.json"), "--budget", f"{one * 1.5:.4f}", "--paid"],
+                out=out, err=err,
+            )
+            results.append(code)
+
+        threads = [threading.Thread(target=go, args=(i,)) for i in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(results), [0, 2, 2, 2, 2, 2])
+        self.assertEqual(len(Fake.calls), 1)
 
 
 if __name__ == "__main__":

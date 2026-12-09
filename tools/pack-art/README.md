@@ -19,10 +19,10 @@ Calls cost money, so the tool is careful about it:
 
 ## 1. Install
 
-You need Python 3.10 or later and numpy:
+You need Python 3.10 or later and numpy (the tool is tested with 2.2.6):
 
 ```bash
-python -m pip install numpy
+python -m pip install numpy==2.2.6
 ```
 
 ## 2. Try it for free
@@ -50,9 +50,14 @@ python packart.py --prompt "a dark teal glass window frame with thin mint edges"
     --ledger my-pack/art-ledger.json --provenance my-pack/ART.md --paid
 ```
 
-It writes `frame.png`, records the call and its cost in the ledger, and adds a
-line to `ART.md`. It never overwrites a file: choose a new `--out` for each
-try.
+It writes `frame.png`, keeps the API's own image beside it as
+`frame.raw.png`, records the call and its cost in the ledger, and adds a line
+to `ART.md`. The original is saved before anything else, so if the image cannot be finished,
+what you paid for is still there. The tool never overwrites a file: choose a
+new `--out` for each try.
+
+The tool refuses `--paid` when the `CI` environment variable is set: CI never
+pays.
 
 ## Options
 
@@ -65,20 +70,20 @@ try.
 | `--alpha keep\|clean\|hard` | `clean` (the default) clears near-transparent haze and makes near-solid pixels solid; `hard` makes every pixel fully solid or fully clear; `keep` leaves alpha alone. |
 | `--colours N` | At most N colours (2 to 256), for a crisp, flat look. The PNG is then written with a palette. |
 | `--model` | The image model (default `gpt-image-2.5-sunburst`). |
-| `--quality` | `low`, `medium`, `high` (default), `xhigh` or `max`. Higher costs more. |
+| `--quality` | `low`, `medium` or `high` (the default). Higher costs more. The API's `xhigh` and `max` are not offered: OpenAI publishes no per-image figures for them, so the tool could not bound their cost. |
 | `--allow-text` | Let the art contain text. Without it the tool asks for none and warns if the image seems to have some. |
 | `--ledger FILE` | The pack's spend ledger. Required with `--paid`. Keep it with the pack's working files. |
-| `--budget USD` | What the ledger may reach (default 5.00). |
+| `--budget USD` | What the ledger may reach (default 5.00; a finite amount, 0 or more). |
 | `--provenance FILE` | A Markdown file to add a line to for each image. |
 | `--key-file FILE` | Read the key from this file instead of `OPENAI_API_KEY`. |
 | `--paid` | Send the request. This costs money. |
 
 ## What a call costs
 
-OpenAI charges image models by token: the page at
-<https://developers.openai.com/api/docs/pricing> lists $30 per million
+OpenAI charges image models by token. On 2026-12-08 the page at
+<https://developers.openai.com/api/docs/pricing> listed $30 per million
 image-output tokens and $5 per million text-input tokens for the current GPT
-image models. The rates the tool uses are at the top of `packart.py`, with the date they were
+image models; check it before relying on these figures. The rates the tool uses are at the top of `packart.py`, with the date they were
 read.
 
 OpenAI does not publish a per-image price for the current models. The tool
@@ -87,7 +92,18 @@ taken from the per-image prices OpenAI published for an earlier model, rounded u
 whether a call may go ahead. After the call, the ledger records the cost of
 the tokens the API reports using, and that cost is what counts against the
 budget. A call that fails without reporting stays in the ledger at its
-estimate, because it may still have been charged.
+estimate, because it may still have been charged, and so does one whose
+reported usage is incomplete.
+
+Runs side by side are safe: a run holds the ledger's lock file
+(`<ledger>.lock`) while it checks the budget and records its call, so two
+runs never both spend the last of a budget or drop each other's entries.
+
+The key must be a single word of printable characters: one with spaces or
+control characters in it is refused (without being shown). The tool sends
+only to `https://api.openai.com` and never follows a redirect, so the key
+cannot be carried anywhere else. On Linux and macOS it warns when the key
+file can be read by other users.
 
 ## Text and logos
 
