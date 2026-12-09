@@ -3191,6 +3191,8 @@ impl Sandbox {
             r.begin_world(self.lighting_caps.shares());
         }
         view::draw_map(self, &c, &ui, r);
+        // Shapes that follow a ship are placed where this frame draws it.
+        self.pack_host.place_ships(&self.world, alpha);
         // API 2 packs' under layer: over the map, under ships and names.
         self.draw_packs(oss_sandbox::Layer::Under, &c, &ui, r);
         view::draw_world(self, &c, &ui, r, alpha);
