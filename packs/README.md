@@ -54,7 +54,9 @@ folder of `<code>.mp3` or `<code>.wav` takes the same way.
 ## bots (`foundation.bots`)
 
 A window for the arena's bots (spec page `bots`, 0.1): B opens it when the chat line is empty
-(F7 or F6 for a pack the zone requires, which may not have a letter), and B or Esc closes it.
+(F7 or F6 for a pack the zone requires, which may not have a letter), and B closes it. Esc
+closes it too while the window holds the keys; after four idle seconds they go back to the chat
+line, Esc is the client's menu again, and the window's close button names B instead.
 Everyone sees the list of bots with each one's behaviour, ship and team. Players the zone lets
 manage bots (the `managebots` capability, in oss-server's `smod` group) also get the keys on the
 foot line, each one a button too:
@@ -75,9 +77,9 @@ click on any key takes them again.
 Offer it in a zone that loads the `bots` module:
 
 ```
-cp packs/bots.zip <zone>/packs/foundation.bots-1.0.0.zip
+cp packs/bots.zip <zone>/packs/foundation.bots-1.0.1.zip
 ```
 
-and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 1.0.0`. The `[Bots]`
+and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 1.0.1`. The `[Bots]`
 section there sets the bot program, the caps and the burst limit.
 `scripts/bots-e2e.sh` runs it end to end against a local oss-server with real bots.
