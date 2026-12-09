@@ -23,7 +23,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `3106d5f02a1e68b84a18ecf2953738ac1da04b7c333f308b0f38ef82249399dc` |
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.0.1 | `e456d5953435cfc92ed63c678639f47a6c32359c056b4bf0e6c9e9e25ba7dda6` |
-| [Orbital Exchange](shop) | `example.shop` | 0.1.2 | `8d5209039137ceba4f4102c80abbd0a2be1dc10e9ed57d7936cb883fcd265b4c` |
+| [Orbital Exchange](shop) | `example.shop` | 0.1.3 | `63ea9a0304fe1c6169243917f02f99eebafa7c9e81944384a43efa9dd08f521d` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -175,7 +175,12 @@ nothing is copied. They need a client that supports API 2.
   refusal the zone can send shows as a plain sentence, and a reply that never comes is
   reported. Usable items get an ability bar with their cooldowns. Needs a zone running
   oss-server's `items` module with a catalogue (its `zone/conf/items.conf` is a sample).
-  The art and sounds came with the contributed pack and were machine-generated for it.
+  Its art and sounds are drawn procedurally by
+  [scripts/example-shop-art.py](../scripts/example-shop-art.py); no image-generation model
+  was used. See [Orbital Exchange's art and sounds](#orbital-exchanges-art-and-sounds).
+  Its memory margin is thin for the largest catalogues: every shape the page allows fits the
+  client's 8 MB pack cap, but some of 3,400 to 3,900 items stop the pack under a 6 MB cap. A
+  catalogue past what it can hold is dropped with "This zone's catalogue is too large".
 
 All eighteen are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
 Name Effects and Orbital Exchange need nothing from a zone but to be offered (Zone Commands shows an empty list without command
@@ -185,6 +190,37 @@ oss-server's `hill` module with an arena that sets `[Hill] Radius` (its
 `zone/arenas/scf/arena.conf` has one to uncomment). Name Effects needs a zone running
 oss-server's `nameeffects` module (after `grants`) with some effects in `[NameEffects]`. oss-server's test zone kit offers Big
 Ship with `prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
+
+## Orbital Exchange's art and sounds
+
+Every image and sound in `shop/` is drawn procedurally by
+[scripts/example-shop-art.py](../scripts/example-shop-art.py) (Python, Pillow), from
+gradients, polygons and synthesized tones. The script was written with an AI coding
+assistant for the project's maintainer and contributed to the project, with the pack
+(oss-client#236), under the repository's licence (GPL-2.0-or-later). No image-generation
+model was used, and nothing was taken from Continuum, SubSpace or any other game.
+
+Run with Pillow 13.0.0, the script writes the four sounds byte for byte and every pixel of
+the seven images as committed. Only the PNGs' compressed bytes differ, by zlib build.
+
+| File | What it is | How the script makes it |
+|---|---|---|
+| `shop/assets/frame.png` | 784 x 446 window frame | `plate`: a vertical gradient with a glow, scanline noise, a rounded edge, rules and hatching |
+| `shop/assets/detail.png` | 320 x 294 detail and credits panel | `plate`: gradient, glow, noise and a rounded edge |
+| `shop/assets/button.png` | 248 x 68 button | `plate` |
+| `shop/assets/active.png` | 248 x 68 selected button | `plate`, brighter |
+| `shop/assets/flare.png` | 160 x 70 activation flare | a radial alpha falloff |
+| `shop/assets/equipment.png` | 1792 x 128 sheet of 14 module icons | `equipment`: isometric boxes and tubes, drawn at 3x and downscaled |
+| `shop/assets/hulls.png` | 896 x 112 sheet of 8 hull silhouettes | `hull`: mirrored polygons per hull, drawn at 3x and downscaled |
+| `shop/sounds/buy.wav` | 0.40 s buy tone, 22 kHz mono | `audio`: three rising sine notes |
+| `shop/sounds/sell.wav` | 0.36 s sell tone, 22 kHz mono | `audio`: three falling notes |
+| `shop/sounds/refuse.wav` | 0.28 s refusal tone, 22 kHz mono | `audio`: two low notes |
+| `shop/sounds/ready.wav` | 0.32 s ability-ready chime, 22 kHz mono | `audio`: two notes, a fifth apart |
+
+New art for the pack is made with [`tools/pack-art`](../tools/pack-art), and its provenance
+lines are added here.
+
+## Pack identity
 
 A zone names a pack by the SHA-256 of its zip, so the hashes above are what a zone that
 serves these zips pins. A test (`crates/oss-pack`, `the_examples_list_matches_the_zips`)
