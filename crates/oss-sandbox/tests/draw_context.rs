@@ -11,7 +11,7 @@ use oss_sandbox::{Effect, ErrorClass, Layer, Limits, Outcome, Script};
 
 fn load(api_version: u8, src: &str) -> Script<ClientApi> {
     let limits = Limits {
-        cpu_per_second: None,
+        wall_per_second: None,
         call_time: None,
         ..Limits::default()
     };

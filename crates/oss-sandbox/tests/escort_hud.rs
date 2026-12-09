@@ -99,11 +99,7 @@ impl Run {
             sounds,
             ..ClientState::default()
         });
-        let limits = Limits {
-            cpu_per_second: None,
-            call_time: None,
-            ..Limits::default()
-        };
+        let limits = Limits::default();
         let (script, load) = Script::load(api, &source, all, limits, 0);
         let mut run = Self {
             script,
