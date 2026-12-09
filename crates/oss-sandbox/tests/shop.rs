@@ -1419,3 +1419,28 @@ fn a_lost_trade_inventory_does_not_hide_rewards() {
     assert!(r.shows("Session +40"), "{:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 1);
 }
+
+/// Trade A is confirmed and its `INVENTORY` never comes; trade B starts at
+/// once, which takes A's lapse timer. Whether B is refused or gets no
+/// reply, the later money change is a reward again.
+#[test]
+fn a_lost_trade_inventory_lapses_behind_a_second_trade() {
+    for refused in [true, false] {
+        let mut r = in_shop();
+        r.click("open");
+        r.click("buy:1");
+        r.ext(&result(1, 1, 0, 1, "Bought."));
+        r.sent();
+        r.click("buy:1");
+        assert_eq!(r.sent().len(), 1, "B was sent");
+        if refused {
+            r.ext(&result(2, 1, 6, 1, "No."));
+        } else {
+            r.run(5000);
+            assert!(r.shows("No exchange reply"), "{:?}", r.texts);
+        }
+        r.ext(&inventory(1040, 0, &[]));
+        assert!(r.shows("Session +40"), "refused {refused}: {:?}", r.texts);
+        assert_eq!(plays(&r, "sounds/reward.wav"), 1, "refused {refused}");
+    }
+}

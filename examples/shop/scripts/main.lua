@@ -63,6 +63,8 @@ local function reply(m)
   pending = nil
   timer.cancel(request_timer)
   request_timer = nil
+  -- A new trade's RESULT ends any earlier trade's wait for its INVENTORY.
+  S.traded = false
   S.waiting = false
   S.notice = status[m.status] or status[11]
   S.detail = m.message
@@ -189,6 +191,7 @@ local function trade(action, item)
   if request_timer then timer.cancel(request_timer) end
   request_timer = timer.after(4000, function()
     request_timer, pending = nil, nil
+    S.traded = false
     S.waiting = false
     S.notice, S.detail, S.error = 'No exchange reply. Check your inventory before retrying.', nil, true
   end)
