@@ -60,8 +60,8 @@ impl Ticker {
 }
 
 /// One tip as it reads: `%K` and a key name becomes the player's key, `%%`
-/// a percent sign.
-pub(super) fn tip_text(raw: &str, key: &dyn Fn(&str) -> String) -> String {
+/// a percent sign. `None` when `key` has no key for a name in it.
+pub(super) fn tip_text(raw: &str, key: &dyn Fn(&str) -> Option<String>) -> Option<String> {
     let mut out = String::new();
     let mut chars = raw.chars().peekable();
     while let Some(c) = chars.next() {
@@ -77,18 +77,19 @@ pub(super) fn tip_text(raw: &str, key: &dyn Fn(&str) -> String) -> String {
                     name.push(n);
                     chars.next();
                 }
-                out.push_str(&key(&name));
+                out.push_str(&key(&name)?);
             }
             _ => out.push(c),
         }
     }
-    out
+    Some(out)
 }
 
-/// Every tip with the player's own keys in it.
+/// Every tip with the player's own keys in it, leaving out a tip about a key
+/// the player has unbound.
 pub(super) fn tips(bindings: &Bindings) -> Vec<String> {
-    let key = |name: &str| super::help::key_text(bindings, name);
-    raw_tips().map(|t| tip_text(t, &key)).collect()
+    let key = |name: &str| super::help::bound_key_text(bindings, name);
+    raw_tips().filter_map(|t| tip_text(t, &key)).collect()
 }
 
 impl Sandbox {
@@ -105,9 +106,8 @@ impl Sandbox {
         if !self.ticker_shown() {
             return;
         }
-        if self.tips.is_empty() || self.tips_for != self.bindings {
+        if self.tips.is_empty() {
             self.tips = tips(&self.bindings);
-            self.tips_for = self.bindings.clone();
         }
         let width = cols as f32 * CHAR_W;
         let tips = &self.tips;
@@ -161,12 +161,29 @@ mod tests {
     /// as written.
     #[test]
     fn a_tip_shows_the_players_own_keys() {
-        let key = |n: &str| format!("<{n}>");
+        let key = |n: &str| Some(format!("<{n}>"));
         assert_eq!(
-            tip_text("%KB_BOMB drops a bomb", &key),
-            "<B_BOMB> drops a bomb"
+            tip_text("%KB_BOMB drops a bomb", &key).as_deref(),
+            Some("<B_BOMB> drops a bomb")
         );
-        assert_eq!(tip_text("100%% sure, %KEsc", &key), "100% sure, <Esc>");
+        assert_eq!(
+            tip_text("100%% sure, %KEsc", &key).as_deref(),
+            Some("100% sure, <Esc>")
+        );
+        assert_eq!(tip_text("%KB_BOMB drops a bomb", &|_| None), None);
+    }
+
+    /// A tip about a key the player has unbound is left out, not shown with
+    /// "(unbound)" in it; the others stay.
+    #[test]
+    fn a_tip_for_an_unbound_key_is_left_out() {
+        let all = tips(&Bindings::default());
+        let mut bindings = Bindings::default();
+        bindings.set(crate::game::input::Action::Bomb, Vec::new());
+        let left = tips(&bindings);
+        assert!(left.len() < all.len());
+        assert!(left.iter().all(|t| !t.contains("(unbound)")), "{left:?}");
+        assert!(left.iter().all(|t| !t.contains("drops a bomb")), "{left:?}");
     }
 
     /// Every tip names only keys the client knows, and with the default keys

@@ -3255,11 +3255,13 @@ end",
         let start = web_time::Instant::now();
         let cpu = packs.list[0].script.cpu_time();
         let mut runs = [0u32; 3];
+        let mut steps = 0u32;
         let r = reserved();
         let mut next = 0.0;
         while start.elapsed().as_secs_f64() < secs {
             let t = start.elapsed().as_secs_f64();
             let me = frame(packs, t);
+            let before = packs.list[0].script.cpu_time();
             packs.tick(
                 0.01,
                 Some(me.clone()),
@@ -3268,6 +3270,9 @@ end",
                 packs.arena.clone().as_deref(),
                 &r,
             );
+            if packs.list[0].script.cpu_time() > before {
+                steps += 1;
+            }
             let screen = Screen {
                 camera_x: me.x.unwrap_or(0.0),
                 camera_y: me.y.unwrap_or(0.0),
@@ -3295,19 +3300,25 @@ end",
             ms: used.as_secs_f64() * 1000.0 / secs,
             world_runs: f64::from(runs[1]) / secs,
             hud_runs: f64::from(runs[2]) / secs,
+            steps,
         }
     }
 
     /// What [`run_at_100hz`] measured for pack 0.
     struct Load {
         /// CPU in milliseconds a second: what the per-second cap counts. It
-        /// depends on the machine, so tests hold it only to the cap.
+        /// depends on the machine, so the tests print it and assert nothing
+        /// on it; a pack the cap stopped fails their `is_running` check.
         ms: f64,
         /// World and HUD hook runs a second. These do not depend on the
         /// machine's speed: a pack whose hooks run on every tick runs them
         /// about 100 times a second.
         world_runs: f64,
         hud_runs: f64,
+        /// Frames whose tick ran any of the pack's code (its timers and
+        /// events, before the draw hooks): work spread over slices takes
+        /// one of these a slice. A count, the same on any machine.
+        steps: u32,
     }
 
     /// The most draw-hook runs a second a pack that draws only after a step
@@ -3356,7 +3367,7 @@ end",
         let console = packs.console_text();
         assert!(!console.iter().any(|l| l.contains("error")), "{console:?}");
         assert!(kills >= 7, "{kills} pretend kills");
-        assert!(load.ms < 20.0, "{:.1} ms of CPU a second (cap 20)", load.ms);
+        assert_no_overrun(&packs);
         assert!(
             p.world_style
                 .iter()
@@ -3534,8 +3545,8 @@ end",
             player(1, 1)
         });
         eprintln!(
-            "Shop catalogue of 4096: {:.2} ms of CPU a second, {:.1} HUD runs a second",
-            load.ms, load.hud_runs
+            "Shop catalogue of 4096: {:.2} ms of CPU a second, {:.1} HUD runs a second, {} steps",
+            load.ms, load.hud_runs, load.steps
         );
         let p = &packs.list[0];
         assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
@@ -3546,7 +3557,8 @@ end",
             "{:.1} HUD runs a second while the catalogue loads",
             load.hud_runs
         );
-        assert!(load.ms < 20.0, "{:.1} ms of CPU a second (cap 20)", load.ms);
+        assert_no_overrun(&packs);
+        assert_sliced(&load);
     }
 
     /// A full catalogue and, 30 ms later, a 4096-stack inventory: both are
@@ -3570,8 +3582,8 @@ end",
             player(1, 1)
         });
         eprintln!(
-            "Shop catalogue and inventory together: {:.2} ms of CPU a second, {:.1} HUD runs a second",
-            load.ms, load.hud_runs
+            "Shop catalogue and inventory together: {:.2} ms of CPU a second, {:.1} HUD runs a second, {} steps",
+            load.ms, load.hud_runs, load.steps
         );
         let p = &packs.list[0];
         assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
@@ -3580,7 +3592,33 @@ end",
             "{:.1} HUD runs a second",
             load.hud_runs
         );
-        assert!(load.ms < 20.0, "{:.1} ms of CPU a second (cap 20)", load.ms);
+        assert_no_overrun(&packs);
+        assert_sliced(&load);
+    }
+
+    /// No call of the pack ran out of its instruction or memory budget,
+    /// and its CPU time didn't trip the per-second cap (the runtime prints
+    /// each to the console). Counted in instructions, the budget is the
+    /// same on any machine; the CPU time is printed by each test, for
+    /// reading, but not asserted: on a slow runner it can pass the cap with
+    /// no change to the pack.
+    fn assert_no_overrun(packs: &Packs) {
+        let console = packs.console_text();
+        assert!(
+            !console
+                .iter()
+                .any(|l| l.contains("budget") || l.contains("memory") || l.contains("error")),
+            "{console:?}"
+        );
+    }
+
+    /// The catalogue's work ran over many steps, a slice each, not in one.
+    /// The shop reads at most 32 entries a slice, every 80 ms: 4096 take
+    /// 128 slices, more than the run holds (about 112 steps). 32 is a floor
+    /// a slow machine still reaches; a pack doing it all in one call makes
+    /// none, its one call stopped by the budget.
+    fn assert_sliced(load: &Load) {
+        assert!(load.steps >= 32, "{} steps", load.steps);
     }
 
     fn load_example(name: &str) -> Pack {
@@ -3783,7 +3821,7 @@ end",
             text.iter().any(|t| t.starts_with("best 0:0")),
             "a lap was timed: {text:?}"
         );
-        assert!(load.ms < 20.0, "{:.1} ms of CPU a second (cap 20)", load.ms);
+        assert_no_overrun(&packs);
     }
 
     /// The most draw-hook runs a second a pack that steps 20 times a second

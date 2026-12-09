@@ -23,6 +23,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `3106d5f02a1e68b84a18ecf2953738ac1da04b7c333f308b0f38ef82249399dc` |
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.0.1 | `e456d5953435cfc92ed63c678639f47a6c32359c056b4bf0e6c9e9e25ba7dda6` |
+| [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.0 | `f1fea2e50bb1b2029e05b2133d6005e5c11c2dbf2cf44baa736baf72aa95f52b` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.0 | `60480604ff95743ad421b2b6522f4ce03b3e9462a18fcf9a5c98e5cb44d97bf2` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
@@ -166,6 +167,18 @@ nothing is copied. They need a client that supports API 2.
   with a rising "+1", a clock that turns red with a tick in the last ten seconds, and a
   banner for the winner. When the zone shows a timer or team scores, it shows those instead.
   The key starts a short preview round with pretend kills.
+- **Escort HUD** (a game-mode HUD): the client side of a zone's Escort game, drawn from the
+  [`game-hud`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/game-hud.md)
+  messages it sends. The beacon turns through a 40-frame sheet in your team's colour as it
+  follows the route, with a breathing core glow, a turning ring of light and its push radius,
+  which turns red while the beacon is held and amber while it goes back. The checkpoints
+  ahead are marked, and an arrow at the screen's edge points at the beacon when it is off
+  screen. At the top are the round, the clock, the objective and the round wins; under them
+  the route's progress with its checkpoints, a pip for each player pushing, and HELD or
+  GOING BACK. A hum plays while the beacon moves, a chime at each checkpoint, an alert when
+  it is held, and music for the final push. The key plays a preview round without a zone.
+  It shows any mode's markers and track. Needs a zone running oss-server's `escort` module
+  with the pack set as its HUD pack. See [Escort HUD's art and sounds](#escort-huds-art-and-sounds).
 - **Orbital Exchange** (a shop): the client side of the [`shop`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/shop.md)
   page. The Shop button on the credits panel opens a market of the zone's catalogue by
   category, with Buy and Sell buttons, and a hangar of what each hull carries. Its one key
@@ -186,8 +199,8 @@ nothing is copied. They need a client that supports API 2.
   client's 8 MB pack cap, but some of 3,400 to 3,900 items stop the pack under a 6 MB cap. A
   catalogue past what it can hold is dropped with "This zone's catalogue is too large".
 
-All eighteen are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
-Name Effects and Orbital Exchange need nothing from a zone but to be offered (Zone Commands shows an empty list without command
+All nineteen are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
+Name Effects, Escort HUD and Orbital Exchange need nothing from a zone but to be offered (Zone Commands shows an empty list without command
 discovery). `scripts/playtest.sh` offers those but Hill to its local zone as optional
 packs, so the Packs menu (Esc, then P) can turn each one off. Hill needs a zone running
 oss-server's `hill` module with an arena that sets `[Hill] Radius` (its
@@ -232,3 +245,23 @@ serves these zips pins. A test (`crates/oss-pack`, `the_examples_list_matches_th
 fails when a zip, its folder and this table disagree. After changing a pack, raise its
 version, run `oss-pack pack examples/<name> -o examples/<name>.zip` and update the
 table.
+
+## Escort HUD's art and sounds
+
+Everything in `escort-hud/` is made by scripts in
+[tools/escort-hud](../tools/escort-hud), and nothing was recorded or made by an image or
+3D generation model:
+
+- the panels, the track, the checkpoint and arrow icons, the glow, the ring and the radius
+  are drawn with Pillow by [art.py](../tools/escort-hud/art.py), which also makes the
+  sounds from sine waves and the final-push music from a short score (encoded to Ogg
+  Vorbis by ffmpeg);
+- the beacon is a 3D model built in Blender by
+  [make_beacon.py](../tools/escort-hud/make_beacon.py), with procedural materials, saved as
+  one `.blend` per team colour beside it, and rendered into its two 40-frame sheets with
+  [ship-kit](../tools/ship-kit);
+- the display font is Round HUD's, drawn by [scripts/example-art.py](../scripts/example-art.py).
+
+The scripts were written with an AI coding assistant for the project's maintainer and
+contributed with the pack (oss-client#225) under the repository's licence
+(GPL-2.0-or-later), as are the images, sounds and models they make.
