@@ -1,7 +1,8 @@
 //! The stat box: the player list in the top-left corner, in Continuum's views.
 //!
 //! F2 cycles Names → Points → Point Sort → Team Sort → Full → Frequency → hidden;
-//! Page Up/Down move the selection. The selected player is the target for private
+//! Page Up/Down move the selection, a player at a time, or in the Frequency
+//! view, which draws a row per team, a team at a time (to its first player). The selected player is the target for private
 //! messages (`/text`), the one a spectator follows with Ctrl or Tab, and the one
 //! F7 attaches to as a turret. Layout follows Continuum's: an 8×12 font, a
 //! header line with the player count, then one 12-pixel row per player. This module
@@ -177,6 +178,10 @@ pub struct StatBox {
     selected: usize,
     /// Whether PgUp/PgDn moved `selected` since the last layout.
     moved: bool,
+    /// Teams PgUp/PgDn moved the selection by in the Frequency view since
+    /// the last layout (down positive): that view draws one row per team,
+    /// so a press moves a team, not a player.
+    team_steps: isize,
     /// First row shown.
     top: usize,
     /// Player at the selection, from the last layout. The next layout finds
@@ -199,6 +204,7 @@ impl Default for StatBox {
             fit: MAX_ROWS,
             selected: 0,
             moved: false,
+            team_steps: 0,
             top: 0,
             selected_pid: None,
             ticked: None,
@@ -258,6 +264,14 @@ impl StatBox {
             return;
         }
         let step = self.shown_rows();
+        if self.view == View::Frequency {
+            self.step_teams(if down {
+                step as isize
+            } else {
+                -(step as isize)
+            });
+            return;
+        }
         self.selected = if down {
             self.selected + step
         } else {
@@ -275,6 +289,8 @@ impl StatBox {
     pub fn move_selection(&mut self, down: bool) {
         if self.view == View::Hidden {
             self.view = View::Names;
+        } else if self.view == View::Frequency {
+            self.step_teams(if down { 1 } else { -1 });
         } else if down {
             self.selected += 1;
             self.moved = true;
@@ -282,6 +298,13 @@ impl StatBox {
             self.selected = self.selected.saturating_sub(1);
             self.moved = true;
         }
+    }
+
+    /// Frequency view: moves the selection `n` teams; the next layout puts
+    /// it on that team's first player.
+    fn step_teams(&mut self, n: isize) {
+        self.team_steps += n;
+        self.moved = true;
     }
 
     /// The selected player, as of the last layout.
@@ -312,7 +335,27 @@ impl StatBox {
         let my_freq = me_entry.freq;
         let order = sorted(self.view, me, my_freq, players);
         let moved = std::mem::take(&mut self.moved);
-        if !moved {
+        let team_steps = std::mem::take(&mut self.team_steps);
+        if moved && team_steps != 0 && self.view == View::Frequency {
+            // The teams in the order the view draws them (each team's players
+            // are together in it), from the selected player's.
+            let mut teams: Vec<i16> = Vec::new();
+            for e in &order {
+                if teams.last() != Some(&e.freq) {
+                    teams.push(e.freq);
+                }
+            }
+            let wanted = self.selected_pid.unwrap_or(me);
+            let freq = order
+                .iter()
+                .find(|e| e.pid == wanted)
+                .map_or(my_freq, |e| e.freq);
+            let at = teams.iter().position(|&f| f == freq).unwrap_or(0) as isize;
+            let to = (at + team_steps).clamp(0, teams.len().saturating_sub(1) as isize);
+            if let Some(&f) = teams.get(to as usize) {
+                self.selected = order.iter().position(|e| e.freq == f).unwrap_or(0);
+            }
+        } else if !moved {
             let wanted = self.selected_pid.unwrap_or(me);
             if let Some(i) = order.iter().position(|e| e.pid == wanted) {
                 self.selected = i;
@@ -723,6 +766,81 @@ mod tests {
         assert_eq!(sb.shown_rows(), fit);
         sb.set_rows(0);
         assert_eq!(sb.asked_rows(), 1);
+    }
+
+    /// The Frequency view draws a row per team, so PgUp/PgDn move a team a
+    /// press, the selection on that team's first player and the highlight
+    /// on its row; past either end it stays. Other views step by player.
+    #[test]
+    fn the_frequency_view_steps_by_team() {
+        // Teams of 3 (yours), 1 and 2.
+        let ps = vec![
+            p(1, "me", 0, 0, 0, 0),
+            p(2, "ann", 0, 0, 0, 0),
+            p(3, "bob", 0, 0, 0, 0),
+            p(4, "cat", 1, 0, 0, 0),
+            p(5, "dan", 2, 0, 0, 0),
+            p(6, "eve", 2, 0, 0, 0),
+        ];
+        let mut sb = StatBox {
+            view: View::Frequency,
+            ..StatBox::default()
+        };
+        // The row the highlight is on.
+        let row = |l: &Layout| -> Vec<usize> {
+            l.markers
+                .iter()
+                .filter(|m| m.2 == Marker::Selected)
+                .map(|m| ((m.1 - 3.0 - BORDER - HEADER_HEIGHT - 1.0) / ROW).round() as usize)
+                .collect()
+        };
+        let l = sb.layout(1, &ps).unwrap();
+        assert_eq!((sb.selected(), row(&l)), (Some(1), vec![0]), "your team");
+        let down = |sb: &mut StatBox, d: bool| {
+            sb.move_selection(d);
+            let l = sb.layout(1, &ps).unwrap();
+            (sb.selected(), row(&l))
+        };
+        assert_eq!(down(&mut sb, true), (Some(4), vec![1]), "team two: cat");
+        assert_eq!(sb.ticked(), Some((4, "cat")));
+        assert_eq!(
+            down(&mut sb, true),
+            (Some(5), vec![2]),
+            "team three: dan first"
+        );
+        assert_eq!(
+            down(&mut sb, true),
+            (Some(5), vec![2]),
+            "the last team stays"
+        );
+        assert_eq!(down(&mut sb, false), (Some(4), vec![1]));
+        assert_eq!(
+            down(&mut sb, false),
+            (Some(1), vec![0]),
+            "your team: you first"
+        );
+        assert_eq!(
+            down(&mut sb, false),
+            (Some(1), vec![0]),
+            "the first team stays"
+        );
+        // Two presses before a layout move two teams.
+        sb.move_selection(true);
+        sb.move_selection(true);
+        sb.layout(1, &ps);
+        assert_eq!(sb.selected(), Some(5));
+        // Shift+PgUp moves a box's worth of teams: back to the first.
+        sb.page_selection(false);
+        sb.layout(1, &ps);
+        assert_eq!(sb.selected(), Some(1));
+        // Team Sort, the same order with a row per player: one player a press.
+        sb.view = View::TeamSort;
+        sb.move_selection(true);
+        sb.layout(1, &ps);
+        assert_eq!(sb.selected(), Some(2), "ann, the next player");
+        sb.move_selection(true);
+        sb.layout(1, &ps);
+        assert_eq!(sb.selected(), Some(3), "bob");
     }
 
     /// The selection stays on the player through a re-sort; when they leave
