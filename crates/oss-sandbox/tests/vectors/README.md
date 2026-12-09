@@ -33,6 +33,9 @@ and music for API 2 packs) is from spec commit `0af2ccb`
 `lua-client-api/follow.json` (the client API page at 0.14.0: shapes that
 follow a ship) is from spec commit `1e6dd39` (subspace-extensions#85).
 
+`game-hud/messages.json` (HUD_STATE, HUD_BANNER and HUD_POINT, for
+`tests/round_hud.rs`) is from spec commit `8d300e6`.
+
 `source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.
 The server module API vectors (`lua-server-api/`) are not vendored: the client
 has no server profile. All of it is synthetic test data made for the spec.
