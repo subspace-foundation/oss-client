@@ -316,8 +316,10 @@ pub(super) struct Packs {
     silenced: Vec<String>,
     /// Frame time not yet given to the packs' `on_tick` (see [`TICK_SECS`]).
     tick_due: f64,
-    /// Where each ship drawn on screen is, by pid, as of the last tick: what
-    /// a shape with `follow` is placed from.
+    /// Where each ship drawn on screen is, by pid: what a shape with
+    /// `follow` is placed from. The tick decides which ships are in it; each
+    /// frame's [`Packs::place_ships`] moves them to where that frame draws
+    /// them.
     ships: HashMap<u16, (f64, f64)>,
     /// The screen's size and scale at each layer's last draw: a change makes
     /// every pack's hook for that layer due.
@@ -1465,6 +1467,20 @@ impl Packs {
     /// so they stay on the thing they mark when the interface is scaled up.
     /// Sizes are `ui` pixels on both layers, so a pack's text and panels grow
     /// with the interface scale like the rest of the HUD.
+    /// Moves each followed ship to where this frame draws it: between its
+    /// last two ticks by `alpha`, as the ship's own sprite is. Without this
+    /// a shape following a moving ship sat at its latest tick, ahead of the
+    /// sprite by a different amount each frame, and shimmered against it.
+    pub fn place_ships(&mut self, world: &World, alpha: f32) {
+        for (&pid, at) in &mut self.ships {
+            if let Some(i) = world.ship_index(pid) {
+                let ship = &world.ships[i];
+                let (x, y) = super::view::lerp_pos(ship.prev_pos, ship.pos, alpha);
+                *at = (x as f64, y as f64);
+            }
+        }
+    }
+
     pub fn render(&mut self, layer: Layer, world: &Canvas, ui: &Canvas, r: &mut Renderer) {
         for t in self.stale.drain(..) {
             r.free_texture(t);
@@ -4490,6 +4506,53 @@ end",
         );
         assert_eq!(packs.ships.get(&2), Some(&(512.0, 512.0)));
         assert_eq!(packs.ships.get(&3), None, "a radar dot is not drawn");
+    }
+
+    /// oss-client#241: a shape following a moving ship stays on the ship's
+    /// sprite in every frame between ticks. The sprite is drawn between the
+    /// ship's last two ticks (`lerp_pos`); the shape used to stay at the
+    /// latest tick, ahead of the sprite by up to a tick of motion, and
+    /// shimmered against it as the ship flew.
+    #[test]
+    fn a_followed_shape_moves_with_its_drawn_ship() {
+        use oss_sim::fixed::Pos;
+        use oss_sim::{ArenaSettings, TileMap, World};
+        let mut world = World::new(TileMap::empty(), ArenaSettings::sandbox(), 1);
+        let i = world.add_remote_ship(2, 0, 0);
+        // Flying right at 6 pixels a tick.
+        world.ships[i].prev_pos = Pos::from_pixels(8000, 8000);
+        world.ships[i].pos = Pos::from_pixels(8006, 8000);
+        let mut packs = Packs::default();
+        let seen = oss_sandbox::client::Player {
+            on_screen: Some(true),
+            x: Some(8006.0),
+            y: Some(8000.0),
+            ..player(2, 0)
+        };
+        packs.tick(
+            super::TICK_SECS,
+            None,
+            &[seen],
+            Shown::default(),
+            Some("Arena One"),
+            &reserved(),
+        );
+        let style = oss_sandbox::graphics::Style {
+            follow: Some(2),
+            ..oss_sandbox::graphics::Style::default()
+        };
+        let none = std::collections::HashSet::new();
+        let ship = &world.ships[i];
+        for alpha in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            packs.place_ships(&world, alpha);
+            let at = super::follow(&packs.ships, &none, Some(&style), super::Look::PLAIN).unwrap();
+            let (x, y) = crate::game::view::lerp_pos(ship.prev_pos, ship.pos, alpha);
+            assert_eq!((at.dx, at.dy), (x as f64, y as f64), "alpha {alpha}");
+        }
+        // A ship the tick did not see stays out, wherever it is drawn.
+        world.add_remote_ship(5, 0, 0);
+        packs.place_ships(&world, 0.5);
+        assert_eq!(packs.ships.get(&5), None);
     }
 
     /// oss-client#106: an uncapped frame rate must not push light per-frame
