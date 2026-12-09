@@ -184,6 +184,12 @@ pub struct Sandbox {
     pub cosmetics: crate::config::Cosmetics,
     /// The player's caps on a zone's lighting.
     pub lighting_caps: crate::config::LightingCaps,
+    /// The Esc menu's display switches (Esc+F3, F4, F5, F8).
+    pub display: crate::config::Display,
+    /// A display switch was flipped; the app saves them.
+    pub display_changed: bool,
+    /// Keys the menu used this frame, which then drive nothing until let go.
+    keys_taken: Vec<KeyCode>,
     /// The lighting pack whose look and masks the atlas was last built with:
     /// its id and content hash. `None` is no lighting.
     lit_by: Option<(String, [u8; 32])>,
@@ -259,6 +265,9 @@ pub struct Sandbox {
     /// Where the links in the chat log were drawn last frame, and the address
     /// each one is. Filled as the log is drawn, like `menu_spots`.
     link_spots: Vec<(Rect, String)>,
+    /// Where the message log was last drawn, for the wheel; `None` while
+    /// it is hidden.
+    log_spot: Option<Rect>,
     /// A link the player clicked, waiting for Y or N. Nothing opens without it.
     pub(super) link_prompt: Option<String>,
     /// The question went up this frame: keys already on their way, typed
@@ -512,6 +521,7 @@ impl Sandbox {
         let mut s = Self {
             menu_spots: Vec::new(),
             link_spots: Vec::new(),
+            log_spot: None,
             link_prompt: None,
             link_prompt_fresh: false,
             world,
@@ -564,6 +574,9 @@ impl Sandbox {
             view_cap_local: (0, 0),
             cosmetics: Default::default(),
             lighting_caps: Default::default(),
+            display: Default::default(),
+            display_changed: false,
+            keys_taken: Vec::new(),
             lit_by: None,
             lit_wanted: None,
             world_view: (0.0, 0.0),
@@ -744,8 +757,12 @@ impl Sandbox {
         self.rolls.step(id)
     }
 
-    /// "name(bounty)" for another player's ship, online.
+    /// "name(bounty)" for another player's ship, online; `None` while Esc+F3
+    /// has the name tags off, so neither the view nor a pack sees one.
     pub(super) fn player_label(&self, id: u16) -> Option<String> {
+        if !self.display.name_tags {
+            return None;
+        }
         let p = self.net.as_ref()?.session.player(id as i16)?;
         let bounty = self
             .world
@@ -1035,6 +1052,9 @@ impl Sandbox {
         }
         let strokes = self.route_pack_keys(strokes);
         self.ui_input(&mut edges, &strokes, mods);
+        for key in std::mem::take(&mut self.keys_taken) {
+            input.take_key(key);
+        }
         // While the menu is up the keys that type are the menu's, so they must
         // not fly the ship -- but the ones that type nothing still do: the
         // arrows, Shift, Ctrl, Tab and the rest. Continuum's own change log:
@@ -1365,7 +1385,7 @@ impl Sandbox {
             return;
         }
         if self.menu {
-            self.menu_input(edges, strokes);
+            self.menu_input(edges, strokes, (shift, ctrl));
             edges.clear();
             return;
         }
@@ -1407,6 +1427,9 @@ impl Sandbox {
             net.flush();
         }
         self.run_macros(strokes, shift, ctrl);
+        let paging = edges
+            .iter()
+            .any(|e| matches!(e, Action::StatBoxPageUp | Action::StatBoxPageDown));
         for e in edges.iter() {
             match e {
                 Action::ShowFps => self.fps_view = self.fps_view.next(),
@@ -1442,12 +1465,19 @@ impl Sandbox {
                         net.flush();
                     }
                 }
+                // A page step wins over the one-row step a Shift+PgUp also
+                // fires, as PgUp's own binding works with any modifier.
+                Action::StatBoxUp | Action::StatBoxDown if paging => {}
                 Action::StatBoxUp => {
                     self.statbox.move_selection(false);
                     self.statbox_moved = true;
                 }
                 Action::StatBoxDown => {
                     self.statbox.move_selection(true);
+                    self.statbox_moved = true;
+                }
+                Action::StatBoxPageUp | Action::StatBoxPageDown => {
+                    self.statbox.page_selection(*e == Action::StatBoxPageDown);
                     self.statbox_moved = true;
                 }
                 Action::ZoomIn => self.scale = (self.scale + 1).min(8),
@@ -2920,7 +2950,8 @@ impl Sandbox {
 
     fn update_engine_sound(&mut self) {
         let ship = self.me();
-        let (fwd, rev) = match (ship.is_alive() && !self.spectating, ship.thrusting) {
+        let on = ship.is_alive() && !self.spectating && self.display.engine_sounds;
+        let (fwd, rev) = match (on, ship.thrusting) {
             (true, 1) => (Some("thrust"), None),
             (true, -1) => (None, Some("rev")),
             _ => (None, None),
@@ -3191,6 +3222,8 @@ impl Sandbox {
             r.begin_world(self.lighting_caps.shares());
         }
         view::draw_map(self, &c, &ui, r);
+        // Shapes that follow a ship are placed where this frame draws it.
+        self.pack_host.place_ships(&self.world, alpha);
         // API 2 packs' under layer: over the map, under ships and names.
         self.draw_packs(oss_sandbox::Layer::Under, &c, &ui, r);
         view::draw_world(self, &c, &ui, r, alpha);
@@ -3292,6 +3325,10 @@ impl Sandbox {
 
     fn draw_statbox(&mut self, c: &Canvas, r: &mut Renderer) {
         let entries = self.statbox_entries();
+        self.statbox.set_rows(self.display.statbox_rows as usize);
+        // The log's own rows and the typing line under them.
+        let log_rows = self.chat.visible_rows(c.view_h, false) + 1;
+        self.statbox.fit_to(c.view_h, log_rows);
         let layout = self.statbox.layout(self.viewer_pid(), &entries);
         if std::mem::take(&mut self.statbox_moved) {
             self.statbox_pick = Some(self.statbox.selected());
@@ -3326,11 +3363,17 @@ impl Sandbox {
         }
     }
 
+    /// Whether the message log is drawn: Esc+F5 hides it, except while the
+    /// menu is up.
+    pub(super) fn log_shown(&self) -> bool {
+        self.menu || self.display.messages
+    }
+
     fn draw_log(&mut self, c: &Canvas, r: &mut Renderer) {
         self.link_spots.clear();
         let mut y = c.view_h - 16.0;
         // The log stops short of the radar, as in Continuum, and wraps there.
-        let width = chat_width(c);
+        let width = chat_width(c, hud::radar_shown(self));
         let mut rows = self.chat.visible_rows(c.view_h, self.menu);
         if !self.chat.input.is_empty() {
             let line = &self.chat.input;
@@ -3375,7 +3418,16 @@ impl Sandbox {
         if strip {
             rows = rows.saturating_sub(1);
         }
-        for line in self.chat.lines(width, rows).iter().rev() {
+        // Esc+F5 hides the log (the line being typed stays); the menu shows it
+        // anyway, as it puts the whole log on screen.
+        let shown = if self.log_shown() {
+            self.chat.lines(width, rows)
+        } else {
+            Vec::new()
+        };
+        let strip = strip && self.log_shown();
+        let log_bottom = y + 12.0;
+        for line in shown.iter().rev() {
             if !line.prefix.is_empty() {
                 c.text(r, 4.0, y, line.prefix_color, &line.prefix);
             }
@@ -3416,6 +3468,10 @@ impl Sandbox {
                 c.text(r, x, y, color::WHITE, "([ and ])");
             }
         }
+        self.log_spot = self.log_shown().then(|| {
+            let top = y.min(log_bottom);
+            Rect::new(0.0, top, 4.0 + width as f32 * 8.0, log_bottom - top)
+        });
         // The spectator line sits where the arena list's box does; the list is
         // what the player has just asked for, so it has the place to itself.
         if self.arena_list.is_some() {
@@ -3541,8 +3597,20 @@ fn draw_link_prompt(c: &Canvas, r: &mut Renderer, url: &str) {
 
 /// How many characters wide the chat area is: the view minus the radar beside it,
 /// as Continuum lays it out (nullspace keeps `surface_dim.x - radar_size` clear).
-fn chat_width(c: &Canvas) -> usize {
-    ((c.view_w - hud::radar_dim(c) - 12.0) / 8.0).max(16.0) as usize
+/// The log's width in characters: it stops short of the radar, as in
+/// Continuum, and takes the whole width while Esc+F4 has the radar off.
+fn chat_width(c: &Canvas, radar: bool) -> usize {
+    chat_columns(c.view_w, radar)
+}
+
+/// [`chat_width`] for a view `view_w` wide.
+fn chat_columns(view_w: f32, radar: bool) -> usize {
+    let radar_w = if radar {
+        hud::small_radar_dim(view_w)
+    } else {
+        0.0
+    };
+    ((view_w - radar_w - 12.0) / 8.0).max(16.0) as usize
 }
 
 /// `me_id` while playing a replay: no real player, so everyone is a remote ship.
@@ -3693,6 +3761,22 @@ fn buffer_update(
 
 #[cfg(test)]
 mod tests {
+    /// With Esc+F4's radar off the log runs the full width; with it on it
+    /// stops short of the radar.
+    #[test]
+    fn the_log_takes_the_radars_room_when_it_is_off() {
+        let (on, off) = (
+            super::chat_columns(1280.0, true),
+            super::chat_columns(1280.0, false),
+        );
+        assert_eq!(off, (1280 - 12) / 8);
+        assert_eq!(
+            on,
+            ((1280.0 - crate::game::hud::small_radar_dim(1280.0) - 12.0) / 8.0) as usize
+        );
+        assert!(on < off);
+    }
+
     /// `ship_frame` with a pack sheet in the atlas (spec page `ship-visual`,
     /// "Drawing a skin"): a skin is drawn on the ship it lists, and stock on
     /// any other ship or when the viewer asked for stock ships; a sheet that
@@ -3700,6 +3784,7 @@ mod tests {
     #[test]
     fn ship_frame_draws_a_skin_only_on_its_own_ship() {
         use oss_proto::ext::{ShipSprite, ShipVisual};
+
         let mut s = super::Sandbox::for_test();
         // Sheet 3 of pack 0 is a skin for the Warbird (0); sheet 4 is a skin
         // for the Javelin (1); sheet 5 is not a skin.

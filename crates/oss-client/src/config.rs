@@ -83,6 +83,36 @@ pub struct Cosmetics {
     pub hidden: bool,
 }
 
+/// The display switches on the Esc menu (Esc+F3, F4, F5 and F8, as in the
+/// original client), saved as `[display]`. All on by default; each only
+/// hides something from this player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Display {
+    /// Names and bounties beside ships (Esc+F3).
+    pub name_tags: bool,
+    /// The radar (Esc+F4). Alt's whole-map radar still shows while held.
+    pub radar: bool,
+    /// The message log (Esc+F5); it still shows while the menu is up.
+    pub messages: bool,
+    /// The engine sound (Esc+F8).
+    pub engine_sounds: bool,
+    /// The stat box's rows (Esc+PgUp/PgDn), 1 to 100; a view too short for
+    /// them shows as many as fit.
+    pub statbox_rows: u32,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Self {
+            name_tags: true,
+            radar: true,
+            messages: true,
+            engine_sounds: true,
+            statbox_rows: crate::game::statbox::DEFAULT_ROWS as u32,
+        }
+    }
+}
+
 /// The player's caps on a zone's lighting (spec page `lighting`), each a
 /// percentage of what the zone's lighting pack asks for: 100 takes the look as
 /// asked, 0 none of it. They only ever lower the look. Lighting is drawn only
@@ -169,6 +199,8 @@ pub struct Config {
     pub cosmetics: Cosmetics,
     /// `[lighting]`: the player's caps on a zone's lighting.
     pub lighting: LightingCaps,
+    /// `[display]`: the Esc menu's display switches.
+    pub display: Display,
 }
 
 impl Default for Config {
@@ -195,6 +227,7 @@ impl Default for Config {
             jitter_buffer_max: 150,
             cosmetics: Cosmetics::default(),
             lighting: LightingCaps::default(),
+            display: Display::default(),
         }
     }
 }
@@ -301,6 +334,14 @@ impl Config {
                 ("effects", "radar_view") => flag(value).map(|b| c.cosmetics.radar_view = b),
                 ("effects", "show_cosmetics") => flag(value).map(|b| show_cosmetics = Some(b)),
                 ("effects", "stock_ships") => flag(value).map(|b| stock_ships = Some(b)),
+                ("display", "name_tags") => flag(value).map(|b| c.display.name_tags = b),
+                ("display", "radar") => flag(value).map(|b| c.display.radar = b),
+                ("display", "messages") => flag(value).map(|b| c.display.messages = b),
+                ("display", "engine_sounds") => flag(value).map(|b| c.display.engine_sounds = b),
+                ("display", "statbox_rows") => {
+                    number(value, 1, crate::game::statbox::MAX_ROWS as u32)
+                        .map(|n| c.display.statbox_rows = n)
+                }
                 ("lighting", "light") => number(value, 0, 100).map(|n| c.lighting.light = n),
                 ("lighting", "bloom") => number(value, 0, 100).map(|n| c.lighting.bloom = n),
                 ("lighting", "flash") => number(value, 0, 100).map(|n| c.lighting.flash = n),
@@ -467,6 +508,20 @@ impl Config {
             self.cosmetics.engine_pitch,
             self.cosmetics.radar_view,
             !self.cosmetics.hidden
+        );
+        s += &format!(
+            "[display]\n\
+             ; The Esc menu's switches: Esc+F3, F4, F5 and F8 flip them in game.\n\
+             name_tags = {}      ; names and bounties beside ships\n\
+             radar = {}          ; the radar (Alt's whole-map radar still shows)\n\
+             messages = {}       ; the message log (shown anyway while the menu is up)\n\
+             engine_sounds = {}  ; the engine sound\n\
+             statbox_rows = {}   ; 1-100, the stat box's rows (Esc+PgUp/PgDn)\n\n",
+            self.display.name_tags,
+            self.display.radar,
+            self.display.messages,
+            self.display.engine_sounds,
+            self.display.statbox_rows
         );
         s += &format!(
             "[lighting]\n\
@@ -861,6 +916,13 @@ mod tests {
                 radar_view: true,
                 hidden: true,
             },
+            display: Display {
+                name_tags: false,
+                radar: true,
+                messages: false,
+                engine_sounds: false,
+                statbox_rows: 7,
+            },
             lighting: LightingCaps {
                 light: 70,
                 bloom: 0,
@@ -872,6 +934,23 @@ mod tests {
             Config::parse(&custom.to_text(&MechanismRegistry::builtin())).0,
             custom
         );
+    }
+
+    /// The Esc menu's display switches are on by default, and a file with
+    /// them off reads back off.
+    #[test]
+    fn display_switches_default_on_and_round_trip() {
+        let reg = MechanismRegistry::builtin();
+        assert_eq!(Config::default().display, Display::default());
+        assert!(Config::default().display.name_tags);
+        let text = Config::default().to_text(&reg);
+        for key in ["name_tags", "radar", "messages", "engine_sounds"] {
+            assert!(text.contains(&format!("{key} = true")), "{text}");
+        }
+        let (c, warnings) = Config::parse("[display]\nradar = false\nengine_sounds = no\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!c.display.radar && !c.display.engine_sounds);
+        assert!(c.display.name_tags && c.display.messages);
     }
 
     /// "Show cosmetics" is on by default and saved as `show_cosmetics`. An

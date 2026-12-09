@@ -43,6 +43,9 @@ pub enum Action {
     StatBox,
     StatBoxUp,
     StatBoxDown,
+    /// Shift+PgUp/PgDn: the stat box selection a box at a time.
+    StatBoxPageUp,
+    StatBoxPageDown,
     /// Hold to show the whole-map radar.
     BigRadar,
     /// Show the frame-rate line.
@@ -62,7 +65,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 34] = [
+    pub const ALL: [Action; 36] = [
         Action::Forward,
         Action::Backward,
         Action::Left,
@@ -88,6 +91,8 @@ impl Action {
         Action::StatBox,
         Action::StatBoxUp,
         Action::StatBoxDown,
+        Action::StatBoxPageUp,
+        Action::StatBoxPageDown,
         Action::BigRadar,
         Action::ShowFps,
         Action::ZoomIn,
@@ -127,6 +132,8 @@ impl Action {
             Action::StatBox => "statbox",
             Action::StatBoxUp => "statbox_up",
             Action::StatBoxDown => "statbox_down",
+            Action::StatBoxPageUp => "statbox_page_up",
+            Action::StatBoxPageDown => "statbox_page_down",
             Action::BigRadar => "big_radar",
             Action::ShowFps => "show_fps",
             Action::ZoomIn => "zoom_in",
@@ -203,6 +210,8 @@ impl Default for Bindings {
             (Action::StatBox, K::F2, Any),
             (Action::StatBoxUp, K::PageUp, Any),
             (Action::StatBoxDown, K::PageDown, Any),
+            (Action::StatBoxPageUp, K::PageUp, Shift),
+            (Action::StatBoxPageDown, K::PageDown, Shift),
             (Action::BigRadar, K::AltLeft, Any),
             (Action::BigRadar, K::AltRight, Any),
             (Action::ShowFps, K::F12, Any),
@@ -779,6 +788,8 @@ pub struct InputState {
     /// The chat line has something on it, so keys that type characters belong to
     /// it rather than to the game.
     typing: bool,
+    /// Keys a menu has taken: held, but driving no action until let go.
+    taken: HashSet<KeyCode>,
     pad: PadState,
 }
 
@@ -804,6 +815,7 @@ impl InputState {
             edges: Vec::new(),
             strokes: Vec::new(),
             typing: false,
+            taken: HashSet::new(),
             pad: PadState::default(),
         }
     }
@@ -888,6 +900,15 @@ impl InputState {
     /// A key coming back up.
     pub fn release(&mut self, code: KeyCode) {
         self.held.remove(&code);
+        self.taken.remove(&code);
+    }
+
+    /// A menu used this key: while it stays down it drives no action, so
+    /// Esc+F3 flips the name tags without the held F3 firing a rocket.
+    pub fn take_key(&mut self, code: KeyCode) {
+        if self.held.contains(&code) {
+            self.taken.insert(code);
+        }
     }
 
     /// A key going down or coming up with no character on it: the plain form of
@@ -903,6 +924,7 @@ impl InputState {
     /// Releases everything (window lost focus).
     pub fn clear(&mut self) {
         self.held.clear();
+        self.taken.clear();
         self.strokes.clear();
         self.edges.clear();
         self.pad = PadState::default();
@@ -964,6 +986,7 @@ impl InputState {
         let (shift, ctrl) = (self.shift(), self.ctrl());
         self.bindings.get(action).iter().any(|b| {
             self.held(b.key)
+                && !self.taken.contains(&b.key)
                 && mods_match(b.mods, shift, ctrl, b.key)
                 && !(self.typing && yields_to_chat(*b))
         }) || self
