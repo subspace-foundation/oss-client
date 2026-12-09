@@ -17,6 +17,11 @@ limits). Sound goes through Web Audio: packs' sounds play, but the game's own so
 explosions, engine) are not in the browser build yet, so those are silent. The browser starts sound
 only after the player has used the page; the click on Enter counts.
 
+The page is the browser game's front end. Leaving the game (Esc then Q, or `?quit`), a lost
+connection, or the browser's Back all end the game and return to the page, which says why: the
+client's own front end is not shown in the browser. While the zone sends nothing for 8 seconds, a
+line over the game says so at once; the session itself gives up after 30 seconds (`web/leave.mjs`).
+
 ## Build
 
 ```bash
