@@ -184,6 +184,12 @@ pub struct Sandbox {
     pub cosmetics: crate::config::Cosmetics,
     /// The player's caps on a zone's lighting.
     pub lighting_caps: crate::config::LightingCaps,
+    /// The Esc menu's display switches (Esc+F3, F4, F5, F8).
+    pub display: crate::config::Display,
+    /// A display switch was flipped; the app saves them.
+    pub display_changed: bool,
+    /// Keys the menu used this frame, which then drive nothing until let go.
+    keys_taken: Vec<KeyCode>,
     /// The lighting pack whose look and masks the atlas was last built with:
     /// its id and content hash. `None` is no lighting.
     lit_by: Option<(String, [u8; 32])>,
@@ -564,6 +570,9 @@ impl Sandbox {
             view_cap_local: (0, 0),
             cosmetics: Default::default(),
             lighting_caps: Default::default(),
+            display: Default::default(),
+            display_changed: false,
+            keys_taken: Vec::new(),
             lit_by: None,
             lit_wanted: None,
             world_view: (0.0, 0.0),
@@ -744,8 +753,12 @@ impl Sandbox {
         self.rolls.step(id)
     }
 
-    /// "name(bounty)" for another player's ship, online.
+    /// "name(bounty)" for another player's ship, online; `None` while Esc+F3
+    /// has the name tags off, so neither the view nor a pack sees one.
     pub(super) fn player_label(&self, id: u16) -> Option<String> {
+        if !self.display.name_tags {
+            return None;
+        }
         let p = self.net.as_ref()?.session.player(id as i16)?;
         let bounty = self
             .world
@@ -1035,6 +1048,9 @@ impl Sandbox {
         }
         let strokes = self.route_pack_keys(strokes);
         self.ui_input(&mut edges, &strokes, mods);
+        for key in std::mem::take(&mut self.keys_taken) {
+            input.take_key(key);
+        }
         // While the menu is up the keys that type are the menu's, so they must
         // not fly the ship -- but the ones that type nothing still do: the
         // arrows, Shift, Ctrl, Tab and the rest. Continuum's own change log:
@@ -2920,7 +2936,8 @@ impl Sandbox {
 
     fn update_engine_sound(&mut self) {
         let ship = self.me();
-        let (fwd, rev) = match (ship.is_alive() && !self.spectating, ship.thrusting) {
+        let on = ship.is_alive() && !self.spectating && self.display.engine_sounds;
+        let (fwd, rev) = match (on, ship.thrusting) {
             (true, 1) => (Some("thrust"), None),
             (true, -1) => (None, Some("rev")),
             _ => (None, None),
@@ -3328,6 +3345,12 @@ impl Sandbox {
         }
     }
 
+    /// Whether the message log is drawn: Esc+F5 hides it, except while the
+    /// menu is up.
+    pub(super) fn log_shown(&self) -> bool {
+        self.menu || self.display.messages
+    }
+
     fn draw_log(&mut self, c: &Canvas, r: &mut Renderer) {
         self.link_spots.clear();
         let mut y = c.view_h - 16.0;
@@ -3377,7 +3400,15 @@ impl Sandbox {
         if strip {
             rows = rows.saturating_sub(1);
         }
-        for line in self.chat.lines(width, rows).iter().rev() {
+        // Esc+F5 hides the log (the line being typed stays); the menu shows it
+        // anyway, as it puts the whole log on screen.
+        let shown = if self.log_shown() {
+            self.chat.lines(width, rows)
+        } else {
+            Vec::new()
+        };
+        let strip = strip && self.log_shown();
+        for line in shown.iter().rev() {
             if !line.prefix.is_empty() {
                 c.text(r, 4.0, y, line.prefix_color, &line.prefix);
             }

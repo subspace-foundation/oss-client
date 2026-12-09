@@ -77,6 +77,19 @@ default, apply when saved, and are kept in the file's `[effects]` section.
 | Radar view box | `radar_view` | The radar outlines the part of the map on screen. It outlines only what is already on screen, after the view cap |
 | Engine pitch | `engine_pitch` | The engine sound rises with your speed, up to 1.3 times its recorded pitch at your ship's top speed |
 
+### Display switches
+
+The original client's Esc-menu switches are kept in the file's `[display]` section. They are on
+by default and are flipped in the game, not in the settings window: Esc, then F3, F4, F5 or F8
+(see [playing.md](playing.md)). The file is saved as soon as one is flipped.
+
+| File key | Key | What turning it off does |
+|---|---|---|
+| `name_tags` | Esc+F3 | No name or bounty beside other ships. Packs get no `label` box from `oss.visible_players()`, since none is drawn |
+| `radar` | Esc+F4 | No radar, and packs get no radar to place or click on. Alt still shows the whole map while held |
+| `messages` | Esc+F5 | No message log, except while the menu is up. The line you are typing still shows |
+| `engine_sounds` | Esc+F8 | No engine sound |
+
 ### Lighting
 
 In a zone whose pack adds lighting, the `[lighting]` section caps it: `light`, `bloom` and
