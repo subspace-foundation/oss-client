@@ -7,6 +7,18 @@ local names = {
 }
 local actions = { 'buy', 'sell', 'use' }
 
+-- A catalogue item as the pack keeps it: `item.name` reads `item[3]`.
+local slots = {
+  item_id = 1, category_id = 2, name = 3, description = 4, buy_price = 5, sell_price = 6,
+  mask = 7, max_count = 8, usable = 9, cooldown = 10, props = 11,
+}
+local Item = {
+  __index = function(t, k)
+    local i = slots[k]
+    if i then return t[i] end
+  end,
+}
+
 local function check(ok)
   if not ok then error('malformed', 0) end
 end
@@ -97,13 +109,18 @@ function wire.start(payload, server_only, index)
         m.remaining = u32()
         return m
       end
-      m.items = {}
+      -- The pack's own copy of an inventory keeps its entries as they came,
+      -- 4 bytes each (see `wire.stack`), not a table per stack.
+      if t ~= 18 or not index then m.items = {} end
       if t == 18 then
         m.money = u32()
         m.ship = u8()
         check(m.ship <= 8)
         left = u16()
         need(left * 4)
+        -- Distinct ids, each in a catalogue of at most 4096: more is hostile.
+        check(left <= 4096)
+        if index then m.raw = payload:sub(pos, pos + left * 4 - 1) end
         check(m.ship ~= 8 or left == 0)
         phase = 'inventory'
       else
@@ -114,7 +131,10 @@ function wire.start(payload, server_only, index)
         phase = 'categories'
       end
     end
-    for _ = 1, 8 do
+    -- At most 64 entries or about 4 KB of the payload per call.
+    local start = pos
+    for _ = 1, 64 do
+      if pos - start > 4096 then break end
       if left == 0 then
         if phase ~= 'categories' then return m end
         left = u16()
@@ -132,42 +152,53 @@ function wire.start(payload, server_only, index)
         check(id > last)
         last = id
         local count = positive(u16())
-        m.items[#m.items + 1] = { item_id = id, count = count }
-        if index then index.counts[id] = count end
+        if index then
+          index.counts[id] = count
+        else
+          m.items[#m.items + 1] = { item_id = id, count = count }
+        end
       else
         local id = positive(u16())
         check(not ids[id])
         ids[id] = true
         local category = u8()
         check(categories[category])
-        local item = { item_id = id, category_id = category }
-        item.name = str(1, 32)
-        item.description = str(0, 255)
-        item.buy_price = u32()
-        item.sell_price = u32()
+        local name, description = str(1, 32), str(0, 255)
+        local buy_price, sell_price = u32(), u32()
         local mask = positive(u8())
-        item.ships = {}
-        for ship = 0, 7 do
-          if math.floor(mask / 2 ^ ship) % 2 == 1 then
-            item.ships[#item.ships + 1] = ship
+        local max_count = positive(u16())
+        local flags = u8()
+        local usable, consumed = flags % 2 == 1, math.floor(flags / 2) % 2 == 1
+        check(usable or not consumed)
+        local cooldown = u32()
+        local item
+        if index then
+          -- The pack's own copy: the fields in the array part, read by name
+          -- through `Item` (a hash per item would cost twice the memory).
+          item = setmetatable({ id, category, name, description, buy_price, sell_price,
+            mask, max_count, usable, cooldown }, Item)
+        else
+          item = { item_id = id, category_id = category, name = name, description = description,
+            buy_price = buy_price, sell_price = sell_price, max_count = max_count,
+            usable = usable, consumed = consumed, cooldown = cooldown }
+          item.ships = {}
+          for ship = 0, 7 do
+            if math.floor(mask / 2 ^ ship) % 2 == 1 then
+              item.ships[#item.ships + 1] = ship
+            end
           end
         end
-        item.max_count = positive(u16())
-        local flags = u8()
-        item.usable = flags % 2 == 1
-        item.consumed = math.floor(flags / 2) % 2 == 1
-        check(item.usable or not item.consumed)
-        item.cooldown = u32()
         local n = u8()
         check(n <= 32)
-        item.props = {}
+        local props = {}
         for j = 1, n do
           local key = str(1, 24)
           check(not key:find('[^!-~]'))
           local delta = u32()
           if delta >= 2147483648 then delta = delta - 4294967296 end
-          item.props[j] = { key = key, delta = delta }
+          props[j] = { key = key, delta = delta }
         end
+        if index then item[11] = props else item.props = props end
         m.items[#m.items + 1] = item
         if index then
           index.items[id] = item
@@ -188,6 +219,12 @@ function wire.start(payload, server_only, index)
     if ok then return message, reason end
     return nil, message
   end
+end
+
+-- Stack `i` of an inventory's `raw` entries: its item id and count.
+function wire.stack(raw, i)
+  local a, b, c, d = raw:byte(i * 4 - 3, i * 4)
+  return a + 256 * b, c + 256 * d
 end
 
 function wire.decode(payload)

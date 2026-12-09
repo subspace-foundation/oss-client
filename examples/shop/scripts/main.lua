@@ -19,9 +19,9 @@ local function reset()
   pending, request_timer, catalog_timer, inventory_timer, effect_timer, clock_timer =
     nil, nil, nil, nil, nil, nil
   S = {
-    tab = 'shop', hulls = {}, cooldowns = {}, clock = 0, clock_end = 0,
+    tab = 'shop', hulls = {}, cooldowns = {}, tracked = 0, clock = 0, clock_end = 0,
     category = 1, category_page = 1, page = 1, chosen = 1,
-    hull = 0, hold_page = 1, stat_page = 1, ability_page = 1,
+    hull = 0, hold_page = 1, stat_page = 1, ability_page = 1, prop_page = 1,
     serial = 0, keys = keys,
   }
 end
@@ -57,21 +57,23 @@ local function reply(m)
   end
 end
 
-local function refresh()
-  if S.catalog or not refresh_allowed then return end
+-- Asks for the catalogue when there is none and none is being read. The
+-- zone sends it on arena entry, so this is for a catalogue that never came.
+-- `asked` is the player's own button: a request already out says so.
+local function refresh(asked)
+  if S.catalog or catalog_timer then return end
+  if not refresh_allowed then
+    if asked then
+      S.notice, S.detail, S.error = 'Catalogue requested', 'The exchange has been asked. Try again in a few seconds.', false
+    end
+    return
+  end
   local msg = wire.request('catalog_req')
   if not msg or not oss.send(msg) then return end
   refresh_allowed = false
   timer.after(10000, function()
     refresh_allowed = true
   end)
-end
-
-local function selected()
-  local cat = S.catalog
-  local group = cat and cat.categories[S.category]
-  local items = group and cat.index.groups[group.category_id]
-  return items and items[S.chosen]
 end
 
 local function trade(action, item)
@@ -98,29 +100,35 @@ local function trade(action, item)
   end)
 end
 
--- Build the visible inventories and their descriptive totals in bounded slices.
+-- Build the visible inventories and their descriptive totals in bounded
+-- slices: every hull after a catalogue, or the one hull `only` whose
+-- inventory came. A newer call replaces one still running.
 local analysis_timer
-local function prepare()
-  if analysis_timer then timer.cancel(analysis_timer) end
+local function prepare(only)
+  if analysis_timer then
+    timer.cancel(analysis_timer)
+    only = nil
+  end
   local hulls, catalog = S.hulls, S.catalog
-  local ship, cursor = 0, 1
+  local ship, last, cursor = only or 0, only or 7, 1
   local function slice()
     analysis_timer = nil
-    local remaining = 24
-    while ship < 8 and remaining > 0 do
+    local remaining = 96
+    while ship <= last and remaining > 0 do
       local hull = hulls[ship]
       if hull and cursor == 1 then
         hull.abilities, hull.stats, hull.stat_keys = {}, {}, {}
         hull.ready = false
       end
-      local stack = hull and hull.items[cursor]
-      if stack then
-        local item = catalog and catalog.index.items[stack.item_id]
+      local id, count
+      if hull and cursor * 4 <= #hull.raw then id, count = wire.stack(hull.raw, cursor) end
+      if id then
+        local item = catalog and catalog.index.items[id]
         if item then
           if item.usable then hull.abilities[#hull.abilities + 1] = item end
           for _, prop in ipairs(item.props) do
             if hull.stats[prop.key] == nil then hull.stat_keys[#hull.stat_keys + 1] = prop.key end
-            hull.stats[prop.key] = (hull.stats[prop.key] or 0) + stack.count * prop.delta
+            hull.stats[prop.key] = (hull.stats[prop.key] or 0) + count * prop.delta
           end
         end
         cursor = cursor + 1
@@ -130,9 +138,11 @@ local function prepare()
         ship, cursor = ship + 1, 1
       end
     end
-    if ship < 8 then analysis_timer = timer.after(40, slice) end
+    if ship <= last then analysis_timer = timer.after(60, slice) end
   end
-  for _, hull in pairs(hulls) do hull.ready = false end
+  for s, hull in pairs(hulls) do
+    if s >= ship and s <= last then hull.ready = false end
+  end
   slice()
 end
 
@@ -144,7 +154,7 @@ local function apply(m, index)
       if item.usable then m.abilities = true break end
     end
     S.catalog = m
-    S.category, S.category_page, S.page, S.chosen = 1, 1, 1, 1
+    S.category, S.category_page, S.page, S.chosen, S.prop_page = 1, 1, 1, 1, 1
     prepare()
   elseif m.msg == 'inventory' then
     local old = S.inventory
@@ -157,15 +167,28 @@ local function apply(m, index)
       if m.ship < 8 then S.hull = m.ship end
       S.hold_page, S.stat_page, S.ability_page = 1, 1, 1
     end
+    -- Every hull is kept for the hangar, but only as its `raw` entries; only
+    -- the current one keeps a count of each item.
+    if old and old ~= m then old.counts = nil end
     m.counts = index.counts
     S.inventory = m
-    if m.ship < 8 then S.hulls[m.ship] = m end
-    prepare()
+    if m.ship < 8 then
+      S.hulls[m.ship] = m
+      prepare(m.ship)
+    end
   elseif m.msg == 'result' then
     reply(m)
   elseif m.msg == 'cooldown' then
     local id = m.item_id
+    -- Only an ability of the catalogue is timed (any id until it arrives,
+    -- at most 4096 of them), and only one this hull holds chimes.
+    local item = S.catalog and S.catalog.index.items[id]
+    if S.catalog and not (item and item.usable) then return end
     local old = S.cooldowns[id]
+    if not old then
+      if m.remaining == 0 or S.tracked >= 4096 then return end
+      S.tracked = S.tracked + 1
+    end
     local function advance()
       S.clock = S.clock + 25
       local inv = S.inventory
@@ -186,8 +209,10 @@ local function apply(m, index)
       end
     end
     if m.remaining == 0 then
-      if old and old > S.clock then sound('ready') end
+      local held = S.inventory and S.inventory.counts and S.inventory.counts[id]
+      if item and held and old > S.clock then sound('ready') end
       S.cooldowns[id] = nil
+      S.tracked = S.tracked - 1
     else
       local deadline = S.clock + m.remaining
       S.cooldowns[id] = deadline
@@ -210,7 +235,7 @@ function on_ext(payload)
     if m then
       apply(m, index)
     elseif not err then
-      handle = timer.after(40, consume)
+      handle = timer.after(60, consume)
     end
     if kind == 17 then catalog_timer = handle end
     if kind == 18 then inventory_timer = handle end
@@ -220,16 +245,10 @@ end
 
 function on_load()
   reset()
-  for _, k in ipairs({ 'F9', 'F10', 'F11', 'F8' }) do
-    if oss.bind_key(k) then keys.open = k break end
-  end
-  for action, key in pairs({ buy = 'F8', sell = 'F10', hangar = 'F6' }) do
-    if key ~= keys.open and oss.bind_key(key) then keys[action] = key end
-  end
-end
-
-function on_arena_enter()
-  refresh()
+  -- One key, to open and close the window. Packs share keys and only F8 to
+  -- F10 are free of the game's, all three taken by other packs, so trading
+  -- and the tabs are clicks: a key held by two packs never buys anything.
+  if oss.bind_key('F9') then keys.open = 'F9' end
 end
 
 function on_arena_leave()
@@ -242,11 +261,6 @@ function on_ui_event(ev)
     if ev.key == keys.open then
       S.open = not S.open
       if S.open then refresh() end
-    elseif S.open and ev.key == keys.hangar then
-      S.tab = S.tab == 'shop' and 'hangar' or 'shop'
-    elseif S.open and S.tab == 'shop' then
-      if ev.key == keys.buy then trade('buy', selected()) end
-      if ev.key == keys.sell then trade('sell', selected()) end
     end
     return
   end
@@ -262,7 +276,7 @@ function on_ui_event(ev)
   elseif S.open then
     if ev.id == 'close' then S.open = false
     elseif ev.id == 'shop' or ev.id == 'hangar' then S.tab = ev.id
-    elseif ev.id == 'refresh' then refresh()
+    elseif ev.id == 'refresh' then refresh(true)
     elseif id == 'catpage' then S.category_page = value
     elseif id == 'category' then S.category, S.page, S.chosen, S.prop_page = value, 1, 1, 1
     elseif id == 'page' then S.page, S.chosen, S.prop_page = value, (value - 1) * 3 + 1, 1

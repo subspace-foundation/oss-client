@@ -23,7 +23,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `3106d5f02a1e68b84a18ecf2953738ac1da04b7c333f308b0f38ef82249399dc` |
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.0.1 | `e456d5953435cfc92ed63c678639f47a6c32359c056b4bf0e6c9e9e25ba7dda6` |
-| [Orbital Exchange](shop) | `example.shop` | 0.1.1 | `c456348ebfc6305981b66faaddf33ef5a74b0f212467222af8c17667db7bff5e` |
+| [Orbital Exchange](shop) | `example.shop` | 0.1.1 | `a4374872654413bf97e559c09ee30af9424c071ef180e60f6c91203df21d2bf3` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -168,7 +168,8 @@ nothing is copied. They need a client that supports API 2.
   The key starts a short preview round with pretend kills.
 - **Orbital Exchange** (a shop): the client side of the [`shop`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/shop.md)
   page. F9 (or a click on the credits panel) opens a market of the zone's catalogue by
-  category, with buy (F8) and sell (F10), and a hangar of what each hull carries. Every
+  category, with Buy and Sell buttons, and a hangar of what each hull carries. F9 is its
+  only key: packs share keys, so trading is a click and never a key another pack holds. Every
   refusal the zone can send shows as a plain sentence, and a reply that never comes is
   reported. Usable items get an ability bar with their cooldowns. Needs a zone running
   oss-server's `items` module with a catalogue (its `zone/conf/items.conf` is a sample).

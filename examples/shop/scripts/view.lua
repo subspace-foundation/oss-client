@@ -1,3 +1,4 @@
+local wire = require('wire')
 local view = {}
 local ink, muted, mint, gold, red = '#eef5ed', '#9aafad', '#8aefc7', '#f4cc7a', '#ffa691'
 local hull_names = { 'Warbird', 'Javelin', 'Spider', 'Leviathan', 'Terrier', 'Weasel', 'Lancaster', 'Shark' }
@@ -130,10 +131,7 @@ end
 local function fit_status(item, inv)
   if not inv then return 'Awaiting inventory', muted end
   local owned = inv.counts[item.item_id] or 0
-  local eligible = false
-  for _, n in ipairs(item.ships) do
-    if n == inv.ship then eligible = true break end
-  end
+  local eligible = math.floor(item.mask / 2 ^ inv.ship) % 2 == 1
   if not eligible then return 'Hull incompatible', red end
   if owned >= item.max_count then return 'Hull limit reached', gold end
   return 'Fits this hull', mint
@@ -192,7 +190,7 @@ local function storefront(C, S)
   local count = inv and (inv.counts[current.item_id] or 0)
   C.text(461, 299, fit_text, 0.95, fit_color, 192)
   C.text(746, 299, count and (count .. ' / ' .. current.max_count .. ' held') or 'Hull pending', 0.9, muted, 100, { align = 'right' })
-  local page = S.prop_page or 1
+  local page = math.min(S.prop_page or 1, math.max(1, #current.props))
   local prop = current.props[page]
   if prop then
     C.text(461, 326, prop.key .. '  ' .. signed(prop.delta), 1, gold, 177)
@@ -202,8 +200,8 @@ local function storefront(C, S)
   end
   local buy = current.buy_price > 0 and ('Buy  ' .. credits(current.buy_price)) or 'Buy'
   local sell = current.sell_price > 0 and ('Sell  ' .. credits(current.sell_price)) or 'Sell'
-  C.button(460, 368, 139, 27, buy .. (S.keys.buy and '  ' .. S.keys.buy or ''), not S.waiting and 'buy:' .. current.item_id or nil, not S.waiting)
-  C.button(607, 368, 139, 27, sell .. (S.keys.sell and '  ' .. S.keys.sell or ''), not S.waiting and 'sell:' .. current.item_id or nil)
+  C.button(460, 368, 139, 27, buy, not S.waiting and 'buy:' .. current.item_id or nil, not S.waiting)
+  C.button(607, 368, 139, 27, sell, not S.waiting and 'sell:' .. current.item_id or nil)
 end
 
 local function hangar(C, S)
@@ -228,18 +226,19 @@ local function hangar(C, S)
     C.text(330, 249, 'Telemetry unavailable', 1, muted, 204)
     return
   end
-  local hold_pages = math.max(1, math.ceil(#hull.items / 3))
+  local stacks = #hull.raw / 4
+  local hold_pages = math.max(1, math.ceil(stacks / 3))
   local page = math.min(S.hold_page, hold_pages)
-  for i = (page - 1) * 3 + 1, math.min(page * 3, #hull.items) do
-    local stack = hull.items[i]
-    local entry = S.catalog and S.catalog.index.items[stack.item_id]
+  for i = (page - 1) * 3 + 1, math.min(page * 3, stacks) do
+    local id, count = wire.stack(hull.raw, i)
+    local entry = S.catalog and S.catalog.index.items[id]
     local y = 231 + (i - (page - 1) * 3 - 1) * 42
     C.image('button', 325, y, 211, 38)
     item_art(C, entry, 326, y + 1, 36)
-    C.text(366, y + 13, entry and entry.name or ('Item ' .. stack.item_id), 0.98, ink, 113)
-    C.text(527, y + 13, 'x' .. stack.count, 0.9, gold, 47, { align = 'right' })
+    C.text(366, y + 13, entry and entry.name or ('Item ' .. id), 0.98, ink, 113)
+    C.text(527, y + 13, 'x' .. count, 0.9, gold, 47, { align = 'right' })
   end
-  if #hull.items == 0 then C.text(330, 249, 'No modules carried', 1, muted, 204) end
+  if stacks == 0 then C.text(330, 249, 'No modules carried', 1, muted, 204) end
   pager(C, 325, 369, 211, 'hold', page, hold_pages)
   if not hull.ready then C.text(555, 252, 'Reading loadout...', 1, muted) return end
   local stat_pages = math.max(1, math.ceil(#hull.stat_keys / 4))
@@ -321,7 +320,7 @@ function view.draw(ui, S)
   C.text(24, 20, 'ORBITAL EXCHANGE', 2.4, ink)
   C.text(26, 55, inv and (inv.ship < 8 and hull_names[inv.ship + 1] or 'Spectating') or 'Awaiting arena telemetry', 1, muted, 280)
   C.button(24, 78, 112, 26, 'Market', 'shop', S.tab == 'shop')
-  C.button(144, 78, 112, 26, S.keys.hangar and 'Hangar  ' .. S.keys.hangar or 'Hangar', 'hangar', S.tab == 'hangar')
+  C.button(144, 78, 112, 26, 'Hangar', 'hangar', S.tab == 'hangar')
   C.button(725, 18, 34, 28, 'X', 'close')
   if S.tab == 'shop' then storefront(C, S) else hangar(C, S) end
   if S.waiting then

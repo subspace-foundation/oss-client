@@ -2,8 +2,9 @@
 //! The `example.shop` example pack (`examples/shop`, spec page `shop`) run
 //! against the client API with a pretend clock. Its decoder and its requests
 //! pass the spec's vectors (`vectors/shop/`). A scripted session opens the
-//! shop, buys, is refused, sells, changes ship and uses an ability, and every
-//! refusal the page defines is shown to the player in plain words.
+//! shop, buys, is refused, sells and changes ship; an ability is used and
+//! cools down; every refusal the page defines is shown to the player in
+//! plain words; and what a zone sends cannot stop the pack or ring its sounds.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -444,6 +445,18 @@ impl Run {
         self.texts.iter().any(|t| t.contains(text))
     }
 
+    fn key(&mut self, key: &str) {
+        let o = self.script.ui_event(
+            &UiEvent::Key {
+                key: key.into(),
+                down: true,
+            },
+            self.now,
+        );
+        self.take(&o);
+        self.run(10);
+    }
+
     fn sent(&mut self) -> Vec<Vec<u8>> {
         std::mem::take(&mut self.sends)
     }
@@ -457,12 +470,12 @@ fn buy(req: u16, item: u16) -> Vec<u8> {
     out
 }
 
-/// A pack in an arena with the shop: it asks for the catalogue once, and
-/// shows the server's catalogue and the player's money.
+/// A pack in an arena with the shop: the zone sends the catalogue and the
+/// inventory on entry, unasked, and the pack shows the player's money.
 fn in_shop() -> Run {
     let mut r = Run::new();
     r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
-    assert_eq!(r.sent(), [vec![0x01]], "CATALOG_REQ");
+    assert!(r.sent().is_empty(), "the zone sends the catalogue on entry");
     r.ext(&shop_catalog());
     r.ext(&inventory(1000, 0, &[]));
     r.run(100);
@@ -470,8 +483,8 @@ fn in_shop() -> Run {
     r
 }
 
-/// Open, buy, a refused buy, sell, a ship change, and an ability: what the
-/// pack sends and what the player reads.
+/// Open, buy, a refused buy, sell and a ship change: what the pack sends and
+/// what the player reads. (The ability has its own test, below.)
 #[test]
 fn a_session_buys_is_refused_sells_and_changes_ship() {
     let mut r = in_shop();
@@ -663,4 +676,152 @@ fn bad_data_is_ignored() {
     }
     assert!(r.shows("1,000"));
     assert!(r.sent().is_empty());
+}
+
+/// One key, F9, opens and closes the window. F8 and F10, which other packs
+/// hold, are not bound, so they never buy or sell: trading is a click.
+#[test]
+fn only_the_open_key_is_bound() {
+    let mut r = in_shop();
+    assert_eq!(r.script.api().bound_keys(), ["F9"]);
+    r.key("F9");
+    assert!(r.shows("ORBITAL EXCHANGE"));
+    for k in ["F8", "F10", "F6"] {
+        r.key(k);
+    }
+    assert!(r.sent().is_empty());
+    assert!(r.shows("ORBITAL EXCHANGE"));
+    r.click("hangar");
+    assert!(r.shows("CARRIED MODULES"), "{:?}", r.texts);
+    r.click("shop");
+    r.click("buy:1");
+    assert_eq!(r.sent(), [buy(1, 1)]);
+    r.key("F9");
+    assert!(!r.shows("ORBITAL EXCHANGE"));
+}
+
+/// Leaving the arena forgets the zone's catalogue, money and a request in
+/// flight; the next arena's messages start it afresh, without a request.
+#[test]
+fn an_arena_change_starts_afresh() {
+    let mut r = in_shop();
+    r.click("open");
+    r.click("buy:1");
+    assert_eq!(r.sent(), [buy(1, 1)]);
+    r.call("on_arena_leave", &[]);
+    r.call("on_arena_enter", &[Value::String(b"Arena Two".to_vec())]);
+    r.run(100);
+    assert!(r.sent().is_empty());
+    assert!(!r.shows("1,000") && r.shows("---"), "{:?}", r.texts);
+    assert!(!r.shows("ORBITAL EXCHANGE"));
+    r.ext(&shop_catalog());
+    r.ext(&inventory(250, 0, &[]));
+    assert!(r.shows("250"), "{:?}", r.texts);
+    r.click("open");
+    assert!(!r.shows("Awaiting exchange reply"));
+    r.click("buy:1");
+    assert_eq!(r.sent(), [buy(2, 1)]);
+}
+
+/// With no catalogue, opening the window asks for one; asking again within
+/// 10 s sends nothing but tells the player it was asked.
+#[test]
+fn a_missing_catalogue_is_asked_for_and_the_button_answers() {
+    let mut r = Run::new();
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    r.run(100);
+    assert!(r.sent().is_empty());
+    r.click("open");
+    assert_eq!(r.sent(), [vec![0x01]], "CATALOG_REQ");
+    r.click("refresh");
+    assert!(r.sent().is_empty());
+    assert!(r.shows("Catalogue requested"), "{:?}", r.texts);
+    r.run(10_000);
+    r.click("refresh");
+    assert_eq!(r.sent(), [vec![0x01]]);
+}
+
+/// Only an ability of the catalogue that this hull holds rings the ready
+/// sound when its cooldown ends; a zone naming other items rings nothing.
+#[test]
+fn only_a_held_ability_chimes() {
+    let mut r = in_shop();
+    let ready = |r: &Run| r.sounds.iter().filter(|s| *s == "sounds/ready.wav").count();
+    // Not in the catalogue, not usable, and usable but not held.
+    for id in [42, 1, 9] {
+        for _ in 0..20 {
+            r.ext(&cooldown(id, 500));
+            r.ext(&cooldown(id, 0));
+        }
+    }
+    assert_eq!(ready(&r), 0);
+    r.ext(&inventory(1000, 0, &[(9, 1)]));
+    r.run(200);
+    r.ext(&cooldown(9, 500));
+    r.ext(&cooldown(9, 0));
+    assert_eq!(ready(&r), 1);
+}
+
+/// A catalogue change starts the detail panel at its first modifier.
+#[test]
+fn a_new_catalogue_starts_at_the_first_modifier() {
+    let mut r = in_shop();
+    r.click("open");
+    r.click("select:3");
+    r.click("prop:2");
+    assert!(r.shows("recharge"), "{:?}", r.texts);
+    let mut other = shop_catalog();
+    other[1] = 8;
+    r.ext(&other);
+    r.run(200);
+    assert!(r.shows("energy  +150"), "{:?}", r.texts);
+}
+
+/// A catalogue of `n` items, each with one modifier.
+fn big_catalog(n: u16) -> Vec<u8> {
+    let items: Vec<Item> = (1..=n)
+        .map(|id| Item {
+            id,
+            category: 1,
+            name: "Part",
+            buy: 10,
+            sell: 5,
+            ships: 0xff,
+            max: 1,
+            usable: false,
+            consumed: false,
+            cooldown: 0,
+            props: &[("energy", 1)],
+        })
+        .collect();
+    catalog(9, &[(1, "Parts")], &items)
+}
+
+/// Hostile sizes from a zone neither stop the pack nor fill its memory: an
+/// INVENTORY of 65,535 entries is refused, and the largest catalogue the
+/// page allows with 4096 stacks on each of the eight hulls fits in the
+/// sandbox's memory.
+#[test]
+fn hostile_sizes_do_not_stop_the_pack() {
+    let mut r = in_shop();
+    let all: Vec<(u16, u16)> = (1..=u16::MAX).map(|i| (i, 1)).collect();
+    r.ext(&inventory(5, 0, &all));
+    r.run(1000);
+    assert!(r.script.is_running());
+    assert!(r.shows("1,000"), "the inventory is refused: {:?}", r.texts);
+
+    r.ext(&big_catalog(4096));
+    r.run(6000);
+    let full: Vec<(u16, u16)> = (1..=4096).map(|i| (i, 1)).collect();
+    for ship in 0..8u8 {
+        r.script.api().update(|s| s.me = Some(me(i64::from(ship))));
+        r.ext(&inventory(9999, ship, &full));
+        r.run(7000);
+        assert!(r.script.is_running(), "stopped on hull {ship}");
+    }
+    r.click("open");
+    r.click("hangar");
+    assert!(r.shows("Active hull"), "{:?}", r.texts);
+    assert!(r.shows("1 / 1366"), "{:?}", r.texts);
+    assert!(r.shows("energy") && r.shows("+4096"), "{:?}", r.texts);
 }
