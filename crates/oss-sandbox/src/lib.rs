@@ -467,7 +467,10 @@ pub fn limit(message: impl Into<String>) -> mlua::Error {
 /// The two uncatchable outcomes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Abort {
+    /// The call ran its instruction budget.
     Budget,
+    /// The call ran past its wall-clock time (the backstop), in ms.
+    Late(u64),
     Memory,
 }
 
@@ -476,6 +479,7 @@ impl fmt::Display for Abort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Budget => f.write_str("instruction budget exceeded"),
+            Self::Late(ms) => write!(f, "call took over {ms} ms of wall-clock time"),
             Self::Memory => f.write_str("memory cap exceeded"),
         }
     }
@@ -492,7 +496,7 @@ impl Abort {
 
     fn class(self) -> ErrorClass {
         match self {
-            Self::Budget => ErrorClass::Budget,
+            Self::Budget | Self::Late(_) => ErrorClass::Budget,
             Self::Memory => ErrorClass::Memory,
         }
     }
@@ -537,11 +541,18 @@ impl Meter {
         self.started.set(Some(Instant::now()));
     }
 
-    /// Whether the call has run past its wall-clock time. Checked every
-    /// 256 interrupts, so the clock is read rarely.
-    fn late(&self, used: u64) -> bool {
-        used.is_multiple_of(256)
-            && matches!((self.call_time, self.started.get()), (Some(max), Some(t)) if t.elapsed() > max)
+    /// The call's wall-clock limit in ms, if it has run past it. Checked
+    /// every 256 interrupts, so the clock is read rarely.
+    fn late(&self, used: u64) -> Option<u64> {
+        if !used.is_multiple_of(256) {
+            return None;
+        }
+        match (self.call_time, self.started.get()) {
+            (Some(max), Some(t)) if t.elapsed() > max => {
+                Some(u64::try_from(max.as_millis()).unwrap_or(u64::MAX))
+            }
+            _ => None,
+        }
     }
 
     fn mark(&self, a: Abort) -> mlua::Error {
@@ -707,8 +718,11 @@ impl State {
             }
             let used = m.used.get() + 1;
             m.used.set(used);
-            if used > m.limit || m.late(used) {
+            if used > m.limit {
                 return Err(m.mark(Abort::Budget));
+            }
+            if let Some(max) = m.late(used) {
+                return Err(m.mark(Abort::Late(max)));
             }
             Ok(VmState::Continue)
         });
@@ -1632,12 +1646,8 @@ mod tests {
         assert!(s.instructions() >= 60 * 900_000);
     }
 
-    /// The default limits, on a machine kept busy by other threads: a script
-    /// doing a fixed amount of work a second is not stopped, because what
-    /// counts is its instructions, and the wall-clock backstop is far above
-    /// what it takes even when it waits for the CPU.
-    #[test]
-    fn a_busy_machine_does_not_stop_a_script() {
+    /// Runs `f` while twice as many threads as the machine has cores spin.
+    fn on_a_busy_machine<T>(f: impl FnOnce() -> T) -> T {
         use std::sync::Arc;
         use std::sync::atomic::{AtomicBool, Ordering};
         let stop = Arc::new(AtomicBool::new(false));
@@ -1653,21 +1663,90 @@ mod tests {
                 })
             })
             .collect();
-        // 400 000 instructions a second: about 20 ms of wall-clock time in
-        // a debug build on a quiet machine, which the old 20 ms cap stopped
-        // on a busy one
-        let mut s = looper(Limits::default());
-        for second in 0..10 {
-            for k in 0..10 {
-                let r = s.call("f", &n(40_000.0), second * 1000 + k * 100);
-                assert!(r.result.is_ok(), "second {second}, call {k}: {r:?}");
-            }
-        }
+        let out = f();
         stop.store(true, Ordering::Relaxed);
         for h in hogs {
             h.join().unwrap();
         }
-        assert!(s.is_running());
+        out
+    }
+
+    /// The per-second budget counts work, so a busy machine changes nothing
+    /// about it: the same calls are charged the same instructions with the
+    /// CPU oversubscribed as on a quiet machine, and 400 000 a second is
+    /// never an overrun.
+    ///
+    /// Only the budget is on here. The wall-clock backstops (50 ms a call,
+    /// 200 ms a second) can stop a script on a badly oversubscribed machine
+    /// by design: they measure time, and a call waiting for a CPU takes
+    /// longer. They are tested on their own (`a_call_past_its_wall_clock_*`,
+    /// `wall_clock_overruns_*`, `native_heavy_work_*`).
+    #[test]
+    fn a_busy_machine_does_not_change_the_budget() {
+        let limits = Limits {
+            wall_per_second: None,
+            call_time: None,
+            ..Limits::default()
+        };
+        let run = || {
+            let mut s = looper(limits.clone());
+            for second in 0..10 {
+                for k in 0..10 {
+                    let r = s.call("f", &n(40_000.0), second * 1000 + k * 100);
+                    assert!(r.result.is_ok(), "second {second}, call {k}: {r:?}");
+                }
+            }
+            assert!(s.is_running());
+            assert!(s.overruns.is_empty());
+            s.instructions()
+        };
+        let quiet = run();
+        let busy = on_a_busy_machine(run);
+        assert_eq!(busy, quiet, "the same work is charged the same");
+    }
+
+    /// The two ways a call ends as `budget` say which limit it hit.
+    #[test]
+    fn a_stopped_call_says_which_limit_it_hit() {
+        let mut s = looper(Limits {
+            call_time: None,
+            ..Limits::default()
+        });
+        let r = s.call("f", &n(1e12), 0);
+        assert_eq!(r.error(), Some(ErrorClass::Budget));
+        assert_eq!(r.result.unwrap_err().message, "instruction budget exceeded");
+
+        let mut s = looper(Limits {
+            instructions: u64::MAX,
+            call_time: Some(Duration::from_millis(5)),
+            wall_per_second: None,
+            ..Limits::default()
+        });
+        let r = s.call("f", &n(1e12), 0);
+        assert_eq!(r.error(), Some(ErrorClass::Budget));
+        assert_eq!(
+            r.result.unwrap_err().message,
+            "call took over 5 ms of wall-clock time"
+        );
+        // still an overrun, and pcall still cannot catch it
+        assert_eq!(s.overruns.len(), 1);
+        let (mut s, _) = Script::load(
+            Common,
+            b"function f() return pcall(function() while true do end end) end",
+            BTreeMap::new(),
+            Limits {
+                instructions: u64::MAX,
+                call_time: Some(Duration::from_millis(5)),
+                wall_per_second: None,
+                ..Limits::default()
+            },
+            0,
+        );
+        let r = s.call("f", &[], 0);
+        assert_eq!(
+            r.result.unwrap_err().message,
+            "call took over 5 ms of wall-clock time"
+        );
     }
 
     #[test]
