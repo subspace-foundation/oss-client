@@ -24,7 +24,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.1 | `65e036cb870d3c0cc9747dd81af2f4bd5dc9f4c1d3a34f04969c89a66e9adbe5` |
-| [Orbital Exchange](shop) | `example.shop` | 0.2.0 | `d5729d3444a8f9e722deff9af0f43f3e1c33feb29ceee56583231b19933cdc7c` |
+| [Orbital Exchange](shop) | `example.shop` | 0.2.1 | `f3863d106588ccbffd8f6f55fd162f3cb5f3c13af5d786c7d5a4b2dbbc6d32e7` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
