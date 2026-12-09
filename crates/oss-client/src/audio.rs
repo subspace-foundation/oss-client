@@ -159,7 +159,7 @@ impl Category {
     /// The category of a pack's sounds: the Voice Menu's clips are voice; other
     /// packs' sounds are pack sounds.
     pub fn of_pack(pack_id: &str) -> Category {
-        if pack_id == VOICE_MENU_PACK {
+        if VOICE_MENU_PACKS.contains(&pack_id) {
             Self::Voice
         } else {
             Self::Packs
@@ -167,8 +167,10 @@ impl Category {
     }
 }
 
-/// The Voice Menu pack (spec page `voice-menu`).
-pub const VOICE_MENU_PACK: &str = "example.voice-menu";
+/// The Voice Menu packs (spec page `voice-menu`) whose clips the Voice slider
+/// sets: the one the client ships (`packs/voice-menu`) and the example it grew
+/// from (`examples/voice-menu`), which a zone may still offer.
+pub const VOICE_MENU_PACKS: [&str; 2] = ["foundation.voice-menu", "example.voice-menu"];
 
 /// Volume per category, each 0-100 (the `[audio]` keys `weapons`, `ui`, `voice`,
 /// `engine`, `packs` and `pack_music`), and whether packs may play music.
@@ -1024,9 +1026,42 @@ mod tests {
             Category::Voice
         );
         assert_eq!(
+            Category::of_sound("pack:foundation.voice-menu:0:sounds/voice1/gh.wav"),
+            Category::Voice
+        );
+        assert_eq!(
             Category::of_sound("pack:example.other:sounds/gun1"),
             Category::Packs
         );
+    }
+
+    /// The shipped Voice Menu's clips follow the Voice slider (oss-client#270:
+    /// they followed the pack sounds' slider), and other packs' sounds don't.
+    #[test]
+    fn the_voice_slider_sets_the_voice_menus_clips() {
+        let clip = "pack:foundation.voice-menu:0:sounds/voice1/gh.wav";
+        let other = "pack:example.shop:0:sounds/buy.wav";
+        let (tx, mut m, levels) = mixer(100, Mix::default());
+        let before = level(&mut m, &tx, clip);
+        let other_before = level(&mut m, &tx, other);
+        assert!(before > 0.2 && other_before > 0.2);
+        levels.set_mix(Mix {
+            voice: 0,
+            ..Mix::default()
+        });
+        assert_eq!(level(&mut m, &tx, clip), 0.0, "Voice at 0 silences it");
+        assert_eq!(level(&mut m, &tx, other), other_before);
+        levels.set_mix(Mix {
+            voice: 100,
+            packs: 0,
+            ..Mix::default()
+        });
+        assert_eq!(
+            level(&mut m, &tx, clip),
+            before,
+            "pack sounds at 0 leave it"
+        );
+        assert_eq!(level(&mut m, &tx, other), 0.0);
     }
 
     /// The acceptance check: the weapons slider does not change UI beeps.
