@@ -28,7 +28,7 @@ local function reset()
   pending, request_timer, effect_timer, clock_timer, loader, quiet_timer = nil, nil, nil, nil, nil, nil
   jobs, dirty, building, cursor = {}, {}, nil, 1
   S = {
-    tab = 'shop', hulls = {}, cooldowns = {}, tracked = 0, clock = 0, clock_end = 0,
+    tab = 'shop', hulls = {}, hull_seq = {}, inventories = 0, inventory_seq = 0, cooldowns = {}, tracked = 0, clock = 0, clock_end = 0,
     category = 1, category_page = 1, page = 1, chosen = 1,
     hull = 0, hold_page = 1, stat_page = 1, ability_page = 1, prop_page = 1,
     serial = 0, keys = keys,
@@ -212,9 +212,20 @@ local function prepare(only)
 end
 
 -- Drops what a hull's totals hold of a catalogue that is going.
+-- Every hull is built again from the start, the one in progress too: a
+-- hull is never marked ready without its totals. The totals job stops; the
+-- next catalogue (or none, when one is too large) starts it again.
 local function forget_totals()
-  for _, hull in pairs(S.hulls) do
+  building, cursor = nil, 1
+  for i, job in ipairs(jobs) do
+    if job.kind == 'prepare' then
+      table.remove(jobs, i)
+      break
+    end
+  end
+  for ship, hull in pairs(S.hulls) do
     hull.abilities, hull.stats, hull.stat_keys, hull.ready = nil, nil, nil, false
+    dirty[ship] = true
   end
 end
 
@@ -236,6 +247,21 @@ local function apply(m, index)
     S.category, S.category_page, S.page, S.chosen, S.prop_page = 1, 1, 1, 1, 1
     prepare()
   elseif m.msg == 'inventory' then
+    -- Inventories are numbered as they arrive (`index.seq`), and a large one
+    -- may finish after a newer one for another hull: it still fills in its
+    -- hull for the hangar, but only the newest sets the current hull and money.
+    if m.ship < 8 then
+      if (S.hull_seq[m.ship] or 0) > index.seq then return end
+      S.hull_seq[m.ship] = index.seq
+    end
+    if index.seq < S.inventory_seq then
+      if m.ship < 8 then
+        S.hulls[m.ship] = m
+        prepare(m.ship)
+      end
+      return
+    end
+    S.inventory_seq = index.seq
     local old = S.inventory
     if old and old.money ~= m.money then
       S.money_delta = m.money - old.money
@@ -305,6 +331,10 @@ function on_ext(payload)
   local kind = payload:byte(1)
   if kind ~= 17 and kind ~= 18 and kind ~= 19 and kind ~= 20 then return end
   local index = { groups = {}, items = {}, counts = {} }
+  if kind == 18 then
+    S.inventories = S.inventories + 1
+    index.seq = S.inventories
+  end
   local step = wire.start(payload, true, index)
   local checked = kind ~= 17
   local function run()
@@ -317,9 +347,16 @@ function on_ext(payload)
       -- More than the pack can hold: drop it whole and say so.
       S.catalog, S.too_large = nil, true
       forget_totals()
+      -- No catalogue will come to total them by: total them without one.
+      prepare()
       return true
     end
-    if err then return true end
+    if err then
+      -- A new catalogue that turns out malformed after the old one was let
+      -- go: total the hulls without one, rather than leave them reading.
+      if kind == 17 and index.catalog_id and not S.catalog then prepare() end
+      return true
+    end
     if not checked and index.catalog_id then
       checked = true
       -- The catalogue already shown: nothing to read. A new one: the old
@@ -333,7 +370,9 @@ function on_ext(payload)
     return false
   end
   if kind == 17 or kind == 18 then
-    start(kind == 17 and 'catalog' or 'inventory', run)
+    -- A newer inventory replaces one still being read only for the same
+    -- hull (the byte after the money); another hull's is read as well.
+    start(kind == 17 and 'catalog' or ('inventory' .. tostring(payload:byte(6))), run)
   else
     run()
   end

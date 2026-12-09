@@ -207,7 +207,6 @@ pub struct Sandbox {
     /// in them, and the keys they were made with.
     ticker: ticker::Ticker,
     tips: Vec<String>,
-    tips_for: crate::game::input::Bindings,
     /// The lighting pack whose look and masks the atlas was last built with:
     /// its id and content hash. `None` is no lighting.
     lit_by: Option<(String, [u8; 32])>,
@@ -608,7 +607,6 @@ impl Sandbox {
             centre_note: None,
             ticker: Default::default(),
             tips: Vec::new(),
-            tips_for: Default::default(),
             lit_by: None,
             lit_wanted: None,
             world_view: (0.0, 0.0),
@@ -1185,6 +1183,8 @@ impl Sandbox {
         }
         if (self.help_open || self.display.help_ticker) && self.bindings != input.bindings {
             self.bindings.clone_from(&input.bindings);
+            // The ticker's tips are built again from the new keys.
+            self.tips.clear();
         }
         self.big_radar = !self.menu && input.action_held(Action::BigRadar);
         if self.spectating

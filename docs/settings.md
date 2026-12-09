@@ -85,7 +85,7 @@ by default (except the help ticker) and are flipped in the game, not in the sett
 
 | File key | Key | What turning it off does |
 |---|---|---|
-| `name_tags` | Esc+F3 | No name or bounty beside other ships. Packs get no `label` box from `oss.visible_players()`, since none is drawn |
+| `name_tags` | Esc+F3 | No name or bounty beside any ship, yours included. Packs get no `label` box from `oss.visible_players()`, since none is drawn |
 | `radar` | Esc+F4 | No radar, and packs get no radar to place or click on. Alt still shows the whole map while held |
 | `messages` | Esc+F5 | No message log, except while the menu is up. The line you are typing still shows |
 | `engine_sounds` | Esc+F8 | No engine sound |
