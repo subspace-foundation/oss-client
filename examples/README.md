@@ -15,7 +15,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
 | [Skins](skins) | `example.skins` | 1.0.0 | `dd4a2567cce42e5d50d97634d41db5e3a1afa5a69b5bb3bfb44826fd0402901c` |
 | [Time Trial](time-trial) | `foundation.time-trial` | 1.3.0 | `248014db8e8f56449fbe279d97270ff37e348581be9e9d6ce1873cbc70bea65c` |
-| [Hill](hill) | `foundation.hill` | 1.0.0 | `af89cded873d0811a9abfc9eee15c905ed0f10d340edc5ed0f79f41e194f51e4` |
+| [Hill](hill) | `foundation.hill` | 1.1.0 | `5ae2edd570a3da4b474e2c29b75f0409af877b93015f6c53626356c2b2fcf967` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.1 | `352bcef8db24534d7948a6990b31bd9e989c7ea2e03dac91c495d072f921348d` |
 | [Name Effects](name-fx) | `foundation.name-fx` | 1.1.0 | `372cb56294fc4587f4e5be6b32f96a1a41300f738c78976e21698484c6b2b7ef` |
 | [Control Deck](control-deck) | `foundation.control-deck` | 1.0.0 | `5a3ab58ca0b3450641b0b1dbae4820f0e1cdafad8ea6a59ba657372514d1cf5d` |
@@ -92,14 +92,16 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   checks the whole way the ship flew since the last one, so no gate is missed. It dates a
   crossing by where the ship passed closest to the gate's centre, as precisely as per-tick
   timing.
-- **Hill** (a showcase pack): a ring the teams fight over, run by the zone. A team alone in
+- **Hill** (a showcase pack, `api_version = 2`): a ring the teams fight over, run by the zone. A team alone in
   the ring takes it, the team holding it scores a point a second, and the first to the target
   wins the round. The pack draws the ring in the world in team colours (yellow yours, blue
   another team's, a red pulse while contested) with an arc for capture progress, an arrow to it
   when it is off screen, a panel with the capture meter and the scores, and a banner and a tone
   when the ring is taken or lost and a round is won. It needs a zone running oss-server's
   `hill` module (spec page `hill`); players without the pack still play and are told in arena
-  messages.
+  messages. It draws only when something changed (API 2): the ring in the world once per
+  `STATE`, and the HUD on each message, and on every tick only while the arrow is needed. It
+  needs a client that supports API 2.
 
 - **Neon HUD** (a showcase pack for pack graphics, `api_version = 2`): a kill feed at the
   right whose glass rows slide in, glow and fade; a streak banner from your second kill in a
