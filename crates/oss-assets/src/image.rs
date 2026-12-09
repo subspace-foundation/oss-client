@@ -357,6 +357,28 @@ impl Mask {
     }
 }
 
+/// The colour table of an 8-bit BMP, as RGB, or `None` for any other kind.
+/// Continuum's own graphics share one 256-colour table, which is also what a
+/// player's banner indexes ([`crate::image::Image`] decoding loses it).
+pub fn bmp_palette(data: &[u8]) -> Option<[[u8; 3]; 256]> {
+    let u16_at = |at: usize| Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    if data.get(..2)? != b"BM" || u16_at(28)? != 8 {
+        return None;
+    }
+    let header = u32_at(14)? as usize;
+    let used = match u32_at(46)? {
+        0 => 256,
+        n => (n as usize).min(256),
+    };
+    let table = data.get(14 + header..14 + header + used * 4)?;
+    let mut out = [[0u8; 3]; 256];
+    for (rgb, [b, g, r, _]) in out.iter_mut().zip(table.as_chunks::<4>().0) {
+        *rgb = [*r, *g, *b];
+    }
+    Some(out)
+}
+
 /// Decodes a Windows BMP to RGBA8. Palette images are fully opaque; 32-bit images use
 /// their alpha channel only when a non-zero alpha mask is declared.
 pub fn decode_bmp(data: &[u8]) -> Result<Image, ImageError> {
@@ -639,6 +661,17 @@ mod tests {
     const RED: [u8; 3] = [255, 0, 0];
     const GREEN: [u8; 3] = [0, 255, 0];
     const BLUE: [u8; 3] = [0, 0, 255];
+
+    /// An 8-bit file's colour table comes back as RGB, unlisted entries
+    /// black; a 24-bit file has none.
+    #[test]
+    fn an_8bit_bmp_gives_its_colour_table() {
+        let data = bmp(2, 2, 8, 0, &[RED, GREEN, BLUE], &[0; 8]);
+        let table = bmp_palette(&data).expect("8-bit");
+        assert_eq!(&table[..4], &[RED, GREEN, BLUE, [0, 0, 0]]);
+        assert_eq!(bmp_palette(&bmp(1, 1, 24, 0, &[], &[0; 4])), None);
+        assert_eq!(bmp_palette(b"not a bitmap"), None);
+    }
 
     #[test]
     fn bmp_8bit_bottom_up() {

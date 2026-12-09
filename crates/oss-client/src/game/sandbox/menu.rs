@@ -171,6 +171,13 @@ impl Sandbox {
                 };
                 self.message(reply, color::GREEN);
             }
+            MenuChoice::Banner => match self.send_banner() {
+                Ok(()) => self.message(
+                    "Banner sent. A zone shows it once you are in a ship, if it allows banners",
+                    color::GREEN,
+                ),
+                Err(e) => self.message(e, color::GREEN),
+            },
         }
         true
     }
@@ -327,6 +334,10 @@ fn menu_keys(
         ));
     }
     keys.push((
+        " B = Set banner".into(),
+        Stroke::press(KeyCode::KeyB).typing('b'),
+    ));
+    keys.push((
         on_off(" I = Ignore macros", display.ignore_macros),
         Stroke::press(KeyCode::KeyI).typing('i'),
     ));
@@ -396,6 +407,8 @@ enum MenuChoice {
     Packs,
     /// Esc then I: other players' macro messages hidden or shown.
     IgnoreMacros,
+    /// Esc then B: your banner sent again, from its file.
+    Banner,
 }
 
 /// What a character typed on the menu does, or `None` for "any other key to
@@ -416,6 +429,7 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
         'a' if online => Some(MenuChoice::Arenas),
         'p' => Some(MenuChoice::Packs),
         'i' => Some(MenuChoice::IgnoreMacros),
+        'b' => Some(MenuChoice::Banner),
         d @ '1'..='8' => Some(MenuChoice::Ship(d as u8 - b'1')),
         _ => None,
     }
@@ -615,6 +629,79 @@ mod tests {
         assert!(!s.menu);
     }
 
+    /// The chat lines shown now.
+    fn shown(s: &Sandbox) -> Vec<String> {
+        s.chat
+            .lines(400, 100)
+            .iter()
+            .map(|l| l.text.clone())
+            .collect()
+    }
+
+    /// Esc+B with no banner set says where to set one, and puts the menu
+    /// away like the other letter rows.
+    #[test]
+    fn esc_b_without_a_banner_says_where_to_set_one() {
+        let (mut s, mut input) = menu_up();
+        input.press(Stroke::press(KeyCode::KeyB).typing('b'));
+        s.update(&mut input);
+        assert!(!s.menu);
+        assert!(
+            shown(&s).iter().any(|l| l.contains("[profile] banner")),
+            "{:?}",
+            shown(&s)
+        );
+    }
+
+    /// A banner file is read and matched to the game's colours; a wrong
+    /// size is refused with its size, and with no zone nothing is sent.
+    #[test]
+    fn a_banner_file_is_read_and_checked() {
+        let dir = std::env::temp_dir().join(format!("oss-banner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut palette = [[0u8; 3]; 256];
+        palette[5] = [200, 10, 10];
+        let mut s = Sandbox::for_test();
+        s.art.banner_palette = Some(Box::new(palette));
+        let small = dir.join("small.bmp");
+        std::fs::write(&small, bmp24(4, 4, [200, 10, 10])).unwrap();
+        s.banner_file = Some(small);
+        let e = s.send_banner().unwrap_err();
+        assert!(e.contains("4x4"), "{e}");
+        let right = dir.join("right.bmp");
+        std::fs::write(&right, bmp24(12, 8, [199, 12, 9])).unwrap();
+        s.banner_file = Some(right);
+        let e = s.send_banner().unwrap_err();
+        assert!(
+            e.contains("there is none here"),
+            "read and matched, then: {e}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A 24-bit BMP of one colour.
+    fn bmp24(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let row = (w * 3).div_ceil(4) * 4;
+        let size = 54 + row * h;
+        let mut v = b"BM".to_vec();
+        for n in [size, 0, 54, 40, w, h] {
+            v.extend_from_slice(&n.to_le_bytes());
+        }
+        v.extend_from_slice(&1u16.to_le_bytes());
+        v.extend_from_slice(&24u16.to_le_bytes());
+        v.extend_from_slice(&[0; 24]);
+        for _ in 0..h {
+            for x in 0..row {
+                v.push(if x < w * 3 {
+                    rgb[2 - (x % 3) as usize]
+                } else {
+                    0
+                });
+            }
+        }
+        v
+    }
+
     /// The log hides with Esc+F5 but the menu still shows it.
     #[test]
     fn hidden_messages_still_show_with_the_menu_up() {
@@ -716,6 +803,7 @@ mod tests {
             Some(MenuChoice::IgnoreMacros)
         );
         assert_eq!(menu_choice('P', true, true), Some(MenuChoice::Packs));
+        assert_eq!(menu_choice('b', false, true), Some(MenuChoice::Banner));
         assert_eq!(
             menu_choice('9', false, false),
             None,

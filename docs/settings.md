@@ -100,6 +100,23 @@ Page Down is pressed there: those count from what is shown, and save that.
 `kill_messages` is where "killed by" notices go: `chat` (the default), `center` (the middle of
 the screen for a few seconds) or `off`; `?kill` steps through them.
 
+### Your banner
+
+A banner is the 12x8 picture the stat box draws after a player's name, in the Points, Point
+Sort, Team Sort and Full views (F2). Yours is a file named in the `[profile]` section:
+
+```ini
+[profile]
+banner = mybanner.png
+```
+
+It's a 12x8 PNG or BMP. A relative path is read from beside the settings file. Each pixel is
+matched to the nearest of the game's 256 colours, and a see-through pixel becomes colour 0. The
+client sends it to each arena you enter, and again when you press Esc then B, which also says
+in the chat whether it went. Zones take a banner while you're a spectator and show it once
+you're in a ship, and a zone may set rules on who can have one. There's no banner editor: draw
+the picture in any paint program.
+
 ### Lighting
 
 In a zone whose pack adds lighting, the `[lighting]` section caps it: `light`, `bloom` and

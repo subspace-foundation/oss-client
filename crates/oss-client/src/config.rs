@@ -249,6 +249,9 @@ pub struct Config {
     pub lighting: LightingCaps,
     /// `[display]`: the Esc menu's display switches.
     pub display: Display,
+    /// `[profile] banner`: the file holding your banner, a 12x8 picture
+    /// sent to each arena you enter and again with Esc+B. `None` for none.
+    pub banner: Option<String>,
 }
 
 impl Default for Config {
@@ -276,6 +279,7 @@ impl Default for Config {
             cosmetics: Cosmetics::default(),
             lighting: LightingCaps::default(),
             display: Display::default(),
+            banner: None,
         }
     }
 }
@@ -388,6 +392,10 @@ impl Config {
                 ("display", "engine_sounds") => flag(value).map(|b| c.display.engine_sounds = b),
                 ("display", "ignore_macros") => flag(value).map(|b| c.display.ignore_macros = b),
                 ("display", "help_ticker") => flag(value).map(|b| c.display.help_ticker = b),
+                ("profile", "banner") => {
+                    c.banner = (!value.is_empty()).then(|| value.to_string());
+                    Ok(())
+                }
                 ("display", "kill_messages") => {
                     KillMessages::from_word(value).map(|k| c.display.kill_messages = k)
                 }
@@ -581,6 +589,13 @@ impl Config {
             self.display.ignore_macros,
             self.display.help_ticker,
             self.display.kill_messages.word()
+        );
+        s += &format!(
+            "[profile]\n\
+             ; Your banner: a 12x8 PNG or BMP, matched to the game's colours, sent to\n\
+             ; each arena you enter and again with Esc+B. Empty for none.\n\
+             banner = {}\n\n",
+            self.banner.as_deref().unwrap_or("")
         );
         s += &format!(
             "[lighting]\n\
@@ -990,12 +1005,14 @@ mod tests {
                 bloom: 0,
                 flash: 35,
             },
+            banner: Some("banners/mine.png".into()),
             ..Config::default()
         };
         assert_eq!(
             Config::parse(&custom.to_text(&MechanismRegistry::builtin())).0,
             custom
         );
+        assert_eq!(Config::default().banner, None, "no banner unless set");
     }
 
     /// The Esc menu's display switches are on by default, and a file with
