@@ -717,3 +717,44 @@ fn the_preview() {
     assert!(find(&r.world, "beacon-yellow.png").is_empty());
     assert!(find(&r.hud, "bar.png").is_empty());
 }
+
+/// A new track after the old one went, or after a new arena, starts at its
+/// own progress rather than draining from the old one's.
+#[test]
+fn a_new_track_starts_fresh() {
+    for clear in ["none", "arena"] {
+        let mut r = Run::new();
+        r.ext(&track(60000, 0, 1, 2, 2, &STOPS));
+        r.run(1000);
+        one(&r.hud, "fill.png");
+        if clear == "none" {
+            r.ext(&track(0, NONE, 255, 0, 0, &[]));
+        } else {
+            let o = r.script.call(
+                "on_arena_enter",
+                &[Value::String(b"Arena Two".to_vec())],
+                r.now,
+            );
+            r.keep(o);
+        }
+        r.run(100);
+        r.ext(&track(0, 0, 0, 0, 0, &STOPS));
+        r.run(100);
+        assert!(find(&r.hud, "fill.png").is_empty(), "{clear}: no fill at 0");
+        r.ext(&track(32768, 0, 1, 1, 0, &STOPS));
+        r.run(1000);
+        let fill = one(&r.hud, "fill.png");
+        let w = r
+            .hud
+            .iter()
+            .find_map(|e| match e {
+                Effect::Draw {
+                    op: DrawOp::Image { asset, w, .. },
+                    ..
+                } if asset == fill.asset => *w,
+                _ => None,
+            })
+            .unwrap();
+        assert!((w - 157.0).abs() <= 2.0, "{clear}: half the bar: {w}");
+    }
+}

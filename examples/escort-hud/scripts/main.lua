@@ -241,11 +241,13 @@ local function set_track(t)
   local old = TRACK
   if t.none then
     TRACK = nil
+    SHOWN = 0
     stop_hum()
     music()
     return
   end
   TRACK = t
+  if not old then SHOWN = t.progress end  -- a new track starts where it is
   if old and t.reached > old.reached then
     oss.sound('sounds/checkpoint.wav', { volume = 0.8 })
   end
@@ -313,6 +315,7 @@ end
 
 local function forget()
   STATE, BANNER, TRACK = nil, nil, nil
+  SHOWN = 0
   MARKERS = {}
   LAST_POS, AIM, HEADING = nil, nil, nil
   stop_hum()

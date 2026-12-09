@@ -14,7 +14,8 @@ python tools/escort-hud/art.py
 [art.py](art.py) draws the panels, the track, the checkpoint and arrow icons, the glow, the
 ring and the push radius with Pillow. It also makes the sounds from sine waves and the
 final-push music from a short score, which ffmpeg (on the `PATH`) encodes to Ogg Vorbis.
-The images and WAVs come out the same every run. The Ogg is the same for the same ffmpeg.
+The images come out pixel-identical every run (the PNG bytes may differ between Pillow
+versions) and the WAVs byte-identical. The Ogg is the same for the same ffmpeg.
 
 ## The beacon
 
