@@ -47,6 +47,7 @@ mod menu;
 mod pacing;
 mod packs_panel;
 mod scripts;
+mod ticker;
 
 const TICK: Duration = Duration::from_millis(10);
 /// Most sim ticks run per frame before we give up catching up (e.g. after a stall).
@@ -199,6 +200,11 @@ pub struct Sandbox {
     /// A kill notice shown in the middle of the screen (`?kill`), its
     /// colour, and the clock time it goes at.
     centre_note: Option<(String, u32, f32)>,
+    /// The help ticker (Esc+F6): where it is, its tips with the player's keys
+    /// in them, and the keys they were made with.
+    ticker: ticker::Ticker,
+    tips: Vec<String>,
+    tips_for: crate::game::input::Bindings,
     /// The lighting pack whose look and masks the atlas was last built with:
     /// its id and content hash. `None` is no lighting.
     lit_by: Option<(String, [u8; 32])>,
@@ -589,6 +595,9 @@ impl Sandbox {
             chat_filters: chat::Filters::default(),
             ticked: None,
             centre_note: None,
+            ticker: Default::default(),
+            tips: Vec::new(),
+            tips_for: Default::default(),
             lit_by: None,
             lit_wanted: None,
             world_view: (0.0, 0.0),
@@ -1119,9 +1128,13 @@ impl Sandbox {
         // is on". The chat line's rule already draws exactly that line between
         // the two kinds of key, so the menu borrows it.
         input.set_typing(self.menu || self.typing() || self.pack_host.capture_held());
-        // The help shows the player's own keys, so it reads the live table. Copied
-        // only while it is open, which is the only time anything looks at it.
-        if self.help_open && self.bindings != input.bindings {
+        // The help and the ticker show the player's own keys, so they read the
+        // live table. Copied only while one of them is on, the only time
+        // anything looks at it.
+        if self.ticker_shown() {
+            self.ticker.advance(dt.as_secs_f32());
+        }
+        if (self.help_open || self.display.help_ticker) && self.bindings != input.bindings {
             self.bindings.clone_from(&input.bindings);
         }
         self.big_radar = !self.menu && input.action_held(Action::BigRadar);
@@ -3379,7 +3392,7 @@ impl Sandbox {
         let entries = self.statbox_entries();
         self.statbox.set_rows(self.display.statbox_rows as usize);
         // The log's own rows and the typing line under them.
-        let log_rows = self.chat.visible_rows(c.view_h, false) + 1;
+        let log_rows = self.chat.visible_rows(c.view_h, false) + 1 + self.ticker_shown() as usize;
         self.statbox.fit_to(c.view_h, log_rows);
         let layout = self.statbox.layout(self.viewer_pid(), &entries);
         if std::mem::take(&mut self.statbox_moved) {
@@ -3524,6 +3537,10 @@ impl Sandbox {
                 c.text(r, x, y, color::WHITE, "([ and ])");
             }
         }
+        // The help ticker takes the row above the log (and above the tab
+        // strip when that shows), the log's width.
+        let ticker_y = if strip { y - 12.0 } else { y };
+        self.draw_ticker(c, r, ticker_y, width);
         self.log_spot = self.log_shown().then(|| {
             let top = y.min(log_bottom);
             Rect::new(0.0, top, 4.0 + width as f32 * 8.0, log_bottom - top)

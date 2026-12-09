@@ -234,7 +234,7 @@ const CONTINUUM_KEYS: &[(&str, Action)] = &[
 /// for it or by this client's own (the names in the settings file, which is how
 /// our pages reach the keys Continuum does not have); anything else is the
 /// key's own name, written out.
-fn key_text(bindings: &Bindings, name: &str) -> String {
+pub(super) fn key_text(bindings: &Bindings, name: &str) -> String {
     let Some(binding) = name.strip_prefix("B_") else {
         return match name {
             "PrintScrn" => "Print Screen".to_string(),

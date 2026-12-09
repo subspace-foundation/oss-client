@@ -101,6 +101,8 @@ pub struct Display {
     pub statbox_rows: u32,
     /// Other players' macro messages are hidden (Esc+I).
     pub ignore_macros: bool,
+    /// The help ticker of tips above the log (Esc+F6); off by default.
+    pub help_ticker: bool,
     /// Where "killed by" lines go (`?kill` steps through them).
     pub kill_messages: KillMessages,
 }
@@ -153,6 +155,7 @@ impl Default for Display {
             engine_sounds: true,
             statbox_rows: crate::game::statbox::DEFAULT_ROWS as u32,
             ignore_macros: false,
+            help_ticker: false,
             kill_messages: KillMessages::Chat,
         }
     }
@@ -384,6 +387,7 @@ impl Config {
                 ("display", "messages") => flag(value).map(|b| c.display.messages = b),
                 ("display", "engine_sounds") => flag(value).map(|b| c.display.engine_sounds = b),
                 ("display", "ignore_macros") => flag(value).map(|b| c.display.ignore_macros = b),
+                ("display", "help_ticker") => flag(value).map(|b| c.display.help_ticker = b),
                 ("display", "kill_messages") => {
                     KillMessages::from_word(value).map(|k| c.display.kill_messages = k)
                 }
@@ -567,6 +571,7 @@ impl Config {
              engine_sounds = {}  ; the engine sound\n\
              statbox_rows = {}   ; 1-100, the stat box's rows (Esc+PgUp/PgDn)\n\
              ignore_macros = {}  ; hide other players' macro messages (Esc+I)\n\
+             help_ticker = {}    ; a line of tips above the messages (Esc+F6)\n\
              kill_messages = {}  ; chat, center or off: where kill notices go (?kill)\n\n",
             self.display.name_tags,
             self.display.radar,
@@ -574,6 +579,7 @@ impl Config {
             self.display.engine_sounds,
             self.display.statbox_rows,
             self.display.ignore_macros,
+            self.display.help_ticker,
             self.display.kill_messages.word()
         );
         s += &format!(
@@ -976,6 +982,7 @@ mod tests {
                 engine_sounds: false,
                 statbox_rows: 7,
                 ignore_macros: true,
+                help_ticker: true,
                 kill_messages: KillMessages::Center,
             },
             lighting: LightingCaps {
@@ -1004,6 +1011,10 @@ mod tests {
         }
         assert!(text.contains("kill_messages = chat"), "{text}");
         assert!(text.contains("ignore_macros = false"), "{text}");
+        assert!(
+            text.contains("help_ticker = false"),
+            "off by default: {text}"
+        );
         let (c, warnings) = Config::parse("[display]\nradar = false\nengine_sounds = no\n");
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(!c.display.radar && !c.display.engine_sounds);

@@ -33,7 +33,7 @@ impl Sandbox {
             }
         }
         for stroke in strokes {
-            // Esc+F3, F4, F5 and F8: the original client's display switches.
+            // Esc+F3, F4, F5, F6 and F8: the original client's display switches.
             // The menu stays up, and the key is the menu's until let go, so the
             // weapon it fires in flight does not fire.
             // Only the bare key: Shift or Ctrl with it is not the switch.
@@ -306,6 +306,10 @@ fn menu_keys(
             Stroke::press(KeyCode::F5),
         ),
         (
+            on_off("F6 = Help ticker", display.help_ticker),
+            Stroke::press(KeyCode::F6),
+        ),
+        (
             on_off("F8 = Engine sounds", display.engine_sounds),
             Stroke::press(KeyCode::F8),
         ),
@@ -350,13 +354,14 @@ fn on_off(row: &str, on: bool) -> String {
     format!("{row:<22}{}", if on { "on" } else { "off" })
 }
 
-/// Esc+F3, F4, F5 or F8: flips that display switch and says so; any other
+/// Esc+F3, F4, F5, F6 or F8: flips that display switch and says so; any other
 /// key changes nothing.
 fn flip_display(d: &mut crate::config::Display, key: KeyCode) -> bool {
     let switch = match key {
         KeyCode::F3 => &mut d.name_tags,
         KeyCode::F4 => &mut d.radar,
         KeyCode::F5 => &mut d.messages,
+        KeyCode::F6 => &mut d.help_ticker,
         KeyCode::F8 => &mut d.engine_sounds,
         _ => return false,
     };
@@ -441,7 +446,9 @@ mod tests {
         assert!(flip_display(&mut d, KeyCode::F5));
         assert!(flip_display(&mut d, KeyCode::F8));
         assert!(!d.radar && !d.messages && !d.engine_sounds);
-        for key in [KeyCode::F2, KeyCode::F6, KeyCode::F12, KeyCode::KeyQ] {
+        assert!(flip_display(&mut d, KeyCode::F6));
+        assert!(d.help_ticker);
+        for key in [KeyCode::F2, KeyCode::F7, KeyCode::F12, KeyCode::KeyQ] {
             assert!(!flip_display(&mut d, key), "{key:?}");
         }
         assert!(flip_display(&mut d, KeyCode::F3));
@@ -461,7 +468,7 @@ mod tests {
         s.update(&mut input);
         input.release(KeyCode::Escape);
         assert!(s.menu);
-        for key in [KeyCode::F3, KeyCode::F4, KeyCode::F5] {
+        for key in [KeyCode::F3, KeyCode::F4, KeyCode::F5, KeyCode::F6] {
             input.press(Stroke::press(key));
         }
         s.update(&mut input);
@@ -469,10 +476,11 @@ mod tests {
         assert!(!s.display.name_tags && !s.display.radar && !s.display.messages);
         assert!(s.display.engine_sounds);
         assert!(s.display_changed, "the app is told to save them");
-        for weapon in [Action::Rocket, Action::Brick, Action::Decoy] {
+        assert!(s.display.help_ticker, "Esc+F6 turned the ticker on");
+        for weapon in [Action::Rocket, Action::Brick, Action::Decoy, Action::Thor] {
             assert!(!input.action_held(weapon), "{weapon:?} fired from the menu");
         }
-        for key in [KeyCode::F3, KeyCode::F4, KeyCode::F5] {
+        for key in [KeyCode::F3, KeyCode::F4, KeyCode::F5, KeyCode::F6] {
             input.release(key);
         }
         // Esc puts the menu away; then F3 is the rocket again.

@@ -80,7 +80,7 @@ default, apply when saved, and are kept in the file's `[effects]` section.
 ### Display switches
 
 The original client's Esc-menu switches are kept in the file's `[display]` section. They are on
-by default and are flipped in the game, not in the settings window: Esc, then F3, F4, F5 or F8
+by default (except the help ticker) and are flipped in the game, not in the settings window: Esc, then F3, F4, F5, F6 or F8
 (see [playing.md](playing.md)). The file is saved as soon as one is flipped.
 
 | File key | Key | What turning it off does |
@@ -89,6 +89,7 @@ by default and are flipped in the game, not in the settings window: Esc, then F3
 | `radar` | Esc+F4 | No radar, and packs get no radar to place or click on. Alt still shows the whole map while held |
 | `messages` | Esc+F5 | No message log, except while the menu is up. The line you are typing still shows |
 | `engine_sounds` | Esc+F8 | No engine sound |
+| `help_ticker` | Esc+F6 | This one is **off** by default: turned on, a line of tips about the keys and commands moves right to left along the row above the messages, with your own keys in it. It stops while the menu, help, news or the packs list is up |
 
 `statbox_rows` (1-100, 20 by default) is how many rows the stat box shows. Esc then Page Up
 makes it one fewer and Page Down one more, never past what fits above the message log. A number
