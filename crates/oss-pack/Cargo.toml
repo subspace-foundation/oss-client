@@ -15,9 +15,13 @@ oss-sandbox = { workspace = true, features = ["lua"] }
 flate2 = "1"
 crc32fast = "1"
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+toml = { version = "0.9", default-features = false, features = ["parse", "std", "serde"] }
+ed25519-dalek = "3"
+getrandom = "0.3"
 
 [dev-dependencies]
 tempfile = "3"
+serde_json = "1"
 
 [lints]
 workspace = true

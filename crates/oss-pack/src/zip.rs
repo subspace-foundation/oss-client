@@ -1,11 +1,11 @@
-//! Writes pack archives.
+//! Writes pack and feature bundle archives, and reads them back.
 //!
 //! The same files always make the same bytes: entries in path order, no
 //! timestamps (every entry says 1980-01-01 00:00), no extra fields and no
 //! file attributes. An archive's SHA-256 is the pack's identity, so packing
 //! an unchanged folder again gives the same pack, not a new one.
 
-use std::io::Write;
+use std::io::{Read, Write};
 
 use flate2::Compression;
 use flate2::write::DeflateEncoder;
@@ -76,4 +76,113 @@ fn common(out: &mut Vec<u8>, method: u16, crc: u32, packed: usize, size: usize, 
     out.extend_from_slice(&(packed as u32).to_le_bytes());
     out.extend_from_slice(&(size as u32).to_le_bytes());
     out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+}
+
+/// One entry of a zip's central directory.
+#[derive(Debug, Clone)]
+pub struct Entry {
+    /// The name exactly as stored (a directory's ends in `/`).
+    pub name: String,
+    /// General purpose flags; bit 0 is encryption.
+    pub flags: u16,
+    /// Compression method: 0 stored, 8 deflate.
+    pub method: u16,
+    crc32: u32,
+    compressed: u64,
+    /// Declared uncompressed size.
+    pub size: u64,
+    /// External attributes; the high 16 bits are Unix mode bits.
+    pub external: u32,
+    local_offset: u64,
+}
+
+impl Entry {
+    /// Whether this is a directory entry.
+    pub fn is_dir(&self) -> bool {
+        self.name.ends_with('/')
+    }
+
+    /// Whether the Unix mode bits say this is a symbolic link.
+    pub fn is_symlink(&self) -> bool {
+        (self.external >> 16) & 0xF000 == 0xA000
+    }
+}
+
+fn u16_at(b: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?))
+}
+
+fn u32_at(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+/// The central directory of `b`, or `None` when `b` is not a zip this reader
+/// can follow (no end record, a directory outside the file, or Zip64).
+pub fn entries(b: &[u8]) -> Option<Vec<Entry>> {
+    const EOCD: u32 = 0x0605_4b50;
+    const CENTRAL: u32 = 0x0201_4b50;
+    let lowest = b.len().saturating_sub(22 + 0xFFFF);
+    let eocd = (lowest..=b.len().checked_sub(22)?)
+        .rev()
+        .find(|&i| u32_at(b, i) == Some(EOCD))?;
+    let count = usize::from(u16_at(b, eocd + 10)?);
+    let cd_size = u32_at(b, eocd + 12)? as usize;
+    let cd_offset = u32_at(b, eocd + 16)? as usize;
+    if count == 0xFFFF || cd_offset == 0xFFFF_FFFF || cd_offset.checked_add(cd_size)? > eocd {
+        return None;
+    }
+    let mut at = cd_offset;
+    let mut out = Vec::with_capacity(count.min(1024));
+    for _ in 0..count {
+        if u32_at(b, at)? != CENTRAL {
+            return None;
+        }
+        let name_len = usize::from(u16_at(b, at + 28)?);
+        let extra_len = usize::from(u16_at(b, at + 30)?);
+        let comment_len = usize::from(u16_at(b, at + 32)?);
+        let name = b.get(at + 46..at + 46 + name_len)?;
+        out.push(Entry {
+            name: String::from_utf8_lossy(name).into_owned(),
+            flags: u16_at(b, at + 8)?,
+            method: u16_at(b, at + 10)?,
+            crc32: u32_at(b, at + 16)?,
+            compressed: u64::from(u32_at(b, at + 20)?),
+            size: u64::from(u32_at(b, at + 24)?),
+            external: u32_at(b, at + 38)?,
+            local_offset: u64::from(u32_at(b, at + 42)?),
+        });
+        at += 46 + name_len + extra_len + comment_len;
+    }
+    Some(out)
+}
+
+/// An entry's contents, checked against its local header, declared size and
+/// CRC-32, or `None` when they do not match. Inflating stops one byte past
+/// the declared size.
+pub fn read(b: &[u8], e: &Entry) -> Option<Vec<u8>> {
+    const LOCAL: u32 = 0x0403_4b50;
+    let at = usize::try_from(e.local_offset).ok()?;
+    if u32_at(b, at)? != LOCAL {
+        return None;
+    }
+    let name_len = usize::from(u16_at(b, at + 26)?);
+    let extra_len = usize::from(u16_at(b, at + 28)?);
+    if b.get(at + 30..at + 30 + name_len)? != e.name.as_bytes() {
+        return None;
+    }
+    let start = at + 30 + name_len + extra_len;
+    let data = b.get(start..start.checked_add(usize::try_from(e.compressed).ok()?)?)?;
+    let out = match e.method {
+        0 => data.to_vec(),
+        8 => {
+            let mut out = Vec::new();
+            flate2::read::DeflateDecoder::new(data)
+                .take(e.size + 1)
+                .read_to_end(&mut out)
+                .ok()?;
+            out
+        }
+        _ => return None,
+    };
+    (out.len() as u64 == e.size && crc32fast::hash(&out) == e.crc32).then_some(out)
 }

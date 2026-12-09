@@ -1,0 +1,1361 @@
+//! Feature bundles: the spec's `feature-bundle` page. A bundle is one zip
+//! with a server module (`server/`), a client pack (`pack/`) or both, and its
+//! manifest `feature.toml`. This module checks a manifest and a bundle exactly
+//! as the page says, with its codes and messages, resolves a bundle against
+//! a zone and moves settings between versions; [`crate::feature_dir::build`] makes a bundle from
+//! a feature's folder.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use oss_session::pack;
+use toml::Value;
+
+use crate::module_toml::{self, semver};
+use crate::zip;
+
+const MIB: u64 = 1 << 20;
+/// Largest bundle archive (`too_large`).
+pub const MAX_BUNDLE: usize = 8 * MIB as usize;
+
+/// A problem found in a bundle or its manifest: the spec's `code`, `where`
+/// it is, and its English `message`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bad {
+    /// The spec's code, such as `unsafe_path`.
+    pub code: &'static str,
+    /// A field name, a bundle path, or nothing.
+    pub at: Option<String>,
+    /// The page's message, placeholders filled in.
+    pub message: String,
+    /// For `module_invalid` and `pack_invalid`: the inner problem's code.
+    pub inner: Option<&'static str>,
+}
+
+impl Bad {
+    fn new(code: &'static str, at: Option<&str>, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            at: at.map(str::to_string),
+            message: message.into(),
+            inner: None,
+        }
+    }
+}
+
+impl fmt::Display for Bad {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for Bad {}
+
+type R<T> = Result<T, Bad>;
+
+/// `pack` in `feature.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackRef {
+    pub id: String,
+    pub version: String,
+    pub sha256: String,
+    pub cosmetic: bool,
+}
+
+/// `[requires]`, defaults filled in.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Requires {
+    pub server_api: Option<String>,
+    pub client_api: Option<String>,
+    pub server: Vec<String>,
+    pub features: Vec<String>,
+}
+
+/// `[uses] ledger`, defaults filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ledger {
+    pub earn_per_player_hour: i64,
+    pub spend_per_player_hour: i64,
+    pub items: Vec<String>,
+    pub items_per_player_hour: i64,
+}
+
+/// `[uses]`, defaults filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uses {
+    pub ledger: Option<Ledger>,
+    pub store: String,
+    pub scope: Vec<String>,
+}
+
+/// One `[migrate]` entry.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MigrateEntry {
+    /// Old key → new key.
+    pub rename: BTreeMap<String, String>,
+    pub drop: Vec<String>,
+}
+
+/// A valid `feature.toml`, with the defaults filled in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Feature {
+    pub id: String,
+    pub version: String,
+    pub name: String,
+    pub summary: String,
+    pub license: String,
+    pub authors: Vec<String>,
+    pub homepage: Option<String>,
+    pub module: Option<String>,
+    pub pack: Option<PackRef>,
+    pub requires: Requires,
+    pub uses: Uses,
+    /// By version.
+    pub migrate: BTreeMap<String, MigrateEntry>,
+}
+
+impl Feature {
+    /// The name a bundle file has: `<id>-<version>.feature.zip`.
+    pub fn file_name(&self) -> String {
+        format!("{}-{}.feature.zip", self.id, self.version)
+    }
+
+    /// The embedded pack's path in the bundle, `pack/<id>-<version>.zip`.
+    pub fn pack_path(&self) -> Option<String> {
+        self.pack
+            .as_ref()
+            .map(|p| format!("pack/{}-{}.zip", p.id, p.version))
+    }
+}
+
+// ---- values ---------------------------------------------------------------
+
+/// A version, each part at most 65535.
+pub fn version(s: &str) -> Option<[u64; 3]> {
+    let (a, b, c) = semver(s)?;
+    [a, b, c].iter().all(|n| *n <= 65535).then_some([a, b, c])
+}
+
+fn is_id(s: &str) -> bool {
+    (1..=64).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+}
+
+#[derive(Clone, Copy)]
+enum Op {
+    Ge,
+    Gt,
+    Le,
+    Lt,
+    Eq,
+}
+
+/// A version range: `(operator, version)` comparators.
+pub struct Range(Vec<(Op, [u64; 3])>);
+
+impl Range {
+    /// Parses a version range, or `None` when it is not one.
+    pub fn parse(s: &str) -> Option<Self> {
+        let parts: Vec<&str> = s.split(',').map(str::trim).collect();
+        if !(1..=4).contains(&parts.len()) {
+            return None;
+        }
+        let mut out = Vec::new();
+        for p in parts {
+            let (op, rest) = [
+                (">=", Op::Ge),
+                ("<=", Op::Le),
+                (">", Op::Gt),
+                ("<", Op::Lt),
+                ("=", Op::Eq),
+            ]
+            .iter()
+            .find_map(|(t, op)| p.strip_prefix(t).map(|r| (*op, r)))?;
+            let rest = rest.trim_start();
+            let nums: Vec<&str> = rest.split('.').collect();
+            if nums.len() > 3 {
+                return None;
+            }
+            let mut v = [0u64; 3];
+            for (i, n) in nums.iter().enumerate() {
+                if n.is_empty()
+                    || !n.bytes().all(|b| b.is_ascii_digit())
+                    || (n.len() > 1 && n.starts_with('0'))
+                    || n.len() > 5
+                {
+                    return None;
+                }
+                v[i] = n.parse().ok()?;
+                if v[i] > 65535 {
+                    return None;
+                }
+            }
+            out.push((op, v));
+        }
+        Some(Self(out))
+    }
+
+    /// Whether `v` satisfies every comparator.
+    pub fn admits(&self, v: [u64; 3]) -> bool {
+        self.0.iter().all(|(op, b)| match op {
+            Op::Ge => v >= *b,
+            Op::Gt => v > *b,
+            Op::Le => v <= *b,
+            Op::Lt => v < *b,
+            Op::Eq => v == *b,
+        })
+    }
+}
+
+/// A capability requirement: name and minimum version (0 for any).
+fn capability(e: &str) -> Option<(&str, u64)> {
+    let (name, n) = match e.split_once(">=") {
+        Some((name, n)) => {
+            if n.is_empty()
+                || !n.bytes().all(|b| b.is_ascii_digit())
+                || (n.len() > 1 && n.starts_with('0'))
+            {
+                return None;
+            }
+            let n: u64 = if n.len() > 6 { 65536 } else { n.parse().ok()? };
+            if !(1..=65535).contains(&n) {
+                return None;
+            }
+            (name, n)
+        }
+        None => (e, 0),
+    };
+    let ok = (1..=32).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+    ok.then_some((name, n))
+}
+
+/// A feature requirement split into its id and its range text (maybe empty).
+fn feature_req(e: &str) -> (&str, &str) {
+    let i = e.find(['<', '>', '=']).unwrap_or(e.len());
+    e.split_at(i)
+}
+
+fn item_ok(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+fn setting_key_ok(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+// ---- manifest -------------------------------------------------------------
+
+fn wrong(f: &str, t: &str, at: &str) -> Bad {
+    Bad::new("wrong_type", Some(at), format!("{f} must be {t}."))
+}
+
+fn text<'a>(f: &str, v: &'a Value, at: &str) -> R<&'a str> {
+    v.as_str().ok_or_else(|| wrong(f, "text", at))
+}
+
+fn int(f: &str, v: &Value, at: &str) -> R<i64> {
+    v.as_integer().ok_or_else(|| wrong(f, "a whole number", at))
+}
+
+fn list(f: &str, v: &Value, at: &str) -> R<Vec<String>> {
+    v.as_array()
+        .and_then(|a| a.iter().map(|x| x.as_str().map(str::to_string)).collect())
+        .ok_or_else(|| wrong(f, "a list of text", at))
+}
+
+fn table<'a>(f: &str, v: &'a Value, at: &str) -> R<&'a toml::Table> {
+    v.as_table().ok_or_else(|| wrong(f, "a table", at))
+}
+
+fn length(f: &str, s: &str, lo: usize, hi: usize, at: &str) -> R<()> {
+    if (lo..=hi).contains(&s.chars().count()) {
+        Ok(())
+    } else {
+        Err(Bad::new(
+            "bad_length",
+            Some(at),
+            format!("{f} must be {lo} to {hi} characters long."),
+        ))
+    }
+}
+
+fn missing(f: &str) -> Bad {
+    Bad::new(
+        "missing_field",
+        Some(f),
+        format!("feature.toml is missing the required field \"{f}\"."),
+    )
+}
+
+fn invalid_id(f: &str, v: &str) -> Bad {
+    Bad::new(
+        "invalid_id",
+        Some(f),
+        format!(
+            "{f} \"{v}\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+        ),
+    )
+}
+
+fn invalid_version(f: &str, v: &str) -> Bad {
+    Bad::new(
+        "invalid_version",
+        Some(f),
+        format!("{f} \"{v}\" is not a version like \"1.0.0\" (each part at most 65535)."),
+    )
+}
+
+fn too_many(f: &str, n: usize) -> Bad {
+    Bad::new(
+        "too_many",
+        Some(f),
+        format!("{f} may list at most {n} entries."),
+    )
+}
+
+fn bad_range(f: &str, v: &str) -> Bad {
+    Bad::new(
+        "bad_range",
+        Some(f),
+        format!("{f} \"{v}\" is not a version range like \">=0.4, <1\"."),
+    )
+}
+
+fn bad_uses(f: &str, v: impl fmt::Display) -> Bad {
+    Bad::new(
+        "bad_uses",
+        Some(f),
+        format!("{f} \"{v}\" is not allowed in [uses]."),
+    )
+}
+
+fn sorted_keys(t: &toml::Table) -> Vec<&String> {
+    let mut k: Vec<&String> = t.keys().collect();
+    k.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    k
+}
+
+/// Checks the text of `feature.toml`, stopping at the first problem.
+pub fn parse_feature(text_in: &str) -> R<Feature> {
+    let d: toml::Table = text_in.parse().map_err(|_| {
+        Bad::new(
+            "toml_syntax",
+            Some("feature.toml"),
+            "feature.toml is not valid TOML.",
+        )
+    })?;
+    let mut top = BTreeMap::new();
+    for f in ["id", "version", "name", "summary", "license"] {
+        let v = d.get(f).ok_or_else(|| missing(f))?;
+        let s = text(f, v, f)?;
+        match f {
+            "id" if !is_id(s) => return Err(invalid_id(f, s)),
+            "version" if version(s).is_none() => return Err(invalid_version(f, s)),
+            "id" | "version" => {}
+            "name" => length(f, s, 1, 64, f)?,
+            "summary" => length(f, s, 1, 200, f)?,
+            _ => length(f, s, 1, 64, f)?,
+        }
+        top.insert(f, s.to_string());
+    }
+    let authors = match d.get("authors") {
+        None => Vec::new(),
+        Some(v) => list("authors", v, "authors")?,
+    };
+    if authors.len() > 16 {
+        return Err(too_many("authors", 16));
+    }
+    for a in &authors {
+        length("each of authors", a, 1, 64, "authors")?;
+    }
+    let homepage = match d.get("homepage") {
+        None => None,
+        Some(v) => {
+            let hp = text("homepage", v, "homepage")?;
+            length("homepage", hp, 1, 256, "homepage")?;
+            if !(hp.starts_with("https://") || hp.starts_with("http://")) {
+                return Err(Bad::new(
+                    "bad_homepage",
+                    Some("homepage"),
+                    "homepage must be a web address starting with https:// or http://.",
+                ));
+            }
+            Some(hp.to_string())
+        }
+    };
+    let module = match d.get("module") {
+        None => None,
+        Some(v) => {
+            if text("module", v, "module")? != "server/" {
+                return Err(Bad::new(
+                    "bad_module",
+                    Some("module"),
+                    "module must be \"server/\".",
+                ));
+            }
+            Some("server/".to_string())
+        }
+    };
+    let pack = match d.get("pack") {
+        None => None,
+        Some(v) => Some(pack_ref(table("pack", v, "pack")?)?),
+    };
+    let requires = requires(
+        d.get("requires"),
+        &top["id"],
+        module.is_some(),
+        pack.is_some(),
+    )?;
+    let uses = uses(d.get("uses"), &requires)?;
+    let migrate = migrate_table(d.get("migrate"), &top["version"])?;
+    let mut take = |k: &str| top.remove(k).expect("read above");
+    Ok(Feature {
+        id: take("id"),
+        version: take("version"),
+        name: take("name"),
+        summary: take("summary"),
+        license: take("license"),
+        authors,
+        homepage,
+        module,
+        pack,
+        requires,
+        uses,
+        migrate,
+    })
+}
+
+fn pack_ref(pk: &toml::Table) -> R<PackRef> {
+    let mut got = Vec::new();
+    for k in ["id", "version", "sha256"] {
+        let f = format!("pack.{k}");
+        let v = pk.get(k).ok_or_else(|| missing(&f))?;
+        let s = text(&f, v, &f)?;
+        match k {
+            "id" if !is_id(s) => return Err(invalid_id(&f, s)),
+            "version" if version(s).is_none() => return Err(invalid_version(&f, s)),
+            "sha256"
+                if !(s.len() == 64
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))) =>
+            {
+                return Err(Bad::new(
+                    "bad_sha256",
+                    Some("pack.sha256"),
+                    "pack.sha256 must be a 64-character lowercase SHA-256.",
+                ));
+            }
+            _ => {}
+        }
+        got.push(s.to_string());
+    }
+    let cosmetic = match pk.get("cosmetic") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| wrong("pack.cosmetic", "true or false", "pack.cosmetic"))?,
+    };
+    for k in sorted_keys(pk) {
+        if !["id", "version", "sha256", "cosmetic"].contains(&k.as_str()) {
+            return Err(Bad::new(
+                "unknown_key",
+                Some("pack"),
+                format!("pack has no key \"{k}\"."),
+            ));
+        }
+    }
+    let [id, version, sha256]: [String; 3] = got.try_into().expect("three keys");
+    Ok(PackRef {
+        id,
+        version,
+        sha256,
+        cosmetic,
+    })
+}
+
+fn requires(v: Option<&Value>, own_id: &str, module: bool, pack: bool) -> R<Requires> {
+    let empty = toml::Table::new();
+    let rq = match v {
+        None => &empty,
+        Some(v) => table("requires", v, "requires")?,
+    };
+    let mut out = Requires::default();
+    match rq.get("server_api") {
+        None if module => return Err(missing("requires.server_api")),
+        None => {}
+        Some(v) => {
+            let f = "requires.server_api";
+            let s = text(f, v, f)?;
+            if !module {
+                return Err(Bad::new(
+                    "bad_requires",
+                    Some(f),
+                    format!("{f} is only for a bundle with a module."),
+                ));
+            }
+            if Range::parse(s).is_none() {
+                return Err(bad_range(f, s));
+            }
+            out.server_api = Some(s.to_string());
+        }
+    }
+    if let Some(v) = rq.get("client_api") {
+        let f = "requires.client_api";
+        let s = text(f, v, f)?;
+        if !pack {
+            return Err(Bad::new(
+                "bad_requires",
+                Some(f),
+                format!("{f} is only for a bundle with a pack."),
+            ));
+        }
+        if Range::parse(s).is_none() {
+            return Err(bad_range(f, s));
+        }
+        out.client_api = Some(s.to_string());
+    }
+    for key in ["server", "features"] {
+        let f = format!("requires.{key}");
+        let lst = match rq.get(key) {
+            None => Vec::new(),
+            Some(v) => list(&f, v, &f)?,
+        };
+        if lst.len() > 16 {
+            return Err(too_many(&f, 16));
+        }
+        let entry = format!("{f} entry");
+        let mut seen = BTreeSet::new();
+        for e in &lst {
+            let bad = || {
+                Bad::new(
+                    "bad_requirement",
+                    Some(&f),
+                    format!("{entry} \"{e}\" is not a valid requirement, or repeats one."),
+                )
+            };
+            if key == "server" {
+                let (name, _) = capability(e).ok_or_else(bad)?;
+                if !seen.insert(name.to_string()) {
+                    return Err(bad());
+                }
+            } else {
+                let (fid, rng) = feature_req(e);
+                if !is_id(fid)
+                    || (!rng.is_empty() && Range::parse(rng).is_none())
+                    || seen.contains(fid)
+                {
+                    return Err(bad());
+                }
+                if fid == own_id {
+                    return Err(Bad::new(
+                        "self_reference",
+                        Some(&f),
+                        format!("{entry} cannot name this feature itself (\"{e}\")."),
+                    ));
+                }
+                seen.insert(fid.to_string());
+            }
+        }
+        if key == "server" {
+            out.server = lst;
+        } else {
+            out.features = lst;
+        }
+    }
+    for k in sorted_keys(rq) {
+        if !["server_api", "client_api", "server", "features"].contains(&k.as_str()) {
+            return Err(Bad::new(
+                "unknown_key",
+                Some("requires"),
+                format!("requires has no key \"{k}\"."),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+fn uses(v: Option<&Value>, req: &Requires) -> R<Uses> {
+    let empty = toml::Table::new();
+    let us = match v {
+        None => &empty,
+        Some(v) => table("uses", v, "uses")?,
+    };
+    let ledger = match us.get("ledger") {
+        None => None,
+        Some(v) => {
+            let lg = table("uses.ledger", v, "uses.ledger")?;
+            if !req
+                .server
+                .iter()
+                .any(|e| capability(e).is_some_and(|(n, _)| n == "ledger"))
+            {
+                return Err(Bad::new(
+                    "ledger_not_required",
+                    Some("uses.ledger"),
+                    "[uses] ledger needs \"ledger\" in [requires] server.",
+                ));
+            }
+            let amount = |k: &str, hi: i64| -> R<i64> {
+                let f = format!("uses.ledger.{k}");
+                let n = match lg.get(k) {
+                    None => 0,
+                    Some(v) => int(&f, v, &f)?,
+                };
+                if !(0..=hi).contains(&n) {
+                    return Err(bad_uses(&f, n));
+                }
+                Ok(n)
+            };
+            let earn = amount("earn_per_player_hour", 1_000_000)?;
+            let spend = amount("spend_per_player_hour", 1_000_000)?;
+            let f = "uses.ledger.items";
+            let items = match lg.get("items") {
+                None => Vec::new(),
+                Some(v) => list(f, v, f)?,
+            };
+            if items.len() > 32 {
+                return Err(too_many(f, 32));
+            }
+            for x in &items {
+                if !item_ok(x) || items.iter().filter(|y| *y == x).count() > 1 {
+                    return Err(bad_uses(f, x));
+                }
+            }
+            let per = amount("items_per_player_hour", 1000)?;
+            for k in sorted_keys(lg) {
+                if ![
+                    "earn_per_player_hour",
+                    "spend_per_player_hour",
+                    "items",
+                    "items_per_player_hour",
+                ]
+                .contains(&k.as_str())
+                {
+                    return Err(bad_uses("uses.ledger", k));
+                }
+            }
+            Some(Ledger {
+                earn_per_player_hour: earn,
+                spend_per_player_hour: spend,
+                items,
+                items_per_player_hour: per,
+            })
+        }
+    };
+    let store = match us.get("store") {
+        None => "none".to_string(),
+        Some(v) => {
+            let s = text("uses.store", v, "uses.store")?;
+            if s != "none" && s != "module" {
+                return Err(bad_uses("uses.store", s));
+            }
+            s.to_string()
+        }
+    };
+    let scope = match us.get("scope") {
+        None => vec!["zone".to_string(), "arena".to_string()],
+        Some(v) => {
+            let sc = list("uses.scope", v, "uses.scope")?;
+            let off = sc.iter().find(|x| {
+                !(x.as_str() == "zone" || x.as_str() == "arena")
+                    || sc.iter().filter(|y| y == x).count() > 1
+            });
+            if let Some(x) = off {
+                return Err(bad_uses("uses.scope", x));
+            }
+            if sc.is_empty() {
+                return Err(bad_uses("uses.scope", "[]"));
+            }
+            sc
+        }
+    };
+    for k in sorted_keys(us) {
+        if !["ledger", "store", "scope"].contains(&k.as_str()) {
+            return Err(bad_uses("uses", k));
+        }
+    }
+    Ok(Uses {
+        ledger,
+        store,
+        scope,
+    })
+}
+
+fn migrate_table(v: Option<&Value>, own: &str) -> R<BTreeMap<String, MigrateEntry>> {
+    let empty = toml::Table::new();
+    let mg = match v {
+        None => &empty,
+        Some(v) => table("migrate", v, "migrate")?,
+    };
+    if mg.len() > 32 {
+        return Err(too_many("migrate", 32));
+    }
+    let mine = version(own).expect("checked before");
+    let mut out = BTreeMap::new();
+    for v in sorted_keys(mg) {
+        let bm = |d: String| {
+            Bad::new(
+                "bad_migrate",
+                Some("migrate"),
+                format!("[migrate] \"{v}\" is not a valid entry: {d}"),
+            )
+        };
+        let Some(ver) = version(v) else {
+            return Err(bm("it is not a version like \"1.0.0\".".into()));
+        };
+        if ver > mine {
+            return Err(bm("it is newer than the bundle's version.".into()));
+        }
+        let e = table(&format!("migrate.{v}"), &mg[v], "migrate")?;
+        if e.keys().any(|k| k != "rename" && k != "drop") {
+            return Err(bm("it has a member other than rename and drop.".into()));
+        }
+        if e.is_empty() {
+            return Err(bm("it has neither rename nor drop.".into()));
+        }
+        let rename = match e.get("rename") {
+            None => &empty,
+            Some(r) => table(&format!("migrate.{v}.rename"), r, "migrate")?,
+        };
+        let drop = match e.get("drop") {
+            None => Vec::new(),
+            Some(d) => list(&format!("migrate.{v}.drop"), d, "migrate")?,
+        };
+        if rename.len() > 64 || drop.len() > 64 {
+            return Err(bm("it has more than 64 renames or 64 drops.".into()));
+        }
+        let mut pairs = BTreeMap::new();
+        for (a, b) in rename {
+            let b = text(&format!("migrate.{v}.rename.{a}"), b, "migrate")?;
+            for k in [a.as_str(), b] {
+                if !setting_key_ok(k) {
+                    return Err(bm(format!("\"{k}\" is not a valid setting key.")));
+                }
+            }
+            if a.eq_ignore_ascii_case(b) {
+                return Err(bm(format!("\"{a}\" is renamed to itself.")));
+            }
+            pairs.insert(a.clone(), b.to_string());
+        }
+        for k in &drop {
+            if !setting_key_ok(k) {
+                return Err(bm(format!("\"{k}\" is not a valid setting key.")));
+            }
+        }
+        out.insert(
+            v.clone(),
+            MigrateEntry {
+                rename: pairs,
+                drop,
+            },
+        );
+    }
+    Ok(out)
+}
+
+// ---- archive --------------------------------------------------------------
+
+/// The module of a valid bundle: from `server/module.toml`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleInfo {
+    pub id: String,
+    pub version: String,
+    pub api: String,
+}
+
+/// The pack of a valid bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackInfo {
+    /// `pack/<id>-<version>.zip`.
+    pub path: String,
+    /// SHA-256 of the pack archive: its pack identity.
+    pub archive_sha256: [u8; 32],
+    /// The pack's content hash.
+    pub content_hash: [u8; 32],
+}
+
+/// A bundle that passed every check.
+#[derive(Debug, Clone)]
+pub struct Bundle {
+    /// SHA-256 of the archive.
+    pub archive_sha256: [u8; 32],
+    pub feature: Feature,
+    pub module: Option<ModuleInfo>,
+    pub pack: Option<PackInfo>,
+    /// Every file, by bundle path.
+    pub files: BTreeMap<String, Vec<u8>>,
+}
+
+fn bundle_path_ok(p: &str) -> bool {
+    if p == "README.md" || p == "CHANGELOG.md" {
+        return true;
+    }
+    if p.len() > 128 || p.starts_with('/') || p.contains('\\') {
+        return false;
+    }
+    p.split('/').all(|c| {
+        !c.is_empty()
+            && c != "."
+            && c != ".."
+            && c.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Root,
+    Server,
+    Pack,
+    Media,
+}
+
+/// Where a file may be by the layout, or `None` when it is outside it.
+fn place(p: &str) -> Option<Place> {
+    let parts: Vec<&str> = p.split('/').collect();
+    match parts.as_slice() {
+        [one] => ["feature.toml", "README.md", "CHANGELOG.md"]
+            .contains(one)
+            .then_some(Place::Root),
+        ["server", f] => ["module.toml", "main.lua"]
+            .contains(f)
+            .then_some(Place::Server),
+        ["server", "scripts", ..] => Some(Place::Server),
+        ["server", ..] => None,
+        ["pack", ..] => Some(Place::Pack),
+        ["media", ..] => Some(Place::Media),
+        _ => None,
+    }
+}
+
+fn file_type_ok(p: &str, at: Place) -> bool {
+    let last = p.rsplit('/').next().unwrap_or(p);
+    let ext = last.rsplit_once('.').map_or("", |(_, e)| e);
+    let depth = p.matches('/').count();
+    match at {
+        Place::Root => true,
+        Place::Server => p == "server/module.toml" || ext == "lua",
+        Place::Pack => ext == "zip" && depth == 1,
+        Place::Media => (ext == "png" || ext == "jpg") && depth == 1,
+    }
+}
+
+/// The one-file limit for `p`: `(code, bytes)`.
+fn limit_for(p: &str, at: Place) -> Option<(&'static str, u64)> {
+    if at == Place::Server && p.ends_with(".lua") {
+        return Some(("script_too_large", 262_144));
+    }
+    if at == Place::Pack {
+        return Some(("file_too_large", 4 * MIB));
+    }
+    if [
+        "README.md",
+        "CHANGELOG.md",
+        "feature.toml",
+        "server/module.toml",
+    ]
+    .contains(&p)
+    {
+        return Some(("file_too_large", 65_536));
+    }
+    (at == Place::Media).then_some(("file_too_large", MIB))
+}
+
+fn unexpected(p: &str) -> Bad {
+    Bad::new(
+        "unexpected_path",
+        Some(p),
+        format!("{p} is outside feature.toml, server/, pack/, media/, README.md and CHANGELOG.md."),
+    )
+}
+
+/// Runs the page's checks on a bundle archive, in order, stopping at the
+/// first problem.
+pub fn check(data: &[u8]) -> R<Bundle> {
+    if data.len() > MAX_BUNDLE {
+        return Err(Bad::new(
+            "too_large",
+            None,
+            format!(
+                "The bundle is {} bytes; bundles may be at most 8 MiB (8388608 bytes).",
+                data.len()
+            ),
+        ));
+    }
+    let entries = zip::entries(data)
+        .ok_or_else(|| Bad::new("not_zip", None, "The bundle is not a readable zip archive."))?;
+    let files: Vec<&zip::Entry> = entries.iter().filter(|e| !e.is_dir()).collect();
+    if files.len() > 512 {
+        return Err(Bad::new(
+            "too_many_files",
+            None,
+            format!(
+                "The bundle has {} files; bundles may have at most 512.",
+                files.len()
+            ),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for e in &entries {
+        let p = e.name.as_str();
+        let name = if e.is_dir() { &p[..p.len() - 1] } else { p };
+        if !matches!(e.method, 0 | 8) || e.flags & 1 != 0 {
+            return Err(Bad::new(
+                "unsupported_zip",
+                Some(p),
+                format!(
+                    "{p} is encrypted or uses a compression method other than stored or deflate."
+                ),
+            ));
+        }
+        if e.is_symlink() {
+            return Err(Bad::new(
+                "symlink",
+                Some(p),
+                format!("{p} is a symbolic link; bundles may not contain links."),
+            ));
+        }
+        if !bundle_path_ok(name) {
+            return Err(Bad::new(
+                "unsafe_path",
+                Some(p),
+                format!(
+                    "{p} is not a valid bundle path: use relative paths with \"/\" and only lowercase letters, digits, \".\", \"_\" and \"-\"."
+                ),
+            ));
+        }
+        if !seen.insert(name.to_string()) {
+            return Err(Bad::new(
+                "duplicate_path",
+                Some(p),
+                format!("{p} appears more than once in the bundle."),
+            ));
+        }
+        if e.is_dir() {
+            let parts: Vec<&str> = name.split('/').collect();
+            let ok = match parts.as_slice() {
+                ["server", rest @ ..] => rest.first().is_none_or(|s| *s == "scripts"),
+                [top, ..] => *top == "pack" || *top == "media",
+                [] => false,
+            };
+            if !ok {
+                return Err(unexpected(p));
+            }
+            continue;
+        }
+        let at = place(name).ok_or_else(|| unexpected(p))?;
+        if !file_type_ok(name, at) {
+            return Err(Bad::new(
+                "file_type",
+                Some(p),
+                format!("{p} has a file type bundles may not contain there."),
+            ));
+        }
+        if let Some((code, max)) = limit_for(name, at)
+            && e.size > max
+        {
+            let n = e.size;
+            let message = if code == "script_too_large" {
+                format!("{p} is {n} bytes; scripts may be at most 256 KiB (262144 bytes).")
+            } else {
+                format!("{p} is {n} bytes; it may be at most {max} bytes.")
+            };
+            return Err(Bad::new(code, Some(p), message));
+        }
+    }
+    let media = files
+        .iter()
+        .filter(|e| e.name.starts_with("media/"))
+        .count();
+    if media > 16 {
+        return Err(Bad::new(
+            "too_many_files",
+            Some("media/"),
+            format!("The bundle has {media} files in media/; bundles may have at most 16 there."),
+        ));
+    }
+    let total: u64 = files.iter().map(|e| e.size).sum();
+    if total > 16 * MIB {
+        return Err(Bad::new(
+            "too_large_unpacked",
+            None,
+            format!(
+                "The bundle unpacks to {total} bytes; bundles may unpack to at most 16 MiB (16777216 bytes)."
+            ),
+        ));
+    }
+    if !files.iter().any(|e| e.name == "feature.toml") {
+        return Err(Bad::new(
+            "missing_manifest",
+            None,
+            "The bundle has no feature.toml at its root.",
+        ));
+    }
+    let mut content = BTreeMap::new();
+    for e in &files {
+        let data = zip::read(data, e).ok_or_else(|| {
+            Bad::new(
+                "corrupt",
+                Some(&e.name),
+                format!(
+                    "{} is damaged: its contents do not match the zip directory.",
+                    e.name
+                ),
+            )
+        })?;
+        content.insert(e.name.clone(), data);
+    }
+    let text = std::str::from_utf8(&content["feature.toml"]).map_err(|_| {
+        Bad::new(
+            "toml_syntax",
+            Some("feature.toml"),
+            "feature.toml is not valid TOML.",
+        )
+    })?;
+    let f = parse_feature(text)?;
+    let has_server = content.keys().any(|n| n.starts_with("server/"));
+    if f.module.is_some() && !has_server {
+        return Err(Bad::new(
+            "module_missing",
+            Some("module"),
+            "feature.toml names a module, but the bundle has no server/ folder.",
+        ));
+    }
+    if has_server && f.module.is_none() {
+        return Err(Bad::new(
+            "module_undeclared",
+            Some("module"),
+            "The bundle has a server/ folder, but feature.toml does not set module = \"server/\".",
+        ));
+    }
+    let want = f.pack_path();
+    if let (Some(w), Some(p)) = (&want, &f.pack)
+        && !content.contains_key(w)
+    {
+        return Err(Bad::new(
+            "pack_missing",
+            Some(w),
+            format!(
+                "feature.toml names the pack {} {}, but the bundle has no {w}.",
+                p.id, p.version
+            ),
+        ));
+    }
+    for p in content.keys().filter(|n| n.starts_with("pack/")) {
+        if Some(p) != want.as_ref() {
+            return Err(Bad::new(
+                "pack_undeclared",
+                Some(p),
+                format!("{p} is in pack/, but feature.toml does not name it as the bundle's pack."),
+            ));
+        }
+    }
+    if f.module.is_none() && f.requires.server.is_empty() {
+        return Err(Bad::new(
+            "no_server_half",
+            Some("requires.server"),
+            "The bundle has no module, so [requires] server must name the capability that is its server half.",
+        ));
+    }
+    let module = match f.module {
+        None => None,
+        Some(_) => Some(check_module(&f, &content)?),
+    };
+    let pack = match (&f.pack, &want) {
+        (Some(p), Some(w)) => Some(check_pack(p, w, &content[w])?),
+        _ => None,
+    };
+    Ok(Bundle {
+        archive_sha256: pack::sha256(data),
+        feature: f,
+        module,
+        pack,
+        files: content,
+    })
+}
+
+fn check_module(f: &Feature, content: &BTreeMap<String, Vec<u8>>) -> R<ModuleInfo> {
+    const AT: &str = "server/module.toml";
+    let Some(raw) = content.get(AT) else {
+        return Err(Bad::new(
+            "missing_module_manifest",
+            Some(AT),
+            "The bundle has no server/module.toml.",
+        ));
+    };
+    if !content.contains_key("server/main.lua") {
+        return Err(Bad::new(
+            "missing_main",
+            Some("server/main.lua"),
+            "The bundle has no server/main.lua.",
+        ));
+    }
+    let mm = std::str::from_utf8(raw)
+        .ok()
+        .and_then(|t| module_toml::check(t).ok())
+        .ok_or_else(|| Bad {
+            inner: Some("bad_manifest"),
+            ..Bad::new(
+                "module_invalid",
+                Some(AT),
+                "server/module.toml is not a valid module manifest (bad_manifest).",
+            )
+        })?;
+    if mm.version != f.version {
+        return Err(Bad::new(
+            "version_mismatch",
+            Some(AT),
+            format!(
+                "server/module.toml has version \"{}\", but the bundle is version \"{}\".",
+                mm.version, f.version
+            ),
+        ));
+    }
+    let range = f.requires.server_api.as_deref().unwrap_or_default();
+    let admitted = version(&mm.api)
+        .zip(Range::parse(range))
+        .is_some_and(|(v, r)| r.admits(v));
+    if !admitted {
+        return Err(Bad::new(
+            "api_mismatch",
+            Some(AT),
+            format!(
+                "server/module.toml is written for server API {}, which [requires] server_api \"{range}\" does not admit.",
+                mm.api
+            ),
+        ));
+    }
+    if let (Some(p), Some(mp)) = (&f.pack, &mm.pack)
+        && *mp != p.id
+    {
+        return Err(Bad::new(
+            "module_pack_mismatch",
+            Some(AT),
+            format!(
+                "server/module.toml sends its data as pack \"{mp}\", but the bundle's pack is \"{}\".",
+                p.id
+            ),
+        ));
+    }
+    Ok(ModuleInfo {
+        id: mm.id,
+        version: mm.version,
+        api: mm.api,
+    })
+}
+
+fn check_pack(p: &PackRef, at: &str, zip_bytes: &[u8]) -> R<PackInfo> {
+    let sha = pack::sha256(zip_bytes);
+    if pack::hex(&sha) != p.sha256 {
+        return Err(Bad::new(
+            "pack_hash",
+            Some(at),
+            format!("{at} does not match pack.sha256 in feature.toml."),
+        ));
+    }
+    // The pack format's compatibility gates are not applied.
+    let inner = pack::validate_archive(zip_bytes, u8::MAX, u8::MAX).map_err(|e| Bad {
+        inner: Some(e.code),
+        ..Bad::new(
+            "pack_invalid",
+            Some(at),
+            format!("{at} is not a valid pack: {}", e.message),
+        )
+    })?;
+    let m = &inner.manifest;
+    let fields = [
+        ("pack_id", m.pack_id.clone(), p.id.clone()),
+        ("version", m.version.clone(), p.version.clone()),
+        ("cosmetic", m.cosmetic.to_string(), p.cosmetic.to_string()),
+    ];
+    if let Some((f, v, s)) = fields.iter().find(|(_, v, s)| v != s) {
+        return Err(Bad::new(
+            "pack_mismatch",
+            Some(at),
+            format!("{at} has {f} \"{v}\", but feature.toml says \"{s}\"."),
+        ));
+    }
+    Ok(PackInfo {
+        path: at.to_string(),
+        archive_sha256: sha,
+        content_hash: inner.content_hash,
+    })
+}
+
+// ---- resolve --------------------------------------------------------------
+
+/// What a zone says about itself, for [`resolve`].
+#[derive(Debug, Clone, Default)]
+pub struct Zone {
+    /// The Lua server module API version it implements.
+    pub server_api: String,
+    /// Native capability → version.
+    pub capabilities: BTreeMap<String, u64>,
+    /// Installed feature → version.
+    pub features: BTreeMap<String, String>,
+    /// Every module it runs → the feature that installed it, or none.
+    pub modules: BTreeMap<String, Option<String>>,
+}
+
+/// One condition that does not hold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unmet {
+    pub kind: &'static str,
+    pub name: Option<String>,
+    pub need: String,
+    pub have: Option<String>,
+}
+
+/// Every reason the bundle `f` (with its module's id and api, if it has a
+/// module) cannot run in `zone` in `scope`; empty when it can.
+pub fn resolve(f: &Feature, module: Option<(&str, &str)>, zone: &Zone, scope: &str) -> Vec<Unmet> {
+    let mut out = Vec::new();
+    let unmet = |kind, name: Option<&str>, need: &str, have: Option<String>| Unmet {
+        kind,
+        name: name.map(str::to_string),
+        need: need.to_string(),
+        have,
+    };
+    let zv = version(&zone.server_api);
+    if f.module.is_some() {
+        let range = f.requires.server_api.as_deref().unwrap_or_default();
+        let ok = zv
+            .zip(Range::parse(range))
+            .is_some_and(|(v, r)| r.admits(v));
+        if !ok {
+            out.push(unmet(
+                "server_api",
+                None,
+                range,
+                Some(zone.server_api.clone()),
+            ));
+        }
+        let api = module.map_or("", |m| m.1);
+        let ok = version(api)
+            .zip(zv)
+            .is_some_and(|(m, z)| m[0] == z[0] && m[1] <= z[1]);
+        if !ok {
+            out.push(unmet(
+                "module_api",
+                None,
+                api,
+                Some(zone.server_api.clone()),
+            ));
+        }
+    }
+    let mid = module.map(|m| m.0);
+    if let Some(id) = mid
+        && let Some(owner) = zone.modules.get(id)
+        && owner.as_deref() != Some(f.id.as_str())
+    {
+        out.push(unmet("module_taken", Some(id), &f.id, owner.clone()));
+    }
+    if zone.features.contains_key(&f.id) {
+        let mut old: Vec<&String> = zone
+            .modules
+            .iter()
+            .filter(|(_, o)| o.as_deref() == Some(f.id.as_str()))
+            .map(|(m, _)| m)
+            .collect();
+        old.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+        for m in old {
+            if Some(m.as_str()) != mid {
+                out.push(unmet("module_changed", None, m, mid.map(str::to_string)));
+            }
+        }
+    }
+    for e in &f.requires.server {
+        let (name, n) = capability(e).expect("checked when parsed");
+        let have = zone.capabilities.get(name);
+        if have.is_none_or(|h| *h < n) {
+            out.push(unmet("capability", Some(name), e, have.map(u64::to_string)));
+        }
+    }
+    for e in &f.requires.features {
+        let (fid, rng) = feature_req(e);
+        let have = zone.features.get(fid);
+        let ok = have.is_some_and(|h| {
+            rng.is_empty()
+                || version(h)
+                    .zip(Range::parse(rng))
+                    .is_some_and(|(v, r)| r.admits(v))
+        });
+        if !ok {
+            out.push(unmet("feature", Some(fid), e, have.cloned()));
+        }
+    }
+    if !f.uses.scope.iter().any(|s| s == scope) {
+        out.push(unmet("scope", None, scope, Some(f.uses.scope.join(","))));
+    }
+    out
+}
+
+// ---- migrate --------------------------------------------------------------
+
+/// What [`migrate`] did to one arena's section.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Migrated {
+    /// The section after updating.
+    pub settings: BTreeMap<String, String>,
+    /// `(from, to)`, `from` as the section spelled it.
+    pub renamed: Vec<(String, String)>,
+    pub dropped: Vec<String>,
+    pub conflicts: Vec<String>,
+}
+
+/// Moves one arena's settings from installed version `from` to `f`'s
+/// version, as the spec page's "Migrate" section says.
+pub fn migrate(f: &Feature, from: &str, settings: &BTreeMap<String, String>) -> Migrated {
+    let mut out = Migrated {
+        settings: settings.clone(),
+        ..Migrated::default()
+    };
+    let (Some(i), Some(n)) = (version(from), version(&f.version)) else {
+        return out;
+    };
+    let matches = |s: &BTreeMap<String, String>, k: &str| -> Vec<String> {
+        // BTreeMap order is byte order.
+        s.keys()
+            .filter(|x| x.eq_ignore_ascii_case(k))
+            .cloned()
+            .collect()
+    };
+    let mut entries: Vec<([u64; 3], &MigrateEntry)> = f
+        .migrate
+        .iter()
+        .filter_map(|(v, e)| version(v).map(|v| (v, e)))
+        .filter(|(v, _)| i < *v && *v <= n)
+        .collect();
+    entries.sort_by_key(|(v, _)| *v);
+    for (_, e) in entries {
+        for (old, new) in &e.rename {
+            let mut olds = matches(&out.settings, old);
+            if olds.is_empty() {
+                continue;
+            }
+            if matches(&out.settings, new).is_empty() {
+                let first = olds.remove(0);
+                let v = out.settings.remove(&first).expect("matched");
+                out.settings.insert(new.clone(), v);
+                out.renamed.push((first, new.clone()));
+            }
+            for o in olds {
+                out.settings.remove(&o);
+                out.conflicts.push(o);
+            }
+        }
+        for k in &e.drop {
+            for have in matches(&out.settings, k) {
+                out.settings.remove(&have);
+                out.dropped.push(have);
+            }
+        }
+    }
+    out
+}
