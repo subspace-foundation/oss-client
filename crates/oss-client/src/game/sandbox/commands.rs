@@ -132,14 +132,14 @@ impl Sandbox {
         self.message(reply, color::GREEN);
     }
 
-    /// The player ticked on purpose, by name, if it is not yourself.
+    /// The player ticked on purpose, by name, if they are still the one at
+    /// that id and not yourself. The box checks this only when it is laid
+    /// out, which it is not while hidden, so it is checked here too.
     pub(super) fn ticked_name(&self) -> Option<String> {
-        let pid = self
-            .statbox
-            .ticked()
-            .filter(|&pid| pid != self.viewer_pid())?;
         let session = &self.net.as_ref()?.session;
-        session.player(pid).map(|p| p.name.clone())
+        still_ticked(self.statbox.ticked(), self.viewer_pid(), |pid| {
+            session.player(pid).map(|p| p.name.clone())
+        })
     }
 
     /// How this session is encrypted, for a player who wants to know.
@@ -227,5 +227,39 @@ impl Sandbox {
             }
             _ => self.message(format!("> {line}"), color::WHITE),
         }
+    }
+}
+
+/// The ticked player's name if `ticked` is still the same player: someone at
+/// that id now (`name_of`) with the name they had when they were ticked, and
+/// not yourself (`me`).
+fn still_ticked(
+    ticked: Option<(i16, &str)>,
+    me: i16,
+    name_of: impl Fn(i16) -> Option<String>,
+) -> Option<String> {
+    let (pid, name) = ticked?;
+    (pid != me && name_of(pid).as_deref() == Some(name)).then(|| name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::still_ticked;
+
+    /// Ticked, then hidden with F2, then the player leaves and someone else
+    /// gets their id: bare `?ignore` names nobody, rather than the newcomer.
+    #[test]
+    fn a_tick_names_only_the_player_it_was_given_to() {
+        let bob = Some((4, "Bob"));
+        let here = |pid: i16| (pid == 4).then(|| "Bob".to_string());
+        assert_eq!(still_ticked(bob, 1, here), Some("Bob".into()));
+        assert_eq!(still_ticked(bob, 1, |_| None), None, "Bob left");
+        assert_eq!(
+            still_ticked(bob, 1, |_| Some("Ann".into())),
+            None,
+            "Ann has Bob's old id"
+        );
+        assert_eq!(still_ticked(bob, 4, here), None, "yourself");
+        assert_eq!(still_ticked(None, 1, here), None, "nobody ticked");
     }
 }

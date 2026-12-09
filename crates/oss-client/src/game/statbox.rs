@@ -276,11 +276,17 @@ impl StatBox {
         self.selected_pid
     }
 
-    /// The player the player selected on purpose, as of the last layout, if
-    /// the selection is still on that same player: not you by default, and
-    /// not whoever the selection passed to when they left.
-    pub fn ticked(&self) -> Option<i16> {
-        self.ticked.as_ref().map(|(pid, _)| *pid)
+    /// The player the player selected on purpose, by id and the name they
+    /// had then, if the last layout still had the selection on them: not you
+    /// by default, and not whoever the selection passed to when they left.
+    ///
+    /// Only a layout checks this, and none runs while the box is hidden (or
+    /// you are not listed), so a caller acting on the tick compares the name
+    /// with who holds that id now.
+    pub fn ticked(&self) -> Option<(i16, &str)> {
+        self.ticked
+            .as_ref()
+            .map(|(pid, name)| (*pid, name.as_str()))
     }
 
     /// Sorts `players` for the current view and lays the box out. `me` is your
@@ -725,15 +731,16 @@ mod tests {
         sb.move_selection(false);
         sb.move_selection(false);
         sb.layout(1, &ps);
-        assert_eq!((sb.selected(), sb.ticked()), (Some(3), Some(3)), "bob");
+        let bob = Some((3, "bob"));
+        assert_eq!((sb.selected(), sb.ticked()), (Some(3), bob), "bob");
         // Points move bob to the top: still bob.
         ps[2].kill_points = 50;
         sb.layout(1, &ps);
-        assert_eq!((sb.selected(), sb.ticked()), (Some(3), Some(3)));
+        assert_eq!((sb.selected(), sb.ticked()), (Some(3), bob));
         // A newcomer sorts in above him: still bob.
         ps.push(p(5, "dan", 1, 90, 0, 0));
         sb.layout(1, &ps);
-        assert_eq!((sb.selected(), sb.ticked()), (Some(3), Some(3)));
+        assert_eq!((sb.selected(), sb.ticked()), (Some(3), bob));
         // Bob leaves: the selection passes on, the tick does not.
         ps.retain(|e| e.pid != 3);
         sb.layout(1, &ps);
@@ -742,11 +749,27 @@ mod tests {
         // Ticking again, then someone else taking that id: no tick.
         sb.move_selection(true);
         sb.layout(1, &ps);
-        let pid = sb.ticked().expect("ticked");
+        let (pid, _) = sb.ticked().expect("ticked");
         let e = ps.iter_mut().find(|e| e.pid == pid).unwrap();
         e.name = "eve".into();
         sb.layout(1, &ps);
         assert_eq!(sb.ticked(), None, "the id is someone else's now");
+    }
+
+    /// While the box is hidden no layout runs, so the tick keeps the name it
+    /// was given with, for the caller to check against the id's holder.
+    #[test]
+    fn a_hidden_box_keeps_the_ticks_name() {
+        let ps = vec![p(1, "me", 0, 0, 0, 0), p(4, "bob", 0, 0, 0, 0)];
+        let mut sb = StatBox::default();
+        sb.layout(1, &ps);
+        sb.move_selection(true);
+        sb.layout(1, &ps);
+        assert_eq!(sb.ticked(), Some((4, "bob")));
+        sb.view = View::Hidden;
+        let ann = vec![p(1, "me", 0, 0, 0, 0), p(4, "ann", 0, 0, 0, 0)];
+        assert!(sb.layout(1, &ann).is_none());
+        assert_eq!(sb.ticked(), Some((4, "bob")), "still bob's name");
     }
 
     /// Shift+PgUp/PgDn move the selection a box at a time.
