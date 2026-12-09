@@ -247,7 +247,7 @@ local function hangar(C, S)
   end
   if stacks == 0 then C.text(330, 249, 'No modules carried', 1, muted, 204) end
   pager(C, 325, 369, 211, 'hold', page, hold_pages)
-  if not hull.ready then C.text(555, 252, 'Reading loadout...', 1, muted) return end
+  if not (hull.ready and hull.stat_keys) then C.text(555, 252, 'Reading loadout...', 1, muted) return end
   local stat_pages = math.max(1, math.ceil(#hull.stat_keys / 4))
   page = math.min(S.stat_page, stat_pages)
   for i = (page - 1) * 4 + 1, math.min(page * 4, #hull.stat_keys) do
