@@ -327,7 +327,10 @@ map's pixels. Besides `panel`, `text`, `button` and `image`, both contexts have:
 - `ui.text_width(text)`, the width the client's font gives the text: centre or size things
   with it rather than assuming 8 units a character.
 - `ui.from_world(x, y)`, where a world pixel is on the HUD this frame (off screen too), to
-  draw a HUD marker or an edge arrow toward something in the world.
+  draw a HUD marker or an edge arrow toward something in the world. The hook places it,
+  and runs again only on a tick, so above 100 frames a second it lags a moving camera by
+  up to a tick. A shape that marks a point in the world belongs on the world layer (see
+  "Marking a place in the world" below).
 
 An option the API does not have is ignored; one with a wrong value is an error. `text_width`
 and `from_world` do not count toward the 1000 drawing calls per hook.
@@ -379,6 +382,18 @@ and keeps a ledger so a pack's paid image calls stay within a budget.
   `x`, `y` relative to that player's ship, and the client places it every
   frame. It isn't drawn while the client doesn't draw that ship, and is
   dropped when the player leaves. Not on the HUD.
+- **Marking a place in the world.** Draw it in `on_draw_world` (or
+  `on_draw_under`, beneath ships), not on the HUD with `ui.from_world`.
+  World and under shapes are in world pixels, and the client places them
+  with each frame's camera, so they stay on their point at any frame rate
+  and the hook doesn't have to run again while the camera moves. Their
+  sizes are still HUD units, so a ring or a label is the same size at any
+  zoom. For a ship, use `follow = pid`: `oss.me()` and
+  `oss.visible_players()` give positions as of the last tick, a little
+  ahead of the drawn sprite. Keep `ui.from_world` for what really belongs
+  to the screen, such as an arrow at its edge pointing to something off
+  screen. `examples/hill` draws its ring on the world layer and its arrow on
+  the HUD.
 - **When draw hooks run.** An API 2 pack's draw hooks run after a call to
   the pack (a hook, a timer, `DATA`, an event or input), a screen change or
   an arena change. They run on every tick only while their last run read
