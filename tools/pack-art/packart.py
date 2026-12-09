@@ -30,6 +30,7 @@ import argparse
 import base64
 import contextlib
 import datetime
+import http.client
 import json
 import math
 import os
@@ -643,6 +644,10 @@ def generate(body, key):
     try:
         with _OPENER.open(req, timeout=TIMEOUT) as r:
             data = r.read(MAX_RESPONSE + 1)
+            # read(n) hands back what arrived when the server closes early:
+            # an answer shorter than its Content-Length was cut off.
+            if len(data) <= MAX_RESPONSE and r.length:
+                raise http.client.IncompleteRead(data, r.length)
     except urllib.error.HTTPError as e:
         detail = ""
         if 300 <= e.code < 400:
@@ -658,9 +663,13 @@ def generate(body, key):
     except ValueError:
         # http.client's text for a bad header holds the header itself.
         raise Refused("the request could not be made (a malformed header)") from None
-    except (urllib.error.URLError, OSError) as e:
+    except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+        # IncompleteRead and other http.client errors are not OSErrors;
+        # RemoteDisconnected is both. The call may still have been paid for.
         reason = getattr(e, "reason", None) or type(e).__name__
-        raise Refused(_scrub(f"the request failed: {reason}", key)) from None
+        raise Refused(
+            _scrub(f"the request failed: {reason}; the call is counted at its estimate in the ledger", key)
+        ) from None
     if len(data) > MAX_RESPONSE:
         raise Refused("the API's answer was too large")
     return data
@@ -735,6 +744,22 @@ def raw_path(out):
     return stem + ".raw.png"
 
 
+def response_path(out):
+    """Where the API's answer is kept when it holds no image."""
+    return os.path.splitext(raw_path(out))[0] + ".response.json"
+
+
+def reported_cost(model, usage, png):
+    """What the usage says the call cost, or None to count it at the
+    estimate: when the usage is incomplete, or says 0 tokens went in or came
+    out of a call that made an image, which can't be true."""
+    reported = cost_of(model, usage)
+    if reported is not None and png is not None:
+        if usage.get("input_tokens") == 0 or usage.get("output_tokens") == 0:
+            return None
+    return reported
+
+
 def _run(args, out, err):
     if args.prompt_file:
         with open(args.prompt_file, encoding="utf-8") as f:
@@ -743,7 +768,7 @@ def _run(args, out, err):
         prompt = args.prompt.strip()
     if not prompt:
         raise Refused("the prompt is empty")
-    for path in (args.out, raw_path(args.out)):
+    for path in (args.out, raw_path(args.out), response_path(args.out)):
         if os.path.exists(path):
             raise Refused(f"{path} exists: the tool never overwrites")
     if args.colours and not 2 <= args.colours <= 256:
@@ -814,23 +839,34 @@ def _run(args, out, err):
     raw = raw_path(args.out)
     os.makedirs(os.path.dirname(os.path.abspath(raw)), exist_ok=True)
     if png is None:
-        raw = os.path.splitext(raw)[0] + ".response.json"
+        raw = response_path(args.out)
         with open(raw, "xb") as f:
             f.write(data)
     else:
         with open(raw, "xb") as f:
             f.write(png)
-    reported = cost_of(args.model, usage)
+    reported = reported_cost(args.model, usage, png)
     paid = reported if reported is not None else cost
     with locked(args.ledger):
+        missing = not os.path.exists(args.ledger)
         ledger = load_ledger(args.ledger)
-        for e in ledger["calls"]:
-            if isinstance(e, dict) and e.get("id") == entry["id"]:
-                e["cost_usd"] = paid
-                e["cost_from"] = "usage" if reported is not None else "estimate"
-                e["usage"] = usage
-                e["raw"] = os.path.relpath(os.path.abspath(raw), ledger_dir).replace(os.sep, "/")
-                break
+        mine = next(
+            (e for e in ledger["calls"] if isinstance(e, dict) and e.get("id") == entry["id"]), None
+        )
+        if mine is None:
+            # The ledger went away (or lost this call) while it was in
+            # flight: record it again, so its cost is never dropped.
+            mine = entry
+            ledger["calls"].append(mine)
+            print(
+                f"Warning: {args.ledger} was {'missing' if missing else 'without this call'} "
+                "when the call came back; the call is recorded in it again.",
+                file=err,
+            )
+        mine["cost_usd"] = paid
+        mine["cost_from"] = "usage" if reported is not None else "estimate"
+        mine["usage"] = usage
+        mine["raw"] = os.path.relpath(os.path.abspath(raw), ledger_dir).replace(os.sep, "/")
         save_ledger(args.ledger, ledger)
         total = spent(ledger)
     if png is None:

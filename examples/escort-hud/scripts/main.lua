@@ -329,8 +329,8 @@ end
 
 -- ---- the preview -----------------------------------------------------------------
 
-local function enc16(v) return string.char(v % 256, (v // 256) % 256) end
-local function enc32(v) return enc16(v % 65536) .. enc16(v // 65536) end
+local function enc16(v) return string.char(v % 256, math.floor(v / 256) % 256) end
+local function enc32(v) return enc16(v % 65536) .. enc16(math.floor(v / 65536)) end
 
 local function state_msg(phase, round, ms, flags, objective)
   return string.char(1, phase) .. enc16(round) .. enc32(ms) .. string.char(flags, #objective)
@@ -480,7 +480,7 @@ local function draw_beacon(g, m)
   })
   g.image(sheet, x - half, y - half, FRAME, FRAME, {
     key = 'beacon', ease = 0.12,
-    src = { (f % 10) * FRAME, (f // 10) * FRAME, FRAME, FRAME },
+    src = { (f % 10) * FRAME, math.floor(f / 10) * FRAME, FRAME, FRAME },
     pulse = { rate = 0.4, scale = 1.015 },
   })
   -- the core's glow, breathing
@@ -519,7 +519,7 @@ local function clock_text()
     ms = STATE.up and ms + gone or math.max(0, ms - gone)
   end
   local s = math.ceil(ms / 1000)
-  return string.format('%d:%02d', s // 60, s % 60), s
+  return string.format('%d:%02d', math.floor(s / 60), s % 60), s
 end
 
 local function phase_text()
