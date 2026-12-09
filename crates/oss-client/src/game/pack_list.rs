@@ -861,6 +861,74 @@ mod tests {
         p
     }
 
+    /// A required pack whose download fails, with "Show cosmetics" on or
+    /// off, says why in the Packs menu. Its manifest never came, so the
+    /// client can't know whether it is cosmetic, and the row keeps the
+    /// zone's "required"; entry is the zone's decision either way, and the
+    /// session asks for the arena regardless (oss-session,
+    /// `a_failed_required_pack_does_not_hold_the_arena_request`).
+    #[test]
+    fn a_required_pack_that_fails_to_download_says_why() {
+        for hidden in [false, true] {
+            let mut list = PackList::default();
+            list.set_cosmetics_hidden(hidden);
+            let fx = listing("example.fx", true, 1);
+            list.listed(std::slice::from_ref(&fx));
+            list.failed(&fx, "The zone could not send this pack (it was not found).");
+            let row = &list.rows[0];
+            assert_eq!(
+                row.state_text(),
+                "failed: The zone could not send this pack (it was not found).",
+                "cosmetics hidden: {hidden}"
+            );
+            assert!(!row.switchable(), "nothing to turn on");
+        }
+    }
+
+    /// A cosmetic pack the zone requires that fails on load, with "Show
+    /// cosmetics" on or off: optional, and stopped with the reason, never
+    /// a required pack that failed.
+    #[test]
+    fn a_required_cosmetic_pack_that_fails_on_load_is_optional_and_says_why() {
+        let why = "its script failed (syntax: main.lua:1: expected 'end')";
+        let row = |list: &PackList| list.rows[0].clone();
+        // Show cosmetics on: it starts, and stops at once.
+        let mut list = PackList::default();
+        let fx = listing("example.fx", true, 1);
+        list.listed(std::slice::from_ref(&fx));
+        assert!(list.ready(&fx, &cosmetic("example.fx"), false));
+        list.stopped("example.fx", why.into());
+        assert!(!row(&list).required, "a cosmetic pack is never required");
+        assert_eq!(row(&list).state_text(), format!("stopped: {why}"));
+        assert!(row(&list).switchable(), "the player can turn it off");
+        // Show cosmetics off: held, never started; on again, it starts and
+        // stops the same way.
+        let mut list = PackList::default();
+        list.set_cosmetics_hidden(true);
+        list.listed(std::slice::from_ref(&fx));
+        assert!(!list.ready(&fx, &cosmetic("example.fx"), false));
+        assert!(!row(&list).required);
+        assert_eq!(row(&list).state, State::Held);
+        assert_eq!(
+            list.set_cosmetics_hidden(false),
+            [Choice::TurnOn {
+                pack_id: "example.fx".into(),
+                pack_idx: 1
+            }]
+        );
+        list.stopped("example.fx", why.into());
+        assert_eq!(row(&list).state_text(), format!("stopped: {why}"));
+        assert!(!row(&list).required);
+        // Not cosmetic: required as before, and not the player's to switch.
+        let mut list = PackList::default();
+        list.listed(std::slice::from_ref(&fx));
+        assert!(list.ready(&fx, &pack("example.fx"), false));
+        list.stopped("example.fx", why.into());
+        assert!(row(&list).required);
+        assert_eq!(row(&list).state_text(), format!("stopped: {why}"));
+        assert!(!row(&list).switchable());
+    }
+
     /// "Show cosmetics" off holds back every cosmetic pack, running or
     /// arriving later, and leaves the others alone; on starts again those
     /// it held back, but not one the player turned off on its own. A
