@@ -43,6 +43,9 @@ pub enum Action {
     StatBox,
     StatBoxUp,
     StatBoxDown,
+    /// Shift+PgUp/PgDn: the stat box selection a box at a time.
+    StatBoxPageUp,
+    StatBoxPageDown,
     /// Hold to show the whole-map radar.
     BigRadar,
     /// Show the frame-rate line.
@@ -62,7 +65,7 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [Action; 34] = [
+    pub const ALL: [Action; 36] = [
         Action::Forward,
         Action::Backward,
         Action::Left,
@@ -88,6 +91,8 @@ impl Action {
         Action::StatBox,
         Action::StatBoxUp,
         Action::StatBoxDown,
+        Action::StatBoxPageUp,
+        Action::StatBoxPageDown,
         Action::BigRadar,
         Action::ShowFps,
         Action::ZoomIn,
@@ -127,6 +132,8 @@ impl Action {
             Action::StatBox => "statbox",
             Action::StatBoxUp => "statbox_up",
             Action::StatBoxDown => "statbox_down",
+            Action::StatBoxPageUp => "statbox_page_up",
+            Action::StatBoxPageDown => "statbox_page_down",
             Action::BigRadar => "big_radar",
             Action::ShowFps => "show_fps",
             Action::ZoomIn => "zoom_in",
@@ -203,6 +210,8 @@ impl Default for Bindings {
             (Action::StatBox, K::F2, Any),
             (Action::StatBoxUp, K::PageUp, Any),
             (Action::StatBoxDown, K::PageDown, Any),
+            (Action::StatBoxPageUp, K::PageUp, Shift),
+            (Action::StatBoxPageDown, K::PageDown, Shift),
             (Action::BigRadar, K::AltLeft, Any),
             (Action::BigRadar, K::AltRight, Any),
             (Action::ShowFps, K::F12, Any),

@@ -171,9 +171,18 @@ impl Sandbox {
             }
         }
         // The same keys reach the game as actions too; while the list is up,
-        // Page Up and Page Down are its and not the stat box's, and Esc closes
+        // Page Up and Page Down (with Shift too) are its and not the stat box's, and Esc closes
         // the list rather than opening the menu.
-        edges.retain(|e| !matches!(e, Action::StatBoxUp | Action::StatBoxDown | Action::Menu));
+        edges.retain(|e| {
+            !matches!(
+                e,
+                Action::StatBoxUp
+                    | Action::StatBoxDown
+                    | Action::StatBoxPageUp
+                    | Action::StatBoxPageDown
+                    | Action::Menu
+            )
+        });
         if go {
             self.go_to_chosen_arena();
         }
@@ -258,6 +267,25 @@ mod tests {
             players,
             yours,
         }
+    }
+
+    /// With the arena list up, Shift+PgDn moves the list and not the stat
+    /// box, so the ticked player stays ticked.
+    #[test]
+    fn shift_paging_is_the_lists_while_it_is_up() {
+        use crate::game::input::{InputState, Stroke};
+        use winit::keyboard::KeyCode;
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        s.arena_list = Some(ArenaList::new(
+            vec![arena("0", 9, true), arena("duel", 2, false)],
+            None,
+        ));
+        let mut input = InputState::default();
+        input.press(Stroke::press(KeyCode::ShiftLeft));
+        input.press(Stroke::press(KeyCode::PageDown));
+        s.update(&mut input);
+        assert!(!s.statbox_moved, "the stat box was paged");
+        assert!(s.arena_list.is_some());
     }
 
     /// Your arena first, the zone's order kept under it, and it is the one

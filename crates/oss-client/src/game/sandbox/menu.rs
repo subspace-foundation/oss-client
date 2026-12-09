@@ -11,7 +11,12 @@ use crate::gfx::Renderer;
 
 impl Sandbox {
     /// Keys while the menu is up.
-    pub(super) fn menu_input(&mut self, edges: &[Action], strokes: &[Stroke]) {
+    pub(super) fn menu_input(
+        &mut self,
+        edges: &[Action],
+        strokes: &[Stroke],
+        (shift, ctrl): (bool, bool),
+    ) {
         // The menu lists F2 and F12, so they work while it is up -- they used to
         // be thrown away unread here -- and it stays up, because in Continuum the
         // menu is where display switches are flipped. F11 changes ship, so it
@@ -31,20 +36,29 @@ impl Sandbox {
             // Esc+F3, F4, F5 and F8: the original client's display switches.
             // The menu stays up, and the key is the menu's until let go, so the
             // weapon it fires in flight does not fire.
+            // Only the bare key: Shift or Ctrl with it is not the switch.
             if let Some(key) = stroke.first_press()
+                && !shift
+                && !ctrl
                 && flip_display(&mut self.display, key)
             {
                 self.display_changed = true;
                 self.keys_taken.push(key);
                 continue;
             }
-            match stroke.key {
-                // Keys that type nothing never reach Continuum's menu, so they
-                // leave it up: F1 opens the help, and PgUp/PgDn scroll the log
-                // the menu has put on screen (ours; Continuum cannot scroll).
-                Some(KeyCode::PageUp) => self.chat.scroll_by(1),
-                Some(KeyCode::PageDown) => self.chat.scroll_by(-1),
-                _ => {}
+            // Keys that type nothing never reach Continuum's menu, so they
+            // leave it up: F1 opens the help, and PgUp/PgDn adjust the stat
+            // box, as the original's menu says. Ctrl+PgUp/PgDn scroll the log
+            // the menu has put on screen (ours; Continuum cannot scroll), and
+            // so does the wheel over it.
+            if let Some(key @ (KeyCode::PageUp | KeyCode::PageDown)) = stroke.key {
+                let down = key == KeyCode::PageDown;
+                if ctrl {
+                    self.chat.scroll_by(if down { -1 } else { 1 });
+                } else if self.statbox.resize(down) {
+                    self.display.statbox_rows = self.statbox.asked_rows() as u32;
+                    self.display_changed = true;
+                }
             }
             if stroke.first_press() == Some(KeyCode::F1) {
                 self.help_open = true;
@@ -189,48 +203,7 @@ impl Sandbox {
             "7 = Lancaster",
             "8 = Shark",
         ];
-        let mut keys: Vec<(String, Stroke)> = vec![
-            ("Q  = Quit".into(), Stroke::press(KeyCode::KeyQ).typing('q')),
-            ("F1 = Help".into(), Stroke::press(KeyCode::F1)),
-            ("F2 = Stat box".into(), Stroke::press(KeyCode::F2)),
-            (
-                on_off("F3 = Name tags", self.display.name_tags),
-                Stroke::press(KeyCode::F3),
-            ),
-            (
-                on_off("F4 = Radar", self.display.radar),
-                Stroke::press(KeyCode::F4),
-            ),
-            (
-                on_off("F5 = Messages", self.display.messages),
-                Stroke::press(KeyCode::F5),
-            ),
-            (
-                on_off("F8 = Engine sounds", self.display.engine_sounds),
-                Stroke::press(KeyCode::F8),
-            ),
-        ];
-        if self.online() {
-            keys.push((
-                " A = Arena list".into(),
-                Stroke::press(KeyCode::KeyA).typing('a'),
-            ));
-        }
-        if !self.news.is_empty() {
-            keys.push((
-                " N = Zone news".into(),
-                Stroke::press(KeyCode::KeyN).typing('n'),
-            ));
-        }
-        keys.push((
-            " O = Options".into(),
-            Stroke::press(KeyCode::KeyO).typing('o'),
-        ));
-        keys.push((
-            " P = Packs".into(),
-            Stroke::press(KeyCode::KeyP).typing('p'),
-        ));
-        keys.push(("F12= Frame rate".into(), Stroke::press(KeyCode::F12)));
+        let keys = menu_keys(&self.display, self.online(), !self.news.is_empty());
         self.menu_spots.clear();
         // Spectator is a row under the eight ships, and it is there whether or
         // not there is a zone: "there's no spectator mode anywhere in the game
@@ -243,7 +216,7 @@ impl Sandbox {
         // it, which is the point of it being out of the way (nullspace keeps the
         // same `(centred, y = 3)`).
         let w = 40.0 * 8.0;
-        let h = 20.0 + (rows as f32 + 2.0) * 12.0;
+        let h = menu_height(rows);
         let x = ((c.view_w - w) / 2.0).floor();
         let y = 4.0;
         c.panel(r, x, y, w, h);
@@ -287,7 +260,7 @@ impl Sandbox {
             x + 2.0,
             row_y(rows),
             color::WHITE,
-            "PgUp/PgDn = Scroll messages",
+            "PgUp/PgDn = Adjust stat box",
         );
         c.text_center(
             r,
@@ -297,6 +270,64 @@ impl Sandbox {
             "Any other key to resume game",
         );
     }
+}
+
+/// The menu's key column: each row's text and the keystroke a click on it
+/// is. The arena list is there in a zone, the news row when there is news.
+fn menu_keys(
+    display: &crate::config::Display,
+    online: bool,
+    has_news: bool,
+) -> Vec<(String, Stroke)> {
+    let mut keys: Vec<(String, Stroke)> = vec![
+        ("Q  = Quit".into(), Stroke::press(KeyCode::KeyQ).typing('q')),
+        ("F1 = Help".into(), Stroke::press(KeyCode::F1)),
+        ("F2 = Stat box".into(), Stroke::press(KeyCode::F2)),
+        (
+            on_off("F3 = Name tags", display.name_tags),
+            Stroke::press(KeyCode::F3),
+        ),
+        (
+            on_off("F4 = Radar", display.radar),
+            Stroke::press(KeyCode::F4),
+        ),
+        (
+            on_off("F5 = Messages", display.messages),
+            Stroke::press(KeyCode::F5),
+        ),
+        (
+            on_off("F8 = Engine sounds", display.engine_sounds),
+            Stroke::press(KeyCode::F8),
+        ),
+    ];
+    if online {
+        keys.push((
+            " A = Arena list".into(),
+            Stroke::press(KeyCode::KeyA).typing('a'),
+        ));
+    }
+    if has_news {
+        keys.push((
+            " N = Zone news".into(),
+            Stroke::press(KeyCode::KeyN).typing('n'),
+        ));
+    }
+    keys.push((
+        " O = Options".into(),
+        Stroke::press(KeyCode::KeyO).typing('o'),
+    ));
+    keys.push((
+        " P = Packs".into(),
+        Stroke::press(KeyCode::KeyP).typing('p'),
+    ));
+    keys.push(("F12= Frame rate".into(), Stroke::press(KeyCode::F12)));
+    keys
+}
+
+/// The menu box's height for `rows` rows of keys: the title, the rows, the
+/// bottom line and "Any other key".
+fn menu_height(rows: usize) -> f32 {
+    20.0 + (rows as f32 + 2.0) * 12.0
 }
 
 /// A menu row for a display switch, with its state in the box's last
@@ -370,7 +401,7 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MenuChoice, flip_display, may_leave, menu_choice, on_off};
+    use super::{MenuChoice, flip_display, may_leave, menu_choice, menu_height, menu_keys, on_off};
     use crate::config::Display;
     use crate::game::input::{Action, InputState, Stroke};
     use crate::game::sandbox::Sandbox;
@@ -434,6 +465,75 @@ mod tests {
         assert!(!s.menu);
         input.press(Stroke::press(KeyCode::F3));
         assert!(input.action_held(Action::Rocket));
+    }
+
+    /// With every row it can have (a zone, with news), the menu sits in the
+    /// top half of a 640x480 view, so the log it puts on screen is still
+    /// below it.
+    #[test]
+    fn the_menu_fits_a_640_by_480_view() {
+        let keys = menu_keys(&Display::default(), true, true);
+        // The ship column is eight ships, its heading and Spectator.
+        let rows = keys.len().max(10);
+        assert!(
+            4.0 + menu_height(rows) <= 480.0 / 2.0,
+            "{rows} rows are {} high",
+            menu_height(rows)
+        );
+    }
+
+    fn menu_up() -> (Sandbox, InputState) {
+        let mut s = Sandbox::for_test();
+        let mut input = InputState::default();
+        input.press(Stroke::press(KeyCode::Escape));
+        s.update(&mut input);
+        input.release(KeyCode::Escape);
+        assert!(s.menu);
+        (s, input)
+    }
+
+    fn tap(s: &mut Sandbox, input: &mut InputState, key: KeyCode) {
+        input.press(Stroke::press(key));
+        s.update(input);
+        input.release(key);
+    }
+
+    /// Shift+F3 or Ctrl+F3 on the menu is not the name-tag switch.
+    #[test]
+    fn only_the_bare_f_key_flips_a_switch() {
+        let (mut s, mut input) = menu_up();
+        for held in [KeyCode::ShiftLeft, KeyCode::ControlLeft] {
+            input.press(Stroke::press(held));
+            tap(&mut s, &mut input, KeyCode::F3);
+            input.release(held);
+            assert!(s.display.name_tags, "{held:?}+F3 flipped it");
+        }
+        assert!(!s.display_changed);
+        tap(&mut s, &mut input, KeyCode::F3);
+        assert!(!s.display.name_tags);
+    }
+
+    /// Esc+PgUp/PgDn size the stat box and keep the size; Ctrl+PgUp/PgDn
+    /// scroll the log instead and leave the box alone.
+    #[test]
+    fn menu_page_keys_size_the_box_and_ctrl_scrolls_the_log() {
+        let (mut s, mut input) = menu_up();
+        let rows = s.display.statbox_rows;
+        tap(&mut s, &mut input, KeyCode::PageUp);
+        assert_eq!(s.display.statbox_rows, rows - 1);
+        assert!(s.display_changed, "the app is told to save it");
+        assert!(s.menu, "the menu stays up");
+        tap(&mut s, &mut input, KeyCode::PageDown);
+        assert_eq!(s.display.statbox_rows, rows);
+        for _ in 0..30 {
+            s.message("a line", crate::game::view::color::WHITE);
+        }
+        input.press(Stroke::press(KeyCode::ControlLeft));
+        tap(&mut s, &mut input, KeyCode::PageUp);
+        tap(&mut s, &mut input, KeyCode::PageUp);
+        input.release(KeyCode::ControlLeft);
+        assert_eq!(s.chat.scrolled(), 2);
+        assert_eq!(s.display.statbox_rows, rows, "the box is left alone");
     }
 
     /// The log hides with Esc+F5 but the menu still shows it.
@@ -504,7 +604,7 @@ mod tests {
         // And the widest lines of the left-hand column: the bottom line, which
         // runs the box's width, and the display switches, which stop short of
         // the ships at column 26.
-        assert!("PgUp/PgDn = Scroll messages".chars().count() <= cols(2.0));
+        assert!("PgUp/PgDn = Adjust stat box".chars().count() <= cols(2.0));
         for on in [true, false] {
             let row = on_off("F8 = Engine sounds", on);
             assert!(row.chars().count() <= 25, "{row:?}");

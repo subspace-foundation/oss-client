@@ -899,6 +899,12 @@ impl ChatLog {
         self.scroll = (self.scroll as isize + rows).clamp(0, max as isize) as usize;
     }
 
+    /// Rows the log is scrolled back from the newest.
+    #[cfg(test)]
+    pub fn scrolled(&self) -> usize {
+        self.scroll
+    }
+
     pub fn scroll_to_bottom(&mut self) {
         self.scroll = 0;
     }

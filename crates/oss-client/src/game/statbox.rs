@@ -15,8 +15,14 @@ const HEADER_HEIGHT: f32 = 14.0;
 /// Room for the selection/spectator marker before each name.
 const MARKER_WIDTH: f32 = 8.0;
 const ROW: f32 = 12.0;
-/// Rows shown at once.
-const ROWS: usize = 20;
+/// Rows shown at once unless the player sets another number (Esc+PgUp/PgDn).
+pub const DEFAULT_ROWS: usize = 20;
+/// The most rows a box may be set to, whatever the view.
+pub const MAX_ROWS: usize = 100;
+/// Where the log's bottom row sits above the view's bottom edge, and the gap
+/// kept between the box and the log's top row.
+const LOG_BOTTOM: f32 = 16.0;
+const LOG_GAP: f32 = 4.0;
 /// Names are cut to this many characters.
 const NAME_CHARS: usize = 12;
 
@@ -147,9 +153,13 @@ fn digits(n: i64) -> f32 {
     n.to_string().len() as f32
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct StatBox {
     pub view: View,
+    /// Rows the player asked for (Esc+PgUp/PgDn), 1 to [`MAX_ROWS`].
+    rows: usize,
+    /// Rows a view the last drawn height fits, at least 1.
+    fit: usize,
     /// Index into the sorted list.
     selected: usize,
     /// First row shown.
@@ -158,7 +168,78 @@ pub struct StatBox {
     selected_pid: Option<i16>,
 }
 
+impl Default for StatBox {
+    fn default() -> Self {
+        Self {
+            view: View::default(),
+            rows: DEFAULT_ROWS,
+            fit: MAX_ROWS,
+            selected: 0,
+            top: 0,
+            selected_pid: None,
+        }
+    }
+}
+
+/// How many rows fit in a view `view_h` units high above a message log of
+/// `log_rows` rows (the typing line included); at least one.
+pub fn rows_fitting(view_h: f32, log_rows: usize) -> usize {
+    let log = LOG_BOTTOM + log_rows as f32 * ROW + LOG_GAP;
+    let room = view_h - log - HEADER_HEIGHT - 2.0 * BORDER;
+    ((room / ROW).floor().max(1.0) as usize).min(MAX_ROWS)
+}
+
 impl StatBox {
+    /// The rows shown now: the player's number, cut to what the view fits.
+    pub fn shown_rows(&self) -> usize {
+        self.rows.min(self.fit).max(1)
+    }
+
+    /// The rows the player asked for.
+    pub fn asked_rows(&self) -> usize {
+        self.rows
+    }
+
+    /// Sets the rows asked for, from the settings: 1 to [`MAX_ROWS`].
+    pub fn set_rows(&mut self, rows: usize) {
+        self.rows = rows.clamp(1, MAX_ROWS);
+    }
+
+    /// The view being drawn is `view_h` high, over a log of `log_rows` rows.
+    pub fn fit_to(&mut self, view_h: f32, log_rows: usize) {
+        self.fit = rows_fitting(view_h, log_rows);
+    }
+
+    /// Esc+PgUp (`grow` false) and Esc+PgDn (`grow` true): one row fewer or
+    /// one more, from what is shown, never past what the view fits. Returns
+    /// whether the number changed.
+    pub fn resize(&mut self, grow: bool) -> bool {
+        let shown = self.shown_rows();
+        let wanted = if grow {
+            (shown + 1).min(self.fit)
+        } else {
+            shown.saturating_sub(1).max(1)
+        };
+        let changed = wanted != self.rows;
+        self.rows = wanted;
+        changed
+    }
+
+    /// Shift+PgUp/PgDn: moves the selection a box's worth of rows; shows the
+    /// box if hidden.
+    pub fn page_selection(&mut self, down: bool) {
+        if self.view == View::Hidden {
+            self.view = View::Names;
+            return;
+        }
+        let step = self.shown_rows();
+        self.selected = if down {
+            self.selected + step
+        } else {
+            self.selected.saturating_sub(step)
+        };
+    }
+
     /// F2: next view.
     pub fn cycle(&mut self) {
         self.view = self.view.next();
@@ -193,10 +274,10 @@ impl StatBox {
         self.selected_pid = order.get(self.selected).map(|e| e.pid);
         if self.selected < self.top {
             self.top = self.selected;
-        } else if self.selected >= self.top + ROWS {
-            self.top = self.selected + 1 - ROWS;
+        } else if self.selected >= self.top + self.shown_rows() {
+            self.top = self.selected + 1 - self.shown_rows();
         }
-        self.top = self.top.min(order.len().saturating_sub(ROWS));
+        self.top = self.top.min(order.len().saturating_sub(self.shown_rows()));
         let mut l = Layout::default();
         let count = players.len().to_string();
         let width = match self.view {
@@ -231,7 +312,13 @@ impl StatBox {
                 self.full(&mut l, &order, my_freq, &count);
                 452.0
             }
-            View::Frequency => frequency(&mut l, &order, my_freq, self.selected_pid),
+            View::Frequency => frequency(
+                &mut l,
+                &order,
+                my_freq,
+                self.selected_pid,
+                self.shown_rows(),
+            ),
             View::Hidden => unreachable!(),
         };
         let bottom = l
@@ -256,7 +343,7 @@ impl StatBox {
             .iter()
             .enumerate()
             .skip(self.top)
-            .take(ROWS)
+            .take(self.shown_rows())
             .enumerate()
         {
             let y = BORDER + HEADER_HEIGHT + 1.0 + row as f32 * ROW;
@@ -271,7 +358,7 @@ impl StatBox {
         let mut lines = 0;
         let mut previous: Option<i16> = order.get(self.top.wrapping_sub(1)).map(|e| e.freq);
         for (i, e) in order.iter().enumerate().skip(self.top) {
-            if lines >= ROWS {
+            if lines >= self.shown_rows() {
                 break;
             }
             if previous != Some(e.freq) {
@@ -293,7 +380,7 @@ impl StatBox {
                 previous = Some(e.freq);
                 y += ROW;
                 lines += 1;
-                if lines >= ROWS {
+                if lines >= self.shown_rows() {
                     break;
                 }
             }
@@ -353,7 +440,13 @@ fn points_width(players: &[Entry]) -> f32 {
 }
 
 /// Frequency: one row per team with summed points, wins, losses and flags.
-fn frequency(l: &mut Layout, order: &[&Entry], my_freq: i16, selected: Option<i16>) -> f32 {
+fn frequency(
+    l: &mut Layout,
+    order: &[&Entry],
+    my_freq: i16,
+    selected: Option<i16>,
+    rows: usize,
+) -> f32 {
     let mut teams: Vec<(i16, i64, i64, i64, i64)> = Vec::new();
     for e in order {
         match teams.iter_mut().find(|t| t.0 == e.freq) {
@@ -386,7 +479,7 @@ fn frequency(l: &mut Layout, order: &[&Entry], my_freq: i16, selected: Option<i1
     l.text(width, y0, Align::Right, color::GREEN, "Flag");
     let selected_freq =
         selected.and_then(|pid| order.iter().find(|e| e.pid == pid).map(|e| e.freq));
-    for (row, &(freq, points, wins, losses, flags)) in teams.iter().take(ROWS).enumerate() {
+    for (row, &(freq, points, wins, losses, flags)) in teams.iter().take(rows).enumerate() {
         let y = BORDER + HEADER_HEIGHT + 1.0 + row as f32 * ROW;
         let c = row_color(freq == my_freq);
         l.text(freq_x, y, Align::Right, c, format!("{freq:4}"));
@@ -527,6 +620,76 @@ mod tests {
         assert!(sb.layout(2, &ps).is_none());
     }
 
+    /// Esc+PgUp/PgDn change the rows one at a time, between one and what the
+    /// view fits; the box then shows that many.
+    #[test]
+    fn the_box_is_sized_within_the_view() {
+        let ps: Vec<Entry> = (0..60)
+            .map(|i| p(i, &format!("p{i:02}"), 0, 0, 0, 0))
+            .collect();
+        let mut sb = StatBox::default();
+        assert_eq!(sb.shown_rows(), DEFAULT_ROWS);
+        assert!(sb.resize(false));
+        assert_eq!(names(&sb.layout(0, &ps).unwrap()).len(), DEFAULT_ROWS - 1);
+        for _ in 0..200 {
+            sb.resize(false);
+        }
+        assert_eq!(sb.asked_rows(), 1, "never fewer than one");
+        assert!(!sb.resize(false));
+        // A 640x480 view fits what is left above the log: five rows and the
+        // typing line there.
+        sb.fit_to(480.0, 6);
+        let fit = rows_fitting(480.0, 6);
+        assert!((DEFAULT_ROWS..40).contains(&fit), "{fit}");
+        // The box at its largest ends above the log's top row, at any height.
+        for h in [480.0f32, 768.0, 1080.0, 1440.0] {
+            let log_rows = h as usize / 100 + 2;
+            let n = rows_fitting(h, log_rows);
+            let bottom = 2.0 * BORDER + HEADER_HEIGHT + n as f32 * ROW;
+            let log_top = h - LOG_BOTTOM - log_rows as f32 * ROW;
+            assert!(
+                bottom <= log_top,
+                "{h}: box ends at {bottom}, log starts at {log_top}"
+            );
+        }
+        for _ in 0..200 {
+            sb.resize(true);
+        }
+        assert_eq!(sb.asked_rows(), fit, "never more than the view fits");
+        assert_eq!(names(&sb.layout(0, &ps).unwrap()).len(), fit);
+        // A number saved on a taller screen is cut to a shorter one, not lost.
+        sb.set_rows(80);
+        assert_eq!(sb.asked_rows(), 80);
+        assert_eq!(sb.shown_rows(), fit);
+        sb.set_rows(0);
+        assert_eq!(sb.asked_rows(), 1);
+    }
+
+    /// Shift+PgUp/PgDn move the selection a box at a time.
+    #[test]
+    fn shift_paging_moves_a_box_at_a_time() {
+        let ps: Vec<Entry> = (0..60)
+            .map(|i| p(i, &format!("p{i:02}"), 0, 0, 0, 0))
+            .collect();
+        let mut sb = StatBox::default();
+        sb.set_rows(10);
+        sb.layout(0, &ps);
+        sb.page_selection(true);
+        sb.layout(0, &ps);
+        assert_eq!(sb.selected(), Some(10));
+        sb.page_selection(true);
+        sb.page_selection(false);
+        sb.layout(0, &ps);
+        assert_eq!(sb.selected(), Some(10));
+        sb.page_selection(false);
+        sb.page_selection(false);
+        sb.layout(0, &ps);
+        assert_eq!(sb.selected(), Some(0), "stops at the top");
+        sb.view = View::Hidden;
+        sb.page_selection(true);
+        assert_eq!(sb.view, View::Names, "a hidden box shows first");
+    }
+
     #[test]
     fn selection_scrolls_and_reports_the_player() {
         let ps: Vec<Entry> = (0..30)
@@ -539,7 +702,7 @@ mod tests {
         let l = sb.layout(0, &ps).unwrap();
         assert_eq!(sb.selected(), Some(25));
         let shown = names(&l);
-        assert_eq!(shown.len(), ROWS);
+        assert_eq!(shown.len(), DEFAULT_ROWS);
         assert_eq!(shown.last().map(String::as_str), Some("p25"));
         assert_eq!(l.markers.len(), 1);
         for _ in 0..100 {

@@ -34,6 +34,8 @@
 %Y %KB_CYCLE %WPlayer list: the next view
 %Y %KB_PREV %WPlayer list: previous player
 %Y %KB_NEXT %WPlayer list: next player
+%Y %KB_STATBOX_PAGE_UP %WPlayer list: a page up
+%Y %KB_STATBOX_PAGE_DOWN %WPlayer list: a page down
 %Y %KB_PLAY %WSpectator mode on and off
 %Y %KB_SHOW_FPS %WFrame rate and ping; again for more
 %Y %KB_ZOOM_IN %WZoom in
