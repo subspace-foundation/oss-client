@@ -250,7 +250,8 @@ pub struct Config {
     /// `[display]`: the Esc menu's display switches.
     pub display: Display,
     /// `[profile] banner`: the file holding your banner, a 12x8 picture
-    /// sent to each arena you enter and again with Esc+B. `None` for none.
+    /// sent to each arena while you are a spectator there (the only time a
+    /// zone takes one) and again with Esc+B. `None` for none.
     pub banner: Option<String>,
 }
 

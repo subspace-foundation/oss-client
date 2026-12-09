@@ -366,12 +366,12 @@ pub fn bmp_palette(data: &[u8]) -> Option<[[u8; 3]; 256]> {
     if data.get(..2)? != b"BM" || u16_at(28)? != 8 {
         return None;
     }
-    let header = u32_at(14)? as usize;
+    let start = usize::try_from(u32_at(14)?).ok()?.checked_add(14)?;
     let used = match u32_at(46)? {
         0 => 256,
         n => (n as usize).min(256),
     };
-    let table = data.get(14 + header..14 + header + used * 4)?;
+    let table = data.get(start..start.checked_add(used * 4)?)?;
     let mut out = [[0u8; 3]; 256];
     for (rgb, [b, g, r, _]) in out.iter_mut().zip(table.as_chunks::<4>().0) {
         *rgb = [*r, *g, *b];

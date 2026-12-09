@@ -193,6 +193,9 @@ pub struct Sandbox {
     /// Your banner's file (`[profile] banner`), sent to each arena you enter
     /// and with Esc+B.
     pub banner_file: Option<std::path::PathBuf>,
+    /// This arena has not had your banner yet: it goes once you are a
+    /// spectator, the only time a zone takes one.
+    banner_due: bool,
     /// Keys the menu used this frame, which then drive nothing until let go.
     keys_taken: Vec<KeyCode>,
     /// `?ignore` and Esc+I: whose lines and which lines are hidden.
@@ -599,6 +602,7 @@ impl Sandbox {
             display: Default::default(),
             display_changed: false,
             banner_file: None,
+            banner_due: false,
             keys_taken: Vec::new(),
             chat_filters: chat::Filters::default(),
             centre_note: None,
@@ -994,10 +998,7 @@ impl Sandbox {
             .banner_palette
             .as_deref()
             .ok_or("The game's colours (tiles.bm2) are missing, so no banner can be made")?;
-        let data = std::fs::read(path)
-            .map_err(|e| format!("Couldn't read the banner {}: {e}", path.display()))?;
-        let img = oss_assets::decode_image(&data)
-            .map_err(|e| format!("The banner {} isn't a picture: {e}", path.display()))?;
+        let img = banner::read_file(path)?;
         let pixels = banner::from_image(&img, palette)?;
         let net = self
             .net
@@ -1006,6 +1007,20 @@ impl Sandbox {
             .ok_or("A banner goes to a zone, and there is none here")?;
         net.session.set_banner(&pixels);
         Ok(())
+    }
+
+    /// Sends your banner to this arena if it has not had it and you are a
+    /// spectator: a zone refuses a banner from a player in a ship, so one
+    /// who enters in a ship sends it on first going to spectator. Tried once
+    /// an arena; a failure goes to the log (Esc+B says it to the player).
+    pub(super) fn send_banner_if_due(&mut self) {
+        if !self.banner_due || !self.spectating {
+            return;
+        }
+        self.banner_due = false;
+        if let Err(e) = self.send_banner() {
+            log::warn!("banner not sent: {e}");
+        }
     }
 
     /// A chat line from the zone. Packs hear every line; the filters
@@ -1948,12 +1963,8 @@ impl Sandbox {
                 SessionEvent::Playing if self.arena_change => {
                     self.arena_change = false;
                     self.enter_arena();
-                    // Your banner goes to each arena, as the original sends it.
-                    if self.banner_file.is_some()
-                        && let Err(e) = self.send_banner()
-                    {
-                        log::warn!("banner not sent: {e}");
-                    }
+                    self.banner_due = self.banner_file.is_some();
+                    self.send_banner_if_due();
                 }
                 SessionEvent::PlayerEntered(pid) => {
                     let Some(p) = self
@@ -1989,6 +2000,7 @@ impl Sandbox {
                         self.world.ships.remove(i);
                         add_own_ship(&mut self.world, self.me_id, ship, freq as u16);
                         self.spectating = ship == SPECTATOR;
+                        self.send_banner_if_due();
                         if !self.spectating {
                             self.last_ship = ship;
                             self.spawn_warp_effect();

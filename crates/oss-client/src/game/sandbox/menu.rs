@@ -679,6 +679,108 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A sandbox with a zone session behind it, a palette with colour 5 a
+    /// clear red, and a 12x8 banner file of that red (with a 4x4 one for a
+    /// wrong size), in its own folder.
+    fn with_session_and_banner() -> (Sandbox, oss_net::Server<u8>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "oss-banner-net-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("mine.bmp");
+        std::fs::write(&file, bmp24(12, 8, [199, 12, 9])).unwrap();
+        let mut palette = [[0u8; 3]; 256];
+        palette[5] = [200, 10, 10];
+        let mut s = Sandbox::for_test();
+        s.art.banner_palette = Some(Box::new(palette));
+        s.banner_file = Some(file);
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        s.net = Some(crate::game::online::Online::detached(session));
+        let mut server = oss_net::Server::new(oss_net::Config::server());
+        server.add_acceptor(Box::new(oss_net::VieAcceptor::default()));
+        (s, server, dir)
+    }
+
+    /// Runs the session against `server` for a few simulated seconds and
+    /// returns the banners it received (C2S `0x19`).
+    fn banners_sent(s: &mut Sandbox, server: &mut oss_net::Server<u8>) -> Vec<[u8; 96]> {
+        let session = &mut s.net.as_mut().unwrap().session;
+        let mut got = Vec::new();
+        for now in (10..3_000).step_by(10) {
+            session.tick(now);
+            session.flush(now);
+            server.tick(now);
+            while let Some(d) = session.poll_transmit() {
+                server.handle_datagram(now, 0, &d);
+            }
+            while let Some((_, e)) = server.poll_event() {
+                if let oss_net::Event::Packet(p) = e
+                    && let Ok(oss_proto::C2SPacket::SetBanner(b)) = oss_proto::C2SPacket::decode(&p)
+                {
+                    got.push(b.banner.0);
+                }
+            }
+            while let Some((_, d)) = server.poll_transmit() {
+                session.handle_datagram(now, &d);
+            }
+        }
+        got
+    }
+
+    /// Esc+B sends the file's pixels, matched to the palette, as C2S `0x19`.
+    #[test]
+    fn esc_b_sends_the_files_pixels() {
+        let (mut s, mut server, dir) = with_session_and_banner();
+        let mut input = InputState::default();
+        s.menu = true;
+        input.press(Stroke::press(KeyCode::KeyB).typing('b'));
+        s.update(&mut input);
+        assert!(
+            shown(&s).iter().any(|l| l.contains("Banner sent")),
+            "{:?}",
+            shown(&s)
+        );
+        assert_eq!(banners_sent(&mut s, &mut server), vec![[5u8; 96]]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Entering an arena in a ship holds the banner back (a zone would
+    /// refuse it), and the first switch to spectator sends it, once.
+    #[test]
+    fn the_banner_waits_for_spectator_mode() {
+        let (mut s, mut server, dir) = with_session_and_banner();
+        s.spectating = false;
+        s.banner_due = true;
+        s.send_banner_if_due();
+        assert!(
+            banners_sent(&mut s, &mut server).is_empty(),
+            "not in a ship"
+        );
+        s.spectating = true;
+        s.send_banner_if_due();
+        s.send_banner_if_due();
+        assert_eq!(banners_sent(&mut s, &mut server), vec![[5u8; 96]], "once");
+        // Entering as a spectator sends it straight away.
+        s.banner_due = true;
+        s.send_banner_if_due();
+        assert_eq!(banners_sent(&mut s, &mut server).len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A file over the cap is refused before it is decoded.
+    #[test]
+    fn a_huge_banner_file_is_refused() {
+        let (mut s, _server, dir) = with_session_and_banner();
+        let big = dir.join("big.bmp");
+        std::fs::write(&big, vec![0u8; 70 * 1024]).unwrap();
+        s.banner_file = Some(big);
+        let e = s.send_banner().unwrap_err();
+        assert!(e.contains("64 KiB"), "{e}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// A 24-bit BMP of one colour.
     fn bmp24(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
         let row = (w * 3).div_ceil(4) * 4;

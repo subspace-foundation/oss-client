@@ -110,12 +110,13 @@ Sort, Team Sort and Full views (F2). Yours is a file named in the `[profile]` se
 banner = mybanner.png
 ```
 
-It's a 12x8 PNG or BMP. A relative path is read from beside the settings file. Each pixel is
-matched to the nearest of the game's 256 colours, and a see-through pixel becomes colour 0. The
-client sends it to each arena you enter, and again when you press Esc then B, which also says
-in the chat whether it went. Zones take a banner while you're a spectator and show it once
-you're in a ship, and a zone may set rules on who can have one. There's no banner editor: draw
-the picture in any paint program.
+It's a 12x8 PNG or BMP, under 64 KiB. A relative path is read from beside the settings file.
+Each pixel is matched to the nearest of the game's 256 colours, and a see-through pixel becomes
+colour 0. A zone only takes a banner from a spectator, so the client sends yours to each arena
+while you're one: on entering if you come in as a spectator, otherwise the first time you switch
+to spectator there. Esc then B sends it again and says in the chat whether it went. A zone shows
+your banner once you're in a ship, and may set rules on who can have one. There's no banner
+editor: draw the picture in any paint program.
 
 ### Lighting
 

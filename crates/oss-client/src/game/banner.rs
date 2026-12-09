@@ -20,18 +20,67 @@ pub fn colour(palette: &Palette, index: u8) -> [f32; 4] {
 
 /// A banner as runs of one colour along each row: (x, y, length, index),
 /// so a row of one colour is one rectangle rather than twelve.
-pub fn runs(pixels: &[u8; BANNER_BYTES]) -> Vec<(usize, usize, usize, u8)> {
-    let mut out = Vec::new();
-    for (y, row) in pixels.as_chunks::<BANNER_WIDTH>().0.iter().enumerate() {
-        let mut x = 0;
-        while x < BANNER_WIDTH {
-            let index = row[x];
-            let len = row[x..].iter().take_while(|&&i| i == index).count();
-            out.push((x, y, len, index));
-            x += len;
-        }
+pub fn runs(pixels: &[u8; BANNER_BYTES]) -> impl Iterator<Item = (usize, usize, usize, u8)> + '_ {
+    pixels
+        .as_chunks::<BANNER_WIDTH>()
+        .0
+        .iter()
+        .enumerate()
+        .flat_map(|(y, row)| {
+            let mut x = 0;
+            std::iter::from_fn(move || {
+                let index = *row.get(x)?;
+                let len = row[x..].iter().take_while(|&&i| i == index).count();
+                let run = (x, y, len, index);
+                x += len;
+                Some(run)
+            })
+        })
+}
+
+/// The most bytes a banner file may have. A 12x8 PNG or BMP is a few
+/// hundred; this leaves room for a paint program's extras.
+pub const MAX_FILE_BYTES: u64 = 64 * 1024;
+
+/// Reads a banner file, at most [`MAX_FILE_BYTES`] of it, and checks it is
+/// a PNG or BMP of 12x8 from its header before decoding it.
+pub fn read_file(path: &std::path::Path) -> Result<Image, String> {
+    use std::io::Read;
+    let shown = path.display();
+    let file =
+        std::fs::File::open(path).map_err(|e| format!("Couldn't read the banner {shown}: {e}"))?;
+    let mut data = Vec::new();
+    file.take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| format!("Couldn't read the banner {shown}: {e}"))?;
+    if data.len() as u64 > MAX_FILE_BYTES {
+        return Err(format!(
+            "The banner {shown} is over {} KiB; a 12x8 picture is far smaller",
+            MAX_FILE_BYTES / 1024
+        ));
     }
-    out
+    let (w, h) = header_size(&data)
+        .ok_or_else(|| format!("The banner {shown} isn't a PNG or BMP picture"))?;
+    if (w as usize, h as usize) != (BANNER_WIDTH, BANNER_HEIGHT) {
+        return Err(format!(
+            "a banner is {BANNER_WIDTH}x{BANNER_HEIGHT} pixels; this picture is {w}x{h}"
+        ));
+    }
+    oss_assets::decode_image(&data).map_err(|e| format!("The banner {shown} isn't a picture: {e}"))
+}
+
+/// A PNG's or BMP's width and height from its header, without decoding it;
+/// `None` for anything else.
+fn header_size(data: &[u8]) -> Option<(u32, u32)> {
+    let be = |at: usize| Some(u32::from_be_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let le = |at: usize| Some(i32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    if data.starts_with(b"\x89PNG\r\n\x1a\n") && data.get(12..16)? == b"IHDR" {
+        Some((be(16)?, be(20)?))
+    } else if data.starts_with(b"BM") {
+        Some((le(18)?.unsigned_abs(), le(22)?.unsigned_abs()))
+    } else {
+        None
+    }
 }
 
 /// The player's picture as a banner: it must be exactly 12×8, and each
@@ -123,12 +172,28 @@ mod tests {
         assert!(distinct.len() > 200, "{} colours", distinct.len());
     }
 
+    /// Sizes come from the header alone; only PNG and BMP have one.
+    #[test]
+    fn a_header_gives_the_size() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&12u32.to_be_bytes());
+        png.extend_from_slice(&8u32.to_be_bytes());
+        assert_eq!(header_size(&png), Some((12, 8)));
+        let mut bmp = b"BM".to_vec();
+        bmp.extend_from_slice(&[0; 16]);
+        bmp.extend_from_slice(&12i32.to_le_bytes());
+        bmp.extend_from_slice(&(-8i32).to_le_bytes());
+        assert_eq!(header_size(&bmp), Some((12, 8)), "top-down");
+        assert_eq!(header_size(b"GIF89a\x0c\0\x08\0"), None);
+        assert_eq!(header_size(b"BM"), None);
+    }
+
     /// Runs cover every pixel once, each row on its own.
     #[test]
     fn runs_cover_each_row() {
         let mut pixels = [3u8; BANNER_BYTES];
         pixels[5] = 9;
-        let runs = runs(&pixels);
+        let runs: Vec<_> = runs(&pixels).collect();
         assert_eq!(runs[..3], [(0, 0, 5, 3), (5, 0, 1, 9), (6, 0, 6, 3)]);
         assert_eq!(runs.len(), 3 + (BANNER_HEIGHT - 1));
         let covered: usize = runs.iter().map(|r| r.2).sum();
