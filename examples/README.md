@@ -22,7 +22,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Arena Board](arena-board) | `foundation.arena-board` | 1.0.1 | `4aa8f1be1d312ec27b79657ed7ae932c8b62c617430873f0e1419218865f06ad` |
 | [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `3106d5f02a1e68b84a18ecf2953738ac1da04b7c333f308b0f38ef82249399dc` |
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
-| [Round HUD](round-hud) | `foundation.round-hud` | 1.0.1 | `e456d5953435cfc92ed63c678639f47a6c32359c056b4bf0e6c9e9e25ba7dda6` |
+| [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.0 | `f1fea2e50bb1b2029e05b2133d6005e5c11c2dbf2cf44baa736baf72aa95f52b` |
 | [Orbital Exchange](shop) | `example.shop` | 0.1.3 | `63ea9a0304fe1c6169243917f02f99eebafa7c9e81944384a43efa9dd08f521d` |
 
@@ -167,8 +167,13 @@ nothing is copied. They need a client that supports API 2.
 - **Round HUD** (a game-mode HUD): timed rounds run by the pack: a warm-up that counts down 3,
   2, 1 and GO, a two-minute round in which each kill scores for the killer's team, team bars
   with a rising "+1", a clock that turns red with a tick in the last ten seconds, and a
-  banner for the winner. When the zone shows a timer or team scores, it shows those instead.
-  The key starts a short preview round with pretend kills.
+  banner for the winner. When the zone runs a game mode and sends
+  [`game-hud`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/game-hud.md)
+  `DATA`, it shows the zone's phase, clock, objective and team scores instead, with the zone's
+  banners and "+N" pops, and goes back to its own round after 15 seconds without a
+  `HUD_STATE` or on leaving the arena; the markers and track of game-hud 0.2.0 are Escort
+  HUD's. When the zone only shows a timer or team scores, it shows those. The key starts a
+  short preview round with pretend kills.
 - **Escort HUD** (a game-mode HUD): the client side of a zone's Escort game, drawn from the
   [`game-hud`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/game-hud.md)
   messages it sends. The beacon turns through a 40-frame sheet in your team's colour as it
