@@ -55,6 +55,14 @@ const TICK: Duration = Duration::from_millis(10);
 const MAX_TICKS_PER_FRAME: u32 = 25;
 /// The most real time one frame counts; a longer stall is cut to this.
 const LONGEST_FRAME: Duration = Duration::from_millis(250);
+/// While the window can't be seen (a hidden browser tab, a minimised
+/// window), a frame counts this much real time, and runs this many ticks.
+/// A browser runs a hidden tab's timers about once a second; with the cut
+/// above its ship flew a quarter of each second, and its position packets,
+/// stamped with the real time, made viewers' copies hop back every second
+/// (oss-client#272). Two seconds keeps the ship in real time at that rate.
+const HIDDEN_LONGEST_FRAME: Duration = Duration::from_secs(2);
+const HIDDEN_MAX_TICKS_PER_FRAME: u32 = 200;
 /// Spectator camera speed, pixels per second.
 const SPEC_SPEED: f32 = 1200.0;
 
@@ -244,6 +252,12 @@ pub struct Sandbox {
     brick_count: usize,
     last: Instant,
     acc: Duration,
+    /// The window can't be seen ([`Sandbox::set_hidden`]).
+    hidden: bool,
+    /// Hidden, a frame came later than [`HIDDEN_LONGEST_FRAME`]: the ship
+    /// could not be kept in real time, so it was stopped where it was, and
+    /// viewers see it still rather than flying on and hopping back.
+    stopped_hidden: bool,
     pub(super) clock: f32,
     pub(super) effects: Vec<Effect>,
     pub(super) menu: bool,
@@ -626,6 +640,8 @@ impl Sandbox {
             brick_count: 0,
             last: Instant::now(),
             acc: Duration::ZERO,
+            hidden: false,
+            stopped_hidden: false,
             clock: 0.0,
             effects: Vec::new(),
             menu: false,
@@ -1098,10 +1114,40 @@ impl Sandbox {
         }
     }
 
+    /// The window can or can't be seen (`WindowEvent::Occluded`). Hidden, the
+    /// ship gets no keys (a hidden browser tab gets no key-ups, so a key held
+    /// when it went would hold on), and each frame catches up more real time
+    /// ([`HIDDEN_LONGEST_FRAME`]).
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+        if !hidden {
+            self.stopped_hidden = false;
+        }
+    }
+
     /// Handles UI keys, the network and advances the simulation to the current time.
     pub fn update(&mut self, input: &mut InputState) {
-        let now = Instant::now();
-        let dt = now.saturating_duration_since(self.last).min(LONGEST_FRAME);
+        self.update_at(input, Instant::now());
+    }
+
+    /// [`Sandbox::update`] at `now`: tests drive frames with gaps of their own.
+    fn update_at(&mut self, input: &mut InputState, now: Instant) {
+        let gap = now.saturating_duration_since(self.last);
+        let (longest, max_ticks) = if self.hidden {
+            (HIDDEN_LONGEST_FRAME, HIDDEN_MAX_TICKS_PER_FRAME)
+        } else {
+            (LONGEST_FRAME, MAX_TICKS_PER_FRAME)
+        };
+        let dt = gap.min(longest);
+        if self.hidden && gap > longest {
+            self.stopped_hidden = true;
+        }
+        if self.stopped_hidden
+            && !self.spectating
+            && let Some(i) = self.world.ship_index(self.me_id)
+        {
+            self.world.ships[i].vel = Default::default();
+        }
         self.last = now;
         self.clock += dt.as_secs_f32();
         if let Some(line) = self.pacing.updated(now) {
@@ -1273,7 +1319,7 @@ impl Sandbox {
         self.sync_clock(dt);
         let mut ticks = 0;
         while self.acc >= TICK {
-            let mut ship_input = if self.spectating {
+            let mut ship_input = if self.spectating || self.hidden {
                 ShipInput::default()
             } else {
                 let mut i = input.ship_input(self.tick_edges.waiting());
@@ -1343,7 +1389,7 @@ impl Sandbox {
             }
             self.acc -= TICK;
             ticks += 1;
-            if ticks >= MAX_TICKS_PER_FRAME {
+            if ticks >= max_ticks {
                 self.acc = Duration::ZERO;
                 break;
             }
@@ -4184,5 +4230,101 @@ mod tests {
     fn direction_interpolates_the_short_way() {
         assert_eq!(lerp_direction(39_500, 500, 0.5), 0);
         assert_eq!(lerp_direction(0, 10_000, 0.5), 5);
+    }
+}
+
+/// A hidden window (oss-client#272): the ship stays in real time while the
+/// browser runs the tab about once a second, stops when it can't, and flies
+/// on no key held from before.
+#[cfg(test)]
+mod hidden_tests {
+    use super::*;
+    use oss_sim::{Pos, Vel};
+    use winit::keyboard::KeyCode;
+
+    /// A sandbox with our ship in play at `at` (pixels) moving at `vel`
+    /// (pixels per 10 s, the wire's unit), its clock at `t0`.
+    fn flying(at: (i32, i32), vel: (i32, i32)) -> (Sandbox, Instant) {
+        let mut s = Sandbox::for_test();
+        s.spectating = false;
+        let i = s.me_index();
+        s.world.ships[i].pos = Pos::from_pixels(at.0, at.1);
+        s.world.ships[i].vel = Vel::from_wire(vel.0, vel.1);
+        let t0 = Instant::now();
+        s.last = t0;
+        (s, t0)
+    }
+
+    /// What our next position packet would carry: place and velocity, the
+    /// packet's own fields.
+    fn packet(s: &Sandbox) -> (i16, i16, i16, i16) {
+        let p = own_position(s.me(), None);
+        (p.x, p.y, p.x_speed, p.y_speed)
+    }
+
+    /// Hidden, with a frame a second: each packet's place is where the one
+    /// before, stamped a second earlier, said the ship would be by now, so a
+    /// viewer's copy flies on and never hops back.
+    #[test]
+    fn a_hidden_ship_keeps_to_real_time() {
+        let (mut s, t0) = flying((8192, 5000), (1000, 0));
+        s.set_hidden(true);
+        let mut input = InputState::default();
+        let mut sent = vec![packet(&s)];
+        for k in 1..=5 {
+            s.update_at(&mut input, t0 + Duration::from_secs(k));
+            sent.push(packet(&s));
+        }
+        for w in sent.windows(2) {
+            let (before, now) = (w[0], w[1]);
+            // pixels per 10 s, over one second
+            let ahead = i32::from(before.0) + i32::from(before.2) / 10;
+            assert!(
+                (i32::from(now.0) - ahead).abs() <= 2,
+                "a viewer showed x {ahead} by now; the packet says {}: {sent:?}",
+                now.0
+            );
+            assert!(now.2 > 0, "still flying: {sent:?}");
+        }
+        assert!(!s.stopped_hidden);
+    }
+
+    /// Hidden for longer than a frame can catch up (a browser's timers run
+    /// once a minute after a while): the ship stops where it is, and its
+    /// packets say so, instead of flying on for viewers and jumping back.
+    #[test]
+    fn a_ship_hidden_too_long_is_shown_stopped() {
+        let (mut s, t0) = flying((8192, 5000), (1000, 0));
+        s.set_hidden(true);
+        let mut input = InputState::default();
+        s.update_at(&mut input, t0 + Duration::from_secs(60));
+        let first = packet(&s);
+        assert_eq!((first.2, first.3), (0, 0), "stopped: {first:?}");
+        s.update_at(&mut input, t0 + Duration::from_secs(120));
+        assert_eq!(packet(&s), first, "and it stays where it stopped");
+        // Seen again, it flies as usual.
+        s.set_hidden(false);
+        assert!(!s.stopped_hidden);
+    }
+
+    /// Thrust held as the tab went: hidden, the ship coasts at the speed it
+    /// had and doesn't speed up on the stale key. Seen, the same key does.
+    #[test]
+    fn a_key_held_when_hidden_does_not_fly_the_ship() {
+        let speed = |s: &Sandbox| s.me().vel.to_wire().length();
+        let mut input = InputState::default();
+        input.press(Stroke::press(KeyCode::ArrowUp));
+
+        let (mut seen, t0) = flying((8192, 5000), (0, -200));
+        let before = speed(&seen);
+        seen.update_at(&mut input, t0 + Duration::from_millis(200));
+        assert!(speed(&seen) > before, "the key is thrust while seen");
+
+        let (mut hidden, t0) = flying((8192, 5000), (0, -200));
+        hidden.set_hidden(true);
+        for k in 1..=3 {
+            hidden.update_at(&mut input, t0 + Duration::from_secs(k));
+        }
+        assert_eq!(speed(&hidden), before, "it coasts");
     }
 }

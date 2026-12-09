@@ -1029,6 +1029,12 @@ impl ApplicationHandler<AppEvent> for App {
                 }
             }
             WindowEvent::Occluded(hidden) => {
+                // A hidden browser tab gets no key-ups: what was held when it
+                // went is let go, and the game flies on with no keys
+                // (oss-client#272).
+                if hidden {
+                    self.input.clear();
+                }
                 if let Some(run) = self.running.as_mut() {
                     run.occluded = hidden;
                     if !hidden {
@@ -1688,6 +1694,9 @@ impl App {
 
         let stars = match &mut run.screen {
             Screen::Game(game) => {
+                // Also for a game that began while hidden, which had no
+                // `Occluded` event of its own.
+                game.set_hidden(run.occluded);
                 if self.settings.is_none() {
                     // A click on the Esc menu becomes the keystroke that row
                     // answers to, put on the queue in front of everything the
