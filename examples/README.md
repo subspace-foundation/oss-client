@@ -24,7 +24,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.1 | `65e036cb870d3c0cc9747dd81af2f4bd5dc9f4c1d3a34f04969c89a66e9adbe5` |
-| [Orbital Exchange](shop) | `example.shop` | 0.1.3 | `63ea9a0304fe1c6169243917f02f99eebafa7c9e81944384a43efa9dd08f521d` |
+| [Orbital Exchange](shop) | `example.shop` | 0.2.0 | `d5729d3444a8f9e722deff9af0f43f3e1c33feb29ceee56583231b19933cdc7c` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -193,7 +193,13 @@ nothing is copied. They need a client that supports API 2.
   the zone requires the pack) there is no key, since the function keys packs can bind are
   shared, and the button is the way in. Trading is always a click. Every
   refusal the zone can send shows as a plain sentence, and a reply that never comes is
-  reported. Usable items get an ability bar with their cooldowns. Needs a zone running
+  reported. Usable items get an ability bar with their cooldowns. It speaks shop 0.2:
+  a zone's `REWARD` (money or exp, with why: a kill, time online, an objective, or the
+  zone's own text) rises from the credits as a toast, joined by any more within a second,
+  with one quiet sound, and the panel counts the session's earnings since entering the
+  arena. The player's exp shows when the zone's `INVENTORY` carries it. From a 0.1 zone,
+  which never says why, a money change outside the player's own trade is toasted the same
+  way, and the inventory after a trade never is. Needs a zone running
   oss-server's `items` module with a catalogue (its `zone/conf/items.conf` is a sample).
   Its art and sounds are drawn procedurally by
   [scripts/example-shop-art.py](../scripts/example-shop-art.py); no image-generation model
@@ -236,6 +242,7 @@ the seven images as committed. Only the PNGs' compressed bytes differ, by zlib b
 | `shop/sounds/sell.wav` | 0.36 s sell tone, 22 kHz mono | `audio`: three falling notes |
 | `shop/sounds/refuse.wav` | 0.28 s refusal tone, 22 kHz mono | `audio`: two low notes |
 | `shop/sounds/ready.wav` | 0.32 s ability-ready chime, 22 kHz mono | `audio`: two notes, a fifth apart |
+| `shop/sounds/reward.wav` | 0.32 s reward tone, 22 kHz mono, played quietly | `audio`: two soft rising notes a sixth apart (added in 0.2.0) |
 
 New art for the pack is made with [`tools/pack-art`](../tools/pack-art), and its provenance
 lines are added here.

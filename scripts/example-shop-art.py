@@ -186,3 +186,5 @@ audio("buy", [(0, .18, 523), (.055, .23, 784), (.11, .29, 1047)])
 audio("sell", [(0, .18, 740), (.07, .20, 554), (.12, .24, 440)])
 audio("refuse", [(0, .17, 164), (.075, .21, 123)])
 audio("ready", [(0, .14, 660), (.075, .24, 990)])
+# A reward: two soft, rising notes a sixth apart, played quietly.
+audio("reward", [(0, .12, 784), (.06, .26, 1319)])

@@ -101,9 +101,23 @@ fn wire() -> Script<ClientApi> {
     script
 }
 
-fn vectors() -> serde_json::Value {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/shop/messages.json");
+fn vectors_in(file: &str) -> serde_json::Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/vectors/shop")
+        .join(file);
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+fn vectors() -> serde_json::Value {
+    vectors_in("messages.json")
+}
+
+/// The cases of both message files: 0.1's, and 0.2's exp and `REWARD`.
+fn all_cases() -> Vec<serde_json::Value> {
+    ["messages.json", "rewards.json"]
+        .iter()
+        .flat_map(|f| vectors_in(f)["cases"].as_array().unwrap().clone())
+        .collect()
 }
 
 /// Every decode vector through the pack's own decoder: each message it
@@ -112,7 +126,7 @@ fn vectors() -> serde_json::Value {
 fn the_decoder_passes_the_spec_vectors() {
     let mut w = wire();
     let mut n = 0;
-    for case in vectors()["cases"].as_array().unwrap() {
+    for case in &all_cases() {
         if case["op"] != "decode" {
             continue;
         }
@@ -130,7 +144,7 @@ fn the_decoder_passes_the_spec_vectors() {
         let got = json(got.first().unwrap_or(&Value::Nil));
         assert_eq!(got, floats(&want["ok"]), "{id}");
     }
-    assert_eq!(n, 51, "decode cases");
+    assert_eq!(n, 69, "decode cases");
 }
 
 /// The requests the pack sends, against the encode vectors for the client's
@@ -333,8 +347,18 @@ impl Run {
         Self::with(|_| {})
     }
 
+    /// A run under `limits` in place of the tests' (which leave the
+    /// wall-clock checks off).
+    fn with_limits(limits: Limits) -> Self {
+        Self::build(|_| {}, limits)
+    }
+
     /// A run whose client state `change` adjusts first.
     fn with(change: impl FnOnce(&mut ClientState)) -> Self {
+        Self::build(change, limits())
+    }
+
+    fn build(change: impl FnOnce(&mut ClientState), limits: Limits) -> Self {
         let files = files();
         let images = files
             .iter()
@@ -361,7 +385,7 @@ impl Run {
         };
         change(&mut state);
         let api = ClientApi::new(state);
-        let (script, load) = Script::load(api, &source, files, limits(), 0);
+        let (script, load) = Script::load(api, &source, files, limits, 0);
         let mut run = Self {
             script,
             now: 0,
@@ -1121,4 +1145,247 @@ fn inventories_of_two_hulls_are_both_kept() {
     assert!(r.shows("1 / 200"), "{:?}", r.texts);
     r.click("hull:1");
     assert!(r.shows("1 / 100") && r.shows("x2"), "{:?}", r.texts);
+}
+
+/// How many times `sound` played since the run began.
+fn plays(r: &Run, sound: &str) -> usize {
+    r.sounds.iter().filter(|s| s.as_str() == sound).count()
+}
+
+/// A reward the zone pays, then a loss: each is a toast beside the credits
+/// and the session's earnings, with one quiet sound.
+#[test]
+fn a_reward_and_a_loss_are_toasted_and_counted() {
+    let mut r = in_shop();
+    assert!(r.shows("Session +0"), "{:?}", r.texts);
+    assert!(!r.shows("EXP"), "no experience is sent: {:?}", r.texts);
+    r.ext(&inventory(1050, 0, &[]));
+    assert!(r.shows("1,050") && r.shows("+50"), "{:?}", r.texts);
+    assert!(r.shows("Session +50"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 1);
+    // A second later, a loss: its own toast and sound.
+    r.run(1000);
+    r.ext(&inventory(1020, 0, &[]));
+    assert!(r.shows("-30") && r.shows("Session +20"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 2);
+    // An arena change starts the session afresh.
+    r.call("on_arena_leave", &[]);
+    r.call("on_arena_enter", &[Value::String(b"Arena Two".to_vec())]);
+    r.ext(&shop_catalog());
+    r.ext(&inventory(1020, 0, &[]));
+    assert!(r.shows("Session +0") && !r.shows("-30"), "{:?}", r.texts);
+}
+
+/// Rewards within a second are one toast with one sound.
+#[test]
+fn a_burst_of_rewards_is_one_toast() {
+    let mut r = in_shop();
+    for money in [1010, 1030, 1060] {
+        let o = r.script.ext(&inventory(money, 0, &[]), r.now);
+        r.take(&o);
+        r.run(100);
+    }
+    assert!(r.shows("+60") && !r.shows("+30"), "{:?}", r.texts);
+    assert!(r.shows("Session +60"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 1);
+    // After the second, a new toast.
+    r.run(1000);
+    r.ext(&inventory(1065, 0, &[]));
+    assert!(r.shows("+5") && !r.shows("+60"), "{:?}", r.texts);
+    assert!(r.shows("Session +65"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 2);
+}
+
+/// The player's own buy and sell are never toasted. From a shop 0.1 zone,
+/// which never says why money changed, the inventory after a trade is all
+/// the trade's: a reward paid in it is not guessed at.
+#[test]
+fn a_trade_is_not_a_reward() {
+    let mut r = in_shop();
+    r.click("open");
+    r.click("buy:1");
+    r.ext(&result(1, 1, 0, 1, "Bought."));
+    r.ext(&inventory(600, 0, &[(1, 1)]));
+    assert!(r.shows("600") && r.shows("-400"), "{:?}", r.texts);
+    assert!(r.shows("Session +0"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 0);
+    // A sale whose inventory also holds 25 credits more than its price:
+    // shown as the trade's change, not toasted.
+    r.sent();
+    r.click("sell:1");
+    assert_eq!(r.sent().len(), 1);
+    r.ext(&result(2, 2, 0, 1, "Sold."));
+    r.ext(&inventory(825, 0, &[]));
+    assert!(r.shows("825") && r.shows("+225"), "{:?}", r.texts);
+    assert!(r.shows("Session +0"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 0);
+    // A refused buy is no trade: the next change is a reward.
+    r.click("buy:1");
+    r.ext(&result(3, 1, 6, 1, "No."));
+    r.ext(&inventory(845, 0, &[]));
+    assert!(r.shows("Session +20"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 1);
+}
+
+/// A hundred inventories in one second, with money going up and down and
+/// out to the extremes, three seconds running, under the client's own
+/// instruction budgets: no call fails, the pack never overruns, and each
+/// second uses under half of the budget. The wall-clock backstop is off, as
+/// in the conformance vectors, so a slow test machine can't trip it.
+#[test]
+fn a_hundred_inventories_in_a_second() {
+    let limits = Limits {
+        wall_per_second: None,
+        call_time: None,
+        ..Limits::default()
+    };
+    let per_second = limits.instructions_per_second.unwrap();
+    let mut r = Run::with_limits(limits);
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    r.ext(&shop_catalog());
+    r.ext(&inventory(1000, 0, &[]));
+    for _ in 0..3 {
+        let runs = r.hud_runs;
+        let sounds = plays(&r, "sounds/reward.wav");
+        let used = r.script.instructions();
+        for i in 0..100u32 {
+            let money = match i % 4 {
+                0 => 0,
+                1 => u32::MAX,
+                2 => 1000 + i,
+                _ => 7,
+            };
+            let o = r.script.ext(&inventory(money, 0, &[]), r.now);
+            r.take(&o);
+            r.run(10);
+        }
+        assert!(r.shows("Session"), "{:?}", r.texts);
+        assert!(
+            plays(&r, "sounds/reward.wav") - sounds <= 2,
+            "at most one reward sound a second: {:?}",
+            r.sounds
+        );
+        // The harness draws the HUD every 10 ms, as often as these arrive.
+        assert_eq!(r.hud_runs - runs, 100);
+        let used = r.script.instructions() - used;
+        assert!(used < per_second / 2, "{used} instructions in one second");
+        assert!(r.script.disabled().is_none(), "{:?}", r.script.disabled());
+    }
+    assert!(r.script.is_running(), "{:?}", r.script.disabled());
+    // The burst settles to one toast, and later rewards still show.
+    r.run(1000);
+    r.ext(&inventory(10, 0, &[]));
+    assert!(r.shows("+3"), "{:?}", r.texts);
+}
+
+/// An `INVENTORY` with the player's exp after the items (shop 0.2).
+fn inventory_exp(money: u32, ship: u8, items: &[(u16, u16)], exp: u32) -> Vec<u8> {
+    let mut out = inventory(money, ship, items);
+    out.extend_from_slice(&exp.to_le_bytes());
+    out
+}
+
+/// A `REWARD` (shop 0.2).
+fn reward(money: i32, exp: i32, reason: u8, text: &str) -> Vec<u8> {
+    let mut out = vec![0x15];
+    out.extend_from_slice(&money.to_le_bytes());
+    out.extend_from_slice(&exp.to_le_bytes());
+    out.push(reason);
+    out.push(text.len() as u8);
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
+/// Exp shows only while the newest inventory carries it, and a payload
+/// with part of an exp is dropped whole.
+#[test]
+fn exp_shows_when_the_inventory_carries_it() {
+    let mut r = in_shop();
+    assert!(!r.shows("EXP"), "{:?}", r.texts);
+    r.ext(&inventory_exp(1000, 0, &[], 300));
+    assert!(r.shows("EXP 300"), "{:?}", r.texts);
+    // The same money: not a reward.
+    assert_eq!(plays(&r, "sounds/reward.wav"), 0);
+    // An inventory without exp (a zone without it): the slot goes.
+    r.ext(&inventory(1000, 0, &[]));
+    assert!(!r.shows("EXP"), "{:?}", r.texts);
+    r.ext(&inventory_exp(1000, 0, &[(1, 1)], 12_500));
+    assert!(r.shows("EXP 12,500"), "{:?}", r.texts);
+    // Two bytes of an exp are `truncated`: nothing of it is taken.
+    let mut cut = inventory_exp(2000, 0, &[], 7);
+    cut.truncate(cut.len() - 2);
+    r.ext(&cut);
+    assert!(r.shows("1,000") && !r.shows("2,000"), "{:?}", r.texts);
+    assert!(r.shows("EXP 12,500"), "{:?}", r.texts);
+}
+
+/// A shop 0.2 zone says why with `REWARD`: its money and exp are toasted
+/// with the reason or the zone's text, once, and its `INVENTORY` after it is
+/// not toasted again. Exp alone is a reward too.
+#[test]
+fn a_reward_message_is_toasted_once() {
+    let mut r = in_shop();
+    r.ext(&reward(50, 10, 1, ""));
+    r.ext(&inventory_exp(1050, 0, &[], 10));
+    assert!(r.shows("+50  +10 EXP") && r.shows("kill"), "{:?}", r.texts);
+    assert!(r.shows("1,050") && r.shows("EXP 10"), "{:?}", r.texts);
+    assert!(r.shows("Session +50"), "not counted twice: {:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 1);
+
+    // Exp alone.
+    r.run(1000);
+    r.ext(&reward(0, 5, 2, ""));
+    r.ext(&inventory_exp(1050, 0, &[], 15));
+    assert!(r.shows("+5 EXP") && r.shows("play time"), "{:?}", r.texts);
+    assert!(r.shows("Session +50") && r.shows("EXP 15"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 2);
+
+    // A loss with the zone's own text; an unknown reason says nothing more.
+    r.run(1000);
+    r.ext(&reward(-100, 0, 4, "Fine"));
+    r.ext(&inventory_exp(950, 0, &[], 15));
+    assert!(
+        r.shows("-100") && r.shows("Fine") && r.shows("Session -50"),
+        "{:?}",
+        r.texts
+    );
+    r.run(1000);
+    r.ext(&reward(1, 0, 200, ""));
+    assert!(
+        r.shows("+1") && !r.shows("Fine") && !r.shows("other"),
+        "{:?}",
+        r.texts
+    );
+    assert_eq!(plays(&r, "sounds/reward.wav"), 4);
+
+    // Having said why once, the zone is not second-guessed: a change it
+    // gives no REWARD for is not toasted.
+    r.run(1000);
+    r.ext(&inventory_exp(951, 0, &[], 15));
+    r.run(1000);
+    r.ext(&inventory_exp(2000, 0, &[], 15));
+    assert!(r.shows("2,000") && r.shows("Session -49"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 4);
+
+    // A REWARD a zone sends wrong (both deltas 0) is dropped.
+    r.ext(&reward(0, 0, 1, ""));
+    assert_eq!(plays(&r, "sounds/reward.wav"), 4);
+}
+
+/// Rewards from REWARD within a second join one toast; their labels stay
+/// only while they agree.
+#[test]
+fn reward_messages_within_a_second_join() {
+    let mut r = in_shop();
+    for _ in 0..3 {
+        let o = r.script.ext(&reward(20, 2, 1, ""), r.now);
+        r.take(&o);
+        r.run(100);
+    }
+    assert!(r.shows("+60  +6 EXP") && r.shows("kill"), "{:?}", r.texts);
+    let o = r.script.ext(&reward(5, 0, 3, ""), r.now);
+    r.take(&o);
+    r.run(100);
+    assert!(r.shows("+65  +6 EXP") && !r.shows("kill"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 1);
 }
