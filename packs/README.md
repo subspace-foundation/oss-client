@@ -3,6 +3,15 @@
 Ready-made packs a zone can offer. Each folder is the pack's source; the zip beside it is
 what `oss-pack pack <folder>` writes, which a zone copies into its `packs/` folder.
 
+- **Voice Menu**: quick voice lines from the keyboard. V opens the menu when the chat line is
+  empty, then a letter picks the category and another the line: V G H says "Hi!" to everyone,
+  V D B "Defend the base!" to your team. The zone sends the line as your own chat, so every
+  client reads it, and players holding the pack hear the clip. Needs a zone running the
+  `voice` module. Voice generated with ElevenLabs.
+- **Bots**: a window for the arena's bots. B opens it: everyone sees the bots with each one's
+  behaviour, ship and team, and players the zone lets manage bots can add one (ship, behaviour,
+  team, name) or remove them. Needs a zone running the `bots` module.
+
 ## voice-menu (`foundation.voice-menu`)
 
 Quick voice lines from the keyboard (spec page `voice-menu`, 0.2): V opens the menu when the
