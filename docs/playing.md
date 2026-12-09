@@ -39,7 +39,8 @@ give a name: then Enter plays as it always did.
 | Enter | Send what you have typed |
 | F1 | Help pages (F1 or Page Down turns the page, Page Up goes back, Esc closes). A zone that sends its own help pages, as some do inside their LVZ files, has them shown first, and this client's own page follows |
 | F2 | Cycle the stat box views |
-| Page Up / Page Down | Select a player in the stat box (and scroll the chat log while the menu is open) |
+| Page Up / Page Down | Select a player in the stat box. With the menu open, one row fewer or one more in the stat box, as in the original client (kept in settings, and never more than the view fits) |
+| Shift+Page Up / Page Down | Move the stat box selection a box at a time |
 | [ / ] | With the menu open: change the chat tab, leaving the menu up (see [Tabs and links](#tabs-and-links)) |
 | F3 | Zone browser (on the login screen) |
 | F4 | Switch the start-up screen's sound between the music (Night Shift) and the shipyard ambience; clicking the credit at the bottom left does the same |
@@ -54,7 +55,7 @@ B bombs, X mines, Y multifire. Every key and button is rebindable on the setting
 (Esc then O in the game, or F2 on the start-up screen; see [settings.md](settings.md)) or in
 the settings file.
 
-While the menu is open the whole chat log is on screen, and Page Up/Down scroll it.
+While the menu is open the whole chat log is on screen, and Ctrl+Page Up/Down or the mouse wheel over the log scroll it (this client's own; the original cannot scroll). Closing the menu goes back to the newest line.
 
 Esc then A, or typing `?arena`, shows the zone's arenas in a box at the top of the screen,
 yours first and marked `>`, each with how many are playing in it. Page Up and Page Down

@@ -96,6 +96,9 @@ pub struct Display {
     pub messages: bool,
     /// The engine sound (Esc+F8).
     pub engine_sounds: bool,
+    /// The stat box's rows (Esc+PgUp/PgDn), 1 to 100; a view too short for
+    /// them shows as many as fit.
+    pub statbox_rows: u32,
 }
 
 impl Default for Display {
@@ -105,6 +108,7 @@ impl Default for Display {
             radar: true,
             messages: true,
             engine_sounds: true,
+            statbox_rows: crate::game::statbox::DEFAULT_ROWS as u32,
         }
     }
 }
@@ -334,6 +338,10 @@ impl Config {
                 ("display", "radar") => flag(value).map(|b| c.display.radar = b),
                 ("display", "messages") => flag(value).map(|b| c.display.messages = b),
                 ("display", "engine_sounds") => flag(value).map(|b| c.display.engine_sounds = b),
+                ("display", "statbox_rows") => {
+                    number(value, 1, crate::game::statbox::MAX_ROWS as u32)
+                        .map(|n| c.display.statbox_rows = n)
+                }
                 ("lighting", "light") => number(value, 0, 100).map(|n| c.lighting.light = n),
                 ("lighting", "bloom") => number(value, 0, 100).map(|n| c.lighting.bloom = n),
                 ("lighting", "flash") => number(value, 0, 100).map(|n| c.lighting.flash = n),
@@ -507,11 +515,13 @@ impl Config {
              name_tags = {}      ; names and bounties beside ships\n\
              radar = {}          ; the radar (Alt's whole-map radar still shows)\n\
              messages = {}       ; the message log (shown anyway while the menu is up)\n\
-             engine_sounds = {}  ; the engine sound\n\n",
+             engine_sounds = {}  ; the engine sound\n\
+             statbox_rows = {}   ; 1-100, the stat box's rows (Esc+PgUp/PgDn)\n\n",
             self.display.name_tags,
             self.display.radar,
             self.display.messages,
-            self.display.engine_sounds
+            self.display.engine_sounds,
+            self.display.statbox_rows
         );
         s += &format!(
             "[lighting]\n\
@@ -911,6 +921,7 @@ mod tests {
                 radar: true,
                 messages: false,
                 engine_sounds: false,
+                statbox_rows: 7,
             },
             lighting: LightingCaps {
                 light: 70,

@@ -1705,15 +1705,16 @@ impl App {
                     let mut idle = InputState::new(Default::default());
                     game.update(&mut idle);
                 }
+                // Before leaving, so a switch flipped on the way out is kept.
+                if std::mem::take(&mut game.display_changed) {
+                    save_display(&mut self.options, game.display);
+                }
                 if game.leave {
                     game.disconnect();
                     if let Err(e) = self.back_to_front_end() {
                         return self.fail(event_loop, e);
                     }
                     return;
-                }
-                if std::mem::take(&mut game.display_changed) {
-                    save_display(&mut self.options, game.display);
                 }
                 if std::mem::take(&mut game.open_settings) {
                     self.settings = Some(SettingsUi::new(current_config(&self.options)));

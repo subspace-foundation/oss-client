@@ -474,6 +474,12 @@ impl Sandbox {
     /// The wheel over a pack's list scrolls it. Returns whether one took it.
     /// While a client menu or help page is up the wheel is never a pack's.
     pub fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
+        // With the menu up, the wheel over the log scrolls it, as
+        // Ctrl+PgUp/PgDn do (ours; Continuum cannot scroll).
+        if self.menu && lines != 0.0 && self.log_spot.is_some_and(|spot| spot.holds(x, y)) {
+            self.chat.scroll_by(if lines > 0.0 { 1 } else { -1 });
+            return true;
+        }
         !self.client_menu_open() && self.pack_host.widget_wheel(x, y, lines)
     }
 

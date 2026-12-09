@@ -90,6 +90,10 @@ by default and are flipped in the game, not in the settings window: Esc, then F3
 | `messages` | Esc+F5 | No message log, except while the menu is up. The line you are typing still shows |
 | `engine_sounds` | Esc+F8 | No engine sound |
 
+`statbox_rows` (1-100, 20 by default) is how many rows the stat box shows. Esc then Page Up
+makes it one fewer and Page Down one more; on a view too short for it, the box shows as many as
+fit, and the number is kept for a taller one.
+
 ### Lighting
 
 In a zone whose pack adds lighting, the `[lighting]` section caps it: `light`, `bloom` and
