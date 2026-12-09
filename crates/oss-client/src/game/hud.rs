@@ -91,12 +91,16 @@ fn radar_place(view_w: f32, view_h: f32, big: bool) -> (f32, f32, f32) {
 
 /// The world pixels the radar shows now, as `(x0, y0, x1, y1)`, with the
 /// camera at `cam` on a HUD `view` units large: the same window
-/// [`draw_radar`] draws. `None` while there is no radar.
+/// [`draw_radar`] draws. `None` while there is no radar, which includes
+/// Esc+F4 having it off (Alt's whole-map radar still shows while held).
 pub(super) fn radar_area(
     s: &Sandbox,
     cam: (f32, f32),
     view: (f32, f32),
 ) -> Option<(f32, f32, f32, f32)> {
+    if !radar_shown(s) {
+        return None;
+    }
     let full = s.radar.as_ref()?.full_dim as f32;
     radar_window(full, view, s.big_radar, cam)
 }
@@ -604,7 +608,16 @@ fn ensure_radar(s: &mut Sandbox, r: &mut Renderer, view_w: u32) {
     }
 }
 
+/// Whether the radar is on screen: Esc+F4 turns the small one off, and Alt
+/// shows the whole map either way.
+pub(super) fn radar_shown(s: &Sandbox) -> bool {
+    s.display.radar || s.big_radar
+}
+
 fn draw_radar(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
+    if !radar_shown(s) {
+        return;
+    }
     ensure_radar(s, r, c.view_w as u32);
     let Some(radar) = s.radar.as_ref() else {
         return;

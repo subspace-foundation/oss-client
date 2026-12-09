@@ -28,6 +28,16 @@ impl Sandbox {
             }
         }
         for stroke in strokes {
+            // Esc+F3, F4, F5 and F8: the original client's display switches.
+            // The menu stays up, and the key is the menu's until let go, so the
+            // weapon it fires in flight does not fire.
+            if let Some(key) = stroke.first_press()
+                && flip_display(&mut self.display, key)
+            {
+                self.display_changed = true;
+                self.keys_taken.push(key);
+                continue;
+            }
             match stroke.key {
                 // Keys that type nothing never reach Continuum's menu, so they
                 // leave it up: F1 opens the help, and PgUp/PgDn scroll the log
@@ -179,20 +189,48 @@ impl Sandbox {
             "7 = Lancaster",
             "8 = Shark",
         ];
-        let mut keys = vec![
-            ("Q  = Quit", Stroke::press(KeyCode::KeyQ).typing('q')),
-            ("F1 = Help", Stroke::press(KeyCode::F1)),
-            ("F2 = Stat box", Stroke::press(KeyCode::F2)),
+        let mut keys: Vec<(String, Stroke)> = vec![
+            ("Q  = Quit".into(), Stroke::press(KeyCode::KeyQ).typing('q')),
+            ("F1 = Help".into(), Stroke::press(KeyCode::F1)),
+            ("F2 = Stat box".into(), Stroke::press(KeyCode::F2)),
+            (
+                on_off("F3 = Name tags", self.display.name_tags),
+                Stroke::press(KeyCode::F3),
+            ),
+            (
+                on_off("F4 = Radar", self.display.radar),
+                Stroke::press(KeyCode::F4),
+            ),
+            (
+                on_off("F5 = Messages", self.display.messages),
+                Stroke::press(KeyCode::F5),
+            ),
+            (
+                on_off("F8 = Engine sounds", self.display.engine_sounds),
+                Stroke::press(KeyCode::F8),
+            ),
         ];
         if self.online() {
-            keys.push((" A = Arena list", Stroke::press(KeyCode::KeyA).typing('a')));
+            keys.push((
+                " A = Arena list".into(),
+                Stroke::press(KeyCode::KeyA).typing('a'),
+            ));
         }
         if !self.news.is_empty() {
-            keys.push((" N = Zone news", Stroke::press(KeyCode::KeyN).typing('n')));
+            keys.push((
+                " N = Zone news".into(),
+                Stroke::press(KeyCode::KeyN).typing('n'),
+            ));
         }
-        keys.push((" O = Options", Stroke::press(KeyCode::KeyO).typing('o')));
-        keys.push((" P = Packs", Stroke::press(KeyCode::KeyP).typing('p')));
-        keys.push(("F12= Frame rate", Stroke::press(KeyCode::F12)));
+        keys.push((
+            " O = Options".into(),
+            Stroke::press(KeyCode::KeyO).typing('o'),
+        ));
+        keys.push((
+            " P = Packs".into(),
+            Stroke::press(KeyCode::KeyP).typing('p'),
+        ));
+        keys.push(("F12= Frame rate".into(), Stroke::press(KeyCode::F12)));
         self.menu_spots.clear();
         // Spectator is a row under the eight ships, and it is there whether or
         // not there is a zone: "there's no spectator mode anywhere in the game
@@ -261,6 +299,26 @@ impl Sandbox {
     }
 }
 
+/// A menu row for a display switch, with its state in the box's last
+/// column, so the menu says what the key will change.
+fn on_off(row: &str, on: bool) -> String {
+    format!("{row:<22}{}", if on { "on" } else { "off" })
+}
+
+/// Esc+F3, F4, F5 or F8: flips that display switch and says so; any other
+/// key changes nothing.
+fn flip_display(d: &mut crate::config::Display, key: KeyCode) -> bool {
+    let switch = match key {
+        KeyCode::F3 => &mut d.name_tags,
+        KeyCode::F4 => &mut d.radar,
+        KeyCode::F5 => &mut d.messages,
+        KeyCode::F8 => &mut d.engine_sounds,
+        _ => return false,
+    };
+    *switch = !*switch;
+    true
+}
+
 /// Whether a player may leave the game yet.
 ///
 /// Both originals make you wait until half your energy is back before the menu's Q
@@ -312,7 +370,95 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MenuChoice, may_leave, menu_choice};
+    use super::{MenuChoice, flip_display, may_leave, menu_choice, on_off};
+    use crate::config::Display;
+    use crate::game::input::{Action, InputState, Stroke};
+    use crate::game::sandbox::Sandbox;
+    use winit::keyboard::KeyCode;
+
+    /// Each of the four keys flips its own switch and no other; any other
+    /// key flips nothing.
+    #[test]
+    fn the_display_keys_flip_their_own_switch() {
+        let mut d = Display::default();
+        assert!(flip_display(&mut d, KeyCode::F3));
+        assert_eq!(
+            d,
+            Display {
+                name_tags: false,
+                ..Display::default()
+            }
+        );
+        assert!(flip_display(&mut d, KeyCode::F4));
+        assert!(flip_display(&mut d, KeyCode::F5));
+        assert!(flip_display(&mut d, KeyCode::F8));
+        assert!(!d.radar && !d.messages && !d.engine_sounds);
+        for key in [KeyCode::F2, KeyCode::F6, KeyCode::F12, KeyCode::KeyQ] {
+            assert!(!flip_display(&mut d, key), "{key:?}");
+        }
+        assert!(flip_display(&mut d, KeyCode::F3));
+        assert!(d.name_tags, "a second press turns it back on");
+    }
+
+    /// Esc, then F3, F4 and F5 held down: the switches flip, the menu stays
+    /// up, and the rocket, brick and decoy those keys fire in flight do not
+    /// fire -- they are held-key weapons, so clearing the key's edge alone
+    /// would not have stopped them. Let go and pressed again with the menu
+    /// down, F3 is the rocket key once more.
+    #[test]
+    fn esc_f3_f4_f5_switch_the_display_and_fire_nothing() {
+        let mut s = Sandbox::for_test();
+        let mut input = InputState::default();
+        input.press(Stroke::press(KeyCode::Escape));
+        s.update(&mut input);
+        input.release(KeyCode::Escape);
+        assert!(s.menu);
+        for key in [KeyCode::F3, KeyCode::F4, KeyCode::F5] {
+            input.press(Stroke::press(key));
+        }
+        s.update(&mut input);
+        assert!(s.menu, "the menu stays up");
+        assert!(!s.display.name_tags && !s.display.radar && !s.display.messages);
+        assert!(s.display.engine_sounds);
+        assert!(s.display_changed, "the app is told to save them");
+        for weapon in [Action::Rocket, Action::Brick, Action::Decoy] {
+            assert!(!input.action_held(weapon), "{weapon:?} fired from the menu");
+        }
+        for key in [KeyCode::F3, KeyCode::F4, KeyCode::F5] {
+            input.release(key);
+        }
+        // Esc puts the menu away; then F3 is the rocket again.
+        input.press(Stroke::press(KeyCode::Escape));
+        s.update(&mut input);
+        input.release(KeyCode::Escape);
+        assert!(!s.menu);
+        input.press(Stroke::press(KeyCode::F3));
+        assert!(input.action_held(Action::Rocket));
+    }
+
+    /// The log hides with Esc+F5 but the menu still shows it.
+    #[test]
+    fn hidden_messages_still_show_with_the_menu_up() {
+        let mut s = Sandbox::for_test();
+        assert!(s.log_shown());
+        s.display.messages = false;
+        assert!(!s.log_shown());
+        s.menu = true;
+        assert!(s.log_shown());
+    }
+
+    /// Radar off hides the small radar and gives packs no radar to click;
+    /// Alt's whole-map radar still shows while held.
+    #[test]
+    fn radar_off_still_lets_alt_show_the_map() {
+        let mut s = Sandbox::for_test();
+        assert!(crate::game::hud::radar_shown(&s));
+        s.display.radar = false;
+        assert!(!crate::game::hud::radar_shown(&s));
+        assert!(crate::game::hud::radar_area(&s, (8192.0, 8192.0), (640.0, 480.0)).is_none());
+        s.big_radar = true;
+        assert!(crate::game::hud::radar_shown(&s));
+    }
 
     #[test]
     fn quitting_waits_for_half_your_energy() {
@@ -355,8 +501,14 @@ mod tests {
                 line.chars().count()
             );
         }
-        // And the widest line of the left-hand column.
+        // And the widest lines of the left-hand column: the bottom line, which
+        // runs the box's width, and the display switches, which stop short of
+        // the ships at column 26.
         assert!("PgUp/PgDn = Scroll messages".chars().count() <= cols(2.0));
+        for on in [true, false] {
+            let row = on_off("F8 = Engine sounds", on);
+            assert!(row.chars().count() <= 25, "{row:?}");
+        }
     }
 
     /// "There's no spectator mode anywhere in the game options menu." Offline,

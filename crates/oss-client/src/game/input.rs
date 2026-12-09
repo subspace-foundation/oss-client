@@ -779,6 +779,8 @@ pub struct InputState {
     /// The chat line has something on it, so keys that type characters belong to
     /// it rather than to the game.
     typing: bool,
+    /// Keys a menu has taken: held, but driving no action until let go.
+    taken: HashSet<KeyCode>,
     pad: PadState,
 }
 
@@ -804,6 +806,7 @@ impl InputState {
             edges: Vec::new(),
             strokes: Vec::new(),
             typing: false,
+            taken: HashSet::new(),
             pad: PadState::default(),
         }
     }
@@ -888,6 +891,15 @@ impl InputState {
     /// A key coming back up.
     pub fn release(&mut self, code: KeyCode) {
         self.held.remove(&code);
+        self.taken.remove(&code);
+    }
+
+    /// A menu used this key: while it stays down it drives no action, so
+    /// Esc+F3 flips the name tags without the held F3 firing a rocket.
+    pub fn take_key(&mut self, code: KeyCode) {
+        if self.held.contains(&code) {
+            self.taken.insert(code);
+        }
     }
 
     /// A key going down or coming up with no character on it: the plain form of
@@ -903,6 +915,7 @@ impl InputState {
     /// Releases everything (window lost focus).
     pub fn clear(&mut self) {
         self.held.clear();
+        self.taken.clear();
         self.strokes.clear();
         self.edges.clear();
         self.pad = PadState::default();
@@ -964,6 +977,7 @@ impl InputState {
         let (shift, ctrl) = (self.shift(), self.ctrl());
         self.bindings.get(action).iter().any(|b| {
             self.held(b.key)
+                && !self.taken.contains(&b.key)
                 && mods_match(b.mods, shift, ctrl, b.key)
                 && !(self.typing && yields_to_chat(*b))
         }) || self
