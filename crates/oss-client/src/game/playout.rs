@@ -410,14 +410,24 @@ impl<T> Playout<T> {
         self.lanes.remove(&pid);
     }
 
-    /// Drops what is held for `pid` and refuses any report of theirs stamped
-    /// before `now`, keeping their transit floor: they were killed or changed
-    /// ship, and a position from before that would put the old ship back.
+    /// Drops what is held for `pid` stamped before `now` and refuses any
+    /// report of theirs stamped before it, keeping their transit floor: they
+    /// were killed or changed ship, and a position from before that would
+    /// put the old ship back. Live, everything held is from before `now`; a
+    /// hidden window catching up applies the event at its place among the
+    /// reports, and those after it stay.
     pub fn hold_back(&mut self, pid: i16, now: u32) {
         if let Some(lane) = self.lanes.get_mut(&pid) {
-            lane.queue.clear();
+            lane.queue.retain(|&(stamp, _)| diff(stamp, now) >= 0);
             lane.played = Some(now);
         }
+    }
+
+    /// The server's clock (ms) of the newest report of `pid`'s held or
+    /// already played, if any.
+    pub fn newest_ms(&self, pid: i16) -> Option<u32> {
+        let lane = self.lanes.get(&pid)?;
+        lane.queue.back().map(|&(s, _)| s).or(lane.played).map(ms)
     }
 
     /// Drops everything (a new arena or connection). The counters stay.

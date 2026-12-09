@@ -263,8 +263,8 @@ pub struct Sandbox {
     /// other players' reports are released tick by tick against it.
     catch_up_ms: Option<u32>,
     /// The session's events that wait for the catch-up ticks to run
-    /// ([`Sandbox::pump_network`]).
-    after_catch_up: Vec<SessionEvent>,
+    /// ([`Sandbox::take_events`]), in the order they came.
+    after_catch_up: Vec<Held>,
     /// The server's clock (ticks, ms) at the pump that brought the last of
     /// them: the time they are applied at.
     after_catch_up_at: (u32, u32),
@@ -1343,8 +1343,10 @@ impl Sandbox {
                 // The reports due by the end of this tick, aged to it: as a
                 // window that was seen would have had them then.
                 let left = self.acc.saturating_sub(TICK).as_millis() as u32;
-                let due = self.playout.release_through_ms(end.wrapping_sub(left));
-                if !due.is_empty() {
+                let at = end.wrapping_sub(left);
+                self.apply_held_through(at, &mut report_events);
+                let due = self.playout.release_through_ms(at);
+                if !due.is_empty() || !report_events.is_empty() {
                     self.apply_reports(due, &mut report_events);
                     self.handle_events(&report_events);
                     report_events.clear();
@@ -2024,6 +2026,36 @@ impl Sandbox {
 
     // --- Network -------------------------------------------------------------------------
 
+    /// The player a roster event is about, for its place among their
+    /// reports while catching up: entering, leaving, a ship or team change,
+    /// a death. Not our own: we get no reports of ours to order them by.
+    fn roster_pid(&self, ev: &SessionEvent) -> Option<i16> {
+        let pid = match ev {
+            SessionEvent::PlayerEntered(pid) | SessionEvent::PlayerLeft(pid) => *pid,
+            SessionEvent::ShipChanged { pid, .. } | SessionEvent::FreqChanged { pid, .. } => *pid,
+            SessionEvent::Kill { killed, .. } => *killed,
+            _ => return None,
+        };
+        (pid as u16 != self.me_id).then_some(pid)
+    }
+
+    /// Applies the held events whose place has come by `at` (the server's
+    /// clock, ms): each after the reports stamped before its place, at that
+    /// time, so they land on the roster as it was then.
+    fn apply_held_through(&mut self, at: u32, sim_events: &mut Vec<Event>) {
+        while let Some(k) = self
+            .after_catch_up
+            .iter()
+            .position(|h| h.at.is_some_and(|a| a.wrapping_sub(at) as i32 <= 0))
+        {
+            let held = self.after_catch_up.remove(k);
+            let a = held.at.unwrap_or(at);
+            let due = self.playout.release_through_ms(a.wrapping_sub(1));
+            self.apply_reports(due, sim_events);
+            self.session_events(vec![held.ev], a / 10, a, sim_events);
+        }
+    }
+
     fn pump_network(&mut self) {
         let Some(net) = self.net.as_mut() else {
             self.net_graph.reset();
@@ -2057,12 +2089,30 @@ impl Sandbox {
         // ticks, once the reports before it have landed; applied first, a
         // kill would throw away the killed player's shots still to come in.
         let events = if self.catching_up() {
-            let (now, later): (Vec<_>, Vec<_>) = events
-                .into_iter()
-                .partition(|ev| matches!(ev, SessionEvent::PlayerMoved { .. }));
-            self.after_catch_up.extend(later);
+            // Their reports are buffered here, as they come; the rest is held.
+            for ev in events {
+                if let SessionEvent::PlayerMoved { pid, pos } = &ev {
+                    // Events of theirs that came before any report: just
+                    // before this one, the first after them.
+                    let stamp = pos.server_ticks.wrapping_mul(10);
+                    for h in &mut self.after_catch_up {
+                        if h.pid == Some(*pid) && h.at.is_none() {
+                            h.at = Some(stamp);
+                        }
+                    }
+                    buffer_update(&mut self.playout, self.me_id, *pid, *pos, now_ms);
+                    continue;
+                }
+                let pid = self.roster_pid(&ev);
+                // A roster event goes just after the last report of that
+                // player that came before it; with none, before the next.
+                let at = pid
+                    .and_then(|p| self.playout.newest_ms(p))
+                    .map(|ms| ms.wrapping_add(1));
+                self.after_catch_up.push(Held { pid, at, ev });
+            }
             self.after_catch_up_at = (now_ticks, now_ms);
-            now
+            Vec::new()
         } else {
             events
         };
@@ -2528,7 +2578,10 @@ impl Sandbox {
         if self.after_catch_up.is_empty() {
             return;
         }
-        let events = std::mem::take(&mut self.after_catch_up);
+        let events = std::mem::take(&mut self.after_catch_up)
+            .into_iter()
+            .map(|h| h.ev)
+            .collect();
         let (now_ticks, now_ms) = self.after_catch_up_at;
         let mut sim_events = Vec::new();
         self.session_events(events, now_ticks, now_ms, &mut sim_events);
@@ -4027,6 +4080,15 @@ fn fire_late(
 /// in one pump, and a weapon fired in the first is only seen if the first is
 /// pushed too. Your own ship is not drawn from the buffer. `now_ms` is the
 /// server's clock in milliseconds.
+/// A session event held while catching up, and its place among the
+/// reports: the server's time (ms) it is applied at, once known.
+#[derive(Debug)]
+struct Held {
+    pid: Option<i16>,
+    at: Option<u32>,
+    ev: SessionEvent,
+}
+
 fn buffer_update(
     playout: &mut super::playout::Playout<oss_session::RemotePosition>,
     me: u16,
@@ -4570,6 +4632,86 @@ mod hidden_tests {
         assert!(!s.behind);
         s.update_at(&mut input, end(t0, 4));
         assert_eq!(s.world.tick.wrapping_sub(tick), 125, "cut to 250 ms");
+    }
+
+    /// The minute-long hidden frame of [`wake_with`], with ship type 1
+    /// given two barrels so a shot from it differs from type 0's, and ship
+    /// 8 placed by `setup` first.
+    fn wake_two_barrels(setup: impl FnOnce(&mut Sandbox), events: Vec<SessionEvent>) -> Sandbox {
+        let (mut s, t0) = flying((8192, 5000), (0, 0));
+        s.world.settings.ships[1].double_barrel = true;
+        setup(&mut s);
+        s.set_hidden(true);
+        s.take_events(events, END_MS / 10, END_MS);
+        s.update_at(&mut InputState::default(), end(t0, 60));
+        s
+    }
+
+    fn ship_changed(pid: i16, ship: u8) -> SessionEvent {
+        SessionEvent::ShipChanged { pid, ship, freq: 1 }
+    }
+
+    /// Ship 8 changes from type 0 to type 1 in the gap, then fires: the shot
+    /// is type 1's (two barrels), as from a ship that was type 1 all along.
+    /// (Applied after the ticks, the change came too late, and the shot
+    /// flew as type 0's.)
+    #[test]
+    fn a_ship_change_then_a_shot_fires_the_new_ships_shot() {
+        let at_8 = |kind: u8| {
+            move |s: &mut Sandbox| {
+                let i = s.world.add_ship(8, kind, 1);
+                s.world.ships[i].pos = Pos::from_pixels(8000, 5000);
+            }
+        };
+        let changed = wake_two_barrels(at_8(0), vec![ship_changed(8, 1), shot_report(END_MS)]);
+        let all_along = wake_two_barrels(at_8(1), vec![shot_report(END_MS)]);
+        let single = wake_two_barrels(at_8(0), vec![shot_report(END_MS)]);
+        assert_ne!(
+            state(&single).2,
+            state(&all_along).2,
+            "two barrels hit harder"
+        );
+        assert_eq!(state(&changed).2, state(&all_along).2);
+    }
+
+    /// Ship 8 comes out of spectator mode in the gap, then fires: it is in
+    /// the arena for the shot, which lands. (Applied after the ticks, the
+    /// shot found no ship and was lost; an entry to the arena is the same
+    /// path.)
+    #[test]
+    fn a_ship_out_of_spectator_then_a_shot_lands() {
+        let s = wake_two_barrels(|_| {}, vec![ship_changed(8, 0), shot_report(END_MS)]);
+        let (_, _, energy, alive) = state(&s);
+        assert!(energy < 1700 || !alive, "the shot landed: energy {energy}");
+    }
+
+    /// Ship 8 fires, is killed, comes back and reports again, all in the
+    /// gap: the shot lands, and ship 8 ends alive where its last report put
+    /// it. (Applied after the ticks, the kill marked the living ship dead.)
+    #[test]
+    fn a_kill_then_a_respawn_leaves_the_ship_alive() {
+        let kill = SessionEvent::Kill {
+            killer: 9,
+            killed: 8,
+            bounty: 0,
+            green: 0,
+            flags: 0,
+        };
+        let back = SessionEvent::PlayerMoved {
+            pid: 8,
+            pos: oss_session::RemotePosition {
+                x: 9000,
+                y: 6000,
+                server_ticks: (END_MS - 200) / 10,
+                ..Default::default()
+            },
+        };
+        let (full, s) = wake_with(vec![shot_report(END_MS), kill, back]);
+        let (_, _, energy, alive) = state(&s);
+        assert!(energy < full || !alive, "the shot landed: energy {energy}");
+        let i = s.world.ship_index(8).unwrap();
+        assert!(s.world.ships[i].is_alive(), "alive again");
+        assert_eq!(s.world.ships[i].pos.pixels().x / 100, 90);
     }
 
     /// Thrust held as the tab went: hidden, the ship coasts at the speed it
