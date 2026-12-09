@@ -325,6 +325,34 @@ impl<T> Playout<T> {
         }
     }
 
+    /// Every report stamped at `now` (milliseconds of the server's clock) or
+    /// earlier, whatever the margin, oldest first per player, aged as in
+    /// [`release_ms`](Self::release_ms). For a hidden window catching up
+    /// tick by tick: nothing is drawn, so nothing needs smoothing, and each
+    /// report, a weapon above all, has to land at the tick it stands for.
+    pub fn release_through_ms(&mut self, now: u32) -> Vec<Due<T>> {
+        self.last_release = Some(now);
+        let mut out = Vec::new();
+        for (&pid, lane) in &mut self.lanes {
+            while lane
+                .queue
+                .front()
+                .is_some_and(|&(stamp, _)| diff(now, ms(stamp)) >= 0)
+            {
+                let Some((stamp, item)) = lane.queue.pop_front() else {
+                    break;
+                };
+                lane.played = Some(stamp);
+                out.push(Due {
+                    pid,
+                    age: diff(now, ms(stamp)).max(0) as u32 / MS_PER_TICK,
+                    item,
+                });
+            }
+        }
+        out
+    }
+
     /// The reports due at `now` (server ticks), oldest first per player.
     /// Call it once a frame, after pushing what arrived. See
     /// [`release_ms`](Self::release_ms) for a clock finer than a tick.

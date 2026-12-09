@@ -55,14 +55,15 @@ const TICK: Duration = Duration::from_millis(10);
 const MAX_TICKS_PER_FRAME: u32 = 25;
 /// The most real time one frame counts; a longer stall is cut to this.
 const LONGEST_FRAME: Duration = Duration::from_millis(250);
-/// While the window can't be seen (a hidden browser tab, a minimised
-/// window), a frame counts this much real time, and runs this many ticks.
-/// A browser runs a hidden tab's timers about once a second; with the cut
-/// above its ship flew a quarter of each second, and its position packets,
-/// stamped with the real time, made viewers' copies hop back every second
-/// (oss-client#272). Two seconds keeps the ship in real time at that rate.
-const HIDDEN_LONGEST_FRAME: Duration = Duration::from_secs(2);
-const HIDDEN_MAX_TICKS_PER_FRAME: u32 = 200;
+/// The most ticks one frame runs while the window can't be seen (a hidden
+/// browser tab, a minimised window). Hidden, no real time is ever given up:
+/// the ship is a ship whose pilot fell asleep, flying on with no keys,
+/// bouncing, taking every hit and dying as it would if seen
+/// (oss-client#272). A browser runs a hidden tab's timers about once a
+/// second, after a while once a minute, so a frame runs that whole gap; what
+/// is left past this many ticks runs in the next frames, and no position is
+/// sent until the ship is caught up. Two minutes of ticks.
+const HIDDEN_MAX_TICKS_PER_FRAME: u32 = 12_000;
 /// Spectator camera speed, pixels per second.
 const SPEC_SPEED: f32 = 1200.0;
 
@@ -254,10 +255,13 @@ pub struct Sandbox {
     acc: Duration,
     /// The window can't be seen ([`Sandbox::set_hidden`]).
     hidden: bool,
-    /// Hidden, a frame came later than [`HIDDEN_LONGEST_FRAME`]: the ship
-    /// could not be kept in real time, so it was stopped where it was, and
-    /// viewers see it still rather than flying on and hopping back.
-    stopped_hidden: bool,
+    /// Ticks from a hidden window are still to run (more than one frame's
+    /// [`HIDDEN_MAX_TICKS_PER_FRAME`]): they run first, whether the window is
+    /// seen again or not, and no position goes out until they have.
+    behind: bool,
+    /// While catching up, the server's clock (ms) at this frame's end: the
+    /// other players' reports are released tick by tick against it.
+    catch_up_ms: Option<u32>,
     pub(super) clock: f32,
     pub(super) effects: Vec<Effect>,
     pub(super) menu: bool,
@@ -641,7 +645,8 @@ impl Sandbox {
             last: Instant::now(),
             acc: Duration::ZERO,
             hidden: false,
-            stopped_hidden: false,
+            behind: false,
+            catch_up_ms: None,
             clock: 0.0,
             effects: Vec::new(),
             menu: false,
@@ -1116,13 +1121,16 @@ impl Sandbox {
 
     /// The window can or can't be seen (`WindowEvent::Occluded`). Hidden, the
     /// ship gets no keys (a hidden browser tab gets no key-ups, so a key held
-    /// when it went would hold on), and each frame catches up more real time
-    /// ([`HIDDEN_LONGEST_FRAME`]).
+    /// when it went would hold on), and each frame runs all the real time
+    /// since the last ([`HIDDEN_MAX_TICKS_PER_FRAME`]).
     pub fn set_hidden(&mut self, hidden: bool) {
         self.hidden = hidden;
-        if !hidden {
-            self.stopped_hidden = false;
-        }
+    }
+
+    /// Whether this frame catches up in full: hidden, or still behind from
+    /// when it was.
+    fn catching_up(&self) -> bool {
+        self.hidden || self.behind
     }
 
     /// Handles UI keys, the network and advances the simulation to the current time.
@@ -1133,21 +1141,12 @@ impl Sandbox {
     /// [`Sandbox::update`] at `now`: tests drive frames with gaps of their own.
     fn update_at(&mut self, input: &mut InputState, now: Instant) {
         let gap = now.saturating_duration_since(self.last);
-        let (longest, max_ticks) = if self.hidden {
-            (HIDDEN_LONGEST_FRAME, HIDDEN_MAX_TICKS_PER_FRAME)
+        let catching_up = self.catching_up();
+        let dt = if catching_up {
+            gap
         } else {
-            (LONGEST_FRAME, MAX_TICKS_PER_FRAME)
+            gap.min(LONGEST_FRAME)
         };
-        let dt = gap.min(longest);
-        if self.hidden && gap > longest {
-            self.stopped_hidden = true;
-        }
-        if self.stopped_hidden
-            && !self.spectating
-            && let Some(i) = self.world.ship_index(self.me_id)
-        {
-            self.world.ships[i].vel = Default::default();
-        }
         self.last = now;
         self.clock += dt.as_secs_f32();
         if let Some(line) = self.pacing.updated(now) {
@@ -1316,9 +1315,25 @@ impl Sandbox {
         // comes every 10 ms, and updates run more often than that.
         self.tick_edges.carry(edges);
         self.acc += dt;
-        self.sync_clock(dt);
+        // The correction works off a share of each frame's time: a frame of a
+        // minute, caught up, counts as the longest seen one, not a minute.
+        self.sync_clock(dt.min(LONGEST_FRAME));
         let mut ticks = 0;
+        let max_ticks = if catching_up {
+            HIDDEN_MAX_TICKS_PER_FRAME
+        } else {
+            MAX_TICKS_PER_FRAME
+        };
         while self.acc >= TICK {
+            if catching_up && let Some(end) = self.catch_up_ms {
+                // The reports due by the end of this tick, aged to it: as a
+                // window that was seen would have had them then.
+                let left = self.acc.saturating_sub(TICK).as_millis() as u32;
+                let due = self.playout.release_through_ms(end.wrapping_sub(left));
+                let mut sim_events = Vec::new();
+                self.apply_reports(due, &mut sim_events);
+                self.handle_events(&sim_events);
+            }
             let mut ship_input = if self.spectating || self.hidden {
                 ShipInput::default()
             } else {
@@ -1390,11 +1405,20 @@ impl Sandbox {
             self.acc -= TICK;
             ticks += 1;
             if ticks >= max_ticks {
-                self.acc = Duration::ZERO;
+                if !catching_up {
+                    self.acc = Duration::ZERO;
+                }
                 break;
             }
         }
-        self.send_position_if_due();
+        // Hidden, nothing is given up: what is left runs next frame, and
+        // until then the ship is behind, so it sends nothing. A position from
+        // a simulation that skipped time would be a ship that never was.
+        self.behind = catching_up && self.acc >= TICK;
+        if !self.behind {
+            self.catch_up_ms = None;
+            self.send_position_if_due();
+        }
         self.check_flags();
         if self.world.tick / 100 != (self.world.tick.wrapping_sub(ticks)) / 100 {
             let me = self.me();
@@ -2443,7 +2467,12 @@ impl Sandbox {
         for (name, data) in files {
             self.load_lvz(&name, &data);
         }
-        self.play_out(now_ms, &mut sim_events);
+        if self.catching_up() {
+            // Released tick by tick as the frame catches up (`update_at`).
+            self.catch_up_ms = Some(now_ms);
+        } else {
+            self.play_out(now_ms, &mut sim_events);
+        }
         self.handle_events(&sim_events);
     }
 
@@ -2452,7 +2481,17 @@ impl Sandbox {
     /// `now_ms` is the server's clock in milliseconds
     /// ([`oss_session::Session::server_clock_ms`]).
     fn play_out(&mut self, now_ms: u32, sim_events: &mut Vec<Event>) {
-        for due in self.playout.release_ms(now_ms) {
+        let due = self.playout.release_ms(now_ms);
+        self.apply_reports(due, sim_events);
+    }
+
+    /// Applies released reports: each carried forward to now by its age.
+    fn apply_reports(
+        &mut self,
+        due: Vec<super::playout::Due<oss_session::RemotePosition>>,
+        sim_events: &mut Vec<Event>,
+    ) {
+        for due in due {
             let (pid, pos) = (due.pid, due.item);
             let Some(i) = self
                 .world
@@ -4286,25 +4325,133 @@ mod hidden_tests {
             );
             assert!(now.2 > 0, "still flying: {sent:?}");
         }
-        assert!(!s.stopped_hidden);
+        assert!(!s.behind);
     }
 
-    /// Hidden for longer than a frame can catch up (a browser's timers run
-    /// once a minute after a while): the ship stops where it is, and its
-    /// packets say so, instead of flying on for viewers and jumping back.
-    #[test]
-    fn a_ship_hidden_too_long_is_shown_stopped() {
-        let (mut s, t0) = flying((8192, 5000), (1000, 0));
-        s.set_hidden(true);
+    /// The same ship, seen at 100 frames a second: what a hidden frame
+    /// covering `secs` has to come out as, tick for tick. It ends at
+    /// [`end`], half a tick past the whole seconds, so the clock's rounding
+    /// over thousands of frames can't leave the last tick unrun.
+    fn seen_for(mut s: Sandbox, t0: Instant, secs: u64) -> Sandbox {
+        s.last = t0;
         let mut input = InputState::default();
-        s.update_at(&mut input, t0 + Duration::from_secs(60));
-        let first = packet(&s);
-        assert_eq!((first.2, first.3), (0, 0), "stopped: {first:?}");
-        s.update_at(&mut input, t0 + Duration::from_secs(120));
-        assert_eq!(packet(&s), first, "and it stays where it stopped");
-        // Seen again, it flies as usual.
+        for k in 1..=secs * 100 {
+            s.update_at(&mut input, t0 + Duration::from_millis(k * 10));
+        }
+        s.update_at(&mut input, end(t0, secs));
+        s
+    }
+
+    fn end(t0: Instant, secs: u64) -> Instant {
+        t0 + Duration::from_millis(secs * 1000 + 5)
+    }
+
+    /// Our ship's place, speed, energy and life.
+    fn state(s: &Sandbox) -> (Pos, Vel, i32, bool) {
+        let me = s.me();
+        (me.pos, me.vel, me.energy_points(), me.is_alive())
+    }
+
+    /// A minute between two frames (a browser's timers, a while after the
+    /// tab went) runs every tick of it: the ship ends exactly where the same
+    /// ship seen frame by frame does, bounces off walls included. Nothing is
+    /// frozen and nothing is skipped.
+    #[test]
+    fn a_minute_long_gap_runs_every_tick() {
+        let (mut hidden, t0) = flying((8192, 5000), (1500, 700));
+        let (seen, _) = flying((8192, 5000), (1500, 700));
+        let seen = seen_for(seen, t0, 60);
+        hidden.set_hidden(true);
+        let tick = hidden.world.tick;
+        hidden.update_at(&mut InputState::default(), end(t0, 60));
+        assert_eq!(hidden.world.tick.wrapping_sub(tick), 6_000);
+        assert_eq!(state(&hidden), state(&seen));
+        assert!(!hidden.behind);
+    }
+
+    /// A gap longer than a frame runs (two minutes of ticks) is carried
+    /// into the next frames, not given up, and the ship sends no position
+    /// until it is caught up, even once the window is seen again.
+    #[test]
+    fn a_gap_past_one_frame_is_carried_over() {
+        let (mut s, t0) = flying((8192, 5000), (0, 0));
+        s.set_hidden(true);
+        let tick = s.world.tick;
+        let mut input = InputState::default();
+        s.update_at(&mut input, t0 + Duration::from_secs(150));
+        assert!(s.behind, "15 000 ticks owed, 12 000 run");
         s.set_hidden(false);
-        assert!(!s.stopped_hidden);
+        s.update_at(&mut input, t0 + Duration::from_millis(150_010));
+        assert!(!s.behind);
+        assert_eq!(s.world.tick.wrapping_sub(tick), 15_001);
+    }
+
+    /// Another ship, `id`, at `at` facing east (rotation 10), on another
+    /// team.
+    fn enemy(s: &mut Sandbox, id: u16, at: (i32, i32)) -> usize {
+        let i = s.world.add_ship(id, 0, 1);
+        s.world.ships[i].pos = Pos::from_pixels(at.0, at.1);
+        s.world.ships[i].vel = Vel::default();
+        i
+    }
+
+    /// A shot fired at a hidden ship at a frame a second hits it as it hits
+    /// the same ship seen: the same energy lost (or the same death).
+    #[test]
+    fn a_hidden_ship_takes_a_hit_as_a_seen_one() {
+        let shoot = |s: &mut Sandbox| {
+            let i = enemy(s, 8, (8000, 5000));
+            let st = oss_sim::RemoteState {
+                x: 8000,
+                y: 5000,
+                direction: 10,
+                ..Default::default()
+            };
+            let w = super::remote_weapon(oss_proto::WeaponInfo(0x0021)).unwrap();
+            s.world.fire_remote(i, &st, w, 0, &mut Vec::new());
+        };
+        let (mut hidden, t0) = flying((8192, 5000), (0, 0));
+        let (mut seen, _) = flying((8192, 5000), (0, 0));
+        let full = state(&seen).2;
+        shoot(&mut hidden);
+        shoot(&mut seen);
+        let seen = seen_for(seen, t0, 1);
+        hidden.set_hidden(true);
+        hidden.update_at(&mut InputState::default(), end(t0, 1));
+        assert!(state(&seen).2 < full || !state(&seen).3, "the shot hits");
+        assert_eq!(state(&hidden).2, state(&seen).2, "the same energy lost");
+        assert_eq!(state(&hidden).3, state(&seen).3);
+    }
+
+    /// A shot that comes in while the tab is throttled, fired a second
+    /// before the end of a minute-long gap, lands as the frame catches up,
+    /// at the tick it stands for. (Released before the first tick, as a
+    /// frame's reports used to be, it would land a minute early and the
+    /// energy would long have come back.)
+    #[test]
+    fn a_shot_during_a_long_gap_lands_at_its_tick() {
+        let (mut s, t0) = flying((8192, 5000), (0, 0));
+        let full = state(&s).2;
+        enemy(&mut s, 8, (8000, 5000));
+        s.set_hidden(true);
+        // The server's clock at the frame's end, as `pump_network` sets it.
+        let end_ms: u32 = 1_000_000;
+        let fired = oss_session::RemotePosition {
+            x: 8000,
+            y: 5000,
+            rotation: 10,
+            server_ticks: (end_ms - 1_000) / 10,
+            weapon: Some(oss_proto::WeaponInfo(0x0021)),
+            ..Default::default()
+        };
+        s.playout.push_ms(8, fired.server_ticks, end_ms, fired);
+        s.catch_up_ms = Some(end_ms);
+        s.update_at(&mut InputState::default(), end(t0, 60));
+        let (_, _, energy, alive) = state(&s);
+        assert!(
+            energy < full || !alive,
+            "the shot landed: energy {energy} of {full}, alive {alive}"
+        );
     }
 
     /// Thrust held as the tab went: hidden, the ship coasts at the speed it
