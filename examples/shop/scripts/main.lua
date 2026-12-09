@@ -3,8 +3,17 @@ local view = require('view')
 local S
 local keys = {}
 local req = 0
-local pending, request_timer, catalog_timer, inventory_timer, effect_timer, clock_timer
+local pending, request_timer, effect_timer, clock_timer, quiet_timer
 local refresh_allowed = true
+-- Background work (reading long messages, totalling hulls) is a queue of
+-- jobs run one slice at a time by one timer, so the HUD reruns at most
+-- every 80 ms however many messages arrive at once.
+local jobs, loader = {}, nil
+-- The hull totals' job: hulls still to build, the one being built, its next stack.
+local dirty, building, cursor = {}, nil, 1
+local SLICE_MS = 80
+-- Per hull, at most this many modifier totals and abilities are kept.
+local MAX_STATS, MAX_ABILITIES = 48, 48
 
 local function sound(name)
   oss.sound('sounds/' .. name .. '.wav', 0.65)
@@ -12,12 +21,12 @@ end
 
 local function reset()
   if request_timer then timer.cancel(request_timer) end
-  if catalog_timer then timer.cancel(catalog_timer) end
-  if inventory_timer then timer.cancel(inventory_timer) end
   if effect_timer then timer.cancel(effect_timer) end
   if clock_timer then timer.cancel(clock_timer) end
-  pending, request_timer, catalog_timer, inventory_timer, effect_timer, clock_timer =
-    nil, nil, nil, nil, nil, nil
+  if loader then timer.cancel(loader) end
+  if quiet_timer then timer.cancel(quiet_timer) end
+  pending, request_timer, effect_timer, clock_timer, loader, quiet_timer = nil, nil, nil, nil, nil, nil
+  jobs, dirty, building, cursor = {}, {}, nil, 1
   S = {
     tab = 'shop', hulls = {}, cooldowns = {}, tracked = 0, clock = 0, clock_end = 0,
     category = 1, category_page = 1, page = 1, chosen = 1,
@@ -57,11 +66,49 @@ local function reply(m)
   end
 end
 
+local function pump()
+  loader = nil
+  local job = table.remove(jobs, 1)
+  if job and not job.run() then jobs[#jobs + 1] = job end
+  -- A job may have queued another (and the timer with it).
+  if #jobs > 0 and not loader then loader = timer.after(SLICE_MS, pump) end
+end
+
+local function loading(kind)
+  for _, job in ipairs(jobs) do
+    if job.kind == kind then return true end
+  end
+  return false
+end
+
+-- Runs `run` (a slice at a time; true when finished) now, and queues the
+-- rest, in place of a queued job of the same kind.
+local function start(kind, run)
+  for i, job in ipairs(jobs) do
+    if job.kind == kind then
+      table.remove(jobs, i)
+      break
+    end
+  end
+  if run() then return end
+  jobs[#jobs + 1] = { kind = kind, run = run }
+  if not loader then loader = timer.after(SLICE_MS, pump) end
+end
+
+-- The ready chime, at most once a second.
+local function chime()
+  if quiet_timer then return end
+  sound('ready')
+  quiet_timer = timer.after(1000, function()
+    quiet_timer = nil
+  end)
+end
+
 -- Asks for the catalogue when there is none and none is being read. The
 -- zone sends it on arena entry, so this is for a catalogue that never came.
 -- `asked` is the player's own button: a request already out says so.
 local function refresh(asked)
-  if S.catalog or catalog_timer then return end
+  if S.catalog or S.too_large or loading('catalog') then return end
   if not refresh_allowed then
     if asked then
       S.notice, S.detail, S.error = 'Catalogue requested', 'The exchange has been asked. Try again in a few seconds.', false
@@ -100,60 +147,92 @@ local function trade(action, item)
   end)
 end
 
--- Build the visible inventories and their descriptive totals in bounded
--- slices: every hull after a catalogue, or the one hull `only` whose
--- inventory came. A newer call replaces one still running.
-local analysis_timer
-local function prepare(only)
-  if analysis_timer then
-    timer.cancel(analysis_timer)
-    only = nil
-  end
-  local hulls, catalog = S.hulls, S.catalog
-  local ship, last, cursor = only or 0, only or 7, 1
-  local function slice()
-    analysis_timer = nil
-    local remaining = 96
-    while ship <= last and remaining > 0 do
-      local hull = hulls[ship]
-      if hull and cursor == 1 then
-        hull.abilities, hull.stats, hull.stat_keys = {}, {}, {}
-        hull.ready = false
+-- The hulls' totals are built in bounded slices by one job. `dirty` holds
+-- the hulls still to (re)build; the one being built starts again if its
+-- inventory changes meanwhile.
+local function build_slice()
+  -- About 128 stacks or modifiers a slice.
+  local remaining, catalog = 128, S.catalog
+  while remaining > 0 do
+    if building == nil or dirty[building] then
+      if building == nil then
+        -- The hull on screen first.
+        if dirty[S.hull] then building = S.hull end
+        for ship = 0, 7 do
+          if building == nil and dirty[ship] then building = ship end
+        end
+        if building == nil then return true end
       end
-      local id, count
-      if hull and cursor * 4 <= #hull.raw then id, count = wire.stack(hull.raw, cursor) end
-      if id then
-        local item = catalog and catalog.index.items[id]
-        if item then
-          if item.usable then hull.abilities[#hull.abilities + 1] = item end
-          for _, prop in ipairs(item.props) do
-            if hull.stats[prop.key] == nil then hull.stat_keys[#hull.stat_keys + 1] = prop.key end
-            hull.stats[prop.key] = (hull.stats[prop.key] or 0) + count * prop.delta
+      dirty[building], cursor = nil, 1
+      local hull = S.hulls[building]
+      if hull then hull.abilities, hull.stats, hull.stat_keys, hull.more = {}, {}, {}, false end
+    end
+    local hull = S.hulls[building]
+    local id, count
+    if hull and cursor * 4 <= #hull.raw then id, count = wire.stack(hull.raw, cursor) end
+    if id then
+      local item = catalog and catalog.index.items[id]
+      remaining = remaining - 1
+      if item then
+        if item.usable then
+          if #hull.abilities < MAX_ABILITIES then
+            hull.abilities[#hull.abilities + 1] = item
+          else
+            hull.more = true
           end
         end
-        cursor = cursor + 1
-        remaining = remaining - 1
-      else
-        if hull then hull.ready = true end
-        ship, cursor = ship + 1, 1
+        local stats, keys = hull.stats, hull.stat_keys
+        remaining = remaining - wire.each_prop(item.props, function(key, delta)
+          if stats[key] == nil then
+            if #keys >= MAX_STATS then
+              hull.more = true
+              return
+            end
+            keys[#keys + 1] = key
+          end
+          stats[key] = (stats[key] or 0) + count * delta
+        end)
       end
+      cursor = cursor + 1
+    else
+      if hull then hull.ready = true end
+      building = nil
     end
-    if ship <= last then analysis_timer = timer.after(60, slice) end
   end
-  for s, hull in pairs(hulls) do
-    if s >= ship and s <= last then hull.ready = false end
+  return false
+end
+
+-- (Re)builds the totals of hull `only`, or of every hull.
+local function prepare(only)
+  for ship = only or 0, only or 7 do
+    dirty[ship] = true
+    if S.hulls[ship] then S.hulls[ship].ready = false end
   end
-  slice()
+  if not loading('prepare') then start('prepare', build_slice) end
+end
+
+-- Drops what a hull's totals hold of a catalogue that is going.
+local function forget_totals()
+  for _, hull in pairs(S.hulls) do
+    hull.abilities, hull.stats, hull.stat_keys, hull.ready = nil, nil, nil, false
+  end
 end
 
 local function apply(m, index)
   if m.msg == 'catalog' then
     if S.catalog and S.catalog.catalog_id == m.catalog_id then return end
     m.index = index
-    for _, item in ipairs(m.items) do
-      if item.usable then m.abilities = true break end
-    end
+    m.abilities = index.abilities
     S.catalog = m
+    S.too_large = nil
+    -- Cooldowns heard before it: only the catalogue's abilities stay.
+    for id in pairs(S.cooldowns) do
+      local item = index.items[id]
+      if not (item and item.usable) then
+        S.cooldowns[id] = nil
+        S.tracked = S.tracked - 1
+      end
+    end
     S.category, S.category_page, S.page, S.chosen, S.prop_page = 1, 1, 1, 1, 1
     prepare()
   elseif m.msg == 'inventory' then
@@ -198,7 +277,7 @@ local function apply(m, index)
           local item = abilities[i]
           local deadline = item and S.cooldowns[item.item_id]
           if deadline and deadline > S.clock - 25 and deadline <= S.clock then
-            sound('ready')
+            chime()
             break
           end
         end
@@ -210,7 +289,7 @@ local function apply(m, index)
     end
     if m.remaining == 0 then
       local held = S.inventory and S.inventory.counts and S.inventory.counts[id]
-      if item and held and old > S.clock then sound('ready') end
+      if item and held and old > S.clock then chime() end
       S.cooldowns[id] = nil
       S.tracked = S.tracked - 1
     else
@@ -227,32 +306,49 @@ function on_ext(payload)
   if kind ~= 17 and kind ~= 18 and kind ~= 19 and kind ~= 20 then return end
   local index = { groups = {}, items = {}, counts = {} }
   local step = wire.start(payload, true, index)
-  local slot = kind == 17 and catalog_timer or (kind == 18 and inventory_timer or nil)
-  if slot then timer.cancel(slot) end
-  local function consume()
+  local checked = kind ~= 17
+  local function run()
     local m, err = step()
-    local handle
     if m then
       apply(m, index)
-    elseif not err then
-      handle = timer.after(60, consume)
+      return true
     end
-    if kind == 17 then catalog_timer = handle end
-    if kind == 18 then inventory_timer = handle end
+    if err == 'too_large' then
+      -- More than the pack can hold: drop it whole and say so.
+      S.catalog, S.too_large = nil, true
+      forget_totals()
+      return true
+    end
+    if err then return true end
+    if not checked and index.catalog_id then
+      checked = true
+      -- The catalogue already shown: nothing to read. A new one: the old
+      -- one goes now, so two are never held at once.
+      if S.catalog and S.catalog.catalog_id == index.catalog_id then return true end
+      if S.catalog then
+        S.catalog = nil
+        forget_totals()
+      end
+    end
+    return false
   end
-  consume()
+  if kind == 17 or kind == 18 then
+    start(kind == 17 and 'catalog' or 'inventory', run)
+  else
+    run()
+  end
 end
 
 function on_load()
   reset()
-  -- One key, to open and close the window. Packs share keys and only F8 to
-  -- F10 are free of the game's, all three taken by other packs, so trading
-  -- and the tabs are clicks: a key held by two packs never buys anything.
-  if oss.bind_key('F9') then keys.open = 'F9' end
+  -- The on-screen Shop button is the way in. A key is offered only if no
+  -- other pack can hold it: a letter menu key (`X`, for the Exchange) is
+  -- one pack's alone, while F8 to F10 are shared by many packs, so the shop
+  -- binds none of those. Trading and the tabs are clicks.
+  if oss.bind_menu_key('X') then keys.open = 'X' end
 end
 
 function on_arena_leave()
-  if analysis_timer then timer.cancel(analysis_timer) analysis_timer = nil end
   reset()
 end
 

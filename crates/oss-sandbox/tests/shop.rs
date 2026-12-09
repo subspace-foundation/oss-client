@@ -330,6 +330,11 @@ struct Run {
 
 impl Run {
     fn new() -> Self {
+        Self::with(|_| {})
+    }
+
+    /// A run whose client state `change` adjusts first.
+    fn with(change: impl FnOnce(&mut ClientState)) -> Self {
         let files = files();
         let images = files
             .iter()
@@ -345,7 +350,7 @@ impl Run {
             .cloned()
             .collect();
         let source = files["scripts/main.lua"].clone();
-        let api = ClientApi::new(ClientState {
+        let mut state = ClientState {
             pack_idx: IDX,
             me: Some(me(0)),
             arena_name: Some("Arena One".into()),
@@ -353,7 +358,9 @@ impl Run {
             images,
             sounds,
             ..ClientState::default()
-        });
+        };
+        change(&mut state);
+        let api = ClientApi::new(state);
         let (script, load) = Script::load(api, &source, files, limits(), 0);
         let mut run = Self {
             script,
@@ -683,10 +690,12 @@ fn bad_data_is_ignored() {
 #[test]
 fn only_the_open_key_is_bound() {
     let mut r = in_shop();
-    assert_eq!(r.script.api().bound_keys(), ["F9"]);
-    r.key("F9");
+    assert!(r.script.api().bound_keys().is_empty());
+    assert_eq!(r.script.api().menu_keys(), ["X"]);
+    assert!(r.shows("Shop  X"), "{:?}", r.texts);
+    r.key("X");
     assert!(r.shows("ORBITAL EXCHANGE"));
-    for k in ["F8", "F10", "F6"] {
+    for k in ["F8", "F9", "F10", "F6"] {
         r.key(k);
     }
     assert!(r.sent().is_empty());
@@ -696,8 +705,26 @@ fn only_the_open_key_is_bound() {
     r.click("shop");
     r.click("buy:1");
     assert_eq!(r.sent(), [buy(1, 1)]);
-    r.key("F9");
+    r.key("X");
     assert!(!r.shows("ORBITAL EXCHANGE"));
+}
+
+/// When another pack holds the letter, the shop binds no key at all (the
+/// function keys are shared by other packs), and its button names none.
+#[test]
+fn without_its_letter_the_button_is_the_way_in() {
+    let mut r = Run::with(|s| {
+        s.menu_keys_taken.insert("X".into());
+    });
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    r.ext(&shop_catalog());
+    r.ext(&inventory(1000, 0, &[]));
+    assert!(r.script.api().bound_keys().is_empty());
+    assert!(r.script.api().menu_keys().is_empty());
+    assert!(r.buttons.iter().any(|b| b == "open"));
+    assert!(!r.shows("Shop  "), "{:?}", r.texts);
+    r.click("open");
+    assert!(r.shows("ORBITAL EXCHANGE"));
 }
 
 /// Leaving the arena forgets the zone's catalogue, money and a request in
@@ -825,4 +852,179 @@ fn hostile_sizes_do_not_stop_the_pack() {
     assert!(r.shows("Active hull"), "{:?}", r.texts);
     assert!(r.shows("1 / 1366"), "{:?}", r.texts);
     assert!(r.shows("energy") && r.shows("+4096"), "{:?}", r.texts);
+}
+
+/// A catalogue built byte by byte: `n` items in one category, each with
+/// `props` modifiers named by `key(item, j)`, usable or not.
+fn raw_catalog(
+    id: u32,
+    n: u16,
+    props: u8,
+    usable: bool,
+    key: impl Fn(u16, u8) -> String,
+) -> Vec<u8> {
+    // The shortest name and description when there are many modifiers.
+    let (name, desc) = if props > 8 {
+        ("P", "")
+    } else {
+        ("Part", "A part.")
+    };
+    raw_catalog_with(id, n, props, usable, name, desc, key)
+}
+
+/// [`raw_catalog`] with every item's name and description given.
+fn raw_catalog_with(
+    id: u32,
+    n: u16,
+    props: u8,
+    usable: bool,
+    name: &str,
+    desc: &str,
+    key: impl Fn(u16, u8) -> String,
+) -> Vec<u8> {
+    let mut out = vec![0x11];
+    out.extend_from_slice(&id.to_le_bytes());
+    out.push(1);
+    out.push(1);
+    str8(&mut out, "Parts");
+    out.extend_from_slice(&n.to_le_bytes());
+    for item in 1..=n {
+        out.extend_from_slice(&item.to_le_bytes());
+        out.push(1);
+        str8(&mut out, name);
+        str8(&mut out, desc);
+        out.extend_from_slice(&10u32.to_le_bytes());
+        out.extend_from_slice(&5u32.to_le_bytes());
+        out.push(0xff);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.push(u8::from(usable));
+        out.extend_from_slice(&(if usable { 500u32 } else { 0 }).to_le_bytes());
+        out.push(props);
+        for j in 0..props {
+            str8(&mut out, &key(item, j));
+            out.extend_from_slice(&1i32.to_le_bytes());
+        }
+    }
+    assert!(
+        out.len() <= 262_144,
+        "{} bytes is past the page's limit",
+        out.len()
+    );
+    out
+}
+
+/// Every hull holding one of each of the catalogue's `n` items.
+fn fill_hulls(r: &mut Run, n: u16) {
+    let full: Vec<(u16, u16)> = (1..=n).map(|i| (i, 1)).collect();
+    for ship in 0..8u8 {
+        r.script.api().update(|s| s.me = Some(me(i64::from(ship))));
+        r.ext(&inventory(9999, ship, &full));
+        r.run(3000);
+        assert!(r.script.is_running(), "stopped on hull {ship}");
+    }
+}
+
+/// The review's memory probes: large catalogues of every shape the page
+/// allows, alone, with full hulls, and one replacing another, never stop
+/// the pack. Each either loads or is dropped with a plain notice.
+#[test]
+fn memory_probes_do_not_stop_the_pack() {
+    // 2,000 items with 16 modifiers each, and no inventory.
+    let mut r = in_shop();
+    let wide = raw_catalog(20, 2000, 16, false, |_, j| char::from(b'a' + j).to_string());
+    assert!(wide.len() > 230_000, "{}", wide.len());
+    r.ext(&wide);
+    r.run(15_000);
+    assert!(r.script.is_running());
+    r.click("open");
+    assert!(r.buttons.iter().any(|b| b == "buy:1"), "{:?}", r.texts);
+
+    // 4,096 items, each with its own modifier key, on all eight hulls,
+    // usable and not.
+    for usable in [false, true] {
+        let mut r = in_shop();
+        r.ext(&raw_catalog(21, 4096, 1, usable, |i, _| format!("k{i:05}")));
+        r.run(15_000);
+        assert!(r.script.is_running());
+        fill_hulls(&mut r, 4096);
+        // Eight full hulls take a while to total at the bounded rate.
+        r.run(30_000);
+        assert!(r.script.is_running());
+        r.click("open");
+        r.click("hangar");
+        assert!(r.shows("First 48 modifiers shown"), "{:?}", r.texts);
+    }
+
+    // One catalogue of 1,200 items with 32 modifiers, then another with a
+    // new id: the first is let go before the second is read.
+    let mut r = in_shop();
+    let key = |_, j: u8| char::from(b'a' + j % 26).to_string();
+    let first = raw_catalog(30, 1200, 32, false, key);
+    let second = raw_catalog(31, 1200, 32, false, key);
+    r.ext(&first);
+    r.run(15_000);
+    fill_hulls(&mut r, 1200);
+    r.ext(&second);
+    r.run(15_000);
+    assert!(r.script.is_running());
+    r.click("open");
+    assert!(r.buttons.iter().any(|b| b == "buy:1"), "{:?}", r.texts);
+}
+
+/// Cooldowns heard before the catalogue are let go when it comes, all but
+/// its abilities', so the zone's real cooldowns are timed afterwards; and
+/// the ready chime rings at most once a second.
+#[test]
+fn early_cooldowns_are_released_and_the_chime_is_throttled() {
+    let mut r = Run::new();
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    for id in 1000..5096u16 {
+        let o = r.script.ext(&cooldown(id, 6000), r.now);
+        r.take(&o);
+    }
+    r.run(100);
+    r.ext(&shop_catalog());
+    r.ext(&inventory(1000, 0, &[(9, 1)]));
+    r.run(200);
+    let ready = |r: &Run| r.sounds.iter().filter(|s| *s == "sounds/ready.wav").count();
+    r.ext(&cooldown(9, 500));
+    r.ext(&cooldown(9, 0));
+    assert_eq!(ready(&r), 1, "a real cooldown is timed after the junk");
+    // Again within the second: no second chime. After it: one more.
+    r.ext(&cooldown(9, 500));
+    r.ext(&cooldown(9, 0));
+    assert_eq!(ready(&r), 1);
+    r.run(1000);
+    r.ext(&cooldown(9, 500));
+    r.ext(&cooldown(9, 0));
+    assert_eq!(ready(&r), 2);
+}
+
+/// A catalogue past what the pack holds is dropped whole, with a plain
+/// notice and no request loop; the next one that fits is shown.
+#[test]
+fn a_catalogue_too_large_to_hold_is_dropped_and_said() {
+    let mut r = in_shop();
+    // 4096 items whose descriptions bring it nearly to the page's limit.
+    let desc = "A part for testing, again.";
+    let huge = raw_catalog_with(40, 4096, 1, false, "Part", desc, |_, _| "energy".into());
+    assert!(
+        huge.len() <= 262_144 && huge.len() > 255_000,
+        "{}",
+        huge.len()
+    );
+    r.ext(&huge);
+    r.run(15_000);
+    assert!(r.script.is_running());
+    r.click("open");
+    assert!(
+        r.shows("This zone's catalogue is too large"),
+        "{:?}",
+        r.texts
+    );
+    assert!(!r.buttons.iter().any(|b| b == "refresh"));
+    assert!(r.sent().is_empty(), "no request loop");
+    r.ext(&shop_catalog());
+    r.run(200);
+    assert!(r.buttons.iter().any(|b| b == "buy:1"), "{:?}", r.texts);
 }

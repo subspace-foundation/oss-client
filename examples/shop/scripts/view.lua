@@ -108,7 +108,8 @@ end
 
 local function icon(item)
   if not item then return 0 end
-  local first, second = item.props[1], item.props[2]
+  local props = wire.props(item)
+  local first, second = props[1], props[2]
   if first and second and first.key == 'energy' and second.key == 'recharge' then return 3 end
   return (first and icons[first.key]) or (item.usable and 13 or 0)
 end
@@ -146,6 +147,11 @@ end
 
 local function storefront(C, S)
   local cat, inv = S.catalog, S.inventory
+  if not cat and S.too_large then
+    C.text(36, 146, "This zone's catalogue is too large", 1.6, red, 700)
+    C.text(36, 180, 'The exchange listed more stock than the shop can hold, so none is shown.', 1, muted, 700)
+    return
+  end
   if not cat then
     C.text(36, 146, 'Awaiting catalogue', 1.6, ink)
     C.text(36, 180, 'The arena supplies all available stock.', 1, muted)
@@ -175,7 +181,7 @@ local function storefront(C, S)
     C.text(251, y + 12, item.name, 1.15, ink, 170)
     local info, color = buy_status(item, inv)
     C.text(251, y + 33, item.buy_price == 0 and info or credits(item.buy_price) .. ' CR', 1, color, 169)
-    local prop = item.props[1]
+    local prop = wire.props(item)[1]
     local effect = prop and (prop.key .. ' ' .. signed(prop.delta))
     C.text(251, y + 50, effect or (item.usable and 'Ability' or 'Module'), 0.88, muted, 168)
     C.hit(183, y, 246, 68, 'select:' .. i)
@@ -190,11 +196,12 @@ local function storefront(C, S)
   local count = inv and (inv.counts[current.item_id] or 0)
   C.text(461, 299, fit_text, 0.95, fit_color, 192)
   C.text(746, 299, count and (count .. ' / ' .. current.max_count .. ' held') or 'Hull pending', 0.9, muted, 100, { align = 'right' })
-  local page = math.min(S.prop_page or 1, math.max(1, #current.props))
-  local prop = current.props[page]
+  local props = wire.props(current)
+  local page = math.min(S.prop_page or 1, math.max(1, #props))
+  local prop = props[page]
   if prop then
     C.text(461, 326, prop.key .. '  ' .. signed(prop.delta), 1, gold, 177)
-    pager(C, 644, 320, 101, 'prop', page, #current.props)
+    pager(C, 644, 320, 101, 'prop', page, #props)
   elseif current.usable then
     C.text(461, 326, string.format('Ability  /  %.2fs cooldown', current.cooldown / 100), 0.95, mint, 279)
   end
@@ -252,7 +259,7 @@ local function hangar(C, S)
   end
   if #hull.stat_keys == 0 then C.text(555, 252, 'No modifiers reported', 1, muted, 199) end
   pager(C, 550, 369, 205, 'stats', page, stat_pages)
-  C.text(555, 395, 'Actual ship stats unavailable', 0.8, muted, 199)
+  C.text(555, 395, hull.more and ('First ' .. #hull.stat_keys .. ' modifiers shown') or 'Actual ship stats unavailable', 0.8, muted, 199)
 end
 
 function view.draw(ui, S)

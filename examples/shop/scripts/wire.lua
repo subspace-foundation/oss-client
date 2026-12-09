@@ -19,6 +19,17 @@ local Item = {
   end,
 }
 
+-- What the pack's copy of a catalogue may cost, in estimated bytes (the
+-- message, plus each item's table and strings). A catalogue past it is
+-- dropped, not kept. Every shape the page allows up to about 1.7 MB was
+-- measured to fit, with all eight hulls full, well inside the sandbox's
+-- memory; only the page's very largest (4096 items in nearly 256 KB) are
+-- over.
+wire.BUDGET = 1700000
+-- An item's estimated cost before its strings: its table, its slot in the
+-- index and its category's list.
+local ITEM_COST = 320
+
 local function check(ok)
   if not ok then error('malformed', 0) end
 end
@@ -109,9 +120,10 @@ function wire.start(payload, server_only, index)
         m.remaining = u32()
         return m
       end
-      -- The pack's own copy of an inventory keeps its entries as they came,
-      -- 4 bytes each (see `wire.stack`), not a table per stack.
-      if t ~= 18 or not index then m.items = {} end
+      -- The pack's own copy keeps an inventory's entries as they came, 4
+      -- bytes each (see `wire.stack`), and a catalogue's items only in the
+      -- index: no list per message.
+      if not index then m.items = {} end
       if t == 18 then
         m.money = u32()
         m.ship = u8()
@@ -126,15 +138,20 @@ function wire.start(payload, server_only, index)
       else
         check(size <= 262144)
         m.catalog_id = u32()
+        if index then
+          index.catalog_id = m.catalog_id
+          index.cost = size
+        end
         left = u8()
         m.categories = {}
         phase = 'categories'
       end
     end
-    -- At most 32 entries or about 2 KB of the payload per call: with a call
-    -- every 60 ms, a full catalogue takes about 8 s and well under the CPU cap.
+    -- At most 32 catalogue entries or about 2 KB of the payload per call (with
+    -- a call every 80 ms, a full catalogue takes about 10 s, well under the
+    -- CPU cap), or 256 inventory entries, which cost little each.
     local start = pos
-    for _ = 1, 32 do
+    for _ = 1, phase == 'inventory' and 256 or 32 do
       if pos - start > 2048 then break end
       if left == 0 then
         if phase ~= 'categories' then return m end
@@ -189,6 +206,7 @@ function wire.start(payload, server_only, index)
             end
           end
         end
+        local first = pos
         local n = u8()
         check(n <= 32)
         local props = {}
@@ -197,11 +215,19 @@ function wire.start(payload, server_only, index)
           check(not key:find('[^!-~]'))
           local delta = u32()
           if delta >= 2147483648 then delta = delta - 4294967296 end
-          props[j] = { key = key, delta = delta }
+          if not index then props[j] = { key = key, delta = delta } end
         end
-        if index then item[11] = props else item.props = props end
-        m.items[#m.items + 1] = item
-        if index then
+        if not index then
+          item.props = props
+          m.items[#m.items + 1] = item
+        else
+          -- Modifiers stay as they came, one string per item, read with
+          -- `wire.props` for the item on screen and `wire.each_prop` for totals.
+          local packed = payload:sub(first, pos - 1)
+          item[11] = packed
+          if usable then index.abilities = true end
+          index.cost = index.cost + ITEM_COST + #name + #description + #packed
+          if index.cost > wire.BUDGET then error('too_large', 0) end
           index.items[id] = item
           local group = index.groups[category]
           if not group then
@@ -220,6 +246,40 @@ function wire.start(payload, server_only, index)
     if ok then return message, reason end
     return nil, message
   end
+end
+
+-- Calls `fn(key, delta)` for each modifier of an item's packed modifiers
+-- (the bytes `wire.start` checked); returns how many there are.
+function wire.each_prop(packed, fn)
+  local n, pos = packed:byte(1), 2
+  for _ = 1, n do
+    local len = packed:byte(pos)
+    local key = packed:sub(pos + 1, pos + len)
+    local a, b, c, d = packed:byte(pos + len + 1, pos + len + 4)
+    local delta = a + 256 * b + 65536 * c + 16777216 * d
+    if delta >= 2147483648 then delta = delta - 4294967296 end
+    fn(key, delta)
+    pos = pos + len + 5
+  end
+  return n
+end
+
+-- An item's modifiers as a list of `{key, delta}`, for the few items on
+-- screen: the last few are kept, so a redraw decodes nothing.
+local recent, recent_n = {}, 0
+function wire.props(item)
+  local packed = item.props
+  if type(packed) ~= 'string' then return packed end
+  local list = recent[packed]
+  if list then return list end
+  if recent_n >= 16 then recent, recent_n = {}, 0 end
+  list = {}
+  wire.each_prop(packed, function(key, delta)
+    list[#list + 1] = { key = key, delta = delta }
+  end)
+  recent[packed] = list
+  recent_n = recent_n + 1
+  return list
 end
 
 -- Stack `i` of an inventory's `raw` entries: its item id and count.

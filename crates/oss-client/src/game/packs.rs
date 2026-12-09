@@ -3413,21 +3413,26 @@ end",
     /// The BUY the shop example sends when its "buy:<item>" button is
     /// clicked, the click given by id as [`Packs::click`] gives it.
     fn shop_buy(packs: &mut Packs, item: u16) -> Option<Vec<u8>> {
+        shop_click(packs, &format!("buy:{item}"))
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Send { payload, .. } if payload.first() == Some(&0x02) => Some(payload),
+                _ => None,
+            })
+    }
+
+    /// A click on the shop example's button `id`, given by id as
+    /// [`Packs::click`] gives it; what the pack asked for in answer.
+    fn shop_click(packs: &mut Packs, id: &str) -> Vec<Request> {
         let now = packs.now();
         let Packs { list, console, .. } = packs;
         let p = &mut list[0];
-        let o = p.script.ui_event(
-            &oss_sandbox::client::UiEvent::Click {
-                id: format!("buy:{item}"),
-            },
-            now,
-        );
+        let o = p
+            .script
+            .ui_event(&oss_sandbox::client::UiEvent::Click { id: id.into() }, now);
         let mut out = Vec::new();
         p.take(&o, now, &mut out, console);
-        out.into_iter().find_map(|r| match r {
-            Request::Send { payload, .. } if payload.first() == Some(&0x02) => Some(payload),
-            _ => None,
-        })
+        out
     }
 
     /// The shop example draws its HUD after a message, the player's input
@@ -3450,8 +3455,7 @@ end",
         let load = run_at_100hz(&mut packs, 3.0, |packs, t| {
             if !opened && t > 0.3 {
                 opened = true;
-                packs.key("F9", true);
-                packs.key("F9", false);
+                shop_click(packs, "open");
             }
             match asked.take() {
                 Some((buy, at)) if t >= at + 0.25 => {
@@ -3519,6 +3523,40 @@ end",
         assert!(
             load.hud_runs < MAX_RUNS_A_SECOND,
             "{:.1} HUD runs a second while the catalogue loads",
+            load.hud_runs
+        );
+        assert!(load.ms < 20.0, "{:.1} ms of CPU a second (cap 20)", load.ms);
+    }
+
+    /// A full catalogue and, 30 ms later, a 4096-stack inventory: both are
+    /// read by one queue on one timer, so the HUD still reruns within the
+    /// bound.
+    #[test]
+    fn shop_reads_a_catalogue_and_an_inventory_on_one_timer() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("shop"), 4, reserved());
+        packs.arena(Some("scf"));
+        let (mut catalogue, mut stacks) = (false, false);
+        let full: Vec<(u16, u16)> = (1..=4096).map(|i| (i, 1)).collect();
+        let load = run_at_100hz(&mut packs, 9.0, |packs, t| {
+            if !catalogue {
+                catalogue = true;
+                packs.ext(4, &shop_catalog_with(4096, "", 1));
+            } else if !stacks && t >= 0.03 {
+                stacks = true;
+                packs.ext(4, &shop_inventory(5000, &full));
+            }
+            player(1, 1)
+        });
+        eprintln!(
+            "Shop catalogue and inventory together: {:.2} ms of CPU a second, {:.1} HUD runs a second",
+            load.ms, load.hud_runs
+        );
+        let p = &packs.list[0];
+        assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
+        assert!(
+            load.hud_runs < MAX_RUNS_A_SECOND,
+            "{:.1} HUD runs a second",
             load.hud_runs
         );
         assert!(load.ms < 20.0, "{:.1} ms of CPU a second (cap 20)", load.ms);

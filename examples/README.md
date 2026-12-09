@@ -23,7 +23,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `3106d5f02a1e68b84a18ecf2953738ac1da04b7c333f308b0f38ef82249399dc` |
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.0.1 | `e456d5953435cfc92ed63c678639f47a6c32359c056b4bf0e6c9e9e25ba7dda6` |
-| [Orbital Exchange](shop) | `example.shop` | 0.1.1 | `809a276c254b6038b7b69ce0b330478cabb913ec69e90dfb2bcf1cb9245e0392` |
+| [Orbital Exchange](shop) | `example.shop` | 0.1.2 | `8d5209039137ceba4f4102c80abbd0a2be1dc10e9ed57d7936cb883fcd265b4c` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -167,9 +167,11 @@ nothing is copied. They need a client that supports API 2.
   banner for the winner. When the zone shows a timer or team scores, it shows those instead.
   The key starts a short preview round with pretend kills.
 - **Orbital Exchange** (a shop): the client side of the [`shop`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/shop.md)
-  page. F9 (or a click on the credits panel) opens a market of the zone's catalogue by
-  category, with Buy and Sell buttons, and a hangar of what each hull carries. F9 is its
-  only key: packs share keys, so trading is a click and never a key another pack holds. Every
+  page. The Shop button on the credits panel opens a market of the zone's catalogue by
+  category, with Buy and Sell buttons, and a hangar of what each hull carries. Its one key
+  is the letter X, as a menu key no other pack can hold; without it (another pack has X, or
+  the zone requires the pack) there is no key, since the function keys packs can bind are
+  shared, and the button is the way in. Trading is always a click. Every
   refusal the zone can send shows as a plain sentence, and a reply that never comes is
   reported. Usable items get an ability bar with their cooldowns. Needs a zone running
   oss-server's `items` module with a catalogue (its `zone/conf/items.conf` is a sample).
