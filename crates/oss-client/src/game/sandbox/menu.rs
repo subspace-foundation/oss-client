@@ -161,6 +161,16 @@ impl Sandbox {
             MenuChoice::FrameRate => self.fps_view = self.fps_view.next(),
             MenuChoice::Arenas => self.ask_for_arenas(),
             MenuChoice::Packs => self.open_packs(),
+            MenuChoice::IgnoreMacros => {
+                self.display.ignore_macros = !self.display.ignore_macros;
+                self.display_changed = true;
+                let reply = if self.display.ignore_macros {
+                    "Other players' macros: hidden"
+                } else {
+                    "Other players' macros: shown"
+                };
+                self.message(reply, color::GREEN);
+            }
         }
         true
     }
@@ -313,6 +323,10 @@ fn menu_keys(
         ));
     }
     keys.push((
+        on_off(" I = Ignore macros", display.ignore_macros),
+        Stroke::press(KeyCode::KeyI).typing('i'),
+    ));
+    keys.push((
         " O = Options".into(),
         Stroke::press(KeyCode::KeyO).typing('o'),
     ));
@@ -375,6 +389,8 @@ enum MenuChoice {
     Arenas,
     /// Esc then P: the Packs menu.
     Packs,
+    /// Esc then I: other players' macro messages hidden or shown.
+    IgnoreMacros,
 }
 
 /// What a character typed on the menu does, or `None` for "any other key to
@@ -394,6 +410,7 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
         'f' => Some(MenuChoice::FrameRate),
         'a' if online => Some(MenuChoice::Arenas),
         'p' => Some(MenuChoice::Packs),
+        'i' => Some(MenuChoice::IgnoreMacros),
         d @ '1'..='8' => Some(MenuChoice::Ship(d as u8 - b'1')),
         _ => None,
     }
@@ -536,6 +553,60 @@ mod tests {
         assert_eq!(s.display.statbox_rows, rows, "the box is left alone");
     }
 
+    /// `?kill` steps kill notices from the chat to mid-screen to nowhere and
+    /// round again, and the app is told to keep the choice.
+    #[test]
+    fn kill_steps_where_kill_notices_go() {
+        use crate::config::KillMessages;
+        let mut s = Sandbox::for_test();
+        let lines = |s: &Sandbox| s.chat.lines(200, 100).len();
+        let before = lines(&s);
+        s.kill_notice("a(0) killed by: b".into(), 0);
+        assert_eq!(lines(&s), before + 1, "in the chat by default");
+        assert!(s.client_command("?kill"));
+        assert_eq!(s.display.kill_messages, KillMessages::Center);
+        assert!(s.display_changed);
+        let before = lines(&s);
+        s.kill_notice("a(0) killed by: b".into(), 0);
+        assert_eq!(lines(&s), before, "mid-screen, not in the chat");
+        assert!(s.centre_note.is_some());
+        assert!(s.client_command("?kill"));
+        s.centre_note = None;
+        s.kill_notice("a(0) killed by: b".into(), 0);
+        assert!(
+            s.centre_note.is_none() && lines(&s) == before + 1,
+            "only the reply"
+        );
+        assert!(s.client_command("?kill"));
+        assert_eq!(s.display.kill_messages, KillMessages::Chat);
+    }
+
+    /// `?ignore name` toggles; with no name and nobody ticked it answers
+    /// with who is hidden rather than sending the line on.
+    #[test]
+    fn ignore_takes_a_name_or_lists() {
+        let mut s = Sandbox::for_test();
+        assert!(s.client_command("?ignore Bob"));
+        assert_eq!(s.chat_filters.ignored(), ["bob"]);
+        assert!(s.client_command("?ignore"));
+        assert_eq!(s.chat_filters.ignored(), ["bob"], "nobody ticked: a list");
+        assert!(s.client_command("?ignore bob"));
+        assert!(s.chat_filters.ignored().is_empty());
+    }
+
+    /// Esc+I flips hiding macros, puts the menu away as letters do, and is
+    /// kept.
+    #[test]
+    fn esc_i_flips_ignoring_macros() {
+        let (mut s, mut input) = menu_up();
+        input.press(Stroke::press(KeyCode::KeyI).typing('i'));
+        s.update(&mut input);
+        input.release(KeyCode::KeyI);
+        assert!(s.display.ignore_macros);
+        assert!(s.display_changed);
+        assert!(!s.menu);
+    }
+
     /// The log hides with Esc+F5 but the menu still shows it.
     #[test]
     fn hidden_messages_still_show_with_the_menu_up() {
@@ -632,6 +703,10 @@ mod tests {
         assert_eq!(menu_choice('f', false, false), Some(MenuChoice::FrameRate));
         // The Packs menu is there offline too: `--pack` packs and the cache.
         assert_eq!(menu_choice('p', false, false), Some(MenuChoice::Packs));
+        assert_eq!(
+            menu_choice('i', false, false),
+            Some(MenuChoice::IgnoreMacros)
+        );
         assert_eq!(menu_choice('P', true, true), Some(MenuChoice::Packs));
         assert_eq!(
             menu_choice('9', false, false),

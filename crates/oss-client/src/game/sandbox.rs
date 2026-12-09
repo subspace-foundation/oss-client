@@ -190,6 +190,15 @@ pub struct Sandbox {
     pub display_changed: bool,
     /// Keys the menu used this frame, which then drive nothing until let go.
     keys_taken: Vec<KeyCode>,
+    /// `?ignore` and Esc+I: whose lines and which lines are hidden.
+    pub(super) chat_filters: chat::Filters,
+    /// The player last ticked in the stat box on purpose (PgUp/PgDn and
+    /// their Shift forms), as their id and name then; bare `?ignore` acts on
+    /// them.
+    pub(super) ticked: Option<(i16, String)>,
+    /// A kill notice shown in the middle of the screen (`?kill`), its
+    /// colour, and the clock time it goes at.
+    centre_note: Option<(String, u32, f32)>,
     /// The lighting pack whose look and masks the atlas was last built with:
     /// its id and content hash. `None` is no lighting.
     lit_by: Option<(String, [u8; 32])>,
@@ -577,6 +586,9 @@ impl Sandbox {
             display: Default::default(),
             display_changed: false,
             keys_taken: Vec::new(),
+            chat_filters: chat::Filters::default(),
+            ticked: None,
+            centre_note: None,
             lit_by: None,
             lit_wanted: None,
             world_view: (0.0, 0.0),
@@ -951,6 +963,51 @@ impl Sandbox {
         let text = text.into();
         log::debug!("message: {text}");
         self.chat.push(Message::received(kind, sender, text));
+    }
+
+    /// A chat line from the zone. Packs hear every line; the filters
+    /// (`?ignore`, Esc+I) decide only what this player sees, and an ignored
+    /// player's private does not become the one `::` answers.
+    pub(super) fn receive_chat(&mut self, kind: u8, pid: i16, name: Option<String>, text: String) {
+        self.pack_chat(kind, pid, &text);
+        let from_me = pid == self.viewer_pid();
+        if self.chat_filters.hides(
+            kind,
+            name.as_deref(),
+            &text,
+            from_me,
+            self.display.ignore_macros,
+        ) {
+            return;
+        }
+        if let Some(from) = chat::private_sender(kind, name.as_deref(), &text) {
+            self.chat.saw_private(&from);
+        }
+        self.chat_message(kind, name, text);
+    }
+
+    /// A "killed by" line, where `?kill` has put them: the chat area, the
+    /// middle of the screen for a few seconds, or nowhere.
+    fn kill_notice(&mut self, text: String, colour: u32) {
+        match self.display.kill_messages {
+            crate::config::KillMessages::Chat => self.message(text, colour),
+            crate::config::KillMessages::Center => {
+                self.centre_note = Some((text, colour, self.clock + CENTRE_NOTE_SECS));
+            }
+            crate::config::KillMessages::Off => {}
+        }
+    }
+
+    /// The kill notice in the middle of the screen, while it lasts: above
+    /// the ship, clear of it.
+    fn draw_centre_note(&mut self, c: &Canvas, r: &mut Renderer) {
+        match &self.centre_note {
+            Some((text, colour, until)) if self.clock < *until => {
+                c.text_center(r, c.view_w / 2.0, c.view_h / 2.0 - 60.0, *colour, text);
+            }
+            Some(_) => self.centre_note = None,
+            None => {}
+        }
     }
 
     fn spawn_warp_effect(&mut self) {
@@ -1948,7 +2005,7 @@ impl Sandbox {
                     } else {
                         color::GREEN
                     };
-                    self.message(format!("{dn}({bounty}) killed by: {kn}"), colour);
+                    self.kill_notice(format!("{dn}({bounty}) killed by: {kn}"), colour);
                     // A kill can leave a prize where the ship died, if it was moving.
                     if green > 0
                         && let Some(i) = self.world.ship_index(killed as u16)
@@ -1973,13 +2030,7 @@ impl Sandbox {
                     name,
                     text,
                     ..
-                } => {
-                    if let Some(from) = chat::private_sender(kind, name.as_deref(), &text) {
-                        self.chat.saw_private(&from);
-                    }
-                    self.pack_chat(kind, pid, &text);
-                    self.chat_message(kind, name, text);
-                }
+                } => self.receive_chat(kind, pid, name, text),
                 SessionEvent::News(text) => {
                     self.news = text.replace('\r', "").lines().map(str::to_string).collect();
                     self.message(
@@ -3238,6 +3289,7 @@ impl Sandbox {
         self.lvz.draw(layer::AFTER_GAUGES, &c, &ui, r, clock, &refs);
         self.draw_statbox(&ui, r);
         self.draw_log(&ui, r);
+        self.draw_centre_note(&ui, r);
         self.lvz.draw(layer::AFTER_CHAT, &c, &ui, r, clock, &refs);
         self.lvz.draw(layer::TOP_MOST, &c, &ui, r, clock, &refs);
         self.draw_arena_list(&ui, r);
@@ -3332,6 +3384,10 @@ impl Sandbox {
         let layout = self.statbox.layout(self.viewer_pid(), &entries);
         if std::mem::take(&mut self.statbox_moved) {
             self.statbox_pick = Some(self.statbox.selected());
+            self.ticked = self.statbox.selected().and_then(|pid| {
+                let name = entries.iter().find(|e| e.pid == pid)?.name.clone();
+                Some((pid, name))
+            });
         }
         let Some(l) = layout else {
             // Measured: with the player list closed Continuum puts reference 3 at the
@@ -3612,6 +3668,9 @@ fn chat_columns(view_w: f32, radar: bool) -> usize {
     };
     ((view_w - radar_w - 12.0) / 8.0).max(16.0) as usize
 }
+
+/// How long a kill notice stays in the middle of the screen.
+const CENTRE_NOTE_SECS: f32 = 3.0;
 
 /// `me_id` while playing a replay: no real player, so everyone is a remote ship.
 const REPLAY_VIEWER: u16 = u16::MAX - 1;

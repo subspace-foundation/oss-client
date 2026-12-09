@@ -95,6 +95,10 @@ makes it one fewer and Page Down one more, never past what fits above the messag
 saved on a taller screen shows as many rows as fit on a shorter one, and is kept until Page Up or
 Page Down is pressed there: those count from what is shown, and save that.
 
+`ignore_macros` (off by default) hides other players' macro messages; Esc then I flips it.
+`kill_messages` is where "killed by" notices go: `chat` (the default), `center` (the middle of
+the screen for a few seconds) or `off`; `?kill` steps through them.
+
 ### Lighting
 
 In a zone whose pack adds lighting, the `[lighting]` section caps it: `light`, `bloom` and

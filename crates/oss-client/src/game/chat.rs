@@ -206,6 +206,76 @@ pub fn private_sender(kind: u8, name: Option<&str>, text: &str) -> Option<String
     }
 }
 
+/// Who a player's line came from, for `?ignore`: the sender of public, macro,
+/// team and private lines, the `(name)>` of a remote private, or the
+/// `channel:name>` of a channel line. `None` for
+/// lines no player sent (arena and server lines), which nothing hides.
+pub fn player_sender(kind: u8, name: Option<&str>, text: &str) -> Option<String> {
+    match kind {
+        chat_type::PUBLIC
+        | chat_type::PUBLIC_MACRO
+        | chat_type::FREQ
+        | chat_type::ENEMY_FREQ
+        | chat_type::PRIVATE => name.map(str::to_string),
+        chat_type::REMOTE_PRIVATE => private_sender(kind, name, text),
+        // A channel line reads `channel:name> text`.
+        chat_type::CHANNEL => text
+            .split_once(':')
+            .and_then(|(_, rest)| rest.split_once("> "))
+            .map(|(n, _)| n.to_string())
+            .filter(|n| !n.is_empty()),
+        _ => None,
+    }
+}
+
+/// The client's own filters on what other players say: `?ignore` hides a
+/// player's lines, and Esc+I hides macro lines (never your own).
+#[derive(Debug, Clone, Default)]
+pub struct Filters {
+    /// Lower-cased names, in the order they were ignored.
+    ignored: Vec<String>,
+}
+
+impl Filters {
+    /// `?ignore name`: ignores the player, or stops; returns whether they are
+    /// ignored now.
+    pub fn toggle(&mut self, name: &str) -> bool {
+        let key = name.to_ascii_lowercase();
+        if let Some(i) = self.ignored.iter().position(|n| *n == key) {
+            self.ignored.remove(i);
+            false
+        } else {
+            self.ignored.push(key);
+            true
+        }
+    }
+
+    /// Who is ignored, lower-cased, oldest first.
+    pub fn ignored(&self) -> &[String] {
+        &self.ignored
+    }
+
+    /// Whether a line is hidden: from an ignored player, or another player's
+    /// macro while `ignore_macros` is on. `from_me` spares your own.
+    pub fn hides(
+        &self,
+        kind: u8,
+        name: Option<&str>,
+        text: &str,
+        from_me: bool,
+        ignore_macros: bool,
+    ) -> bool {
+        if from_me {
+            return false;
+        }
+        if ignore_macros && kind == chat_type::PUBLIC_MACRO {
+            return true;
+        }
+        player_sender(kind, name, text)
+            .is_some_and(|n| self.ignored.contains(&n.to_ascii_lowercase()))
+    }
+}
+
 /// Tab completion of the player name in `:partial` (or `::`-less `:name:` lines):
 /// the `cycle`-th match, alphabetically, as a complete `:name:` prefix. `None` when
 /// the line isn't a name being typed or nothing matches.
@@ -1011,6 +1081,44 @@ mod tests {
     }
 
     use super::*;
+
+    /// `?ignore` hides a player's public, macro, team and private lines, by
+    /// name in any case, and a remote private by its `(name)>`; arena lines,
+    /// which no player sent, never.
+    #[test]
+    fn ignoring_hides_that_player_only() {
+        let mut f = Filters::default();
+        assert!(f.toggle("Bob"));
+        for kind in [
+            chat_type::PUBLIC,
+            chat_type::PUBLIC_MACRO,
+            chat_type::FREQ,
+            chat_type::ENEMY_FREQ,
+            chat_type::PRIVATE,
+        ] {
+            assert!(f.hides(kind, Some("bob"), "hi", false, false), "{kind}");
+            assert!(!f.hides(kind, Some("ann"), "hi", false, false), "{kind}");
+        }
+        assert!(f.hides(chat_type::REMOTE_PRIVATE, None, "(BOB)>hi", false, false));
+        assert!(f.hides(chat_type::CHANNEL, None, "1:Bob> hi", false, false));
+        assert!(!f.hides(chat_type::CHANNEL, None, "1:Ann> hi", false, false));
+        assert!(!f.hides(chat_type::CHANNEL, None, "1:chan", false, false));
+        assert!(!f.hides(chat_type::ARENA, Some("bob"), "bob did it", false, false));
+        assert_eq!(f.ignored(), ["bob"]);
+        assert!(!f.toggle("BOB"), "a second ?ignore shows them again");
+        assert!(!f.hides(chat_type::PUBLIC, Some("bob"), "hi", false, false));
+    }
+
+    /// Esc+I hides other players' macros but never your own, and no other
+    /// kind of line.
+    #[test]
+    fn ignoring_macros_spares_your_own() {
+        let f = Filters::default();
+        assert!(f.hides(chat_type::PUBLIC_MACRO, Some("ann"), "go", false, true));
+        assert!(!f.hides(chat_type::PUBLIC_MACRO, Some("me"), "go", true, true));
+        assert!(!f.hides(chat_type::PUBLIC, Some("ann"), "go", false, true));
+        assert!(!f.hides(chat_type::PUBLIC_MACRO, Some("ann"), "go", false, false));
+    }
 
     fn players() -> Vec<ChatPlayer> {
         [(1, "Alpha", 0), (2, "alfred", 1), (3, "Bravo", 1)]
