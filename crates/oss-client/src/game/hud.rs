@@ -63,7 +63,7 @@ pub(super) fn radar_dim(c: &Canvas) -> f32 {
     small_radar_dim(c.view_w)
 }
 
-fn small_radar_dim(view_w: f32) -> f32 {
+pub(super) fn small_radar_dim(view_w: f32) -> f32 {
     ((((view_w as u32 / 6) / 4) * 8) / 2) as f32
 }
 

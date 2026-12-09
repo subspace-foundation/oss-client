@@ -4,12 +4,18 @@
 %Y ?namelen x     %WLetters of a name shown in chat
 %Y ?lines x       %WLines of chat shown
 %Y ?status        %WYour ship, and how you are connected
+%Y ?ignore [name] %WHide or show a player's chat (ticked one)
+%Y ?kill          %WKill notices: chat, mid-screen or none
 %Y ?news          %WThe zone's news
 %Y ?quit          %WBack to the login screen
 %pOn the menu (Esc)
 %Y A              %WThe arena list: PgUp, PgDn and Enter
+%Y I              %WHide or show other players' macros
 %Y O              %WOptions: keys, sound, screen, macros
 %Y F              %WFrame rate and ping
+%Y F3 F4 F5 F8    %WName tags, radar, messages, engine
+%Y PgUp/PgDn      %WFewer or more player list rows
+%Y Ctrl+PgUp/PgDn %WScroll the chat log (or the wheel)
 %pIn anything you send
 %Y%%Yselfname %%Ytickname %%Ysquad %%Yfreq %%Ybounty %%Yflags
 %Y%%Yenergy %%Ykiller %%Ykilled %%Ycoord %%Yredname

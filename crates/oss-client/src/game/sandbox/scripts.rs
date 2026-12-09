@@ -474,6 +474,12 @@ impl Sandbox {
     /// The wheel over a pack's list scrolls it. Returns whether one took it.
     /// While a client menu or help page is up the wheel is never a pack's.
     pub fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
+        // With the menu up, the wheel over the log scrolls it, as
+        // Ctrl+PgUp/PgDn do (ours; Continuum cannot scroll).
+        if self.menu && lines != 0.0 && self.log_spot.is_some_and(|spot| spot.holds(x, y)) {
+            self.chat.scroll_by(if lines > 0.0 { 1 } else { -1 });
+            return true;
+        }
         !self.client_menu_open() && self.pack_host.widget_wheel(x, y, lines)
     }
 
@@ -1829,6 +1835,40 @@ mod session_tests {
 
     fn console(s: &Sandbox) -> Vec<String> {
         s.pack_host.console_text()
+    }
+
+    /// An ignored player's line, arriving as the zone sends it, reaches the
+    /// packs but not the chat; another player's line reaches both.
+    #[test]
+    fn an_ignored_players_line_reaches_packs_but_not_the_chat() {
+        let (mut s, mut input) = session("function on_chat(ev) print('heard ' .. ev.text) end");
+        s.chat_filters.toggle("bob");
+        let shown =
+            |s: &Sandbox, text: &str| s.chat.lines(200, 100).iter().any(|l| l.text.contains(text));
+        s.receive_chat(
+            oss_session::chat_type::PUBLIC,
+            3,
+            Some("Bob".into()),
+            "from bob".into(),
+        );
+        s.receive_chat(
+            oss_session::chat_type::PUBLIC,
+            4,
+            Some("Ann".into()),
+            "from ann".into(),
+        );
+        frame(&mut s, &mut input);
+        assert!(!shown(&s, "from bob"), "the ignored line was shown");
+        assert!(shown(&s, "from ann"));
+        let heard = console(&s);
+        assert!(
+            heard.iter().any(|l| l.ends_with("heard from bob")),
+            "{heard:?}"
+        );
+        assert!(
+            heard.iter().any(|l| l.ends_with("heard from ann")),
+            "{heard:?}"
+        );
     }
 
     /// A field that asks for focus once F8, the pack's key, has been

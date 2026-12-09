@@ -1706,7 +1706,7 @@ impl App {
                     let mut idle = InputState::new(Default::default());
                     game.update(&mut idle);
                 }
-                if game.leave {
+                if settle_display(&mut self.options, game) {
                     game.disconnect();
                     // In a browser the page around the game is its front end:
                     // the run ends and the page takes over (`ossGameEnded`).
@@ -1727,9 +1727,6 @@ impl App {
                 if let Some(why) = game.lost() {
                     let why = format!("The connection to the zone was lost: {why}.");
                     return self.fail(event_loop, why);
-                }
-                if std::mem::take(&mut game.display_changed) {
-                    save_display(&mut self.options, game.display);
                 }
                 if std::mem::take(&mut game.open_settings) {
                     self.settings = Some(SettingsUi::new(current_config(&self.options)));
@@ -1918,6 +1915,16 @@ fn save_display(options: &mut Options, display: crate::config::Display) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = text;
+}
+
+/// After the game's update: saves a display switch the player flipped, and
+/// says whether the game is being left. The save comes first, so a switch
+/// flipped on the way out is kept.
+fn settle_display(options: &mut Options, game: &mut Sandbox) -> bool {
+    if std::mem::take(&mut game.display_changed) {
+        save_display(options, game.display);
+    }
+    game.leave
 }
 
 impl App {
@@ -2140,6 +2147,33 @@ mod tests {
         assert_eq!(next_step_between_draws(ran, ms(40), every), None);
         // Natively the loop polls instead, as it always has.
         assert_eq!(STEP_BETWEEN_DRAWS.is_some(), cfg!(target_arch = "wasm32"));
+    }
+
+    /// A display switch flipped in the same frame as leaving the game is
+    /// still written to the settings file.
+    #[test]
+    fn a_switch_flipped_while_leaving_is_saved() {
+        let dir = std::env::temp_dir().join(format!("oss-client-b250-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp folder");
+        let file = dir.join("settings.ini");
+        std::fs::write(&file, "[video]\nscale = 2\n").expect("written");
+        let args = ["--config", file.to_str().expect("a path")];
+        let mut o = crate::cli::options(args.iter().map(|s| s.to_string()))
+            .expect("parsed")
+            .expect("not --help");
+        let mut game = Sandbox::for_test();
+        game.display.radar = false;
+        game.display_changed = true;
+        game.leave = true;
+        assert!(settle_display(&mut o, &mut game), "leaving");
+        let text = std::fs::read_to_string(&file).expect("read back");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(text.contains("radar = false"), "{text}");
+        assert!(
+            text.contains("scale = 2"),
+            "the rest of the file kept: {text}"
+        );
+        assert!(!game.display_changed);
     }
 
     /// A test run's `--directory 127.0.0.1:4991` reached the lead's own

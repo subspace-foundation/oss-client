@@ -1,0 +1,1030 @@
+#![cfg(feature = "lua")]
+//! The `example.shop` example pack (`examples/shop`, spec page `shop`) run
+//! against the client API with a pretend clock. Its decoder and its requests
+//! pass the spec's vectors (`vectors/shop/`). A scripted session opens the
+//! shop, buys, is refused, sells and changes ship; an ability is used and
+//! cools down; every refusal the page defines is shown to the player in
+//! plain words; and what a zone sends cannot stop the pack or ring its sounds.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use oss_sandbox::client::{ClientApi, ClientState, Player, Screen, UiEvent};
+use oss_sandbox::{DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
+
+const IDX: u16 = 5;
+
+fn example() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shop")
+}
+
+/// Every file of the pack, by pack path.
+fn files() -> BTreeMap<String, Vec<u8>> {
+    let dir = example();
+    let mut files = BTreeMap::new();
+    for sub in ["scripts", "assets", "sounds"] {
+        for e in std::fs::read_dir(dir.join(sub)).unwrap() {
+            let path = e.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_string();
+            files.insert(format!("{sub}/{name}"), std::fs::read(&path).unwrap());
+        }
+    }
+    files
+}
+
+fn limits() -> Limits {
+    Limits {
+        cpu_per_second: None,
+        call_time: None,
+        ..Limits::default()
+    }
+}
+
+fn me(ship: i64) -> Player {
+    Player {
+        pid: Some(1),
+        name: Some("Pilot".into()),
+        ship: Some(ship),
+        freq: Some(0),
+        x: Some(8192.0),
+        y: Some(8192.0),
+        ..Player::default()
+    }
+}
+
+fn hex(s: &str) -> Vec<u8> {
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// A value from the script as JSON, numbers as floats, so that it compares
+/// with the vectors' JSON (see [`floats`]). An empty table is a list.
+fn json(v: &Value) -> serde_json::Value {
+    match v {
+        Value::Nil => serde_json::Value::Null,
+        Value::Bool(b) => serde_json::Value::Bool(*b),
+        Value::Number(n) => serde_json::json!(*n),
+        Value::String(s) => serde_json::Value::String(String::from_utf8(s.clone()).unwrap()),
+        Value::Array(a) => serde_json::Value::Array(a.iter().map(json).collect()),
+        Value::Object(o) if o.is_empty() => serde_json::Value::Array(Vec::new()),
+        Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), json(v))).collect(),
+    }
+}
+
+fn floats(v: &serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::Number(n) => serde_json::json!(n.as_f64().unwrap()),
+        serde_json::Value::Array(a) => serde_json::Value::Array(a.iter().map(floats).collect()),
+        serde_json::Value::Object(o) => o.iter().map(|(k, v)| (k.clone(), floats(v))).collect(),
+        other => other.clone(),
+    }
+}
+
+/// The pack's `wire` module behind two globals, for the vectors.
+fn wire() -> Script<ClientApi> {
+    let source = b"local wire = require('wire')\n\
+        function decode(p) return wire.decode(p) end\n\
+        function request(a, r, i, n) return wire.request(a, r, i, n) end\n";
+    let wire = files()
+        .into_iter()
+        .filter(|(k, _)| k == "scripts/wire.lua")
+        .collect();
+    let api = ClientApi::new(ClientState {
+        pack_idx: IDX,
+        api_version: 2,
+        ..ClientState::default()
+    });
+    let (script, load) = Script::load(api, source, wire, limits(), 0);
+    assert!(load.result.is_ok(), "{load:?}");
+    script
+}
+
+fn vectors() -> serde_json::Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/shop/messages.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Every decode vector through the pack's own decoder: each message it
+/// accepts, field for field, and each error by name.
+#[test]
+fn the_decoder_passes_the_spec_vectors() {
+    let mut w = wire();
+    let mut n = 0;
+    for case in vectors()["cases"].as_array().unwrap() {
+        if case["op"] != "decode" {
+            continue;
+        }
+        n += 1;
+        let id = case["id"].as_str().unwrap();
+        let payload = hex(case["input"]["payload_hex"].as_str().unwrap());
+        let o = w.call("decode", &[Value::String(payload)], 0);
+        let got = o.result.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        let want = &case["expect"];
+        if let Some(err) = want.get("error") {
+            assert_eq!(got.first(), Some(&Value::Nil), "{id}: {got:?}");
+            assert_eq!(got.get(1).and_then(Value::as_str), err.as_str(), "{id}");
+            continue;
+        }
+        let got = json(got.first().unwrap_or(&Value::Nil));
+        assert_eq!(got, floats(&want["ok"]), "{id}");
+    }
+    assert_eq!(n, 51, "decode cases");
+}
+
+/// The requests the pack sends, against the encode vectors for the client's
+/// messages. (The server's messages are the server's to encode.)
+#[test]
+fn the_requests_pass_the_spec_vectors() {
+    let mut w = wire();
+    let mut n = 0;
+    for case in vectors()["cases"].as_array().unwrap() {
+        let m = &case["input"]["message"];
+        let msg = m["msg"].as_str().unwrap_or("");
+        if case["op"] != "encode" || !["catalog_req", "buy", "sell", "use"].contains(&msg) {
+            continue;
+        }
+        let id = case["id"].as_str().unwrap();
+        let num = |k: &str| Value::Number(m[k].as_f64().unwrap_or(0.0));
+        let o = w.call(
+            "request",
+            &[
+                Value::String(msg.into()),
+                num("req"),
+                num("item_id"),
+                num("count"),
+            ],
+            0,
+        );
+        let got = o.result.unwrap_or_else(|e| panic!("{id}: {e:?}"));
+        match case["expect"].get("ok") {
+            Some(ok) => {
+                n += 1;
+                let Some(Value::String(bytes)) = got.first() else {
+                    panic!("{id}: {got:?}")
+                };
+                assert_eq!(*bytes, hex(ok["payload_hex"].as_str().unwrap()), "{id}");
+            }
+            // The pack never asks for a count of 0: it refuses to encode one.
+            None => assert_eq!(got.first(), Some(&Value::Nil), "{id}: {got:?}"),
+        }
+    }
+    assert_eq!(n, 4, "request cases");
+}
+
+// ---- the server's messages, as the spec's tables give them ----------------
+
+struct Item {
+    id: u16,
+    category: u8,
+    name: &'static str,
+    buy: u32,
+    sell: u32,
+    ships: u8,
+    max: u16,
+    usable: bool,
+    consumed: bool,
+    cooldown: u32,
+    props: &'static [(&'static str, i32)],
+}
+
+fn str8(out: &mut Vec<u8>, s: &str) {
+    out.push(s.len() as u8);
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn catalog(id: u32, categories: &[(u8, &str)], items: &[Item]) -> Vec<u8> {
+    let mut out = vec![0x11];
+    out.extend_from_slice(&id.to_le_bytes());
+    out.push(categories.len() as u8);
+    for (c, name) in categories {
+        out.push(*c);
+        str8(&mut out, name);
+    }
+    out.extend_from_slice(&(items.len() as u16).to_le_bytes());
+    for i in items {
+        out.extend_from_slice(&i.id.to_le_bytes());
+        out.push(i.category);
+        str8(&mut out, i.name);
+        str8(&mut out, "A part for testing.");
+        out.extend_from_slice(&i.buy.to_le_bytes());
+        out.extend_from_slice(&i.sell.to_le_bytes());
+        out.push(i.ships);
+        out.extend_from_slice(&i.max.to_le_bytes());
+        out.push(u8::from(i.usable) | (u8::from(i.consumed) << 1));
+        out.extend_from_slice(&i.cooldown.to_le_bytes());
+        out.push(i.props.len() as u8);
+        for (k, d) in i.props {
+            str8(&mut out, k);
+            out.extend_from_slice(&d.to_le_bytes());
+        }
+    }
+    out
+}
+
+fn inventory(money: u32, ship: u8, items: &[(u16, u16)]) -> Vec<u8> {
+    let mut out = vec![0x12];
+    out.extend_from_slice(&money.to_le_bytes());
+    out.push(ship);
+    out.extend_from_slice(&(items.len() as u16).to_le_bytes());
+    for (id, n) in items {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&n.to_le_bytes());
+    }
+    out
+}
+
+fn result(req: u16, action: u8, status: u8, item: u16, message: &str) -> Vec<u8> {
+    let mut out = vec![0x13];
+    out.extend_from_slice(&req.to_le_bytes());
+    out.push(action);
+    out.push(status);
+    out.extend_from_slice(&item.to_le_bytes());
+    str8(&mut out, message);
+    out
+}
+
+fn cooldown(item: u16, remaining: u32) -> Vec<u8> {
+    let mut out = vec![0x14];
+    out.extend_from_slice(&item.to_le_bytes());
+    out.extend_from_slice(&remaining.to_le_bytes());
+    out
+}
+
+/// A small catalogue: two modules for every ship, a heavy one for ship 3
+/// (Leviathan) alone, and an ability with a 15 s cooldown.
+fn shop_catalog() -> Vec<u8> {
+    catalog(
+        7,
+        &[(1, "Power"), (2, "Abilities")],
+        &[
+            Item {
+                id: 1,
+                category: 1,
+                name: "Capacitor Bank",
+                buy: 400,
+                sell: 200,
+                ships: 0xff,
+                max: 4,
+                usable: false,
+                consumed: false,
+                cooldown: 0,
+                props: &[("energy", 150)],
+            },
+            Item {
+                id: 2,
+                category: 1,
+                name: "Fast Charger",
+                buy: 500,
+                sell: 0,
+                ships: 0xff,
+                max: 1,
+                usable: false,
+                consumed: false,
+                cooldown: 0,
+                props: &[("recharge", 120)],
+            },
+            Item {
+                id: 3,
+                category: 1,
+                name: "Glass Reactor",
+                buy: 1200,
+                sell: 400,
+                ships: 1 << 3,
+                max: 1,
+                usable: false,
+                consumed: false,
+                cooldown: 0,
+                props: &[("energy", 600), ("recharge", -200)],
+            },
+            Item {
+                id: 9,
+                category: 2,
+                name: "Burst Drive",
+                buy: 300,
+                sell: 100,
+                ships: 0xff,
+                max: 2,
+                usable: true,
+                consumed: false,
+                cooldown: 1500,
+                props: &[],
+            },
+        ],
+    )
+}
+
+// ---- a session ----------------------------------------------------------------
+
+struct Run {
+    script: Script<ClientApi>,
+    now: u64,
+    sends: Vec<Vec<u8>>,
+    sounds: Vec<String>,
+    /// The text and buttons of the last HUD run.
+    texts: Vec<String>,
+    buttons: Vec<String>,
+    hud_runs: usize,
+}
+
+impl Run {
+    fn new() -> Self {
+        Self::with(|_| {})
+    }
+
+    /// A run whose client state `change` adjusts first.
+    fn with(change: impl FnOnce(&mut ClientState)) -> Self {
+        let files = files();
+        let images = files
+            .iter()
+            .filter(|(p, _)| p.ends_with(".png"))
+            .map(|(path, png)| {
+                let n = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+                (path.clone(), (n(16), n(20)))
+            })
+            .collect();
+        let sounds = files
+            .keys()
+            .filter(|p| p.ends_with(".wav"))
+            .cloned()
+            .collect();
+        let source = files["scripts/main.lua"].clone();
+        let mut state = ClientState {
+            pack_idx: IDX,
+            me: Some(me(0)),
+            arena_name: Some("Arena One".into()),
+            api_version: 2,
+            images,
+            sounds,
+            ..ClientState::default()
+        };
+        change(&mut state);
+        let api = ClientApi::new(state);
+        let (script, load) = Script::load(api, &source, files, limits(), 0);
+        let mut run = Self {
+            script,
+            now: 0,
+            sends: Vec::new(),
+            sounds: Vec::new(),
+            texts: Vec::new(),
+            buttons: Vec::new(),
+            hud_runs: 0,
+        };
+        run.take(&load);
+        run
+    }
+
+    fn take(&mut self, o: &Outcome) {
+        assert!(o.result.is_ok(), "{o:?}");
+        for e in &o.effects {
+            match e {
+                Effect::Send { pack_idx, payload } => {
+                    assert_eq!(*pack_idx, IDX);
+                    self.sends.push(payload.clone());
+                }
+                Effect::Sound { asset, .. } => self.sounds.push(asset.clone()),
+                Effect::Print(p) => panic!("the pack printed {p:?}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Runs the client for `ms` milliseconds: the timers and a HUD run every
+    /// 10 ms.
+    fn run(&mut self, ms: u64) {
+        let end = self.now + ms;
+        while self.now < end {
+            self.now += 10;
+            let o = self.script.tick(0.01, self.now);
+            self.take(&o);
+            let o = self.script.advance_to(self.now);
+            self.take(&o);
+            self.hud();
+        }
+    }
+
+    fn hud(&mut self) {
+        let o = self
+            .script
+            .draw(Layer::Hud, Screen::new(1024.0, 768.0, 1.0), self.now);
+        self.take(&o);
+        self.hud_runs += 1;
+        self.texts.clear();
+        self.buttons.clear();
+        for e in &o.effects {
+            if let Effect::Draw { op, .. } = e {
+                match op {
+                    DrawOp::Text { text, .. } => self.texts.push(text.clone()),
+                    DrawOp::Button { id: Some(id), .. } => self.buttons.push(id.clone()),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn call(&mut self, hook: &str, args: &[Value]) {
+        let o = self.script.call(hook, args, self.now);
+        self.take(&o);
+    }
+
+    fn ext(&mut self, payload: &[u8]) {
+        let o = self.script.ext(payload, self.now);
+        self.take(&o);
+        // Long messages are read in slices on timers.
+        self.run(200);
+    }
+
+    fn click(&mut self, id: &str) {
+        assert!(
+            self.buttons.iter().any(|b| b == id),
+            "no button {id}: {:?}",
+            self.buttons
+        );
+        let o = self
+            .script
+            .ui_event(&UiEvent::Click { id: id.into() }, self.now);
+        self.take(&o);
+        self.run(10);
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        self.texts.iter().any(|t| t.contains(text))
+    }
+
+    fn key(&mut self, key: &str) {
+        let o = self.script.ui_event(
+            &UiEvent::Key {
+                key: key.into(),
+                down: true,
+            },
+            self.now,
+        );
+        self.take(&o);
+        self.run(10);
+    }
+
+    fn sent(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.sends)
+    }
+}
+
+fn buy(req: u16, item: u16) -> Vec<u8> {
+    let mut out = vec![0x02];
+    out.extend_from_slice(&req.to_le_bytes());
+    out.extend_from_slice(&item.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out
+}
+
+/// A pack in an arena with the shop: the zone sends the catalogue and the
+/// inventory on entry, unasked, and the pack shows the player's money.
+fn in_shop() -> Run {
+    let mut r = Run::new();
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    assert!(r.sent().is_empty(), "the zone sends the catalogue on entry");
+    r.ext(&shop_catalog());
+    r.ext(&inventory(1000, 0, &[]));
+    r.run(100);
+    assert!(r.shows("1,000"), "{:?}", r.texts);
+    r
+}
+
+/// Open, buy, a refused buy, sell and a ship change: what the pack sends and
+/// what the player reads. (The ability has its own test, below.)
+#[test]
+fn a_session_buys_is_refused_sells_and_changes_ship() {
+    let mut r = in_shop();
+    r.click("open");
+    assert!(r.shows("ORBITAL EXCHANGE"));
+    assert!(
+        r.shows("Capacitor Bank") && r.shows("Fast Charger"),
+        "{:?}",
+        r.texts
+    );
+
+    // Buy: BUY, then the answer and the new inventory.
+    r.click("buy:1");
+    assert_eq!(r.sent(), [buy(1, 1)]);
+    assert!(r.shows("Awaiting exchange reply"));
+    r.ext(&result(
+        1,
+        1,
+        0,
+        1,
+        "Bought 1 x Capacitor Bank for 400. You have 600.",
+    ));
+    r.ext(&inventory(600, 0, &[(1, 1)]));
+    assert!(r.shows("Confirmed"), "{:?}", r.texts);
+    assert!(r.shows("Bought 1 x Capacitor Bank"));
+    assert!(r.shows("600"));
+    assert!(r.shows("1 / 4 held"));
+    assert_eq!(r.sounds.pop().as_deref(), Some("sounds/buy.wav"));
+
+    // A refused buy: the reason and the server's sentence.
+    r.click("select:3");
+    r.click("buy:3");
+    assert_eq!(r.sent(), [buy(2, 3)]);
+    r.ext(&result(2, 1, 3, 3, "Your ship cannot carry Glass Reactor."));
+    assert!(r.shows("Current hull is ineligible"), "{:?}", r.texts);
+    assert!(r.shows("Your ship cannot carry Glass Reactor."));
+    assert_eq!(r.sounds.pop().as_deref(), Some("sounds/refuse.wav"));
+
+    // Sell.
+    r.click("select:1");
+    r.click("sell:1");
+    let mut sell = buy(3, 1);
+    sell[0] = 0x03;
+    assert_eq!(r.sent(), [sell]);
+    r.ext(&result(
+        3,
+        2,
+        0,
+        1,
+        "Sold 1 x Capacitor Bank for 200. You have 800.",
+    ));
+    r.ext(&inventory(800, 0, &[]));
+    assert!(r.shows("Sold 1 x Capacitor Bank"));
+    assert_eq!(r.sounds.pop().as_deref(), Some("sounds/sell.wav"));
+
+    // A ship change: the server sends the new hull's inventory.
+    r.script.api().update(|s| s.me = Some(me(3)));
+    r.ext(&inventory(800, 3, &[(3, 1)]));
+    assert!(r.shows("Leviathan"), "{:?}", r.texts);
+    r.click("hangar");
+    assert!(r.shows("Active hull"));
+    assert!(r.shows("Glass Reactor"));
+    assert!(r.shows("energy") && r.shows("+600"), "{:?}", r.texts);
+}
+
+/// Every status the page defines, and one it doesn't, reads plainly in the
+/// window, with the server's sentence under it; the refusal also shows
+/// with the window closed.
+#[test]
+fn every_refusal_is_shown_plainly() {
+    let reasons = [
+        (1, "Item no longer in catalogue"),
+        (2, "Trade unavailable for this item"),
+        (3, "Current hull is ineligible"),
+        (4, "Trade outside the store area"),
+        (5, "Hull limit reached"),
+        (6, "Insufficient credits"),
+        (7, "Item missing from current hull"),
+        (8, "Item cannot be activated"),
+        (9, "Ability is cooling down"),
+        (10, "Exchange busy. Try again shortly."),
+        (11, "Request refused"),
+        (99, "Request refused"),
+    ];
+    let mut r = in_shop();
+    r.click("open");
+    for (n, (status, text)) in reasons.iter().enumerate() {
+        let req = n as u16 + 1;
+        r.click("buy:1");
+        assert_eq!(r.sent(), [buy(req, 1)]);
+        let why = format!("Reason {status}.");
+        r.ext(&result(req, 1, *status, 1, &why));
+        assert!(r.shows(text), "status {status}: {:?}", r.texts);
+        assert!(r.shows(&why), "status {status}: {:?}", r.texts);
+        assert_eq!(r.sounds.pop().as_deref(), Some("sounds/refuse.wav"));
+    }
+    r.click("close");
+    assert!(
+        r.shows("Request refused") && r.shows("Reason 99."),
+        "{:?}",
+        r.texts
+    );
+}
+
+/// No answer within 4 s: the pack says so and takes requests again; an
+/// answer to another request is not taken for it.
+#[test]
+fn a_lost_reply_is_reported() {
+    let mut r = in_shop();
+    r.click("open");
+    r.click("buy:1");
+    r.sent();
+    r.ext(&result(77, 1, 0, 1, "Not yours."));
+    assert!(r.shows("Awaiting exchange reply"));
+    r.run(4000);
+    assert!(r.shows("No exchange reply"), "{:?}", r.texts);
+    r.click("buy:1");
+    assert_eq!(r.sent(), [buy(2, 1)]);
+}
+
+/// An ability: USE, its cooldown counted down on the bar, ready again.
+#[test]
+fn an_ability_is_used_and_cools_down() {
+    let mut r = in_shop();
+    r.ext(&inventory(1000, 0, &[(9, 1)]));
+    r.run(100);
+    assert!(r.shows("Burst Drive") && r.shows("READY"), "{:?}", r.texts);
+    r.click("use:9");
+    assert_eq!(r.sent(), [vec![0x04, 1, 0, 9, 0]]);
+    r.ext(&result(1, 3, 0, 9, "Used Burst Drive."));
+    r.ext(&cooldown(9, 1500));
+    assert!(r.shows("15.0s"), "{:?}", r.texts);
+    r.run(5000);
+    assert!(r.shows("9.9s") || r.shows("10.0s"), "{:?}", r.texts);
+    r.run(10_000);
+    assert!(r.shows("READY"), "{:?}", r.texts);
+    assert!(r.sounds.iter().any(|s| s == "sounds/ready.wav"));
+    // Used again while cooling down, the server refuses.
+    r.click("use:9");
+    r.sent();
+    r.ext(&result(2, 3, 9, 9, "Burst Drive is not ready yet."));
+    assert!(r.shows("Ability is cooling down"));
+}
+
+/// The sample catalogue on the server has no abilities: then the pack
+/// draws no ability bar at all, rather than an empty one.
+#[test]
+fn no_ability_bar_without_abilities() {
+    let mut r = Run::new();
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    // A catalogue like the server's sample one: no item is usable.
+    let plain = catalog(
+        8,
+        &[(1, "Power")],
+        &[Item {
+            id: 1,
+            category: 1,
+            name: "Capacitor Bank",
+            buy: 400,
+            sell: 200,
+            ships: 0xff,
+            max: 4,
+            usable: false,
+            consumed: false,
+            cooldown: 0,
+            props: &[("energy", 150)],
+        }],
+    );
+    r.ext(&plain);
+    r.ext(&inventory(1000, 0, &[]));
+    r.run(100);
+    assert!(!r.shows("ABILITIES"), "{:?}", r.texts);
+    assert!(r.shows("CREDITS"));
+}
+
+/// Malformed or unknown `DATA` is ignored without an error, and a request
+/// from the server's side is not acted on.
+#[test]
+fn bad_data_is_ignored() {
+    let mut r = in_shop();
+    for p in [
+        &[][..],
+        &[0x13, 1],
+        &[0x12, 0, 0, 0, 0, 9, 0, 0],
+        &[0x02, 1, 0, 1, 0, 1, 0],
+        &[0x7f],
+    ] {
+        r.ext(p);
+    }
+    assert!(r.shows("1,000"));
+    assert!(r.sent().is_empty());
+}
+
+/// One key, F9, opens and closes the window. F8 and F10, which other packs
+/// hold, are not bound, so they never buy or sell: trading is a click.
+#[test]
+fn only_the_open_key_is_bound() {
+    let mut r = in_shop();
+    assert!(r.script.api().bound_keys().is_empty());
+    assert_eq!(r.script.api().menu_keys(), ["X"]);
+    assert!(r.shows("Shop  X"), "{:?}", r.texts);
+    r.key("X");
+    assert!(r.shows("ORBITAL EXCHANGE"));
+    for k in ["F8", "F9", "F10", "F6"] {
+        r.key(k);
+    }
+    assert!(r.sent().is_empty());
+    assert!(r.shows("ORBITAL EXCHANGE"));
+    r.click("hangar");
+    assert!(r.shows("CARRIED MODULES"), "{:?}", r.texts);
+    r.click("shop");
+    r.click("buy:1");
+    assert_eq!(r.sent(), [buy(1, 1)]);
+    r.key("X");
+    assert!(!r.shows("ORBITAL EXCHANGE"));
+}
+
+/// When another pack holds the letter, the shop binds no key at all (the
+/// function keys are shared by other packs), and its button names none.
+#[test]
+fn without_its_letter_the_button_is_the_way_in() {
+    let mut r = Run::with(|s| {
+        s.menu_keys_taken.insert("X".into());
+    });
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    r.ext(&shop_catalog());
+    r.ext(&inventory(1000, 0, &[]));
+    assert!(r.script.api().bound_keys().is_empty());
+    assert!(r.script.api().menu_keys().is_empty());
+    assert!(r.buttons.iter().any(|b| b == "open"));
+    assert!(!r.shows("Shop  "), "{:?}", r.texts);
+    r.click("open");
+    assert!(r.shows("ORBITAL EXCHANGE"));
+}
+
+/// Leaving the arena forgets the zone's catalogue, money and a request in
+/// flight; the next arena's messages start it afresh, without a request.
+#[test]
+fn an_arena_change_starts_afresh() {
+    let mut r = in_shop();
+    r.click("open");
+    r.click("buy:1");
+    assert_eq!(r.sent(), [buy(1, 1)]);
+    r.call("on_arena_leave", &[]);
+    r.call("on_arena_enter", &[Value::String(b"Arena Two".to_vec())]);
+    r.run(100);
+    assert!(r.sent().is_empty());
+    assert!(!r.shows("1,000") && r.shows("---"), "{:?}", r.texts);
+    assert!(!r.shows("ORBITAL EXCHANGE"));
+    r.ext(&shop_catalog());
+    r.ext(&inventory(250, 0, &[]));
+    assert!(r.shows("250"), "{:?}", r.texts);
+    r.click("open");
+    assert!(!r.shows("Awaiting exchange reply"));
+    r.click("buy:1");
+    assert_eq!(r.sent(), [buy(2, 1)]);
+}
+
+/// With no catalogue, opening the window asks for one; asking again within
+/// 10 s sends nothing but tells the player it was asked.
+#[test]
+fn a_missing_catalogue_is_asked_for_and_the_button_answers() {
+    let mut r = Run::new();
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    r.run(100);
+    assert!(r.sent().is_empty());
+    r.click("open");
+    assert_eq!(r.sent(), [vec![0x01]], "CATALOG_REQ");
+    r.click("refresh");
+    assert!(r.sent().is_empty());
+    assert!(r.shows("Catalogue requested"), "{:?}", r.texts);
+    r.run(10_000);
+    r.click("refresh");
+    assert_eq!(r.sent(), [vec![0x01]]);
+}
+
+/// Only an ability of the catalogue that this hull holds rings the ready
+/// sound when its cooldown ends; a zone naming other items rings nothing.
+#[test]
+fn only_a_held_ability_chimes() {
+    let mut r = in_shop();
+    let ready = |r: &Run| r.sounds.iter().filter(|s| *s == "sounds/ready.wav").count();
+    // Not in the catalogue, not usable, and usable but not held.
+    for id in [42, 1, 9] {
+        for _ in 0..20 {
+            r.ext(&cooldown(id, 500));
+            r.ext(&cooldown(id, 0));
+        }
+    }
+    assert_eq!(ready(&r), 0);
+    r.ext(&inventory(1000, 0, &[(9, 1)]));
+    r.run(200);
+    r.ext(&cooldown(9, 500));
+    r.ext(&cooldown(9, 0));
+    assert_eq!(ready(&r), 1);
+}
+
+/// A catalogue change starts the detail panel at its first modifier.
+#[test]
+fn a_new_catalogue_starts_at_the_first_modifier() {
+    let mut r = in_shop();
+    r.click("open");
+    r.click("select:3");
+    r.click("prop:2");
+    assert!(r.shows("recharge"), "{:?}", r.texts);
+    let mut other = shop_catalog();
+    other[1] = 8;
+    r.ext(&other);
+    r.run(200);
+    assert!(r.shows("energy  +150"), "{:?}", r.texts);
+}
+
+/// A catalogue of `n` items, each with one modifier.
+fn big_catalog(n: u16) -> Vec<u8> {
+    let items: Vec<Item> = (1..=n)
+        .map(|id| Item {
+            id,
+            category: 1,
+            name: "Part",
+            buy: 10,
+            sell: 5,
+            ships: 0xff,
+            max: 1,
+            usable: false,
+            consumed: false,
+            cooldown: 0,
+            props: &[("energy", 1)],
+        })
+        .collect();
+    catalog(9, &[(1, "Parts")], &items)
+}
+
+/// Hostile sizes from a zone neither stop the pack nor fill its memory: an
+/// INVENTORY of 65,535 entries is refused, and the largest catalogue the
+/// page allows with 4096 stacks on each of the eight hulls fits in the
+/// sandbox's memory.
+#[test]
+fn hostile_sizes_do_not_stop_the_pack() {
+    let mut r = in_shop();
+    let all: Vec<(u16, u16)> = (1..=u16::MAX).map(|i| (i, 1)).collect();
+    r.ext(&inventory(5, 0, &all));
+    r.run(1000);
+    assert!(r.script.is_running());
+    assert!(r.shows("1,000"), "the inventory is refused: {:?}", r.texts);
+
+    // Read 32 entries every 60 ms: about 8 s for the largest.
+    r.ext(&big_catalog(4096));
+    r.run(10_000);
+    let full: Vec<(u16, u16)> = (1..=4096).map(|i| (i, 1)).collect();
+    for ship in 0..8u8 {
+        r.script.api().update(|s| s.me = Some(me(i64::from(ship))));
+        r.ext(&inventory(9999, ship, &full));
+        r.run(10_000);
+        assert!(r.script.is_running(), "stopped on hull {ship}");
+    }
+    r.click("open");
+    r.click("hangar");
+    assert!(r.shows("Active hull"), "{:?}", r.texts);
+    assert!(r.shows("1 / 1366"), "{:?}", r.texts);
+    assert!(r.shows("energy") && r.shows("+4096"), "{:?}", r.texts);
+}
+
+/// A catalogue built byte by byte: `n` items in one category, each with
+/// `props` modifiers named by `key(item, j)`, usable or not.
+fn raw_catalog(
+    id: u32,
+    n: u16,
+    props: u8,
+    usable: bool,
+    key: impl Fn(u16, u8) -> String,
+) -> Vec<u8> {
+    // The shortest name and description when there are many modifiers.
+    let (name, desc) = if props > 8 {
+        ("P", "")
+    } else {
+        ("Part", "A part.")
+    };
+    raw_catalog_with(id, n, props, usable, name, desc, key)
+}
+
+/// [`raw_catalog`] with every item's name and description given.
+fn raw_catalog_with(
+    id: u32,
+    n: u16,
+    props: u8,
+    usable: bool,
+    name: &str,
+    desc: &str,
+    key: impl Fn(u16, u8) -> String,
+) -> Vec<u8> {
+    let mut out = vec![0x11];
+    out.extend_from_slice(&id.to_le_bytes());
+    out.push(1);
+    out.push(1);
+    str8(&mut out, "Parts");
+    out.extend_from_slice(&n.to_le_bytes());
+    for item in 1..=n {
+        out.extend_from_slice(&item.to_le_bytes());
+        out.push(1);
+        str8(&mut out, name);
+        str8(&mut out, desc);
+        out.extend_from_slice(&10u32.to_le_bytes());
+        out.extend_from_slice(&5u32.to_le_bytes());
+        out.push(0xff);
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.push(u8::from(usable));
+        out.extend_from_slice(&(if usable { 500u32 } else { 0 }).to_le_bytes());
+        out.push(props);
+        for j in 0..props {
+            str8(&mut out, &key(item, j));
+            out.extend_from_slice(&1i32.to_le_bytes());
+        }
+    }
+    assert!(
+        out.len() <= 262_144,
+        "{} bytes is past the page's limit",
+        out.len()
+    );
+    out
+}
+
+/// Every hull holding one of each of the catalogue's `n` items.
+fn fill_hulls(r: &mut Run, n: u16) {
+    let full: Vec<(u16, u16)> = (1..=n).map(|i| (i, 1)).collect();
+    for ship in 0..8u8 {
+        r.script.api().update(|s| s.me = Some(me(i64::from(ship))));
+        r.ext(&inventory(9999, ship, &full));
+        r.run(3000);
+        assert!(r.script.is_running(), "stopped on hull {ship}");
+    }
+}
+
+/// The review's memory probes: large catalogues of every shape the page
+/// allows, alone, with full hulls, and one replacing another, never stop
+/// the pack. Each either loads or is dropped with a plain notice.
+#[test]
+fn memory_probes_do_not_stop_the_pack() {
+    // 2,000 items with 16 modifiers each, and no inventory.
+    let mut r = in_shop();
+    let wide = raw_catalog(20, 2000, 16, false, |_, j| char::from(b'a' + j).to_string());
+    assert!(wide.len() > 230_000, "{}", wide.len());
+    r.ext(&wide);
+    r.run(15_000);
+    assert!(r.script.is_running());
+    r.click("open");
+    assert!(r.buttons.iter().any(|b| b == "buy:1"), "{:?}", r.texts);
+
+    // 4,096 items, each with its own modifier key, on all eight hulls,
+    // usable and not.
+    for usable in [false, true] {
+        let mut r = in_shop();
+        r.ext(&raw_catalog(21, 4096, 1, usable, |i, _| format!("k{i:05}")));
+        r.run(15_000);
+        assert!(r.script.is_running());
+        fill_hulls(&mut r, 4096);
+        // Eight full hulls take a while to total at the bounded rate.
+        r.run(30_000);
+        assert!(r.script.is_running());
+        r.click("open");
+        r.click("hangar");
+        assert!(r.shows("First 48 modifiers shown"), "{:?}", r.texts);
+    }
+
+    // One catalogue of 1,200 items with 32 modifiers, then another with a
+    // new id: the first is let go before the second is read.
+    let mut r = in_shop();
+    let key = |_, j: u8| char::from(b'a' + j % 26).to_string();
+    let first = raw_catalog(30, 1200, 32, false, key);
+    let second = raw_catalog(31, 1200, 32, false, key);
+    r.ext(&first);
+    r.run(15_000);
+    fill_hulls(&mut r, 1200);
+    r.ext(&second);
+    r.run(15_000);
+    assert!(r.script.is_running());
+    r.click("open");
+    assert!(r.buttons.iter().any(|b| b == "buy:1"), "{:?}", r.texts);
+}
+
+/// Cooldowns heard before the catalogue are let go when it comes, all but
+/// its abilities', so the zone's real cooldowns are timed afterwards; and
+/// the ready chime rings at most once a second.
+#[test]
+fn early_cooldowns_are_released_and_the_chime_is_throttled() {
+    let mut r = Run::new();
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    for id in 1000..5096u16 {
+        let o = r.script.ext(&cooldown(id, 6000), r.now);
+        r.take(&o);
+    }
+    r.run(100);
+    r.ext(&shop_catalog());
+    r.ext(&inventory(1000, 0, &[(9, 1)]));
+    r.run(200);
+    let ready = |r: &Run| r.sounds.iter().filter(|s| *s == "sounds/ready.wav").count();
+    r.ext(&cooldown(9, 500));
+    r.ext(&cooldown(9, 0));
+    assert_eq!(ready(&r), 1, "a real cooldown is timed after the junk");
+    // Again within the second: no second chime. After it: one more.
+    r.ext(&cooldown(9, 500));
+    r.ext(&cooldown(9, 0));
+    assert_eq!(ready(&r), 1);
+    r.run(1000);
+    r.ext(&cooldown(9, 500));
+    r.ext(&cooldown(9, 0));
+    assert_eq!(ready(&r), 2);
+}
+
+/// A catalogue past what the pack holds is dropped whole, with a plain
+/// notice and no request loop; the next one that fits is shown.
+#[test]
+fn a_catalogue_too_large_to_hold_is_dropped_and_said() {
+    let mut r = in_shop();
+    // 4096 items whose descriptions bring it nearly to the page's limit.
+    let desc = "A part for testing, again.";
+    let huge = raw_catalog_with(40, 4096, 1, false, "Part", desc, |_, _| "energy".into());
+    assert!(
+        huge.len() <= 262_144 && huge.len() > 255_000,
+        "{}",
+        huge.len()
+    );
+    r.ext(&huge);
+    r.run(15_000);
+    assert!(r.script.is_running());
+    r.click("open");
+    assert!(
+        r.shows("This zone's catalogue is too large"),
+        "{:?}",
+        r.texts
+    );
+    assert!(!r.buttons.iter().any(|b| b == "refresh"));
+    assert!(r.sent().is_empty(), "no request loop");
+    r.ext(&shop_catalog());
+    r.run(200);
+    assert!(r.buttons.iter().any(|b| b == "buy:1"), "{:?}", r.texts);
+}

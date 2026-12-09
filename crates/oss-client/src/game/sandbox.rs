@@ -190,6 +190,15 @@ pub struct Sandbox {
     pub display_changed: bool,
     /// Keys the menu used this frame, which then drive nothing until let go.
     keys_taken: Vec<KeyCode>,
+    /// `?ignore` and Esc+I: whose lines and which lines are hidden.
+    pub(super) chat_filters: chat::Filters,
+    /// The player last ticked in the stat box on purpose (PgUp/PgDn and
+    /// their Shift forms), as their id and name then; bare `?ignore` acts on
+    /// them.
+    pub(super) ticked: Option<(i16, String)>,
+    /// A kill notice shown in the middle of the screen (`?kill`), its
+    /// colour, and the clock time it goes at.
+    centre_note: Option<(String, u32, f32)>,
     /// The lighting pack whose look and masks the atlas was last built with:
     /// its id and content hash. `None` is no lighting.
     lit_by: Option<(String, [u8; 32])>,
@@ -265,6 +274,9 @@ pub struct Sandbox {
     /// Where the links in the chat log were drawn last frame, and the address
     /// each one is. Filled as the log is drawn, like `menu_spots`.
     link_spots: Vec<(Rect, String)>,
+    /// Where the message log was last drawn, for the wheel; `None` while
+    /// it is hidden.
+    log_spot: Option<Rect>,
     /// A link the player clicked, waiting for Y or N. Nothing opens without it.
     pub(super) link_prompt: Option<String>,
     /// The question went up this frame: keys already on their way, typed
@@ -525,6 +537,7 @@ impl Sandbox {
         let mut s = Self {
             menu_spots: Vec::new(),
             link_spots: Vec::new(),
+            log_spot: None,
             link_prompt: None,
             link_prompt_fresh: false,
             world,
@@ -580,6 +593,9 @@ impl Sandbox {
             display: Default::default(),
             display_changed: false,
             keys_taken: Vec::new(),
+            chat_filters: chat::Filters::default(),
+            ticked: None,
+            centre_note: None,
             lit_by: None,
             lit_wanted: None,
             world_view: (0.0, 0.0),
@@ -954,6 +970,51 @@ impl Sandbox {
         let text = text.into();
         log::debug!("message: {text}");
         self.chat.push(Message::received(kind, sender, text));
+    }
+
+    /// A chat line from the zone. Packs hear every line; the filters
+    /// (`?ignore`, Esc+I) decide only what this player sees, and an ignored
+    /// player's private does not become the one `::` answers.
+    pub(super) fn receive_chat(&mut self, kind: u8, pid: i16, name: Option<String>, text: String) {
+        self.pack_chat(kind, pid, &text);
+        let from_me = pid == self.viewer_pid();
+        if self.chat_filters.hides(
+            kind,
+            name.as_deref(),
+            &text,
+            from_me,
+            self.display.ignore_macros,
+        ) {
+            return;
+        }
+        if let Some(from) = chat::private_sender(kind, name.as_deref(), &text) {
+            self.chat.saw_private(&from);
+        }
+        self.chat_message(kind, name, text);
+    }
+
+    /// A "killed by" line, where `?kill` has put them: the chat area, the
+    /// middle of the screen for a few seconds, or nowhere.
+    fn kill_notice(&mut self, text: String, colour: u32) {
+        match self.display.kill_messages {
+            crate::config::KillMessages::Chat => self.message(text, colour),
+            crate::config::KillMessages::Center => {
+                self.centre_note = Some((text, colour, self.clock + CENTRE_NOTE_SECS));
+            }
+            crate::config::KillMessages::Off => {}
+        }
+    }
+
+    /// The kill notice in the middle of the screen, while it lasts: above
+    /// the ship, clear of it.
+    fn draw_centre_note(&mut self, c: &Canvas, r: &mut Renderer) {
+        match &self.centre_note {
+            Some((text, colour, until)) if self.clock < *until => {
+                c.text_center(r, c.view_w / 2.0, c.view_h / 2.0 - 60.0, *colour, text);
+            }
+            Some(_) => self.centre_note = None,
+            None => {}
+        }
     }
 
     fn spawn_warp_effect(&mut self) {
@@ -1388,7 +1449,7 @@ impl Sandbox {
             return;
         }
         if self.menu {
-            self.menu_input(edges, strokes);
+            self.menu_input(edges, strokes, (shift, ctrl));
             edges.clear();
             return;
         }
@@ -1430,6 +1491,9 @@ impl Sandbox {
             net.flush();
         }
         self.run_macros(strokes, shift, ctrl);
+        let paging = edges
+            .iter()
+            .any(|e| matches!(e, Action::StatBoxPageUp | Action::StatBoxPageDown));
         for e in edges.iter() {
             match e {
                 Action::ShowFps => self.fps_view = self.fps_view.next(),
@@ -1465,12 +1529,19 @@ impl Sandbox {
                         net.flush();
                     }
                 }
+                // A page step wins over the one-row step a Shift+PgUp also
+                // fires, as PgUp's own binding works with any modifier.
+                Action::StatBoxUp | Action::StatBoxDown if paging => {}
                 Action::StatBoxUp => {
                     self.statbox.move_selection(false);
                     self.statbox_moved = true;
                 }
                 Action::StatBoxDown => {
                     self.statbox.move_selection(true);
+                    self.statbox_moved = true;
+                }
+                Action::StatBoxPageUp | Action::StatBoxPageDown => {
+                    self.statbox.page_selection(*e == Action::StatBoxPageDown);
                     self.statbox_moved = true;
                 }
                 Action::ZoomIn => self.scale = (self.scale + 1).min(8),
@@ -1941,7 +2012,7 @@ impl Sandbox {
                     } else {
                         color::GREEN
                     };
-                    self.message(format!("{dn}({bounty}) killed by: {kn}"), colour);
+                    self.kill_notice(format!("{dn}({bounty}) killed by: {kn}"), colour);
                     // A kill can leave a prize where the ship died, if it was moving.
                     if green > 0
                         && let Some(i) = self.world.ship_index(killed as u16)
@@ -1966,13 +2037,7 @@ impl Sandbox {
                     name,
                     text,
                     ..
-                } => {
-                    if let Some(from) = chat::private_sender(kind, name.as_deref(), &text) {
-                        self.chat.saw_private(&from);
-                    }
-                    self.pack_chat(kind, pid, &text);
-                    self.chat_message(kind, name, text);
-                }
+                } => self.receive_chat(kind, pid, name, text),
                 SessionEvent::News(text) => {
                     self.news = text.replace('\r', "").lines().map(str::to_string).collect();
                     self.message(
@@ -3231,6 +3296,7 @@ impl Sandbox {
         self.lvz.draw(layer::AFTER_GAUGES, &c, &ui, r, clock, &refs);
         self.draw_statbox(&ui, r);
         self.draw_log(&ui, r);
+        self.draw_centre_note(&ui, r);
         self.lvz.draw(layer::AFTER_CHAT, &c, &ui, r, clock, &refs);
         self.lvz.draw(layer::TOP_MOST, &c, &ui, r, clock, &refs);
         self.draw_arena_list(&ui, r);
@@ -3318,9 +3384,17 @@ impl Sandbox {
 
     fn draw_statbox(&mut self, c: &Canvas, r: &mut Renderer) {
         let entries = self.statbox_entries();
+        self.statbox.set_rows(self.display.statbox_rows as usize);
+        // The log's own rows and the typing line under them.
+        let log_rows = self.chat.visible_rows(c.view_h, false) + 1;
+        self.statbox.fit_to(c.view_h, log_rows);
         let layout = self.statbox.layout(self.viewer_pid(), &entries);
         if std::mem::take(&mut self.statbox_moved) {
             self.statbox_pick = Some(self.statbox.selected());
+            self.ticked = self.statbox.selected().and_then(|pid| {
+                let name = entries.iter().find(|e| e.pid == pid)?.name.clone();
+                Some((pid, name))
+            });
         }
         let Some(l) = layout else {
             // Measured: with the player list closed Continuum puts reference 3 at the
@@ -3362,7 +3436,7 @@ impl Sandbox {
         self.link_spots.clear();
         let mut y = c.view_h - 16.0;
         // The log stops short of the radar, as in Continuum, and wraps there.
-        let width = chat_width(c);
+        let width = chat_width(c, hud::radar_shown(self));
         let mut rows = self.chat.visible_rows(c.view_h, self.menu);
         if !self.chat.input.is_empty() {
             let line = &self.chat.input;
@@ -3415,6 +3489,7 @@ impl Sandbox {
             Vec::new()
         };
         let strip = strip && self.log_shown();
+        let log_bottom = y + 12.0;
         for line in shown.iter().rev() {
             if !line.prefix.is_empty() {
                 c.text(r, 4.0, y, line.prefix_color, &line.prefix);
@@ -3456,6 +3531,10 @@ impl Sandbox {
                 c.text(r, x, y, color::WHITE, "([ and ])");
             }
         }
+        self.log_spot = self.log_shown().then(|| {
+            let top = y.min(log_bottom);
+            Rect::new(0.0, top, 4.0 + width as f32 * 8.0, log_bottom - top)
+        });
         // The spectator line sits where the arena list's box does; the list is
         // what the player has just asked for, so it has the place to itself.
         if self.arena_list.is_some() {
@@ -3581,9 +3660,24 @@ fn draw_link_prompt(c: &Canvas, r: &mut Renderer, url: &str) {
 
 /// How many characters wide the chat area is: the view minus the radar beside it,
 /// as Continuum lays it out (nullspace keeps `surface_dim.x - radar_size` clear).
-fn chat_width(c: &Canvas) -> usize {
-    ((c.view_w - hud::radar_dim(c) - 12.0) / 8.0).max(16.0) as usize
+/// The log's width in characters: it stops short of the radar, as in
+/// Continuum, and takes the whole width while Esc+F4 has the radar off.
+fn chat_width(c: &Canvas, radar: bool) -> usize {
+    chat_columns(c.view_w, radar)
 }
+
+/// [`chat_width`] for a view `view_w` wide.
+fn chat_columns(view_w: f32, radar: bool) -> usize {
+    let radar_w = if radar {
+        hud::small_radar_dim(view_w)
+    } else {
+        0.0
+    };
+    ((view_w - radar_w - 12.0) / 8.0).max(16.0) as usize
+}
+
+/// How long a kill notice stays in the middle of the screen.
+const CENTRE_NOTE_SECS: f32 = 3.0;
 
 /// `me_id` while playing a replay: no real player, so everyone is a remote ship.
 const REPLAY_VIEWER: u16 = u16::MAX - 1;
@@ -3733,6 +3827,22 @@ fn buffer_update(
 
 #[cfg(test)]
 mod tests {
+    /// With Esc+F4's radar off the log runs the full width; with it on it
+    /// stops short of the radar.
+    #[test]
+    fn the_log_takes_the_radars_room_when_it_is_off() {
+        let (on, off) = (
+            super::chat_columns(1280.0, true),
+            super::chat_columns(1280.0, false),
+        );
+        assert_eq!(off, (1280 - 12) / 8);
+        assert_eq!(
+            on,
+            ((1280.0 - crate::game::hud::small_radar_dim(1280.0) - 12.0) / 8.0) as usize
+        );
+        assert!(on < off);
+    }
+
     /// `ship_frame` with a pack sheet in the atlas (spec page `ship-visual`,
     /// "Drawing a skin"): a skin is drawn on the ship it lists, and stock on
     /// any other ship or when the viewer asked for stock ships; a sheet that
@@ -3740,6 +3850,7 @@ mod tests {
     #[test]
     fn ship_frame_draws_a_skin_only_on_its_own_ship() {
         use oss_proto::ext::{ShipSprite, ShipVisual};
+
         let mut s = super::Sandbox::for_test();
         // Sheet 3 of pack 0 is a skin for the Warbird (0); sheet 4 is a skin
         // for the Javelin (1); sheet 5 is not a skin.

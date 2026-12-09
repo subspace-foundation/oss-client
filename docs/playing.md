@@ -35,11 +35,12 @@ give a name: then Enter plays as it always did.
 | Tab | Bombs |
 | Shift+Tab | Mines |
 | Delete | Multifire |
-| Esc | Menu — 1-8 change ship, S spectate, A arena list (in a zone), N zone news, O options, F frame rate, Q quit the game. F2 and F12 work with it open, and so do the flying keys. With it open, F3 turns the name tags beside other ships on or off, F4 the radar (Alt still shows the whole map), F5 the message log (it still shows while the menu is up; the line you type stays) and F8 the engine sound, as in the original client; the menu shows each one's state, stays up, and fires no rocket, brick or decoy. All four are kept in the settings file's `[display]` section |
+| Esc | Menu — 1-8 change ship, S spectate, A arena list (in a zone), N zone news, I hide or show other players' macro messages, O options, F frame rate, Q quit the game. F2 and F12 work with it open, and so do the flying keys. With it open, F3 turns the name tags beside other ships on or off, F4 the radar (Alt still shows the whole map), F5 the message log (it still shows while the menu is up; the line you type stays) and F8 the engine sound, as in the original client; the menu shows each one's state, stays up, and fires no rocket, brick or decoy. All four are kept in the settings file's `[display]` section |
 | Enter | Send what you have typed |
 | F1 | Help pages (F1 or Page Down turns the page, Page Up goes back, Esc closes). A zone that sends its own help pages, as some do inside their LVZ files, has them shown first, and this client's own page follows |
 | F2 | Cycle the stat box views |
-| Page Up / Page Down | Select a player in the stat box (and scroll the chat log while the menu is open) |
+| Page Up / Page Down | Select a player in the stat box. With the menu open, one row fewer or one more in the stat box, as in the original client (kept in settings, and never more than the view fits) |
+| Shift+Page Up / Page Down | Move the stat box selection a box at a time |
 | [ / ] | With the menu open: change the chat tab, leaving the menu up (see [Tabs and links](#tabs-and-links)) |
 | F3 | Zone browser (on the login screen) |
 | F4 | Switch the start-up screen's sound between the music (Night Shift) and the shipyard ambience; clicking the credit at the bottom left does the same |
@@ -54,7 +55,7 @@ B bombs, X mines, Y multifire. Every key and button is rebindable on the setting
 (Esc then O in the game, or F2 on the start-up screen; see [settings.md](settings.md)) or in
 the settings file.
 
-While the menu is open the whole chat log is on screen, and Page Up/Down scroll it.
+While the menu is open the whole chat log is on screen, and Ctrl+Page Up/Down or the mouse wheel over the log scroll it (this client's own; the original cannot scroll). Closing the menu goes back to the newest line.
 
 Esc then A, or typing `?arena`, shows the zone's arenas in a box at the top of the screen,
 yours first and marked `>`, each with how many are playing in it. Page Up and Page Down
@@ -125,6 +126,8 @@ As Continuum does, a few `?commands` never reach the server:
 | `?go [arena]` | Change arena (no argument: the public arena) |
 | `?namelen N` | Width of the sender column in chat (`?namelen=N` works too: nullspace takes the space, SubSpace's own help documents the `=`) |
 | `?status` | How far your ship is upgraded |
+| `?ignore [name]` | Hide that player's chat (public, macro, team and private), or show it again. With no name, the player ticked in the stat box; with nobody ticked, it lists who is hidden. For this session only. Arena and zone messages are never hidden, and packs still see every line |
+| `?kill` | Move kill notices from the chat to the middle of the screen (for three seconds), then to nowhere, then back. Kept in settings |
 | `?news` | Open the zone news (also N in the menu). This one is ours: Continuum opens the news in a window of its own, which this client has no equivalent of |
 | `?quit` | Leave the game for the login screen, the same as Q in the menu. Ours — neither the original client nor ASSS has a `?quit` |
 

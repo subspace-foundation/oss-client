@@ -397,6 +397,18 @@ jobs:
       - run: python -I tools/ship-kit/test_shipsheet.py
       - run: python -I tools/ship-kit/test_prompt.py
 
+  # The pack-art tool (tools/pack-art): plain Python and numpy. The Images API
+  # is a fake local server in the tests: no key, no paid call, ever, in CI.
+  pack-art:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install numpy==2.2.6
+      - run: python -I -W error tools/pack-art/test_packart.py
+
   deny:
     runs-on: ubuntu-latest
     steps:
