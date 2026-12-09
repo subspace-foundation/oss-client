@@ -234,6 +234,23 @@ const CONTINUUM_KEYS: &[(&str, Action)] = &[
 /// for it or by this client's own (the names in the settings file, which is how
 /// our pages reach the keys Continuum does not have); anything else is the
 /// key's own name, written out.
+/// The key text for `name` as [`key_text`] gives it, or `None` when it names
+/// an action with no key bound, or no action at all: the ticker leaves such a
+/// tip out rather than tell the player to press "(unbound)".
+pub(super) fn bound_key_text(bindings: &Bindings, name: &str) -> Option<String> {
+    if let Some(binding) = name.strip_prefix("B_") {
+        let action = CONTINUUM_KEYS
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(binding))
+            .map(|(_, a)| *a)
+            .or_else(|| Action::from_name(binding))?;
+        if bindings.get(action).is_empty() {
+            return None;
+        }
+    }
+    Some(key_text(bindings, name))
+}
+
 pub(super) fn key_text(bindings: &Bindings, name: &str) -> String {
     let Some(binding) = name.strip_prefix("B_") else {
         return match name {

@@ -532,8 +532,7 @@ impl Sandbox {
                 p.on_screen = Some(on_screen);
                 if on_screen {
                     p.rotation = Some(s.direction() as i64);
-                    if Some(i) != me_index
-                        && let Some(v) = scene.view
+                    if let Some(v) = scene.view
                         && let Some(text) = self.player_label(s.id)
                     {
                         let frame =

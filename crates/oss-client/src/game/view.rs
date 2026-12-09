@@ -709,9 +709,10 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
         let dir = lerp_direction(ship.prev_rotation, ship.rotation, alpha);
         let alpha_tint = if cloaked { 0.35 } else { 1.0 };
         let region = s.ship_frame(ship.id, ship.kind, dir, s.ship_roll(ship.id));
-        if !is_me && let Some(label) = s.player_label(ship.id) {
+        if let Some(label) = s.player_label(ship.id) {
             // Continuum puts the name and bounty at the ship's lower right, in team
-            // colour (yellow for your team, blue for enemies).
+            // colour (yellow for your team, blue for enemies), your own ship's
+            // included.
             let (lx, ly) = ship_label_anchor(region, x, y);
             let (ux, uy) = c.world_to_ui(lx, ly);
             let col = if ship.freq == me.freq {
