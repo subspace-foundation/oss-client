@@ -23,6 +23,7 @@ use winit::keyboard::KeyCode;
 
 use super::art::{self, Art};
 use super::balls::{BallAction, BallPlayer, BallRules, Balls};
+use super::banner;
 use super::chat::{self, ChatContext, ChatLog, ChatPlayer, Line, Message};
 use super::flags::{Flags, Toucher};
 use super::hud::{self, RadarCache};
@@ -189,14 +190,16 @@ pub struct Sandbox {
     pub display: crate::config::Display,
     /// A display switch was flipped; the app saves them.
     pub display_changed: bool,
+    /// Your banner's file (`[profile] banner`), sent to each arena you enter
+    /// and with Esc+B.
+    pub banner_file: Option<std::path::PathBuf>,
+    /// This arena has not had your banner yet: it goes once you are a
+    /// spectator, the only time a zone takes one.
+    banner_due: bool,
     /// Keys the menu used this frame, which then drive nothing until let go.
     keys_taken: Vec<KeyCode>,
     /// `?ignore` and Esc+I: whose lines and which lines are hidden.
     pub(super) chat_filters: chat::Filters,
-    /// The player last ticked in the stat box on purpose (PgUp/PgDn and
-    /// their Shift forms), as their id and name then; bare `?ignore` acts on
-    /// them.
-    pub(super) ticked: Option<(i16, String)>,
     /// A kill notice shown in the middle of the screen (`?kill`), its
     /// colour, and the clock time it goes at.
     centre_note: Option<(String, u32, f32)>,
@@ -597,9 +600,10 @@ impl Sandbox {
             lighting_caps: Default::default(),
             display: Default::default(),
             display_changed: false,
+            banner_file: None,
+            banner_due: false,
             keys_taken: Vec::new(),
             chat_filters: chat::Filters::default(),
-            ticked: None,
             centre_note: None,
             ticker: Default::default(),
             tips: Vec::new(),
@@ -977,6 +981,44 @@ impl Sandbox {
         let text = text.into();
         log::debug!("message: {text}");
         self.chat.push(Message::received(kind, sender, text));
+    }
+
+    /// Reads your banner's file (`[profile] banner`), matches it to the
+    /// game's colours and sends it to the zone. The error says why not, in a
+    /// sentence for the player.
+    pub(super) fn send_banner(&mut self) -> Result<(), String> {
+        let path = self.banner_file.as_deref().ok_or(
+            "No banner is set: put a 12x8 picture's file in the settings file, \
+             [profile] banner",
+        )?;
+        let palette = self
+            .art
+            .banner_palette
+            .as_deref()
+            .ok_or("The game's colours (tiles.bm2) are missing, so no banner can be made")?;
+        let img = banner::read_file(path)?;
+        let pixels = banner::from_image(&img, palette)?;
+        let net = self
+            .net
+            .as_mut()
+            .filter(|n| !n.is_replay())
+            .ok_or("A banner goes to a zone, and there is none here")?;
+        net.session.set_banner(&pixels);
+        Ok(())
+    }
+
+    /// Sends your banner to this arena if it has not had it and you are a
+    /// spectator: a zone refuses a banner from a player in a ship, so one
+    /// who enters in a ship sends it on first going to spectator. Tried once
+    /// an arena; a failure goes to the log (Esc+B says it to the player).
+    pub(super) fn send_banner_if_due(&mut self) {
+        if !self.banner_due || !self.spectating {
+            return;
+        }
+        self.banner_due = false;
+        if let Err(e) = self.send_banner() {
+            log::warn!("banner not sent: {e}");
+        }
     }
 
     /// A chat line from the zone. Packs hear every line; the filters
@@ -1921,6 +1963,8 @@ impl Sandbox {
                 SessionEvent::Playing if self.arena_change => {
                     self.arena_change = false;
                     self.enter_arena();
+                    self.banner_due = self.banner_file.is_some();
+                    self.send_banner_if_due();
                 }
                 SessionEvent::PlayerEntered(pid) => {
                     let Some(p) = self
@@ -1956,6 +2000,7 @@ impl Sandbox {
                         self.world.ships.remove(i);
                         add_own_ship(&mut self.world, self.me_id, ship, freq as u16);
                         self.spectating = ship == SPECTATOR;
+                        self.send_banner_if_due();
                         if !self.spectating {
                             self.last_ship = ship;
                             self.spawn_warp_effect();
@@ -3404,10 +3449,6 @@ impl Sandbox {
         let layout = self.statbox.layout(self.viewer_pid(), &entries);
         if std::mem::take(&mut self.statbox_moved) {
             self.statbox_pick = Some(self.statbox.selected());
-            self.ticked = self.statbox.selected().and_then(|pid| {
-                let name = entries.iter().find(|e| e.pid == pid)?.name.clone();
-                Some((pid, name))
-            });
         }
         let Some(l) = layout else {
             // Measured: with the player list closed Continuum puts reference 3 at the
@@ -3427,6 +3468,18 @@ impl Sandbox {
                 statbox::Marker::SelectedSpectator => [0.95, 0.55, 0.2, 1.0],
             };
             c.rect(r, mx + 1.0, my + 1.0, 5.0, 5.0, colour);
+        }
+        if let (Some(palette), Some(net)) = (self.art.banner_palette.as_deref(), self.net.as_ref())
+        {
+            for &(pid, bx, by) in &l.banners {
+                let Some(pixels) = net.session.banner(pid) else {
+                    continue;
+                };
+                for (x, y, len, index) in banner::runs(pixels) {
+                    let colour = banner::colour(palette, index);
+                    c.rect(r, bx + x as f32, by + y as f32, len as f32, 1.0, colour);
+                }
+            }
         }
         for t in &l.texts {
             let width = t.text.chars().count() as f32 * 8.0;

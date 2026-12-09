@@ -1,7 +1,9 @@
 -- foundation.bots: a window to see and run the arena's bots.
 --
 -- B opens it (when the chat line is empty; F7 or F6 when the pack may not
--- have a letter), and B or Esc closes it. Everyone in the arena sees the
+-- have a letter), and B closes it. Esc closes it too while the window holds
+-- the keys; once they have gone back to the chat line Esc is the client's
+-- (its menu), so the foot line then names B, and its buttons still work. Everyone in the arena sees the
 -- list of bots. Players the zone lets manage bots also get the keys on the
 -- foot line, each one a button too:
 --
@@ -13,7 +15,7 @@
 -- names. The window only asks, and shows the zone's answers on its status
 -- line. While it is open the window holds the letter keys for a moment;
 -- after four idle seconds they go back to the chat line, and a click on any
--- key below, or B, takes them again.
+-- key below takes them again.
 
 local LIST_REQ, ADD_REQ, REMOVE_REQ, REMOVE_ALL_REQ = 0x01, 0x02, 0x03, 0x04
 local LIST, RESULT = 0x10, 0x11
@@ -248,13 +250,10 @@ function on_ui_event(ev)
   end
   if ev.kind ~= 'key' or not ev.down then return end
   if ev.key == key and not editing then
-    if not open then
-      open_window()
-    elseif held or #key > 1 then
-      close()
-    else
-      hold()
-    end
+    -- The window's key opens it and closes it, held or not: after the idle
+    -- seconds it used to take the keys back instead, so B closed it only on
+    -- a second press.
+    if open then close() else open_window() end
     return
   end
   if open and held then typed(ev.key) end
@@ -322,19 +321,28 @@ local function lines()
   return out
 end
 
+-- A foot label for an Esc action: Esc reaches the window only while it
+-- holds the keys, so without them the button is named without it (and Close
+-- names the window's own key, which always closes it).
+local function esc(what)
+  if held then return 'Esc ' .. what end
+  if what == 'Close' and key then return key .. ' Close' end
+  return what
+end
+
 -- The foot line: { label, action }.
 local function keys()
   if view == 'add' then
-    if editing then return { { 'Esc Done', 'back' } } end
+    if editing then return { { esc('Done'), 'back' } } end
     return { { '1-8 Ship', 'ship' }, { 'R Does', 'does' }, { 'T Team', 'team' }, { 'N Name', 'name' },
-      { 'D Deploy', 'deploy' }, { 'Esc Back', 'back' } }
+      { 'D Deploy', 'deploy' }, { esc('Back'), 'back' } }
   elseif view == 'confirm' then
     return { { 'Y Yes', 'yes' }, { 'N No', 'back' } }
   end
   if manage then
-    return { { 'A Add a bot', 'add' }, { 'X Remove all', 'all' }, { 'Esc Close', 'close' } }
+    return { { 'A Add a bot', 'add' }, { 'X Remove all', 'all' }, { esc('Close'), 'close' } }
   end
-  return { { 'Esc Close', 'close' } }
+  return { { esc('Close'), 'close' } }
 end
 
 function on_draw_hud(ui)
