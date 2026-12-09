@@ -1028,3 +1028,51 @@ fn a_catalogue_too_large_to_hold_is_dropped_and_said() {
     r.run(200);
     assert!(r.buttons.iter().any(|b| b == "buy:1"), "{:?}", r.texts);
 }
+
+/// An inventory being totalled, the Hangar open, and then a new catalogue
+/// (one that fits, and one too large to hold): the HUD draws on every
+/// frame (`Run::hud` fails on an error) and each hull ends with totals.
+#[test]
+fn a_new_catalogue_mid_total_keeps_the_hangar_drawing() {
+    let stacks: Vec<(u16, u16)> = (1..=300).map(|i| (i, 1)).collect();
+    let desc = "A part for testing, again.";
+    let too_large = raw_catalog_with(40, 4096, 1, false, "Part", desc, |_, _| "energy".into());
+    for (next, shows) in [
+        (big_catalog(4096), "energy"),
+        (too_large, "No modifiers reported"),
+    ] {
+        let mut r = in_shop();
+        r.click("open");
+        r.click("hangar");
+        let o = r.script.ext(&inventory(1000, 0, &stacks), r.now);
+        r.take(&o);
+        // One slice of the totals in, the new catalogue arrives.
+        r.run(90);
+        let o = r.script.ext(&next, r.now);
+        r.take(&o);
+        r.run(15_000);
+        assert!(r.script.is_running());
+        assert!(r.shows(shows), "{:?}", r.texts);
+        assert!(!r.shows("Reading loadout"), "{:?}", r.texts);
+    }
+}
+
+/// Two large inventories for different hulls arriving together are both
+/// read: a newer one replaces only the same hull's.
+#[test]
+fn inventories_of_two_hulls_are_both_kept() {
+    let mut r = in_shop();
+    let first: Vec<(u16, u16)> = (1..=600).map(|i| (i, 1)).collect();
+    let second: Vec<(u16, u16)> = (1..=300).map(|i| (i, 2)).collect();
+    let o = r.script.ext(&inventory(1000, 0, &first), r.now);
+    r.take(&o);
+    let o = r.script.ext(&inventory(1000, 1, &second), r.now);
+    r.take(&o);
+    r.run(5000);
+    r.click("open");
+    r.click("hangar");
+    r.click("hull:0");
+    assert!(r.shows("1 / 200"), "{:?}", r.texts);
+    r.click("hull:1");
+    assert!(r.shows("1 / 100") && r.shows("x2"), "{:?}", r.texts);
+}

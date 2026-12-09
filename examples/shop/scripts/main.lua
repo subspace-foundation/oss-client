@@ -212,9 +212,20 @@ local function prepare(only)
 end
 
 -- Drops what a hull's totals hold of a catalogue that is going.
+-- Every hull is built again from the start, the one in progress too: a
+-- hull is never marked ready without its totals. The totals job stops; the
+-- next catalogue (or none, when one is too large) starts it again.
 local function forget_totals()
-  for _, hull in pairs(S.hulls) do
+  building, cursor = nil, 1
+  for i, job in ipairs(jobs) do
+    if job.kind == 'prepare' then
+      table.remove(jobs, i)
+      break
+    end
+  end
+  for ship, hull in pairs(S.hulls) do
     hull.abilities, hull.stats, hull.stat_keys, hull.ready = nil, nil, nil, false
+    dirty[ship] = true
   end
 end
 
@@ -317,6 +328,8 @@ function on_ext(payload)
       -- More than the pack can hold: drop it whole and say so.
       S.catalog, S.too_large = nil, true
       forget_totals()
+      -- No catalogue will come to total them by: total them without one.
+      prepare()
       return true
     end
     if err then return true end
@@ -333,7 +346,9 @@ function on_ext(payload)
     return false
   end
   if kind == 17 or kind == 18 then
-    start(kind == 17 and 'catalog' or 'inventory', run)
+    -- A newer inventory replaces one still being read only for the same
+    -- hull (the byte after the money); another hull's is read as well.
+    start(kind == 17 and 'catalog' or ('inventory' .. tostring(payload:byte(6))), run)
   else
     run()
   end
