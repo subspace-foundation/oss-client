@@ -5425,6 +5425,58 @@ mod tests {
         s.events.drain(..).collect()
     }
 
+    /// A required pack whose download fails, by a bad archive or the zone
+    /// unable to send it, does not hold the arena request: the session
+    /// sends it on the login response whatever its packs' state. Keeping a
+    /// player out of an arena is the zone's decision (extension-packet,
+    /// `PACK_WANT`), so a cosmetic pack the zone lists as required, which
+    /// the spec makes optional, can never keep one out on this side.
+    #[test]
+    fn a_failed_required_pack_does_not_hold_the_arena_request() {
+        let login_ok = {
+            let mut p = [0u8; 36];
+            p[0] = s2c::kind::LOGIN_RESPONSE;
+            p[1] = login_code::OK;
+            p
+        };
+        let fail_by: [&dyn Fn(&mut Session); 2] = [
+            &|s| {
+                let blob = ext::Frame::control(ext::Message::PackBlob {
+                    sha256: [0x11; 32],
+                    zip: b"not the archive".to_vec(),
+                });
+                s.handle_packet(0, &blob.encode(ext::Via::DATAGRAM).unwrap());
+            },
+            &|s| {
+                let none = ext::Frame::control(ext::Message::PackUnavailable {
+                    sha256: [0x11; 32],
+                    reason: 1,
+                });
+                s.handle_packet(0, &none.encode(ext::Via::DATAGRAM).unwrap());
+            },
+        ];
+        for (n, fail) in fail_by.iter().enumerate() {
+            let mut s = granted(ext::Capabilities::default());
+            assert_eq!(
+                wanted(&sent(&mut s)),
+                [[0x11; 32]],
+                "the required pack is asked for"
+            );
+            fail(&mut s);
+            let events = drained(&mut s);
+            assert!(
+                matches!(&events[..], [SessionEvent::PackFailed { listing, .. }] if listing.required),
+                "case {n}: {events:?}"
+            );
+            s.handle_packet(0, &login_ok);
+            assert_eq!(
+                s.state,
+                State::EnteringArena,
+                "case {n}: the arena is asked for"
+            );
+        }
+    }
+
     /// `n` invented packs, the first two required, `pack_idx` = position.
     fn listed_packs(n: usize) -> Vec<ext::AckPack> {
         (0..n)
