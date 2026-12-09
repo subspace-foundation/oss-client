@@ -258,6 +258,9 @@ pub struct Options {
     pub lighting: crate::config::LightingCaps,
     /// The Esc menu's display switches (Esc+F3, F4, F5, F8).
     pub display: crate::config::Display,
+    /// `[profile] banner`: your banner's file, a relative path read from
+    /// beside the settings file.
+    pub banner: Option<PathBuf>,
     /// Gamepad buttons per action.
     pub pad: crate::game::input::PadBindings,
     /// `--lvz`: LVZ files to show in the sandbox.
@@ -814,6 +817,7 @@ impl App {
                         s.set_cosmetics(self.options.cosmetics);
                         s.lighting_caps = self.options.lighting;
                         s.display = self.options.display;
+                        s.banner_file = self.options.banner.clone();
                         Screen::Game(Box::new(s))
                     }
                     Err(e) => return self.fail(event_loop, e),
@@ -1463,6 +1467,7 @@ impl App {
                             s.set_cosmetics(self.options.cosmetics);
                             s.lighting_caps = self.options.lighting;
                             s.display = self.options.display;
+                            s.banner_file = self.options.banner.clone();
                             run.screen = Screen::Game(Box::new(s));
                         }
                         Err(e) => return self.fail(event_loop, e),
@@ -1652,6 +1657,7 @@ impl App {
                     s.set_cosmetics(self.options.cosmetics);
                     s.lighting_caps = self.options.lighting;
                     s.display = self.options.display;
+                    s.banner_file = self.options.banner.clone();
                     run.screen = Screen::Game(Box::new(s));
                 }
                 Err(e) => return self.fail(event_loop, e),
@@ -1960,6 +1966,13 @@ impl App {
         o.cosmetics = cfg.cosmetics;
         o.lighting = cfg.lighting;
         o.display = cfg.display;
+        o.banner = cfg.banner.as_deref().map(|file| {
+            let file = std::path::Path::new(file);
+            match o.settings_path.as_deref().and_then(std::path::Path::parent) {
+                Some(dir) if file.is_relative() => dir.join(file),
+                _ => file.to_path_buf(),
+            }
+        });
         o.pad = cfg.pad.clone();
         self.input.set_bindings(cfg.bindings.clone());
         self.input.set_pad_bindings(cfg.pad.clone());
@@ -1992,6 +2005,7 @@ impl App {
                 game.set_cosmetics(cfg.cosmetics);
                 game.lighting_caps = cfg.lighting;
                 game.display = cfg.display;
+                game.banner_file = self.options.banner.clone();
             }
         }
         self.options.fullscreen = cfg.fullscreen;

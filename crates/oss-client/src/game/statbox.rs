@@ -106,7 +106,15 @@ pub struct Layout {
     pub separator: f32,
     pub texts: Vec<Text>,
     pub markers: Vec<(f32, f32, Marker)>,
+    /// Where each listed player's banner goes, if they have one: (player,
+    /// x, y) of its top-left corner. The original draws banners just after
+    /// the name column in the Points, Point Sort, Team Sort and Full views,
+    /// and not in Names or Frequency.
+    pub banners: Vec<(i16, f32, f32)>,
 }
+
+/// Where a row's banner starts: one unit past the widest name.
+const BANNER_X: f32 = BORDER + MARKER_WIDTH + 3.0 + NAME_CHARS as f32 * 8.0;
 
 impl Layout {
     fn text(&mut self, x: f32, y: f32, align: Align, color: u32, text: impl Into<String>) {
@@ -117,6 +125,11 @@ impl Layout {
             color,
             text: text.into(),
         });
+    }
+
+    /// The banner place for `e`'s row at `y`.
+    fn banner(&mut self, e: &Entry, y: f32) {
+        self.banners.push((e.pid, BANNER_X, y + 1.0));
     }
 
     /// The name column, with its marker.
@@ -340,6 +353,7 @@ impl StatBox {
                 };
                 l.text(width, BORDER + 1.0, Align::Right, color::GREEN, header);
                 self.rows(&mut l, &order, my_freq, |l, e, y| {
+                    l.banner(e, y);
                     let c = row_color(e.freq == my_freq);
                     l.text(width, y, Align::Right, c, e.points().to_string());
                 });
@@ -429,6 +443,7 @@ impl StatBox {
                 }
             }
             l.name(e, y, i == self.selected, e.freq == my_freq);
+            l.banner(e, y);
             let c = row_color(e.freq == my_freq);
             l.text(width, y, Align::Right, c, e.points().to_string());
             y += ROW;
@@ -451,6 +466,7 @@ impl StatBox {
         l.text(R_X, y0, Align::Left, color::GREEN, "R");
         l.text(WIDTH, y0, Align::Right, color::GREEN, "Ave");
         self.rows(l, order, my_freq, |l, e, y| {
+            l.banner(e, y);
             let c = row_color(e.freq == my_freq);
             let squad: String = e.squad.chars().take(10).collect();
             l.text(SQUAD_X, y, Align::Left, c, squad);
@@ -770,6 +786,34 @@ mod tests {
         let ann = vec![p(1, "me", 0, 0, 0, 0), p(4, "ann", 0, 0, 0, 0)];
         assert!(sb.layout(1, &ann).is_none());
         assert_eq!(sb.ticked(), Some((4, "bob")), "still bob's name");
+    }
+
+    /// Banners go after the name column in Points, Point Sort, Team Sort
+    /// and Full, one per listed row, and not in Names or Frequency.
+    #[test]
+    fn banners_have_a_place_in_four_views() {
+        let ps = vec![p(1, "me", 0, 5, 0, 0), p(2, "ann", 1, 9, 0, 0)];
+        for view in [View::Points, View::PointSort, View::TeamSort, View::Full] {
+            let mut sb = StatBox {
+                view,
+                ..StatBox::default()
+            };
+            let l = sb.layout(1, &ps).unwrap();
+            let mut pids: Vec<i16> = l.banners.iter().map(|b| b.0).collect();
+            pids.sort();
+            assert_eq!(pids, [1, 2], "{view:?}");
+            let name_x = l.texts.iter().find(|t| t.text == "ann").unwrap().x;
+            for &(_, x, _) in &l.banners {
+                assert!(x >= name_x + NAME_CHARS as f32 * 8.0, "{view:?}: {x}");
+            }
+        }
+        for view in [View::Names, View::Frequency] {
+            let mut sb = StatBox {
+                view,
+                ..StatBox::default()
+            };
+            assert!(sb.layout(1, &ps).unwrap().banners.is_empty(), "{view:?}");
+        }
     }
 
     /// Shift+PgUp/PgDn move the selection a box at a time.

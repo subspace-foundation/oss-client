@@ -3,6 +3,7 @@
 pub mod account;
 pub mod art;
 pub mod balls;
+pub mod banner;
 pub mod chat;
 pub mod default_map;
 pub mod flags;

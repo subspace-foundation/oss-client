@@ -10,6 +10,7 @@
 %Y ?quit          %WBack to the login screen
 %pOn the menu (Esc)
 %Y A              %WThe arena list: PgUp, PgDn and Enter
+%Y B              %WSend your banner again ([profile] banner)
 %Y I              %WHide or show other players' macros
 %Y O              %WOptions: keys, sound, screen, macros
 %Y F              %WFrame rate and ping
