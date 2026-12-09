@@ -1122,3 +1122,125 @@ fn inventories_of_two_hulls_are_both_kept() {
     r.click("hull:1");
     assert!(r.shows("1 / 100") && r.shows("x2"), "{:?}", r.texts);
 }
+
+/// How many times `sound` played since the run began.
+fn plays(r: &Run, sound: &str) -> usize {
+    r.sounds.iter().filter(|s| s.as_str() == sound).count()
+}
+
+/// A reward the zone pays, then a loss: each is a toast beside the credits
+/// and the session's earnings, with one quiet sound.
+#[test]
+fn a_reward_and_a_loss_are_toasted_and_counted() {
+    let mut r = in_shop();
+    assert!(r.shows("Session +0"), "{:?}", r.texts);
+    assert!(!r.shows("EXP"), "no experience is sent: {:?}", r.texts);
+    r.ext(&inventory(1050, 0, &[]));
+    assert!(r.shows("1,050") && r.shows("+50"), "{:?}", r.texts);
+    assert!(r.shows("Session +50"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 1);
+    // A second later, a loss: its own toast and sound.
+    r.run(1000);
+    r.ext(&inventory(1020, 0, &[]));
+    assert!(r.shows("-30") && r.shows("Session +20"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 2);
+    // An arena change starts the session afresh.
+    r.call("on_arena_leave", &[]);
+    r.call("on_arena_enter", &[Value::String(b"Arena Two".to_vec())]);
+    r.ext(&shop_catalog());
+    r.ext(&inventory(1020, 0, &[]));
+    assert!(r.shows("Session +0") && !r.shows("-30"), "{:?}", r.texts);
+}
+
+/// Rewards within a second are one toast with one sound.
+#[test]
+fn a_burst_of_rewards_is_one_toast() {
+    let mut r = in_shop();
+    for money in [1010, 1030, 1060] {
+        let o = r.script.ext(&inventory(money, 0, &[]), r.now);
+        r.take(&o);
+        r.run(100);
+    }
+    assert!(r.shows("+60") && !r.shows("+30"), "{:?}", r.texts);
+    assert!(r.shows("Session +60"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 1);
+    // After the second, a new toast.
+    r.run(1000);
+    r.ext(&inventory(1065, 0, &[]));
+    assert!(r.shows("+5") && !r.shows("+60"), "{:?}", r.texts);
+    assert!(r.shows("Session +65"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 2);
+}
+
+/// The player's own buy and sell are not rewards; a reward paid in the same
+/// inventory as a trade is.
+#[test]
+fn a_trade_is_not_a_reward() {
+    let mut r = in_shop();
+    r.click("open");
+    r.click("buy:1");
+    r.ext(&result(1, 1, 0, 1, "Bought."));
+    r.ext(&inventory(600, 0, &[(1, 1)]));
+    assert!(r.shows("600") && r.shows("-400"), "{:?}", r.texts);
+    assert!(r.shows("Session +0"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 0);
+    // A sale, with a 25-credit reward in the same inventory.
+    r.sent();
+    r.click("sell:1");
+    assert_eq!(r.sent().len(), 1);
+    r.ext(&result(2, 2, 0, 1, "Sold."));
+    r.ext(&inventory(825, 0, &[]));
+    assert!(r.shows("+200") && r.shows("+25"), "{:?}", r.texts);
+    assert!(r.shows("Session +25"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 1);
+    // A refused buy owes nothing: the next change is a reward.
+    r.run(1000);
+    r.click("buy:1");
+    r.ext(&result(3, 1, 6, 1, "No."));
+    r.ext(&inventory(845, 0, &[]));
+    assert!(r.shows("Session +45"), "{:?}", r.texts);
+}
+
+/// A hundred inventories in one second, with money going up and down and
+/// out to the extremes: no error, bounded sounds, and little script time.
+#[test]
+fn a_hundred_inventories_in_a_second() {
+    let mut r = in_shop();
+    // The second is run three times; the fastest is the pack's cost, since
+    // a busy test machine can only add time.
+    let mut fastest = std::time::Duration::MAX;
+    for _ in 0..3 {
+        let before = r.script.cpu_time();
+        let runs = r.hud_runs;
+        let sounds = plays(&r, "sounds/reward.wav");
+        for i in 0..100u32 {
+            let money = match i % 4 {
+                0 => 0,
+                1 => u32::MAX,
+                2 => 1000 + i,
+                _ => 7,
+            };
+            let o = r.script.ext(&inventory(money, 0, &[]), r.now);
+            r.take(&o);
+            r.run(10);
+        }
+        fastest = fastest.min(r.script.cpu_time() - before);
+        assert!(r.shows("Session"), "{:?}", r.texts);
+        assert!(
+            plays(&r, "sounds/reward.wav") - sounds <= 2,
+            "at most one reward sound a second: {:?}",
+            r.sounds
+        );
+        // The harness draws the HUD every 10 ms, as often as these arrive.
+        assert_eq!(r.hud_runs - runs, 100);
+    }
+    eprintln!("script time for 100 inventories and 100 HUD runs: {fastest:?}");
+    assert!(
+        fastest < std::time::Duration::from_millis(20),
+        "{fastest:?} of script time in one second"
+    );
+    // The burst settles to one toast, and later rewards still show.
+    r.run(1000);
+    r.ext(&inventory(10, 0, &[]));
+    assert!(r.shows("+3"), "{:?}", r.texts);
+}

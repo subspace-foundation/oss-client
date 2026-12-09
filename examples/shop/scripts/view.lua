@@ -16,6 +16,11 @@ local function credits(n)
   return (s:reverse():gsub('(%d%d%d)', '%1,'):reverse():gsub('^,', ''))
 end
 
+-- Signed, with thousands separators.
+local function signed_credits(n)
+  return (n < 0 and '-' or '+') .. credits(math.abs(n))
+end
+
 local function plain(s)
   return (s:gsub('[%z\1-\31\127]', ' '))
 end
@@ -94,6 +99,10 @@ local function canvas(ui, ox, oy, scale)
     for line, row in ipairs(rows) do
       C.text(x, y + (line - 1) * 15, row, 1, muted, w)
     end
+  end
+  -- Where (x, y) is on the screen, for an element's `from`.
+  function C.at(x, y)
+    return ox + x * scale, oy + y * scale
   end
   function C.hit(x, y, w, h, id)
     ui.button(ox + x * scale, oy + y * scale, w * scale, h * scale, '', { id = id, alpha = 0 })
@@ -275,6 +284,21 @@ function view.draw(ui, S)
   if S.money_delta then
     hud.text(199, 25, signed(S.money_delta), 1, S.money_delta > 0 and mint or red, 65, {
       align = 'right', key = 'delta' .. S.money_serial, alpha = 0, ease = 1.35, from = { alpha = 1 },
+    })
+  end
+  if inv then
+    hud.text(13, 42, 'Session ' .. signed_credits(S.earned), 0.85, muted, 120)
+    -- Experience: drawn only once the zone sends it.
+    if type(S.exp) == 'number' then
+      hud.text(199, 42, 'EXP ' .. credits(S.exp), 0.85, mint, 75, { align = 'right' })
+    end
+  end
+  -- A reward rises from beside the credits and fades out over 1.5 s.
+  local toast = S.toast
+  if toast and toast.amount ~= 0 then
+    local _, start = hud.at(0, 22)
+    hud.text(150, 2, signed_credits(toast.amount), 1.25, toast.amount > 0 and gold or red, 60, {
+      align = 'center', key = 'reward' .. toast.serial, alpha = 0, ease = 1.5, from = { alpha = 1, y = start },
     })
   end
   hud.button(211, 14, 96, 28, S.keys.open and ('Shop  ' .. S.keys.open) or 'Shop', 'open')

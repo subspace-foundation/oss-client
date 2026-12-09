@@ -4,6 +4,9 @@ local S
 local keys = {}
 local req = 0
 local pending, request_timer, effect_timer, clock_timer, quiet_timer
+-- One second from a reward's toast: later rewards join it, and its sound
+-- is not played again.
+local reward_timer
 local refresh_allowed = true
 -- Background work (reading long messages, totalling hulls) is a queue of
 -- jobs run one slice at a time by one timer, so the HUD reruns at most
@@ -15,8 +18,8 @@ local SLICE_MS = 80
 -- Per hull, at most this many modifier totals and abilities are kept.
 local MAX_STATS, MAX_ABILITIES = 48, 48
 
-local function sound(name)
-  oss.sound('sounds/' .. name .. '.wav', 0.65)
+local function sound(name, volume)
+  oss.sound('sounds/' .. name .. '.wav', volume or 0.65)
 end
 
 local function reset()
@@ -25,6 +28,8 @@ local function reset()
   if clock_timer then timer.cancel(clock_timer) end
   if loader then timer.cancel(loader) end
   if quiet_timer then timer.cancel(quiet_timer) end
+  if reward_timer then timer.cancel(reward_timer) end
+  reward_timer = nil
   pending, request_timer, effect_timer, clock_timer, loader, quiet_timer = nil, nil, nil, nil, nil, nil
   jobs, dirty, building, cursor = {}, {}, nil, 1
   S = {
@@ -32,6 +37,13 @@ local function reset()
     category = 1, category_page = 1, page = 1, chosen = 1,
     hull = 0, hold_page = 1, stat_page = 1, ability_page = 1, prop_page = 1,
     serial = 0, keys = keys,
+    -- Money changes that were not the player's own trades, this arena.
+    earned = 0,
+    -- What the confirmed trades not yet seen in an inventory move the money
+    -- by, and how many inventories had arrived when the last was confirmed.
+    owed = 0, owed_after = 0,
+    -- Experience, for a zone that one day sends it: nil draws nothing.
+    exp = nil,
   }
 end
 
@@ -55,6 +67,13 @@ local function reply(m)
     sound('refuse')
   elseif m.action ~= 'use' then
     sound(m.action)
+    -- The zone sends the trade's INVENTORY next: its money change is the
+    -- trade's, not a reward.
+    local item = S.catalog and S.catalog.index.items[m.item_id]
+    if item then
+      S.owed = S.owed + (m.action == 'buy' and -item.buy_price or item.sell_price)
+      S.owed_after = S.inventories
+    end
   else
     S.activation = m.item_id
     S.serial = S.serial + 1
@@ -93,6 +112,22 @@ local function start(kind, run)
   if run() then return end
   jobs[#jobs + 1] = { kind = kind, run = run }
   if not loader then loader = timer.after(SLICE_MS, pump) end
+end
+
+-- A money change that was not the player's trade: a toast that rises and
+-- fades, joined by any more within a second, and one quiet sound.
+local function reward(amount)
+  S.earned = S.earned + amount
+  S.serial = S.serial + 1
+  if reward_timer and S.toast then
+    S.toast.amount, S.toast.serial = S.toast.amount + amount, S.serial
+    return
+  end
+  S.toast = { amount = amount, serial = S.serial }
+  sound('reward', 0.4)
+  reward_timer = timer.after(1000, function()
+    reward_timer = nil
+  end)
 end
 
 -- The ready chime, at most once a second.
@@ -263,10 +298,17 @@ local function apply(m, index)
     end
     S.inventory_seq = index.seq
     local old = S.inventory
+    -- Trades confirmed before this inventory arrived are in its money.
+    local trade = 0
+    if index.seq > S.owed_after then trade, S.owed = S.owed, 0 end
     if old and old.money ~= m.money then
-      S.money_delta = m.money - old.money
-      S.serial = S.serial + 1
-      S.money_serial = S.serial
+      local change = m.money - old.money
+      if trade ~= 0 then
+        S.money_delta = trade
+        S.serial = S.serial + 1
+        S.money_serial = S.serial
+      end
+      if change ~= trade then reward(change - trade) end
     end
     if not old or old.ship ~= m.ship then
       if m.ship < 8 then S.hull = m.ship end

@@ -23,7 +23,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `3106d5f02a1e68b84a18ecf2953738ac1da04b7c333f308b0f38ef82249399dc` |
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.0.1 | `e456d5953435cfc92ed63c678639f47a6c32359c056b4bf0e6c9e9e25ba7dda6` |
-| [Orbital Exchange](shop) | `example.shop` | 0.1.3 | `63ea9a0304fe1c6169243917f02f99eebafa7c9e81944384a43efa9dd08f521d` |
+| [Orbital Exchange](shop) | `example.shop` | 0.2.0 | `60480604ff95743ad421b2b6522f4ce03b3e9462a18fcf9a5c98e5cb44d97bf2` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -173,7 +173,11 @@ nothing is copied. They need a client that supports API 2.
   the zone requires the pack) there is no key, since the function keys packs can bind are
   shared, and the button is the way in. Trading is always a click. Every
   refusal the zone can send shows as a plain sentence, and a reply that never comes is
-  reported. Usable items get an ability bar with their cooldowns. Needs a zone running
+  reported. Usable items get an ability bar with their cooldowns. Money the zone pays or
+  takes outside the player's own trades (a reward for a kill, a flag, time online) rises
+  from the credits as a toast, joined by any more within a second, with one quiet sound;
+  the panel counts the session's earnings since entering the arena. An experience readout
+  is built in but draws nothing until a zone sends experience. Needs a zone running
   oss-server's `items` module with a catalogue (its `zone/conf/items.conf` is a sample).
   Its art and sounds are drawn procedurally by
   [scripts/example-shop-art.py](../scripts/example-shop-art.py); no image-generation model
@@ -216,6 +220,7 @@ the seven images as committed. Only the PNGs' compressed bytes differ, by zlib b
 | `shop/sounds/sell.wav` | 0.36 s sell tone, 22 kHz mono | `audio`: three falling notes |
 | `shop/sounds/refuse.wav` | 0.28 s refusal tone, 22 kHz mono | `audio`: two low notes |
 | `shop/sounds/ready.wav` | 0.32 s ability-ready chime, 22 kHz mono | `audio`: two notes, a fifth apart |
+| `shop/sounds/reward.wav` | 0.32 s reward tone, 22 kHz mono, played quietly | `audio`: two soft rising notes a sixth apart (added in 0.2.0) |
 
 New art for the pack is made with [`tools/pack-art`](../tools/pack-art), and its provenance
 lines are added here.
