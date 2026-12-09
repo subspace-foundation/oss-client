@@ -93,11 +93,27 @@ whether a call may go ahead. After the call, the ledger records the cost of
 the tokens the API reports using, and that cost is what counts against the
 budget. A call that fails without reporting stays in the ledger at its
 estimate, because it may still have been charged, and so does one whose
-reported usage is incomplete.
+reported usage is incomplete, or says no tokens went in or came out of a call
+that made an image. That includes a connection cut off partway through the
+answer: the tool says so plainly, without a traceback. If the ledger file is
+deleted while a call is in flight, the call is recorded again in a new ledger
+when it comes back, with a warning, so its cost is never dropped.
 
 Runs side by side are safe: a run holds the ledger's lock file
 (`<ledger>.lock`) while it checks the budget and records its call, so two
 runs never both spend the last of a budget or drop each other's entries.
+
+The lock file and the API's originals are working files, not part of a pack.
+In a pack kept in git, add them to its `.gitignore`:
+
+```
+art-ledger.json.lock
+*.raw.png
+*.raw.response.json
+```
+
+with the lock named after your ledger (`<ledger>.lock`). The ledger itself is
+worth keeping: it is the pack's record of what its art cost.
 
 The key must be a single word of printable characters: one with spaces or
 control characters in it is refused (without being shown). The tool sends
