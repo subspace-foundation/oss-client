@@ -65,6 +65,26 @@ impl Sandbox {
                 self.message(reply, color::GREEN);
                 true
             }
+            // The original's: with a name, that player; with none, the one
+            // ticked in the stat box. Each use turns it on or off.
+            "?ignore" => {
+                self.ignore_command(rest);
+                true
+            }
+            // The original's: kill notices step from the chat area to the
+            // middle of the screen to nowhere.
+            "?kill" if rest.is_empty() => {
+                let next = self.display.kill_messages.next();
+                self.display.kill_messages = next;
+                self.display_changed = true;
+                let reply = match next {
+                    crate::config::KillMessages::Chat => "Kill notices: in the chat",
+                    crate::config::KillMessages::Center => "Kill notices: mid-screen",
+                    crate::config::KillMessages::Off => "Kill notices: hidden",
+                };
+                self.message(reply, color::GREEN);
+                true
+            }
             "?status" if rest.is_empty() && self.online() => {
                 self.show_status();
                 true
@@ -87,6 +107,35 @@ impl Sandbox {
             }
             _ => false,
         }
+    }
+
+    /// `?ignore [name]`: toggles hiding a player's chat. With no name it is the
+    /// player ticked in the stat box; with nobody ticked, it lists who is
+    /// hidden (ours, so the command always answers).
+    fn ignore_command(&mut self, name: &str) {
+        let name = if name.is_empty() {
+            self.statbox
+                .selected()
+                .filter(|&pid| pid != self.viewer_pid())
+                .and_then(|pid| {
+                    self.net
+                        .as_ref()?
+                        .session
+                        .player(pid)
+                        .map(|p| p.name.clone())
+                })
+        } else {
+            Some(name.to_string())
+        };
+        let reply = match name {
+            Some(name) if self.chat_filters.toggle(&name) => format!("Hiding chat from {name}"),
+            Some(name) => format!("Showing chat from {name} again"),
+            None if self.chat_filters.ignored().is_empty() => {
+                "Nobody's chat is hidden. ?ignore name, or tick a player first.".to_string()
+            }
+            None => format!("Hidden: {}", self.chat_filters.ignored().join(", ")),
+        };
+        self.message(reply, color::GREEN);
     }
 
     /// How this session is encrypted, for a player who wants to know.
