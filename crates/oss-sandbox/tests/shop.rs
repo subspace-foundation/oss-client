@@ -1037,9 +1037,13 @@ fn a_new_catalogue_mid_total_keeps_the_hangar_drawing() {
     let stacks: Vec<(u16, u16)> = (1..=300).map(|i| (i, 1)).collect();
     let desc = "A part for testing, again.";
     let too_large = raw_catalog_with(40, 4096, 1, false, "Part", desc, |_, _| "energy".into());
+    // A new catalogue that turns out malformed once its id is read.
+    let mut malformed = big_catalog(4096);
+    malformed.truncate(malformed.len() - 3);
     for (next, shows) in [
         (big_catalog(4096), "energy"),
         (too_large, "No modifiers reported"),
+        (malformed, "No modifiers reported"),
     ] {
         let mut r = in_shop();
         r.click("open");
@@ -1057,19 +1061,61 @@ fn a_new_catalogue_mid_total_keeps_the_hangar_drawing() {
     }
 }
 
-/// Two large inventories for different hulls arriving together are both
-/// read: a newer one replaces only the same hull's.
+/// The player changes ship while a large inventory of the old hull is
+/// still being read, and the new hull's small one, sent right after it,
+/// finishes first. Both hulls are kept for the hangar, but the newest
+/// inventory stays the current one: its hull, its money, and trading.
+#[test]
+fn a_late_inventory_of_another_hull_does_not_take_over() {
+    let mut r = in_shop();
+    let big: Vec<(u16, u16)> = (1..=1500).map(|i| (i, 1)).collect();
+    let o = r.script.ext(&inventory(1000, 0, &big), r.now);
+    r.take(&o);
+    r.script.api().update(|s| s.me = Some(me(1)));
+    let o = r.script.ext(&inventory(900, 1, &[(5, 2)]), r.now);
+    r.take(&o);
+    r.run(10_000);
+    r.click("open");
+    assert!(r.shows("900") && !r.shows("1,000"), "{:?}", r.texts);
+    assert!(!r.shows("+100"), "{:?}", r.texts);
+    assert!(
+        r.shows("Javelin"),
+        "the new hull stays active: {:?}",
+        r.texts
+    );
+    r.sent();
+    r.click("buy:1");
+    assert_eq!(r.sent().len(), 1, "trading works: {:?}", r.texts);
+    assert!(!r.shows("Awaiting hull telemetry"), "{:?}", r.texts);
+    // The old hull's inventory was still read, for the hangar.
+    r.click("hangar");
+    r.click("hull:0");
+    assert!(r.shows("1 / 500"), "{:?}", r.texts);
+    r.click("hull:1");
+    assert!(r.shows("x2"), "{:?}", r.texts);
+}
+
+/// Two large inventories for different hulls arriving together, with a
+/// ship change between them, are both read (a newer one replaces only the
+/// same hull's), and the newest stays the active hull.
 #[test]
 fn inventories_of_two_hulls_are_both_kept() {
     let mut r = in_shop();
     let first: Vec<(u16, u16)> = (1..=600).map(|i| (i, 1)).collect();
     let second: Vec<(u16, u16)> = (1..=300).map(|i| (i, 2)).collect();
+    // Sent back to back, with a ship change between them.
     let o = r.script.ext(&inventory(1000, 0, &first), r.now);
     r.take(&o);
-    let o = r.script.ext(&inventory(1000, 1, &second), r.now);
+    r.script.api().update(|s| s.me = Some(me(1)));
+    let o = r.script.ext(&inventory(800, 1, &second), r.now);
     r.take(&o);
     r.run(5000);
     r.click("open");
+    assert!(
+        r.shows("Javelin") && r.shows("800"),
+        "the newest hull is active: {:?}",
+        r.texts
+    );
     r.click("hangar");
     r.click("hull:0");
     assert!(r.shows("1 / 200"), "{:?}", r.texts);
