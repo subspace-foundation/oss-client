@@ -256,6 +256,8 @@ pub struct Options {
     /// Client-only effects (trails, engine pitch, radar view box).
     pub cosmetics: crate::config::Cosmetics,
     pub lighting: crate::config::LightingCaps,
+    /// The Esc menu's display switches (Esc+F3, F4, F5, F8).
+    pub display: crate::config::Display,
     /// Gamepad buttons per action.
     pub pad: crate::game::input::PadBindings,
     /// `--lvz`: LVZ files to show in the sandbox.
@@ -811,6 +813,7 @@ impl App {
                         s.view_cap_local = self.options.view_cap;
                         s.set_cosmetics(self.options.cosmetics);
                         s.lighting_caps = self.options.lighting;
+                        s.display = self.options.display;
                         Screen::Game(Box::new(s))
                     }
                     Err(e) => return self.fail(event_loop, e),
@@ -1459,6 +1462,7 @@ impl App {
                             s.view_cap_local = self.options.view_cap;
                             s.set_cosmetics(self.options.cosmetics);
                             s.lighting_caps = self.options.lighting;
+                            s.display = self.options.display;
                             run.screen = Screen::Game(Box::new(s));
                         }
                         Err(e) => return self.fail(event_loop, e),
@@ -1647,6 +1651,7 @@ impl App {
                     s.view_cap_local = self.options.view_cap;
                     s.set_cosmetics(self.options.cosmetics);
                     s.lighting_caps = self.options.lighting;
+                    s.display = self.options.display;
                     run.screen = Screen::Game(Box::new(s));
                 }
                 Err(e) => return self.fail(event_loop, e),
@@ -1722,6 +1727,9 @@ impl App {
                 if let Some(why) = game.lost() {
                     let why = format!("The connection to the zone was lost: {why}.");
                     return self.fail(event_loop, why);
+                }
+                if std::mem::take(&mut game.display_changed) {
+                    save_display(&mut self.options, game.display);
                 }
                 if std::mem::take(&mut game.open_settings) {
                     self.settings = Some(SettingsUi::new(current_config(&self.options)));
@@ -1887,6 +1895,31 @@ fn current_config(o: &Options) -> crate::config::Config {
     o.saved.clone()
 }
 
+/// An Esc-menu display switch was flipped in game: kept in the settings
+/// file (or the browser's store) at once, with the rest of the file as it
+/// was saved, so the next run starts the same way.
+fn save_display(options: &mut Options, display: crate::config::Display) {
+    options.display = display;
+    options.saved.display = display;
+    let text = options.saved.to_text(&options.supplied.mechanisms);
+    if let Some(path) = &options.settings_path {
+        if let Err(e) = std::fs::write(path, text) {
+            log::warn!("couldn't save the display switches: {e}");
+        }
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use oss_session::store::BlobStore;
+        let (area, key) = crate::web::storage::SETTINGS;
+        if let Err(e) = crate::web::storage::area(area).write(key, text.as_bytes()) {
+            log::warn!("couldn't save the display switches: {e}");
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = text;
+}
+
 impl App {
     fn save_settings(&mut self) {
         let Some(ui) = self.settings.as_mut() else {
@@ -1919,6 +1952,7 @@ impl App {
         o.view_cap = cfg.view_cap;
         o.cosmetics = cfg.cosmetics;
         o.lighting = cfg.lighting;
+        o.display = cfg.display;
         o.pad = cfg.pad.clone();
         self.input.set_bindings(cfg.bindings.clone());
         self.input.set_pad_bindings(cfg.pad.clone());
@@ -1950,6 +1984,7 @@ impl App {
                 game.view_cap_local = cfg.view_cap;
                 game.set_cosmetics(cfg.cosmetics);
                 game.lighting_caps = cfg.lighting;
+                game.display = cfg.display;
             }
         }
         self.options.fullscreen = cfg.fullscreen;
