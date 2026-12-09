@@ -131,10 +131,11 @@ function wire.start(payload, server_only, index)
         phase = 'categories'
       end
     end
-    -- At most 64 entries or about 4 KB of the payload per call.
+    -- At most 32 entries or about 2 KB of the payload per call: with a call
+    -- every 60 ms, a full catalogue takes about 8 s and well under the CPU cap.
     local start = pos
-    for _ = 1, 64 do
-      if pos - start > 4096 then break end
+    for _ = 1, 32 do
+      if pos - start > 2048 then break end
       if left == 0 then
         if phase ~= 'categories' then return m end
         left = u16()

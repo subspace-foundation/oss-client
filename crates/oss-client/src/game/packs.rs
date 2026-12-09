@@ -3500,7 +3500,7 @@ end",
         packs.start(&load_example("shop"), 4, reserved());
         packs.arena(Some("scf"));
         let mut sent = false;
-        let load = run_at_100hz(&mut packs, 5.0, |packs, _| {
+        let load = run_at_100hz(&mut packs, 9.0, |packs, _| {
             if !sent {
                 sent = true;
                 packs.ext(4, &shop_catalog_with(4096, "", 1));

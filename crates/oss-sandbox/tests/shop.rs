@@ -810,13 +810,14 @@ fn hostile_sizes_do_not_stop_the_pack() {
     assert!(r.script.is_running());
     assert!(r.shows("1,000"), "the inventory is refused: {:?}", r.texts);
 
+    // Read 32 entries every 60 ms: about 8 s for the largest.
     r.ext(&big_catalog(4096));
-    r.run(6000);
+    r.run(10_000);
     let full: Vec<(u16, u16)> = (1..=4096).map(|i| (i, 1)).collect();
     for ship in 0..8u8 {
         r.script.api().update(|s| s.me = Some(me(i64::from(ship))));
         r.ext(&inventory(9999, ship, &full));
-        r.run(7000);
+        r.run(10_000);
         assert!(r.script.is_running(), "stopped on hull {ship}");
     }
     r.click("open");
