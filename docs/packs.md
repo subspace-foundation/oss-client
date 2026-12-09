@@ -348,6 +348,10 @@ than the 1998 HUD. Everything below is drawn by the client every frame from
 what the hook drew, so the script still runs only on ticks and events. The
 spec's "Graphics (API 2)" section has every option and range.
 
+Need art for frames, buttons or icons? The [pack-art tool](../tools/pack-art)
+makes one PNG from a prompt, at the exact size and with clean transparency,
+and keeps a ledger so a pack's paid image calls stay within a budget.
+
 - **Colour and glow.** `color = "#ffb040"` (or `"#rrggbbaa"`) on text, rects and
   lines. `alpha = 0.6` on anything. `blend = "add"` adds a shape to what is beneath
   it, so a soft image over the dark field becomes a glow. Keep the colour
