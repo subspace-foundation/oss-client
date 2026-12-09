@@ -268,6 +268,9 @@ pub struct Sandbox {
     /// The server's clock (ticks, ms) at the pump that brought the last of
     /// them: the time they are applied at.
     after_catch_up_at: (u32, u32),
+    /// A held event is being applied at its place among the reports
+    /// ([`Sandbox::apply_held_through`]).
+    placing_held: bool,
     pub(super) clock: f32,
     pub(super) effects: Vec<Effect>,
     pub(super) menu: bool,
@@ -655,6 +658,7 @@ impl Sandbox {
             catch_up_ms: None,
             after_catch_up: Vec::new(),
             after_catch_up_at: (0, 0),
+            placing_held: false,
             clock: 0.0,
             effects: Vec::new(),
             menu: false,
@@ -2039,20 +2043,32 @@ impl Sandbox {
         (pid as u16 != self.me_id).then_some(pid)
     }
 
+    /// A kill or ship change: `pid`'s held reports from before it go
+    /// ([`super::playout::Playout::hold_back`]). Placed among the reports
+    /// while catching up, those that came after it stay.
+    fn hold_back_reports(&mut self, pid: i16, now_ticks: u32) {
+        if self.placing_held {
+            self.playout.hold_back_before(pid, now_ticks);
+        } else {
+            self.playout.hold_back(pid, now_ticks);
+        }
+    }
+
     /// Applies the held events whose place has come by `at` (the server's
     /// clock, ms): each after the reports stamped before its place, at that
     /// time, so they land on the roster as it was then.
     fn apply_held_through(&mut self, at: u32, sim_events: &mut Vec<Event>) {
-        while let Some(k) = self
-            .after_catch_up
-            .iter()
-            .position(|h| h.at.is_some_and(|a| a.wrapping_sub(at) as i32 <= 0))
-        {
+        while let Some(k) = self.after_catch_up.iter().position(|h| {
+            h.at.is_some_and(|t| t.wrapping_mul(10).wrapping_sub(at) as i32 <= 0)
+        }) {
             let held = self.after_catch_up.remove(k);
-            let a = held.at.unwrap_or(at);
+            let Some(t) = held.at else { break };
+            let a = t.wrapping_mul(10);
             let due = self.playout.release_through_ms(a.wrapping_sub(1));
             self.apply_reports(due, sim_events);
-            self.session_events(vec![held.ev], a / 10, a, sim_events);
+            self.placing_held = true;
+            self.session_events(vec![held.ev], t, a, sim_events);
+            self.placing_held = false;
         }
     }
 
@@ -2094,7 +2110,7 @@ impl Sandbox {
                 if let SessionEvent::PlayerMoved { pid, pos } = &ev {
                     // Events of theirs that came before any report: just
                     // before this one, the first after them.
-                    let stamp = pos.server_ticks.wrapping_mul(10);
+                    let stamp = pos.server_ticks;
                     for h in &mut self.after_catch_up {
                         if h.pid == Some(*pid) && h.at.is_none() {
                             h.at = Some(stamp);
@@ -2107,8 +2123,8 @@ impl Sandbox {
                 // A roster event goes just after the last report of that
                 // player that came before it; with none, before the next.
                 let at = pid
-                    .and_then(|p| self.playout.newest_ms(p))
-                    .map(|ms| ms.wrapping_add(1));
+                    .and_then(|p| self.playout.newest(p))
+                    .map(|t| t.wrapping_add(1));
                 self.after_catch_up.push(Held { pid, at, ev });
             }
             self.after_catch_up_at = (now_ticks, now_ms);
@@ -2200,7 +2216,7 @@ impl Sandbox {
                             self.spec_cam = self.me().pos.to_f32();
                         }
                     } else {
-                        self.playout.hold_back(pid, now_ticks);
+                        self.hold_back_reports(pid, now_ticks);
                         self.world.remove_ship(pid as u16);
                         if ship != SPECTATOR {
                             self.world.add_remote_ship(pid as u16, ship, freq as u16);
@@ -2276,7 +2292,7 @@ impl Sandbox {
                     }
                     if killed as u16 != self.me_id {
                         // a position held from before the kill would revive it
-                        self.playout.hold_back(killed, now_ticks);
+                        self.hold_back_reports(killed, now_ticks);
                         self.world
                             .kill_ship(killed as u16, killer as u16, sim_events);
                     }
@@ -4081,7 +4097,7 @@ fn fire_late(
 /// pushed too. Your own ship is not drawn from the buffer. `now_ms` is the
 /// server's clock in milliseconds.
 /// A session event held while catching up, and its place among the
-/// reports: the server's time (ms) it is applied at, once known.
+/// reports: the server's tick it is applied at, once known.
 #[derive(Debug)]
 struct Held {
     pid: Option<i16>,
@@ -4707,6 +4723,47 @@ mod hidden_tests {
             },
         };
         let (full, s) = wake_with(vec![shot_report(END_MS), kill, back]);
+        let (_, _, energy, alive) = state(&s);
+        assert!(energy < full || !alive, "the shot landed: energy {energy}");
+        let i = s.world.ship_index(8).unwrap();
+        assert!(s.world.ships[i].is_alive(), "alive again");
+        assert_eq!(s.world.ships[i].pos.pixels().x / 100, 90);
+    }
+
+    /// As [`a_kill_then_a_respawn_leaves_the_ship_alive`], with the
+    /// server's tick count past the point where its clock in milliseconds
+    /// wraps: the whole catch-up path, with the kill's place kept in ticks.
+    #[test]
+    fn a_kills_place_survives_the_clock_wrapping() {
+        let end_ticks: u32 = u32::MAX / 10 + 300; // ms wrap 3 s before the end
+        let end_ms = end_ticks.wrapping_mul(10);
+        let report = |ticks: u32, x: i16, weapon| SessionEvent::PlayerMoved {
+            pid: 8,
+            pos: oss_session::RemotePosition {
+                x,
+                y: 5000,
+                rotation: 10,
+                server_ticks: ticks,
+                weapon,
+                ..Default::default()
+            },
+        };
+        let kill = SessionEvent::Kill {
+            killer: 9,
+            killed: 8,
+            bounty: 0,
+            green: 0,
+            flags: 0,
+        };
+        let (mut s, t0) = flying((8192, 5000), (0, 0));
+        let full = state(&s).2;
+        enemy(&mut s, 8, (8000, 5000));
+        enemy(&mut s, 9, (8000, 4000));
+        s.set_hidden(true);
+        let fired = report(end_ticks - 100, 8000, Some(oss_proto::WeaponInfo(0x0021)));
+        let back = report(end_ticks - 20, 9000, None);
+        s.take_events(vec![fired, kill, back], end_ticks, end_ms);
+        s.update_at(&mut InputState::default(), end(t0, 60));
         let (_, _, energy, alive) = state(&s);
         assert!(energy < full || !alive, "the shot landed: energy {energy}");
         let i = s.world.ship_index(8).unwrap();
