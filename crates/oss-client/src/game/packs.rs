@@ -3367,6 +3367,217 @@ end",
         );
     }
 
+    /// A shop catalogue (spec page `shop`, `CATALOG`) of `n` items in four
+    /// categories, item 1 an ability with a 15 s cooldown.
+    fn shop_catalog(n: u16) -> Vec<u8> {
+        shop_catalog_with(n, "A part that does something useful for a ship.", 2)
+    }
+
+    /// [`shop_catalog`] with each item's description and number of props.
+    fn shop_catalog_with(n: u16, desc: &str, props: usize) -> Vec<u8> {
+        let mut out = vec![0x11, 7, 0, 0, 0, 4];
+        for (c, name) in [
+            (1u8, "Power"),
+            (2, "Engines"),
+            (3, "Ordnance"),
+            (4, "Utility"),
+        ] {
+            out.push(c);
+            out.push(name.len() as u8);
+            out.extend_from_slice(name.as_bytes());
+        }
+        out.extend_from_slice(&n.to_le_bytes());
+        for id in 1..=n {
+            let name = format!("Part {id}");
+            out.extend_from_slice(&id.to_le_bytes());
+            out.push((id % 4 + 1) as u8);
+            out.push(name.len() as u8);
+            out.extend_from_slice(name.as_bytes());
+            out.push(desc.len() as u8);
+            out.extend_from_slice(desc.as_bytes());
+            out.extend_from_slice(&400u32.to_le_bytes());
+            out.extend_from_slice(&200u32.to_le_bytes());
+            out.push(0xff);
+            out.extend_from_slice(&4u16.to_le_bytes());
+            out.push(if id == 1 { 1 } else { 0 });
+            out.extend_from_slice(&(if id == 1 { 1500u32 } else { 0 }).to_le_bytes());
+            out.push(props as u8);
+            for (k, d) in [("energy", 150i32), ("recharge", -20)]
+                .into_iter()
+                .take(props)
+            {
+                out.push(k.len() as u8);
+                out.extend_from_slice(k.as_bytes());
+                out.extend_from_slice(&d.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    fn shop_inventory(money: u32, items: &[(u16, u16)]) -> Vec<u8> {
+        let mut out = vec![0x12];
+        out.extend_from_slice(&money.to_le_bytes());
+        out.push(1);
+        out.extend_from_slice(&(items.len() as u16).to_le_bytes());
+        for (id, c) in items {
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out
+    }
+
+    /// The BUY the shop example sends when its "buy:<item>" button is
+    /// clicked, the click given by id as [`Packs::click`] gives it.
+    fn shop_buy(packs: &mut Packs, item: u16) -> Option<Vec<u8>> {
+        shop_click(packs, &format!("buy:{item}"))
+            .into_iter()
+            .find_map(|r| match r {
+                Request::Send { payload, .. } if payload.first() == Some(&0x02) => Some(payload),
+                _ => None,
+            })
+    }
+
+    /// A click on the shop example's button `id`, given by id as
+    /// [`Packs::click`] gives it; what the pack asked for in answer.
+    fn shop_click(packs: &mut Packs, id: &str) -> Vec<Request> {
+        let now = packs.now();
+        let Packs { list, console, .. } = packs;
+        let p = &mut list[0];
+        let o = p
+            .script
+            .ui_event(&oss_sandbox::client::UiEvent::Click { id: id.into() }, now);
+        let mut out = Vec::new();
+        p.take(&o, now, &mut out, console);
+        out
+    }
+
+    /// The shop example draws its HUD after a message, the player's input
+    /// or its cooldown clock (4 times a second), not on every tick, and
+    /// stays under the CPU cap: the window open on a catalogue of 200
+    /// items, a buy clicked every half second and answered a quarter of a
+    /// second later with its own RESULT, the new inventory and a cooldown.
+    /// The pack sends a buy only once the last one is answered, so each
+    /// new BUY shows that the RESULT before it was taken.
+    #[test]
+    fn shop_draws_after_a_message_or_input_not_every_tick() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("shop"), 4, reserved());
+        packs.arena(Some("scf"));
+        packs.ext(4, &shop_catalog(200));
+        packs.ext(4, &shop_inventory(5000, &[(1, 1), (5, 2)]));
+        let mut opened = false;
+        let mut bought = 0u32;
+        let mut asked: Option<(Vec<u8>, f64)> = None;
+        let load = run_at_100hz(&mut packs, 3.0, |packs, t| {
+            if !opened && t > 0.3 {
+                opened = true;
+                shop_click(packs, "open");
+            }
+            match asked.take() {
+                Some((buy, at)) if t >= at + 0.25 => {
+                    bought += 1;
+                    // RESULT ok for that request: its req, action buy, item 1.
+                    packs.ext(4, &[0x13, buy[1], buy[2], 1, 0, 1, 0, 0]);
+                    let money = 5000 - 400 * bought;
+                    packs.ext(4, &shop_inventory(money, &[(1, 1), (5, 2)]));
+                    packs.ext(4, &[0x14, 1, 0, 0xdc, 0x05, 0, 0]);
+                }
+                Some(waiting) => asked = Some(waiting),
+                None if opened && t >= 0.5 * f64::from(bought + 1) => {
+                    asked = shop_buy(packs, 1).map(|buy| (buy, t));
+                }
+                None => {}
+            }
+            oss_sandbox::client::Player {
+                x: Some(8192.0),
+                y: Some(8192.0),
+                ..player(1, 1)
+            }
+        });
+        eprintln!(
+            "Shop at 100 Hz: {:.2} ms of CPU a second, {:.1} HUD runs a second",
+            load.ms, load.hud_runs
+        );
+        assert!(
+            load.hud_runs < MAX_RUNS_A_SECOND,
+            "the HUD runs after a message, input or the cooldown clock: {:.1} a second",
+            load.hud_runs
+        );
+        let p = &packs.list[0];
+        assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
+        let console = packs.console_text();
+        assert!(!console.iter().any(|l| l.contains("error")), "{console:?}");
+        assert!(bought >= 4, "{bought} buys answered");
+        assert!(load.ms < 20.0, "{:.1} ms of CPU a second (cap 20)", load.ms);
+    }
+
+    /// The largest catalogue the page allows, 4096 items, is read in slices
+    /// without the HUD rerunning more than the bound allows, and the CPU
+    /// stays under the cap while it loads.
+    #[test]
+    fn shop_reads_a_full_catalogue_in_bounded_slices() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("shop"), 4, reserved());
+        packs.arena(Some("scf"));
+        let mut sent = false;
+        let load = run_at_100hz(&mut packs, 9.0, |packs, _| {
+            if !sent {
+                sent = true;
+                packs.ext(4, &shop_catalog_with(4096, "", 1));
+                packs.ext(4, &shop_inventory(5000, &[(1, 1)]));
+            }
+            player(1, 1)
+        });
+        eprintln!(
+            "Shop catalogue of 4096: {:.2} ms of CPU a second, {:.1} HUD runs a second",
+            load.ms, load.hud_runs
+        );
+        let p = &packs.list[0];
+        assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
+        let console = packs.console_text();
+        assert!(!console.iter().any(|l| l.contains("error")), "{console:?}");
+        assert!(
+            load.hud_runs < MAX_RUNS_A_SECOND,
+            "{:.1} HUD runs a second while the catalogue loads",
+            load.hud_runs
+        );
+        assert!(load.ms < 20.0, "{:.1} ms of CPU a second (cap 20)", load.ms);
+    }
+
+    /// A full catalogue and, 30 ms later, a 4096-stack inventory: both are
+    /// read by one queue on one timer, so the HUD still reruns within the
+    /// bound.
+    #[test]
+    fn shop_reads_a_catalogue_and_an_inventory_on_one_timer() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("shop"), 4, reserved());
+        packs.arena(Some("scf"));
+        let (mut catalogue, mut stacks) = (false, false);
+        let full: Vec<(u16, u16)> = (1..=4096).map(|i| (i, 1)).collect();
+        let load = run_at_100hz(&mut packs, 9.0, |packs, t| {
+            if !catalogue {
+                catalogue = true;
+                packs.ext(4, &shop_catalog_with(4096, "", 1));
+            } else if !stacks && t >= 0.03 {
+                stacks = true;
+                packs.ext(4, &shop_inventory(5000, &full));
+            }
+            player(1, 1)
+        });
+        eprintln!(
+            "Shop catalogue and inventory together: {:.2} ms of CPU a second, {:.1} HUD runs a second",
+            load.ms, load.hud_runs
+        );
+        let p = &packs.list[0];
+        assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
+        assert!(
+            load.hud_runs < MAX_RUNS_A_SECOND,
+            "{:.1} HUD runs a second",
+            load.hud_runs
+        );
+        assert!(load.ms < 20.0, "{:.1} ms of CPU a second (cap 20)", load.ms);
+    }
+
     fn load_example(name: &str) -> Pack {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")
