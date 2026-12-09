@@ -14,7 +14,7 @@ Type ?go and an arena's name to change arena
 Esc then A lists the zone's arenas
 Esc then 1 to 8 picks a ship; Esc then S spectates
 Esc then F3 hides or shows the names beside ships
-Esc then F5 hides the chat; it comes back with the menu
+Esc then F5 hides the chat; it still shows while the menu is up
 Esc then PgUp or PgDn makes the player list shorter or longer
 ?ignore and a name hides that player's chat for this visit
 ?kill moves the kill messages, or hides them
