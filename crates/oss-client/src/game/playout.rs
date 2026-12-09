@@ -325,6 +325,35 @@ impl<T> Playout<T> {
         }
     }
 
+    /// Every report stamped at `now` (milliseconds of the server's clock) or
+    /// earlier, whatever the margin, oldest first per player, aged as in
+    /// [`release_ms`](Self::release_ms). For a hidden window catching up
+    /// tick by tick: nothing is drawn, so nothing needs smoothing, and each
+    /// report, a weapon above all, has to land at the tick it stands for.
+    pub fn release_through_ms(&mut self, now: u32) -> Vec<Due<T>> {
+        self.last_release = Some(now);
+        let mut out = Vec::new();
+        for (&pid, lane) in &mut self.lanes {
+            while lane
+                .queue
+                .front()
+                .is_some_and(|&(stamp, _)| diff(now, ms(stamp)) >= 0)
+            {
+                let Some((stamp, item)) = lane.queue.pop_front() else {
+                    break;
+                };
+                lane.played = Some(stamp);
+                out.push(Due {
+                    pid,
+                    age: diff(now, ms(stamp)).max(0) as u32 / MS_PER_TICK,
+                    item,
+                });
+            }
+        }
+        self.stats.played += out.len() as u64;
+        out
+    }
+
     /// The reports due at `now` (server ticks), oldest first per player.
     /// Call it once a frame, after pushing what arrived. See
     /// [`release_ms`](Self::release_ms) for a clock finer than a tick.
@@ -384,11 +413,31 @@ impl<T> Playout<T> {
     /// Drops what is held for `pid` and refuses any report of theirs stamped
     /// before `now`, keeping their transit floor: they were killed or changed
     /// ship, and a position from before that would put the old ship back.
+    /// Everything held goes, a report stamped ahead of `now` too (the
+    /// sender's clock ahead, or our estimate behind): it is still from
+    /// before the event.
     pub fn hold_back(&mut self, pid: i16, now: u32) {
         if let Some(lane) = self.lanes.get_mut(&pid) {
             lane.queue.clear();
             lane.played = Some(now);
         }
+    }
+
+    /// [`hold_back`](Self::hold_back) for a hidden window catching up, which
+    /// applies the event at `at` (server ticks), its place among `pid`'s
+    /// reports: those before it go, and those that came after it stay.
+    pub fn hold_back_before(&mut self, pid: i16, at: u32) {
+        if let Some(lane) = self.lanes.get_mut(&pid) {
+            lane.queue.retain(|&(stamp, _)| diff(stamp, at) >= 0);
+            lane.played = Some(at.wrapping_sub(1));
+        }
+    }
+
+    /// The stamp (server ticks) of `pid`'s newest report, held or already
+    /// played, if any.
+    pub fn newest(&self, pid: i16) -> Option<u32> {
+        let lane = self.lanes.get(&pid)?;
+        lane.queue.back().map(|&(s, _)| s).or(lane.played)
     }
 
     /// Drops everything (a new arena or connection). The counters stay.
@@ -574,6 +623,25 @@ mod tests {
 
     /// After a kill, nothing held from before it is applied, early or late;
     /// reports after it are.
+    #[test]
+    fn hold_back_drops_a_report_stamped_ahead_too() {
+        // Live, a report can be stamped ahead of the clock (the sender's is
+        // ahead): held when the kill comes, it is still from before it.
+        let mut p = Playout::new(Mode::Fixed(50));
+        p.push(8, 1002, 1001, 1002);
+        p.hold_back(8, 1000);
+        assert!(p.release(1100).is_empty(), "no ghost where it died");
+        // Catching up, the event's place keeps what came after it.
+        let mut p = Playout::new(Mode::Off);
+        p.push(8, 990, 1000, 990);
+        p.push(8, 1002, 1000, 1002);
+        p.hold_back_before(8, 1000);
+        assert_eq!(
+            p.release(1100).iter().map(|d| d.item).collect::<Vec<_>>(),
+            [1002]
+        );
+    }
+
     #[test]
     fn hold_back_drops_reports_from_before() {
         let mut p = Playout::new(Mode::Fixed(50));
