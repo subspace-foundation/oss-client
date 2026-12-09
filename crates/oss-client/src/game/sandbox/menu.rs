@@ -33,7 +33,7 @@ impl Sandbox {
             }
         }
         for stroke in strokes {
-            // Esc+F3, F4, F5 and F8: the original client's display switches.
+            // Esc+F3, F4, F5, F6 and F8: the original client's display switches.
             // The menu stays up, and the key is the menu's until let go, so the
             // weapon it fires in flight does not fire.
             // Only the bare key: Shift or Ctrl with it is not the switch.
@@ -161,6 +161,23 @@ impl Sandbox {
             MenuChoice::FrameRate => self.fps_view = self.fps_view.next(),
             MenuChoice::Arenas => self.ask_for_arenas(),
             MenuChoice::Packs => self.open_packs(),
+            MenuChoice::IgnoreMacros => {
+                self.display.ignore_macros = !self.display.ignore_macros;
+                self.display_changed = true;
+                let reply = if self.display.ignore_macros {
+                    "Other players' macros: hidden"
+                } else {
+                    "Other players' macros: shown"
+                };
+                self.message(reply, color::GREEN);
+            }
+            MenuChoice::Banner => match self.send_banner() {
+                Ok(()) => self.message(
+                    "Banner sent. A zone shows it once you are in a ship, if it allows banners",
+                    color::GREEN,
+                ),
+                Err(e) => self.message(e, color::GREEN),
+            },
         }
         true
     }
@@ -296,6 +313,10 @@ fn menu_keys(
             Stroke::press(KeyCode::F5),
         ),
         (
+            on_off("F6 = Help ticker", display.help_ticker),
+            Stroke::press(KeyCode::F6),
+        ),
+        (
             on_off("F8 = Engine sounds", display.engine_sounds),
             Stroke::press(KeyCode::F8),
         ),
@@ -312,6 +333,14 @@ fn menu_keys(
             Stroke::press(KeyCode::KeyN).typing('n'),
         ));
     }
+    keys.push((
+        " B = Set banner".into(),
+        Stroke::press(KeyCode::KeyB).typing('b'),
+    ));
+    keys.push((
+        on_off(" I = Ignore macros", display.ignore_macros),
+        Stroke::press(KeyCode::KeyI).typing('i'),
+    ));
     keys.push((
         " O = Options".into(),
         Stroke::press(KeyCode::KeyO).typing('o'),
@@ -336,13 +365,14 @@ fn on_off(row: &str, on: bool) -> String {
     format!("{row:<22}{}", if on { "on" } else { "off" })
 }
 
-/// Esc+F3, F4, F5 or F8: flips that display switch and says so; any other
+/// Esc+F3, F4, F5, F6 or F8: flips that display switch and says so; any other
 /// key changes nothing.
 fn flip_display(d: &mut crate::config::Display, key: KeyCode) -> bool {
     let switch = match key {
         KeyCode::F3 => &mut d.name_tags,
         KeyCode::F4 => &mut d.radar,
         KeyCode::F5 => &mut d.messages,
+        KeyCode::F6 => &mut d.help_ticker,
         KeyCode::F8 => &mut d.engine_sounds,
         _ => return false,
     };
@@ -375,6 +405,10 @@ enum MenuChoice {
     Arenas,
     /// Esc then P: the Packs menu.
     Packs,
+    /// Esc then I: other players' macro messages hidden or shown.
+    IgnoreMacros,
+    /// Esc then B: your banner sent again, from its file.
+    Banner,
 }
 
 /// What a character typed on the menu does, or `None` for "any other key to
@@ -394,6 +428,8 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
         'f' => Some(MenuChoice::FrameRate),
         'a' if online => Some(MenuChoice::Arenas),
         'p' => Some(MenuChoice::Packs),
+        'i' => Some(MenuChoice::IgnoreMacros),
+        'b' => Some(MenuChoice::Banner),
         d @ '1'..='8' => Some(MenuChoice::Ship(d as u8 - b'1')),
         _ => None,
     }
@@ -424,7 +460,9 @@ mod tests {
         assert!(flip_display(&mut d, KeyCode::F5));
         assert!(flip_display(&mut d, KeyCode::F8));
         assert!(!d.radar && !d.messages && !d.engine_sounds);
-        for key in [KeyCode::F2, KeyCode::F6, KeyCode::F12, KeyCode::KeyQ] {
+        assert!(flip_display(&mut d, KeyCode::F6));
+        assert!(d.help_ticker);
+        for key in [KeyCode::F2, KeyCode::F7, KeyCode::F12, KeyCode::KeyQ] {
             assert!(!flip_display(&mut d, key), "{key:?}");
         }
         assert!(flip_display(&mut d, KeyCode::F3));
@@ -444,7 +482,7 @@ mod tests {
         s.update(&mut input);
         input.release(KeyCode::Escape);
         assert!(s.menu);
-        for key in [KeyCode::F3, KeyCode::F4, KeyCode::F5] {
+        for key in [KeyCode::F3, KeyCode::F4, KeyCode::F5, KeyCode::F6] {
             input.press(Stroke::press(key));
         }
         s.update(&mut input);
@@ -452,10 +490,11 @@ mod tests {
         assert!(!s.display.name_tags && !s.display.radar && !s.display.messages);
         assert!(s.display.engine_sounds);
         assert!(s.display_changed, "the app is told to save them");
-        for weapon in [Action::Rocket, Action::Brick, Action::Decoy] {
+        assert!(s.display.help_ticker, "Esc+F6 turned the ticker on");
+        for weapon in [Action::Rocket, Action::Brick, Action::Decoy, Action::Thor] {
             assert!(!input.action_held(weapon), "{weapon:?} fired from the menu");
         }
-        for key in [KeyCode::F3, KeyCode::F4, KeyCode::F5] {
+        for key in [KeyCode::F3, KeyCode::F4, KeyCode::F5, KeyCode::F6] {
             input.release(key);
         }
         // Esc puts the menu away; then F3 is the rocket again.
@@ -534,6 +573,235 @@ mod tests {
         input.release(KeyCode::ControlLeft);
         assert_eq!(s.chat.scrolled(), 2);
         assert_eq!(s.display.statbox_rows, rows, "the box is left alone");
+    }
+
+    /// `?kill` steps kill notices from the chat to mid-screen to nowhere and
+    /// round again, and the app is told to keep the choice.
+    #[test]
+    fn kill_steps_where_kill_notices_go() {
+        use crate::config::KillMessages;
+        let mut s = Sandbox::for_test();
+        let lines = |s: &Sandbox| s.chat.lines(200, 100).len();
+        let before = lines(&s);
+        s.kill_notice("a(0) killed by: b".into(), 0);
+        assert_eq!(lines(&s), before + 1, "in the chat by default");
+        assert!(s.client_command("?kill"));
+        assert_eq!(s.display.kill_messages, KillMessages::Center);
+        assert!(s.display_changed);
+        let before = lines(&s);
+        s.kill_notice("a(0) killed by: b".into(), 0);
+        assert_eq!(lines(&s), before, "mid-screen, not in the chat");
+        assert!(s.centre_note.is_some());
+        assert!(s.client_command("?kill"));
+        s.centre_note = None;
+        s.kill_notice("a(0) killed by: b".into(), 0);
+        assert!(
+            s.centre_note.is_none() && lines(&s) == before + 1,
+            "only the reply"
+        );
+        assert!(s.client_command("?kill"));
+        assert_eq!(s.display.kill_messages, KillMessages::Chat);
+    }
+
+    /// `?ignore name` toggles; with no name and nobody ticked it answers
+    /// with who is hidden rather than sending the line on.
+    #[test]
+    fn ignore_takes_a_name_or_lists() {
+        let mut s = Sandbox::for_test();
+        assert!(s.client_command("?ignore Bob"));
+        assert_eq!(s.chat_filters.ignored(), ["bob"]);
+        assert!(s.client_command("?ignore"));
+        assert_eq!(s.chat_filters.ignored(), ["bob"], "nobody ticked: a list");
+        assert!(s.client_command("?ignore bob"));
+        assert!(s.chat_filters.ignored().is_empty());
+    }
+
+    /// Esc+I flips hiding macros, puts the menu away as letters do, and is
+    /// kept.
+    #[test]
+    fn esc_i_flips_ignoring_macros() {
+        let (mut s, mut input) = menu_up();
+        input.press(Stroke::press(KeyCode::KeyI).typing('i'));
+        s.update(&mut input);
+        input.release(KeyCode::KeyI);
+        assert!(s.display.ignore_macros);
+        assert!(s.display_changed);
+        assert!(!s.menu);
+    }
+
+    /// The chat lines shown now.
+    fn shown(s: &Sandbox) -> Vec<String> {
+        s.chat
+            .lines(400, 100)
+            .iter()
+            .map(|l| l.text.clone())
+            .collect()
+    }
+
+    /// Esc+B with no banner set says where to set one, and puts the menu
+    /// away like the other letter rows.
+    #[test]
+    fn esc_b_without_a_banner_says_where_to_set_one() {
+        let (mut s, mut input) = menu_up();
+        input.press(Stroke::press(KeyCode::KeyB).typing('b'));
+        s.update(&mut input);
+        assert!(!s.menu);
+        assert!(
+            shown(&s).iter().any(|l| l.contains("[profile] banner")),
+            "{:?}",
+            shown(&s)
+        );
+    }
+
+    /// A banner file is read and matched to the game's colours; a wrong
+    /// size is refused with its size, and with no zone nothing is sent.
+    #[test]
+    fn a_banner_file_is_read_and_checked() {
+        let dir = std::env::temp_dir().join(format!("oss-banner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut palette = [[0u8; 3]; 256];
+        palette[5] = [200, 10, 10];
+        let mut s = Sandbox::for_test();
+        s.art.banner_palette = Some(Box::new(palette));
+        let small = dir.join("small.bmp");
+        std::fs::write(&small, bmp24(4, 4, [200, 10, 10])).unwrap();
+        s.banner_file = Some(small);
+        let e = s.send_banner().unwrap_err();
+        assert!(e.contains("4x4"), "{e}");
+        let right = dir.join("right.bmp");
+        std::fs::write(&right, bmp24(12, 8, [199, 12, 9])).unwrap();
+        s.banner_file = Some(right);
+        let e = s.send_banner().unwrap_err();
+        assert!(
+            e.contains("there is none here"),
+            "read and matched, then: {e}"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A sandbox with a zone session behind it, a palette with colour 5 a
+    /// clear red, and a 12x8 banner file of that red (with a 4x4 one for a
+    /// wrong size), in its own folder.
+    fn with_session_and_banner() -> (Sandbox, oss_net::Server<u8>, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!(
+            "oss-banner-net-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("mine.bmp");
+        std::fs::write(&file, bmp24(12, 8, [199, 12, 9])).unwrap();
+        let mut palette = [[0u8; 3]; 256];
+        palette[5] = [200, 10, 10];
+        let mut s = Sandbox::for_test();
+        s.art.banner_palette = Some(Box::new(palette));
+        s.banner_file = Some(file);
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        s.net = Some(crate::game::online::Online::detached(session));
+        let mut server = oss_net::Server::new(oss_net::Config::server());
+        server.add_acceptor(Box::new(oss_net::VieAcceptor::default()));
+        (s, server, dir)
+    }
+
+    /// Runs the session against `server` for a few simulated seconds and
+    /// returns the banners it received (C2S `0x19`).
+    fn banners_sent(s: &mut Sandbox, server: &mut oss_net::Server<u8>) -> Vec<[u8; 96]> {
+        let session = &mut s.net.as_mut().unwrap().session;
+        let mut got = Vec::new();
+        for now in (10..3_000).step_by(10) {
+            session.tick(now);
+            session.flush(now);
+            server.tick(now);
+            while let Some(d) = session.poll_transmit() {
+                server.handle_datagram(now, 0, &d);
+            }
+            while let Some((_, e)) = server.poll_event() {
+                if let oss_net::Event::Packet(p) = e
+                    && let Ok(oss_proto::C2SPacket::SetBanner(b)) = oss_proto::C2SPacket::decode(&p)
+                {
+                    got.push(b.banner.0);
+                }
+            }
+            while let Some((_, d)) = server.poll_transmit() {
+                session.handle_datagram(now, &d);
+            }
+        }
+        got
+    }
+
+    /// Esc+B sends the file's pixels, matched to the palette, as C2S `0x19`.
+    #[test]
+    fn esc_b_sends_the_files_pixels() {
+        let (mut s, mut server, dir) = with_session_and_banner();
+        let mut input = InputState::default();
+        s.menu = true;
+        input.press(Stroke::press(KeyCode::KeyB).typing('b'));
+        s.update(&mut input);
+        assert!(
+            shown(&s).iter().any(|l| l.contains("Banner sent")),
+            "{:?}",
+            shown(&s)
+        );
+        assert_eq!(banners_sent(&mut s, &mut server), vec![[5u8; 96]]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Entering an arena in a ship holds the banner back (a zone would
+    /// refuse it), and the first switch to spectator sends it, once.
+    #[test]
+    fn the_banner_waits_for_spectator_mode() {
+        let (mut s, mut server, dir) = with_session_and_banner();
+        s.spectating = false;
+        s.banner_due = true;
+        s.send_banner_if_due();
+        assert!(
+            banners_sent(&mut s, &mut server).is_empty(),
+            "not in a ship"
+        );
+        s.spectating = true;
+        s.send_banner_if_due();
+        s.send_banner_if_due();
+        assert_eq!(banners_sent(&mut s, &mut server), vec![[5u8; 96]], "once");
+        // Entering as a spectator sends it straight away.
+        s.banner_due = true;
+        s.send_banner_if_due();
+        assert_eq!(banners_sent(&mut s, &mut server).len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A file over the cap is refused before it is decoded.
+    #[test]
+    fn a_huge_banner_file_is_refused() {
+        let (mut s, _server, dir) = with_session_and_banner();
+        let big = dir.join("big.bmp");
+        std::fs::write(&big, vec![0u8; 70 * 1024]).unwrap();
+        s.banner_file = Some(big);
+        let e = s.send_banner().unwrap_err();
+        assert!(e.contains("64 KiB"), "{e}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A 24-bit BMP of one colour.
+    fn bmp24(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let row = (w * 3).div_ceil(4) * 4;
+        let size = 54 + row * h;
+        let mut v = b"BM".to_vec();
+        for n in [size, 0, 54, 40, w, h] {
+            v.extend_from_slice(&n.to_le_bytes());
+        }
+        v.extend_from_slice(&1u16.to_le_bytes());
+        v.extend_from_slice(&24u16.to_le_bytes());
+        v.extend_from_slice(&[0; 24]);
+        for _ in 0..h {
+            for x in 0..row {
+                v.push(if x < w * 3 {
+                    rgb[2 - (x % 3) as usize]
+                } else {
+                    0
+                });
+            }
+        }
+        v
     }
 
     /// The log hides with Esc+F5 but the menu still shows it.
@@ -632,7 +900,12 @@ mod tests {
         assert_eq!(menu_choice('f', false, false), Some(MenuChoice::FrameRate));
         // The Packs menu is there offline too: `--pack` packs and the cache.
         assert_eq!(menu_choice('p', false, false), Some(MenuChoice::Packs));
+        assert_eq!(
+            menu_choice('i', false, false),
+            Some(MenuChoice::IgnoreMacros)
+        );
         assert_eq!(menu_choice('P', true, true), Some(MenuChoice::Packs));
+        assert_eq!(menu_choice('b', false, true), Some(MenuChoice::Banner));
         assert_eq!(
             menu_choice('9', false, false),
             None,

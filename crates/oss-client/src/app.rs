@@ -258,6 +258,9 @@ pub struct Options {
     pub lighting: crate::config::LightingCaps,
     /// The Esc menu's display switches (Esc+F3, F4, F5, F8).
     pub display: crate::config::Display,
+    /// `[profile] banner`: your banner's file, a relative path read from
+    /// beside the settings file.
+    pub banner: Option<PathBuf>,
     /// Gamepad buttons per action.
     pub pad: crate::game::input::PadBindings,
     /// `--lvz`: LVZ files to show in the sandbox.
@@ -612,6 +615,7 @@ impl App {
     /// a zone (`--server`) or in the sandbox never saw one, so one is made from the
     /// settings and from what that run was playing -- the originals always have a
     /// front end to come back to, and vanishing is the thing being fixed.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn back_to_front_end(&mut self) -> Result<(), String> {
         let Some(run) = self.running.as_mut() else {
             return Ok(());
@@ -813,6 +817,7 @@ impl App {
                         s.set_cosmetics(self.options.cosmetics);
                         s.lighting_caps = self.options.lighting;
                         s.display = self.options.display;
+                        s.banner_file = self.options.banner.clone();
                         Screen::Game(Box::new(s))
                     }
                     Err(e) => return self.fail(event_loop, e),
@@ -1462,6 +1467,7 @@ impl App {
                             s.set_cosmetics(self.options.cosmetics);
                             s.lighting_caps = self.options.lighting;
                             s.display = self.options.display;
+                            s.banner_file = self.options.banner.clone();
                             run.screen = Screen::Game(Box::new(s));
                         }
                         Err(e) => return self.fail(event_loop, e),
@@ -1651,6 +1657,7 @@ impl App {
                     s.set_cosmetics(self.options.cosmetics);
                     s.lighting_caps = self.options.lighting;
                     s.display = self.options.display;
+                    s.banner_file = self.options.banner.clone();
                     run.screen = Screen::Game(Box::new(s));
                 }
                 Err(e) => return self.fail(event_loop, e),
@@ -1707,10 +1714,25 @@ impl App {
                 }
                 if settle_display(&mut self.options, game) {
                     game.disconnect();
+                    // In a browser the page around the game is its front end:
+                    // the run ends and the page takes over (`ossGameEnded`).
+                    // The client's own front end there would be a dead end, a
+                    // zone list the browser cannot fetch and no way back.
+                    #[cfg(target_arch = "wasm32")]
+                    event_loop.exit();
+                    #[cfg(not(target_arch = "wasm32"))]
                     if let Err(e) = self.back_to_front_end() {
                         return self.fail(event_loop, e);
                     }
                     return;
+                }
+                // A lost connection ends a browser run at once, with why, so the
+                // page can say so plainly. The desktop client stays in the arena
+                // with the reason in chat, as the originals do.
+                #[cfg(target_arch = "wasm32")]
+                if let Some(why) = game.lost() {
+                    let why = format!("The connection to the zone was lost: {why}.");
+                    return self.fail(event_loop, why);
                 }
                 if std::mem::take(&mut game.open_settings) {
                     self.settings = Some(SettingsUi::new(current_config(&self.options)));
@@ -1944,6 +1966,13 @@ impl App {
         o.cosmetics = cfg.cosmetics;
         o.lighting = cfg.lighting;
         o.display = cfg.display;
+        o.banner = cfg.banner.as_deref().map(|file| {
+            let file = std::path::Path::new(file);
+            match o.settings_path.as_deref().and_then(std::path::Path::parent) {
+                Some(dir) if file.is_relative() => dir.join(file),
+                _ => file.to_path_buf(),
+            }
+        });
         o.pad = cfg.pad.clone();
         self.input.set_bindings(cfg.bindings.clone());
         self.input.set_pad_bindings(cfg.pad.clone());
@@ -1976,6 +2005,7 @@ impl App {
                 game.set_cosmetics(cfg.cosmetics);
                 game.lighting_caps = cfg.lighting;
                 game.display = cfg.display;
+                game.banner_file = self.options.banner.clone();
             }
         }
         self.options.fullscreen = cfg.fullscreen;

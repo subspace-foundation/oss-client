@@ -70,6 +70,10 @@ pub struct Art {
     pub ship_rolls: [Option<RollBlocks>; 8],
     /// Packs' roll images, keyed like [`Art::pack_ships`].
     pub pack_rolls: HashMap<(u16, u16), RollBlocks>,
+    /// The game's 256 colours (the colour table of the install's
+    /// `tiles.bm2`), which banners are drawn in. `None` when that file is
+    /// missing or is not 8-bit; banners are then not drawn.
+    pub banner_palette: Option<Box<super::banner::Palette>>,
 }
 
 /// A roll image in the atlas: one region per roll block (left 45 .. left 9,
@@ -278,6 +282,13 @@ pub fn load_full(
         white: add(&Image::filled(1, 1, [255; 4]).map_err(|e| e.to_string())?)?,
         ..Art::default()
     };
+
+    // Banners index Continuum's own colours, whatever tileset the map has.
+    art.banner_palette = dir
+        .graphic_bytes("tiles")
+        .ok()
+        .and_then(|data| oss_assets::bmp_palette(&data))
+        .map(Box::new);
 
     let tileset = match level_tileset.map(decode_image) {
         Some(Ok(img)) => img,

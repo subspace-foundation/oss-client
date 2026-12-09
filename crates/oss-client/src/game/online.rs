@@ -104,6 +104,9 @@ enum Source {
         /// Said "end of replay" already.
         ended: bool,
     },
+    /// No socket and no recording: a test drives the session by hand.
+    #[cfg(test)]
+    Detached,
 }
 
 /// How to reach a zone and who to be.
@@ -486,10 +489,42 @@ impl Online {
         }
     }
 
+    /// `session` with no socket behind it, for a test to read what it sends
+    /// ([`Session::poll_transmit`]) and feed it answers.
+    #[cfg(test)]
+    pub(crate) fn detached(session: Session) -> Self {
+        Self {
+            session,
+            source: Source::Detached,
+            cache: MapCache::new(std::env::temp_dir()),
+            map: None,
+            seeds: None,
+            status: String::new(),
+            error: None,
+            new_account: None,
+            registration: false,
+            freq: None,
+            follow: None,
+            attach: None,
+            files: Vec::new(),
+            early_chat: Vec::new(),
+            held: HeldForGame::default(),
+            downloads: Downloads::default(),
+            progress: None,
+            known: KnownServers::default(),
+            pinned: false,
+            server: String::new(),
+            reach: None,
+            redirects: 0,
+        }
+    }
+
     pub fn now_ms(&self) -> u64 {
         match &self.source {
             Source::Live(d) => d.now_ms(),
             Source::Replay { start, .. } => start.elapsed().as_millis() as u64,
+            #[cfg(test)]
+            Source::Detached => 0,
         }
     }
 
@@ -498,6 +533,8 @@ impl Online {
         match &self.source {
             Source::Replay { player, .. } => player.file(name).map(<[u8]>::to_vec),
             Source::Live(_) => self.cache.load(name),
+            #[cfg(test)]
+            Source::Detached => None,
         }
     }
 
@@ -519,6 +556,8 @@ impl Online {
                     self.session.feed(now, r);
                 }
             }
+            #[cfg(test)]
+            Source::Detached => {}
         }
         let mut out = self.held.release();
         let mut redirect = None;

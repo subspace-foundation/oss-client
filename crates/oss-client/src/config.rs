@@ -99,6 +99,51 @@ pub struct Display {
     /// The stat box's rows (Esc+PgUp/PgDn), 1 to 100; a view too short for
     /// them shows as many as fit.
     pub statbox_rows: u32,
+    /// Other players' macro messages are hidden (Esc+I).
+    pub ignore_macros: bool,
+    /// The help ticker of tips above the log (Esc+F6); off by default.
+    pub help_ticker: bool,
+    /// Where "killed by" lines go (`?kill` steps through them).
+    pub kill_messages: KillMessages,
+}
+
+/// Where kill notices are shown: `?kill` steps from the chat area to the
+/// middle of the screen to nowhere, and round again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KillMessages {
+    #[default]
+    Chat,
+    Center,
+    Off,
+}
+
+impl KillMessages {
+    /// The next place `?kill` moves them to.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Chat => Self::Center,
+            Self::Center => Self::Off,
+            Self::Off => Self::Chat,
+        }
+    }
+
+    /// Its word in the settings file.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Center => "center",
+            Self::Off => "off",
+        }
+    }
+
+    fn from_word(w: &str) -> Result<Self, String> {
+        match w.to_ascii_lowercase().as_str() {
+            "chat" => Ok(Self::Chat),
+            "center" | "centre" => Ok(Self::Center),
+            "off" => Ok(Self::Off),
+            _ => Err(format!("expected chat, center or off, got `{w}`")),
+        }
+    }
 }
 
 impl Default for Display {
@@ -109,6 +154,9 @@ impl Default for Display {
             messages: true,
             engine_sounds: true,
             statbox_rows: crate::game::statbox::DEFAULT_ROWS as u32,
+            ignore_macros: false,
+            help_ticker: false,
+            kill_messages: KillMessages::Chat,
         }
     }
 }
@@ -201,6 +249,10 @@ pub struct Config {
     pub lighting: LightingCaps,
     /// `[display]`: the Esc menu's display switches.
     pub display: Display,
+    /// `[profile] banner`: the file holding your banner, a 12x8 picture
+    /// sent to each arena while you are a spectator there (the only time a
+    /// zone takes one) and again with Esc+B. `None` for none.
+    pub banner: Option<String>,
 }
 
 impl Default for Config {
@@ -228,6 +280,7 @@ impl Default for Config {
             cosmetics: Cosmetics::default(),
             lighting: LightingCaps::default(),
             display: Display::default(),
+            banner: None,
         }
     }
 }
@@ -338,6 +391,15 @@ impl Config {
                 ("display", "radar") => flag(value).map(|b| c.display.radar = b),
                 ("display", "messages") => flag(value).map(|b| c.display.messages = b),
                 ("display", "engine_sounds") => flag(value).map(|b| c.display.engine_sounds = b),
+                ("display", "ignore_macros") => flag(value).map(|b| c.display.ignore_macros = b),
+                ("display", "help_ticker") => flag(value).map(|b| c.display.help_ticker = b),
+                ("profile", "banner") => {
+                    c.banner = (!value.is_empty()).then(|| value.to_string());
+                    Ok(())
+                }
+                ("display", "kill_messages") => {
+                    KillMessages::from_word(value).map(|k| c.display.kill_messages = k)
+                }
                 ("display", "statbox_rows") => {
                     number(value, 1, crate::game::statbox::MAX_ROWS as u32)
                         .map(|n| c.display.statbox_rows = n)
@@ -516,12 +578,25 @@ impl Config {
              radar = {}          ; the radar (Alt's whole-map radar still shows)\n\
              messages = {}       ; the message log (shown anyway while the menu is up)\n\
              engine_sounds = {}  ; the engine sound\n\
-             statbox_rows = {}   ; 1-100, the stat box's rows (Esc+PgUp/PgDn)\n\n",
+             statbox_rows = {}   ; 1-100, the stat box's rows (Esc+PgUp/PgDn)\n\
+             ignore_macros = {}  ; hide other players' macro messages (Esc+I)\n\
+             help_ticker = {}    ; a line of tips above the messages (Esc+F6)\n\
+             kill_messages = {}  ; chat, center or off: where kill notices go (?kill)\n\n",
             self.display.name_tags,
             self.display.radar,
             self.display.messages,
             self.display.engine_sounds,
-            self.display.statbox_rows
+            self.display.statbox_rows,
+            self.display.ignore_macros,
+            self.display.help_ticker,
+            self.display.kill_messages.word()
+        );
+        s += &format!(
+            "[profile]\n\
+             ; Your banner: a 12x8 PNG or BMP, matched to the game's colours, sent to\n\
+             ; each arena you enter and again with Esc+B. Empty for none.\n\
+             banner = {}\n\n",
+            self.banner.as_deref().unwrap_or("")
         );
         s += &format!(
             "[lighting]\n\
@@ -922,18 +997,23 @@ mod tests {
                 messages: false,
                 engine_sounds: false,
                 statbox_rows: 7,
+                ignore_macros: true,
+                help_ticker: true,
+                kill_messages: KillMessages::Center,
             },
             lighting: LightingCaps {
                 light: 70,
                 bloom: 0,
                 flash: 35,
             },
+            banner: Some("banners/mine.png".into()),
             ..Config::default()
         };
         assert_eq!(
             Config::parse(&custom.to_text(&MechanismRegistry::builtin())).0,
             custom
         );
+        assert_eq!(Config::default().banner, None, "no banner unless set");
     }
 
     /// The Esc menu's display switches are on by default, and a file with
@@ -947,6 +1027,12 @@ mod tests {
         for key in ["name_tags", "radar", "messages", "engine_sounds"] {
             assert!(text.contains(&format!("{key} = true")), "{text}");
         }
+        assert!(text.contains("kill_messages = chat"), "{text}");
+        assert!(text.contains("ignore_macros = false"), "{text}");
+        assert!(
+            text.contains("help_ticker = false"),
+            "off by default: {text}"
+        );
         let (c, warnings) = Config::parse("[display]\nradar = false\nengine_sounds = no\n");
         assert!(warnings.is_empty(), "{warnings:?}");
         assert!(!c.display.radar && !c.display.engine_sounds);

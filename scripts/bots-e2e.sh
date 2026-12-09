@@ -48,13 +48,13 @@ cp -R "$server_src/zone" "$zone"
 mkdir -p "$zone/packs"
 grep -q "^bots$" "$zone/conf/modules.conf" || fail "the zone does not load the bots module"
 sed -i.orig -e "s/^Port = 5000$/Port = $port/" \
-	-e 's/^; Optional = example.voice-menu 1.0.0$/Optional = foundation.bots 1.0.0/' \
+	-e 's/^; Optional = example.voice-menu 1.0.0$/Optional = foundation.bots 1.0.1/' \
 	-e "s|^; Program = /path/to/oss-bot$|Program = $bot|" \
 	"$zone/conf/global.conf"
-grep -q "^Optional = foundation.bots 1.0.0$" "$zone/conf/global.conf" ||
+grep -q "^Optional = foundation.bots 1.0.1$" "$zone/conf/global.conf" ||
 	fail "could not offer the pack in $zone/conf/global.conf"
 grep -q "^Program = $bot$" "$zone/conf/global.conf" || fail "could not set Bots:Program"
-cp "$repo/packs/bots.zip" "$zone/packs/foundation.bots-1.0.0.zip"
+cp "$repo/packs/bots.zip" "$zone/packs/foundation.bots-1.0.1.zip"
 # The staff player logs in with a password the zone checks, and staff.conf
 # puts it in smod, which has managebots. Anyone else gets in unchecked, in
 # the default group, which has not. (The hash is auth_file's: MD5 of the

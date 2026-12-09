@@ -65,6 +65,26 @@ impl Sandbox {
                 self.message(reply, color::GREEN);
                 true
             }
+            // The original's: with a name, that player; with none, the one
+            // ticked in the stat box. Each use turns it on or off.
+            "?ignore" => {
+                self.ignore_command(rest);
+                true
+            }
+            // The original's: kill notices step from the chat area to the
+            // middle of the screen to nowhere.
+            "?kill" if rest.is_empty() => {
+                let next = self.display.kill_messages.next();
+                self.display.kill_messages = next;
+                self.display_changed = true;
+                let reply = match next {
+                    crate::config::KillMessages::Chat => "Kill notices: in the chat",
+                    crate::config::KillMessages::Center => "Kill notices: mid-screen",
+                    crate::config::KillMessages::Off => "Kill notices: hidden",
+                };
+                self.message(reply, color::GREEN);
+                true
+            }
             "?status" if rest.is_empty() && self.online() => {
                 self.show_status();
                 true
@@ -87,6 +107,39 @@ impl Sandbox {
             }
             _ => false,
         }
+    }
+
+    /// `?ignore [name]`: toggles hiding a player's chat. With no name it is the
+    /// player the player ticked in the stat box themselves, while the box's
+    /// selection is still on them (see [`StatBox::ticked`]); otherwise it
+    /// lists who is hidden (ours, so the command always answers).
+    ///
+    /// [`StatBox::ticked`]: crate::game::statbox::StatBox::ticked
+    fn ignore_command(&mut self, name: &str) {
+        let name = if name.is_empty() {
+            self.ticked_name()
+        } else {
+            Some(name.to_string())
+        };
+        let reply = match name {
+            Some(name) if self.chat_filters.toggle(&name) => format!("Hiding chat from {name}"),
+            Some(name) => format!("Showing chat from {name} again"),
+            None if self.chat_filters.ignored().is_empty() => {
+                "Nobody's chat is hidden. ?ignore name, or tick a player first.".to_string()
+            }
+            None => format!("Hidden: {}", self.chat_filters.ignored().join(", ")),
+        };
+        self.message(reply, color::GREEN);
+    }
+
+    /// The player ticked on purpose, by name, if they are still the one at
+    /// that id and not yourself. The box checks this only when it is laid
+    /// out, which it is not while hidden, so it is checked here too.
+    pub(super) fn ticked_name(&self) -> Option<String> {
+        let session = &self.net.as_ref()?.session;
+        still_ticked(self.statbox.ticked(), self.viewer_pid(), |pid| {
+            session.player(pid).map(|p| p.name.clone())
+        })
     }
 
     /// How this session is encrypted, for a player who wants to know.
@@ -174,5 +227,39 @@ impl Sandbox {
             }
             _ => self.message(format!("> {line}"), color::WHITE),
         }
+    }
+}
+
+/// The ticked player's name if `ticked` is still the same player: someone at
+/// that id now (`name_of`) with the name they had when they were ticked, and
+/// not yourself (`me`).
+fn still_ticked(
+    ticked: Option<(i16, &str)>,
+    me: i16,
+    name_of: impl Fn(i16) -> Option<String>,
+) -> Option<String> {
+    let (pid, name) = ticked?;
+    (pid != me && name_of(pid).as_deref() == Some(name)).then(|| name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::still_ticked;
+
+    /// Ticked, then hidden with F2, then the player leaves and someone else
+    /// gets their id: bare `?ignore` names nobody, rather than the newcomer.
+    #[test]
+    fn a_tick_names_only_the_player_it_was_given_to() {
+        let bob = Some((4, "Bob"));
+        let here = |pid: i16| (pid == 4).then(|| "Bob".to_string());
+        assert_eq!(still_ticked(bob, 1, here), Some("Bob".into()));
+        assert_eq!(still_ticked(bob, 1, |_| None), None, "Bob left");
+        assert_eq!(
+            still_ticked(bob, 1, |_| Some("Ann".into())),
+            None,
+            "Ann has Bob's old id"
+        );
+        assert_eq!(still_ticked(bob, 4, here), None, "yourself");
+        assert_eq!(still_ticked(None, 1, here), None, "nobody ticked");
     }
 }

@@ -80,7 +80,7 @@ default, apply when saved, and are kept in the file's `[effects]` section.
 ### Display switches
 
 The original client's Esc-menu switches are kept in the file's `[display]` section. They are on
-by default and are flipped in the game, not in the settings window: Esc, then F3, F4, F5 or F8
+by default (except the help ticker) and are flipped in the game, not in the settings window: Esc, then F3, F4, F5, F6 or F8
 (see [playing.md](playing.md)). The file is saved as soon as one is flipped.
 
 | File key | Key | What turning it off does |
@@ -89,11 +89,34 @@ by default and are flipped in the game, not in the settings window: Esc, then F3
 | `radar` | Esc+F4 | No radar, and packs get no radar to place or click on. Alt still shows the whole map while held |
 | `messages` | Esc+F5 | No message log, except while the menu is up. The line you are typing still shows |
 | `engine_sounds` | Esc+F8 | No engine sound |
+| `help_ticker` | Esc+F6 | This one is **off** by default: turned on, a line of tips about the keys and commands moves right to left along the row above the messages, with your own keys in it. It stops while the menu, help, news or the packs list is up |
 
 `statbox_rows` (1-100, 20 by default) is how many rows the stat box shows. Esc then Page Up
 makes it one fewer and Page Down one more, never past what fits above the message log. A number
 saved on a taller screen shows as many rows as fit on a shorter one, and is kept until Page Up or
 Page Down is pressed there: those count from what is shown, and save that.
+
+`ignore_macros` (off by default) hides other players' macro messages; Esc then I flips it.
+`kill_messages` is where "killed by" notices go: `chat` (the default), `center` (the middle of
+the screen for a few seconds) or `off`; `?kill` steps through them.
+
+### Your banner
+
+A banner is the 12x8 picture the stat box draws after a player's name, in the Points, Point
+Sort, Team Sort and Full views (F2). Yours is a file named in the `[profile]` section:
+
+```ini
+[profile]
+banner = mybanner.png
+```
+
+It's a 12x8 PNG or BMP, under 64 KiB. A relative path is read from beside the settings file.
+Each pixel is matched to the nearest of the game's 256 colours, and a see-through pixel becomes
+colour 0. A zone only takes a banner from a spectator, so the client sends yours to each arena
+while you're one: on entering if you come in as a spectator, otherwise the first time you switch
+to spectator there. Esc then B sends it again and says in the chat whether it went. A zone shows
+your banner once you're in a ship, and may set rules on who can have one. There's no banner
+editor: draw the picture in any paint program.
 
 ### Lighting
 
@@ -110,7 +133,7 @@ also 0-100 and 100 by default, so turning one down leaves the others alone:
 |---|---|
 | `weapons` | Guns, bombs, mines, explosions, repels and the other items |
 | `ui` | Prizes, flags, goals, and switches such as cloak or X-radar |
-| `voice` | The Voice Menu pack's clips |
+| `voice` | The Voice Menu pack's clips (`foundation.voice-menu`, and the older `example.voice-menu`) |
 | `engine` | Thrust |
 | `packs` | Sounds from the zone's other packs (Pack sounds in the settings window) |
 

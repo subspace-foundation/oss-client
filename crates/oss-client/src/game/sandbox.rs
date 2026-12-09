@@ -23,6 +23,7 @@ use winit::keyboard::KeyCode;
 
 use super::art::{self, Art};
 use super::balls::{BallAction, BallPlayer, BallRules, Balls};
+use super::banner;
 use super::chat::{self, ChatContext, ChatLog, ChatPlayer, Line, Message};
 use super::flags::{Flags, Toucher};
 use super::hud::{self, RadarCache};
@@ -47,6 +48,7 @@ mod menu;
 mod pacing;
 mod packs_panel;
 mod scripts;
+mod ticker;
 
 const TICK: Duration = Duration::from_millis(10);
 /// Most sim ticks run per frame before we give up catching up (e.g. after a stall).
@@ -188,8 +190,24 @@ pub struct Sandbox {
     pub display: crate::config::Display,
     /// A display switch was flipped; the app saves them.
     pub display_changed: bool,
+    /// Your banner's file (`[profile] banner`), sent to each arena you enter
+    /// and with Esc+B.
+    pub banner_file: Option<std::path::PathBuf>,
+    /// This arena has not had your banner yet: it goes once you are a
+    /// spectator, the only time a zone takes one.
+    banner_due: bool,
     /// Keys the menu used this frame, which then drive nothing until let go.
     keys_taken: Vec<KeyCode>,
+    /// `?ignore` and Esc+I: whose lines and which lines are hidden.
+    pub(super) chat_filters: chat::Filters,
+    /// A kill notice shown in the middle of the screen (`?kill`), its
+    /// colour, and the clock time it goes at.
+    centre_note: Option<(String, u32, f32)>,
+    /// The help ticker (Esc+F6): where it is, its tips with the player's keys
+    /// in them, and the keys they were made with.
+    ticker: ticker::Ticker,
+    tips: Vec<String>,
+    tips_for: crate::game::input::Bindings,
     /// The lighting pack whose look and masks the atlas was last built with:
     /// its id and content hash. `None` is no lighting.
     lit_by: Option<(String, [u8; 32])>,
@@ -338,6 +356,13 @@ impl Sandbox {
     /// A redirect changes it.
     pub fn zone_address(&self) -> Option<&str> {
         self.net.as_ref().map(|n| n.connection().0)
+    }
+
+    /// Why the connection to the zone ended, once it has: the session's own
+    /// sentence ("Disconnected (Timeout)"). None offline or while connected.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn lost(&self) -> Option<&str> {
+        self.net.as_ref().and_then(|n| n.error.as_deref())
     }
 
     pub fn new_online(
@@ -576,7 +601,14 @@ impl Sandbox {
             lighting_caps: Default::default(),
             display: Default::default(),
             display_changed: false,
+            banner_file: None,
+            banner_due: false,
             keys_taken: Vec::new(),
+            chat_filters: chat::Filters::default(),
+            centre_note: None,
+            ticker: Default::default(),
+            tips: Vec::new(),
+            tips_for: Default::default(),
             lit_by: None,
             lit_wanted: None,
             world_view: (0.0, 0.0),
@@ -953,6 +985,89 @@ impl Sandbox {
         self.chat.push(Message::received(kind, sender, text));
     }
 
+    /// Reads your banner's file (`[profile] banner`), matches it to the
+    /// game's colours and sends it to the zone. The error says why not, in a
+    /// sentence for the player.
+    pub(super) fn send_banner(&mut self) -> Result<(), String> {
+        let path = self.banner_file.as_deref().ok_or(
+            "No banner is set: put a 12x8 picture's file in the settings file, \
+             [profile] banner",
+        )?;
+        let palette = self
+            .art
+            .banner_palette
+            .as_deref()
+            .ok_or("The game's colours (tiles.bm2) are missing, so no banner can be made")?;
+        let img = banner::read_file(path)?;
+        let pixels = banner::from_image(&img, palette)?;
+        let net = self
+            .net
+            .as_mut()
+            .filter(|n| !n.is_replay())
+            .ok_or("A banner goes to a zone, and there is none here")?;
+        net.session.set_banner(&pixels);
+        Ok(())
+    }
+
+    /// Sends your banner to this arena if it has not had it and you are a
+    /// spectator: a zone refuses a banner from a player in a ship, so one
+    /// who enters in a ship sends it on first going to spectator. Tried once
+    /// an arena; a failure goes to the log (Esc+B says it to the player).
+    pub(super) fn send_banner_if_due(&mut self) {
+        if !self.banner_due || !self.spectating {
+            return;
+        }
+        self.banner_due = false;
+        if let Err(e) = self.send_banner() {
+            log::warn!("banner not sent: {e}");
+        }
+    }
+
+    /// A chat line from the zone. Packs hear every line; the filters
+    /// (`?ignore`, Esc+I) decide only what this player sees, and an ignored
+    /// player's private does not become the one `::` answers.
+    pub(super) fn receive_chat(&mut self, kind: u8, pid: i16, name: Option<String>, text: String) {
+        self.pack_chat(kind, pid, &text);
+        let from_me = pid == self.viewer_pid();
+        if self.chat_filters.hides(
+            kind,
+            name.as_deref(),
+            &text,
+            from_me,
+            self.display.ignore_macros,
+        ) {
+            return;
+        }
+        if let Some(from) = chat::private_sender(kind, name.as_deref(), &text) {
+            self.chat.saw_private(&from);
+        }
+        self.chat_message(kind, name, text);
+    }
+
+    /// A "killed by" line, where `?kill` has put them: the chat area, the
+    /// middle of the screen for a few seconds, or nowhere.
+    fn kill_notice(&mut self, text: String, colour: u32) {
+        match self.display.kill_messages {
+            crate::config::KillMessages::Chat => self.message(text, colour),
+            crate::config::KillMessages::Center => {
+                self.centre_note = Some((text, colour, self.clock + CENTRE_NOTE_SECS));
+            }
+            crate::config::KillMessages::Off => {}
+        }
+    }
+
+    /// The kill notice in the middle of the screen, while it lasts: above
+    /// the ship, clear of it.
+    fn draw_centre_note(&mut self, c: &Canvas, r: &mut Renderer) {
+        match &self.centre_note {
+            Some((text, colour, until)) if self.clock < *until => {
+                c.text_center(r, c.view_w / 2.0, c.view_h / 2.0 - 60.0, *colour, text);
+            }
+            Some(_) => self.centre_note = None,
+            None => {}
+        }
+    }
+
     fn spawn_warp_effect(&mut self) {
         let (x, y) = self.me().pos.to_f32();
         self.effect(EffectKind::Warp, x, y);
@@ -1062,9 +1177,13 @@ impl Sandbox {
         // is on". The chat line's rule already draws exactly that line between
         // the two kinds of key, so the menu borrows it.
         input.set_typing(self.menu || self.typing() || self.pack_host.capture_held());
-        // The help shows the player's own keys, so it reads the live table. Copied
-        // only while it is open, which is the only time anything looks at it.
-        if self.help_open && self.bindings != input.bindings {
+        // The help and the ticker show the player's own keys, so they read the
+        // live table. Copied only while one of them is on, the only time
+        // anything looks at it.
+        if self.ticker_shown() {
+            self.ticker.advance(dt.as_secs_f32());
+        }
+        if (self.help_open || self.display.help_ticker) && self.bindings != input.bindings {
             self.bindings.clone_from(&input.bindings);
         }
         self.big_radar = !self.menu && input.action_held(Action::BigRadar);
@@ -1844,6 +1963,8 @@ impl Sandbox {
                 SessionEvent::Playing if self.arena_change => {
                     self.arena_change = false;
                     self.enter_arena();
+                    self.banner_due = self.banner_file.is_some();
+                    self.send_banner_if_due();
                 }
                 SessionEvent::PlayerEntered(pid) => {
                     let Some(p) = self
@@ -1879,6 +2000,7 @@ impl Sandbox {
                         self.world.ships.remove(i);
                         add_own_ship(&mut self.world, self.me_id, ship, freq as u16);
                         self.spectating = ship == SPECTATOR;
+                        self.send_banner_if_due();
                         if !self.spectating {
                             self.last_ship = ship;
                             self.spawn_warp_effect();
@@ -1948,7 +2070,7 @@ impl Sandbox {
                     } else {
                         color::GREEN
                     };
-                    self.message(format!("{dn}({bounty}) killed by: {kn}"), colour);
+                    self.kill_notice(format!("{dn}({bounty}) killed by: {kn}"), colour);
                     // A kill can leave a prize where the ship died, if it was moving.
                     if green > 0
                         && let Some(i) = self.world.ship_index(killed as u16)
@@ -1973,13 +2095,7 @@ impl Sandbox {
                     name,
                     text,
                     ..
-                } => {
-                    if let Some(from) = chat::private_sender(kind, name.as_deref(), &text) {
-                        self.chat.saw_private(&from);
-                    }
-                    self.pack_chat(kind, pid, &text);
-                    self.chat_message(kind, name, text);
-                }
+                } => self.receive_chat(kind, pid, name, text),
                 SessionEvent::News(text) => {
                     self.news = text.replace('\r', "").lines().map(str::to_string).collect();
                     self.message(
@@ -3238,6 +3354,7 @@ impl Sandbox {
         self.lvz.draw(layer::AFTER_GAUGES, &c, &ui, r, clock, &refs);
         self.draw_statbox(&ui, r);
         self.draw_log(&ui, r);
+        self.draw_centre_note(&ui, r);
         self.lvz.draw(layer::AFTER_CHAT, &c, &ui, r, clock, &refs);
         self.lvz.draw(layer::TOP_MOST, &c, &ui, r, clock, &refs);
         self.draw_arena_list(&ui, r);
@@ -3327,7 +3444,7 @@ impl Sandbox {
         let entries = self.statbox_entries();
         self.statbox.set_rows(self.display.statbox_rows as usize);
         // The log's own rows and the typing line under them.
-        let log_rows = self.chat.visible_rows(c.view_h, false) + 1;
+        let log_rows = self.chat.visible_rows(c.view_h, false) + 1 + self.ticker_shown() as usize;
         self.statbox.fit_to(c.view_h, log_rows);
         let layout = self.statbox.layout(self.viewer_pid(), &entries);
         if std::mem::take(&mut self.statbox_moved) {
@@ -3351,6 +3468,18 @@ impl Sandbox {
                 statbox::Marker::SelectedSpectator => [0.95, 0.55, 0.2, 1.0],
             };
             c.rect(r, mx + 1.0, my + 1.0, 5.0, 5.0, colour);
+        }
+        if let (Some(palette), Some(net)) = (self.art.banner_palette.as_deref(), self.net.as_ref())
+        {
+            for &(pid, bx, by) in &l.banners {
+                let Some(pixels) = net.session.banner(pid) else {
+                    continue;
+                };
+                for (x, y, len, index) in banner::runs(pixels) {
+                    let colour = banner::colour(palette, index);
+                    c.rect(r, bx + x as f32, by + y as f32, len as f32, 1.0, colour);
+                }
+            }
         }
         for t in &l.texts {
             let width = t.text.chars().count() as f32 * 8.0;
@@ -3468,6 +3597,10 @@ impl Sandbox {
                 c.text(r, x, y, color::WHITE, "([ and ])");
             }
         }
+        // The help ticker takes the row above the log (and above the tab
+        // strip when that shows), the log's width.
+        let ticker_y = if strip { y - 12.0 } else { y };
+        self.draw_ticker(c, r, ticker_y, width);
         self.log_spot = self.log_shown().then(|| {
             let top = y.min(log_bottom);
             Rect::new(0.0, top, 4.0 + width as f32 * 8.0, log_bottom - top)
@@ -3612,6 +3745,9 @@ fn chat_columns(view_w: f32, radar: bool) -> usize {
     };
     ((view_w - radar_w - 12.0) / 8.0).max(16.0) as usize
 }
+
+/// How long a kill notice stays in the middle of the screen.
+const CENTRE_NOTE_SECS: f32 = 3.0;
 
 /// `me_id` while playing a replay: no real player, so everyone is a remote ship.
 const REPLAY_VIEWER: u16 = u16::MAX - 1;
