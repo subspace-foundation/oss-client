@@ -1315,8 +1315,12 @@ impl<A: Api> Script<A> {
                 },
             );
         }
+        // A new second starts the count again. A call reported at an
+        // earlier time (a timer firing at its due time, behind a hook that
+        // already ran later) counts toward the current second, so a
+        // backlog cannot reset the count over and over.
         let second = now / 1000;
-        if self.second.second != second {
+        if second > self.second.second {
             self.second = Second {
                 second,
                 ..Second::default()
@@ -1684,5 +1688,66 @@ mod tests {
             s.call("spin", &[], 3000).error(),
             Some(ErrorClass::Disabled)
         );
+    }
+
+    /// A call reported at an earlier time than the last one counts toward
+    /// the current second rather than starting the count again.
+    #[test]
+    fn an_earlier_time_does_not_reset_the_second() {
+        let mut s = looper(Limits {
+            wall_per_second: None,
+            call_time: None,
+            ..Limits::default()
+        });
+        for (t, k) in [(1500, 90_000.0), (900, 90_000.0)].repeat(6) {
+            assert!(s.call("f", &n(k), t).result.is_ok());
+        }
+        // 12 calls of 90 000, all in second 1
+        assert_eq!(s.overruns.len(), 1, "one overrun for second 1");
+    }
+
+    /// Work done inside library functions is hardly counted as instructions,
+    /// so the wall-clock backstop is what bounds it: a script that spends
+    /// over 200 ms a second in `string.rep`, `upper`, `reverse` and a plain
+    /// `find` is stopped, while
+    /// staying far under the instruction budget.
+    #[test]
+    fn native_heavy_work_is_bounded_by_the_wall_clock_backstop() {
+        let (mut s, load) = Script::load(
+            Common,
+            b"function f()\n\
+              local n = 0\n\
+              for i = 1, 16 do\n\
+                local big = string.rep('ab', 131072)\n\
+                n = n + #big:upper():reverse() + (big:find('zz', 1, true) or 0)\n\
+              end\n\
+              return n\n\
+            end",
+            BTreeMap::new(),
+            Limits::default(),
+            0,
+        );
+        assert!(load.result.is_ok(), "{load:?}");
+        for second in 0..3u64 {
+            let wall = s.cpu_time();
+            let instructions = s.instructions();
+            let mut k = 0;
+            // call within this second until its calls took over 250 ms
+            // (the third second's overrun disables it on the way)
+            while s.is_running() && s.cpu_time() - wall <= Duration::from_millis(250) {
+                let r = s.call("f", &[], second * 1000 + (k % 1000));
+                assert!(r.result.is_ok(), "second {second}, call {k}: {r:?}");
+                k += 1;
+            }
+            assert!(k > 1, "second {second}: more than one call");
+            assert!(
+                s.instructions() - instructions < 1_000_000 / 10,
+                "far under the instruction budget: {}",
+                s.instructions() - instructions
+            );
+        }
+        let why = s.disabled().expect("stopped by the backstop");
+        assert_eq!(why.class, ErrorClass::Budget);
+        assert_eq!(why.message, "over 200 ms of wall-clock time in one second");
     }
 }
