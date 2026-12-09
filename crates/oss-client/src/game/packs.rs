@@ -4502,7 +4502,7 @@ end",
     /// take and win, and an arrow to the ring while it is off screen.
     #[test]
     fn the_hill_pack_shows_the_zones_hill() {
-        let mut packs = Packs::default();
+        let mut packs = on_test_clock();
         packs.start(&load_example("hill"), 4, reserved());
         packs.arena(Some("scf"));
         let me = player(1, 1); // freq 0, far from the ring
@@ -4547,10 +4547,12 @@ end",
         assert_eq!(sounds(&out), ["sounds/won.wav"]);
         assert!(hud_text(&mut packs).contains(&"Your team wins the round!".to_owned()));
 
-        // Junk is ignored, and the hill goes away when the zone stops sending.
+        // Junk is ignored, and the hill goes away when the zone stops sending
+        // (3 s on the pack's clock), the banner with it.
         for junk in [&[][..], &[0x11, 1, 2], &[0x12, 9, 0, 0], &[0x55; 40]] {
             assert!(packs.ext(4, junk).is_empty());
         }
+        packs.test_now = Some(6000);
         packs.tick(
             6.0,
             Some(me.clone()),
@@ -4563,6 +4565,53 @@ end",
             hud_text(&mut packs).is_empty(),
             "{:?}",
             hud_text(&mut packs)
+        );
+    }
+
+    /// `examples/hill` in a contested fight on the ring, on screen, at
+    /// 100 Hz, with STATE as often as the spec allows (10 a second): the
+    /// world hook runs once per message and the HUD twice, not on every
+    /// tick, and no call overruns. 1.0.0 drew it all in the HUD on every
+    /// tick, several hundred lines, and the CPU cap stopped it within a
+    /// second (#246). Counts, the same on any machine; the CPU is printed.
+    #[test]
+    fn the_hill_pack_draws_a_contested_ring_only_when_told() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("hill"), 4, reserved());
+        packs.arena(Some("scf"));
+        let mut sent = 0u32;
+        let load = run_at_100hz(&mut packs, 3.0, |packs, t| {
+            if t >= f64::from(sent) * 0.1 {
+                sent += 1;
+                packs.ext(4, &hill_state(1, 2, (sent * 7 % 250) as u8 + 2, true));
+            }
+            oss_sandbox::client::Player {
+                alive: Some(true),
+                on_screen: Some(true),
+                ..at(7936.0, 6752.0)
+            }
+        });
+        let per_state = |runs: f64| runs * 3.0 / f64::from(sent);
+        eprintln!(
+            "Hill, contested, at 100 Hz: {:.2} ms of CPU a second, {} STATEs, {:.1} world and {:.1} HUD runs a second",
+            load.ms, sent, load.world_runs, load.hud_runs
+        );
+        let p = &packs.list[0];
+        assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
+        assert_no_overrun(&packs);
+        assert!(
+            per_state(load.world_runs) <= 1.2,
+            "the ring is drawn once a STATE: {:.1} world runs a second",
+            load.world_runs
+        );
+        assert!(
+            per_state(load.hud_runs) <= 2.4,
+            "the HUD runs twice a STATE: {:.1} HUD runs a second",
+            load.hud_runs
+        );
+        assert!(
+            p.world.iter().any(|op| matches!(op, DrawOp::Line { .. })),
+            "the ring is drawn"
         );
     }
 
