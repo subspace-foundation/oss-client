@@ -350,6 +350,7 @@ impl<T> Playout<T> {
                 });
             }
         }
+        self.stats.played += out.len() as u64;
         out
     }
 

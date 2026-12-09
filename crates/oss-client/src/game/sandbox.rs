@@ -262,6 +262,12 @@ pub struct Sandbox {
     /// While catching up, the server's clock (ms) at this frame's end: the
     /// other players' reports are released tick by tick against it.
     catch_up_ms: Option<u32>,
+    /// The session's events that wait for the catch-up ticks to run
+    /// ([`Sandbox::pump_network`]).
+    after_catch_up: Vec<SessionEvent>,
+    /// The server's clock (ticks, ms) at the pump that brought the last of
+    /// them: the time they are applied at.
+    after_catch_up_at: (u32, u32),
     pub(super) clock: f32,
     pub(super) effects: Vec<Effect>,
     pub(super) menu: bool,
@@ -647,6 +653,8 @@ impl Sandbox {
             hidden: false,
             behind: false,
             catch_up_ms: None,
+            after_catch_up: Vec::new(),
+            after_catch_up_at: (0, 0),
             clock: 0.0,
             effects: Vec::new(),
             menu: false,
@@ -1124,6 +1132,11 @@ impl Sandbox {
     /// when it went would hold on), and each frame runs all the real time
     /// since the last ([`HIDDEN_MAX_TICKS_PER_FRAME`]).
     pub fn set_hidden(&mut self, hidden: bool) {
+        // The first frame seen again still runs the whole gap since the last
+        // hidden one: cut to a seen frame's 250 ms, it would skip the rest.
+        if self.hidden && !hidden {
+            self.behind = true;
+        }
         self.hidden = hidden;
     }
 
@@ -1324,15 +1337,18 @@ impl Sandbox {
         } else {
             MAX_TICKS_PER_FRAME
         };
+        let mut report_events = Vec::new();
         while self.acc >= TICK {
             if catching_up && let Some(end) = self.catch_up_ms {
                 // The reports due by the end of this tick, aged to it: as a
                 // window that was seen would have had them then.
                 let left = self.acc.saturating_sub(TICK).as_millis() as u32;
                 let due = self.playout.release_through_ms(end.wrapping_sub(left));
-                let mut sim_events = Vec::new();
-                self.apply_reports(due, &mut sim_events);
-                self.handle_events(&sim_events);
+                if !due.is_empty() {
+                    self.apply_reports(due, &mut report_events);
+                    self.handle_events(&report_events);
+                    report_events.clear();
+                }
             }
             let mut ship_input = if self.spectating || self.hidden {
                 ShipInput::default()
@@ -1417,6 +1433,7 @@ impl Sandbox {
         self.behind = catching_up && self.acc >= TICK;
         if !self.behind {
             self.catch_up_ms = None;
+            self.apply_after_catch_up();
             self.send_position_if_due();
         }
         self.check_flags();
@@ -2026,7 +2043,62 @@ impl Sandbox {
         // the jitter buffer keeps time in ms, so a report leaves it at the
         // first frame after it is due, not after the next tick boundary
         let now_ms = net.session.server_clock_ms(net.now_ms());
+        self.take_events(events, now_ticks, now_ms);
+    }
+
+    /// What one pump of the session brought, at `now_ticks` and `now_ms` of
+    /// the server's clock.
+    fn take_events(&mut self, events: Vec<SessionEvent>, now_ticks: u32, now_ms: u32) {
         let mut sim_events = Vec::new();
+        // Catching up, only the other players' reports go in now: they
+        // are released tick by tick. Everything else (kills, ship changes,
+        // leaving, flags, balls, prizes, late weapons) carries no time of
+        // its own and came by the frame's end, so it is applied after the
+        // ticks, once the reports before it have landed; applied first, a
+        // kill would throw away the killed player's shots still to come in.
+        let events = if self.catching_up() {
+            let (now, later): (Vec<_>, Vec<_>) = events
+                .into_iter()
+                .partition(|ev| matches!(ev, SessionEvent::PlayerMoved { .. }));
+            self.after_catch_up.extend(later);
+            self.after_catch_up_at = (now_ticks, now_ms);
+            now
+        } else {
+            events
+        };
+        self.session_events(events, now_ticks, now_ms, &mut sim_events);
+        self.world.player_count = self
+            .net
+            .as_ref()
+            .map(|n| n.session.players().count() as u32);
+        if self.net.as_mut().is_some_and(|n| n.replay_just_ended()) {
+            self.message("End of the replay. Esc then Q to go back.", color::YELLOW);
+        }
+        let files = self
+            .net
+            .as_mut()
+            .map(|n| std::mem::take(&mut n.files))
+            .unwrap_or_default();
+        for (name, data) in files {
+            self.load_lvz(&name, &data);
+        }
+        if self.catching_up() {
+            // Released tick by tick as the frame catches up (`update_at`).
+            self.catch_up_ms = Some(now_ms);
+        } else {
+            self.play_out(now_ms, &mut sim_events);
+        }
+        self.handle_events(&sim_events);
+    }
+
+    /// What the session told us this frame, applied.
+    fn session_events(
+        &mut self,
+        events: Vec<SessionEvent>,
+        now_ticks: u32,
+        now_ms: u32,
+        sim_events: &mut Vec<Event>,
+    ) {
         for ev in events {
             match ev {
                 SessionEvent::EnteredArena { pid } => self.leave_arena(pid),
@@ -2103,7 +2175,7 @@ impl Sandbox {
                         pid,
                         &pos,
                         now_ticks,
-                        &mut sim_events,
+                        sim_events,
                     );
                 }
                 SessionEvent::Kill {
@@ -2156,7 +2228,7 @@ impl Sandbox {
                         // a position held from before the kill would revive it
                         self.playout.hold_back(killed, now_ticks);
                         self.world
-                            .kill_ship(killed as u16, killer as u16, &mut sim_events);
+                            .kill_ship(killed as u16, killer as u16, sim_events);
                     }
                 }
                 SessionEvent::Chat {
@@ -2334,12 +2406,8 @@ impl Sandbox {
                         .and_then(|n| n.session.player(pid))
                         .map(|p| p.freq)
                     {
-                        self.world.share_prize(
-                            freq as u16,
-                            pid as u16,
-                            prize as i32,
-                            &mut sim_events,
-                        );
+                        self.world
+                            .share_prize(freq as u16, pid as u16, prize as i32, sim_events);
                     }
                 }
                 SessionEvent::ShipReset => {
@@ -2359,7 +2427,7 @@ impl Sandbox {
                 SessionEvent::PrizeReceived { count, prize } => {
                     let i = self.me_index();
                     for _ in 0..count.clamp(0, 100) {
-                        self.world.apply_prize(i, prize as i32, &mut sim_events);
+                        self.world.apply_prize(i, prize as i32, sim_events);
                     }
                 }
                 SessionEvent::ArenaList(arenas) => self.arenas_arrived(arenas),
@@ -2452,27 +2520,18 @@ impl Sandbox {
                 _ => {}
             }
         }
-        self.world.player_count = self
-            .net
-            .as_ref()
-            .map(|n| n.session.players().count() as u32);
-        if self.net.as_mut().is_some_and(|n| n.replay_just_ended()) {
-            self.message("End of the replay. Esc then Q to go back.", color::YELLOW);
+    }
+
+    /// The session's events held back while catching up, applied now that
+    /// the ticks have run ([`Sandbox::pump_network`]).
+    fn apply_after_catch_up(&mut self) {
+        if self.after_catch_up.is_empty() {
+            return;
         }
-        let files = self
-            .net
-            .as_mut()
-            .map(|n| std::mem::take(&mut n.files))
-            .unwrap_or_default();
-        for (name, data) in files {
-            self.load_lvz(&name, &data);
-        }
-        if self.catching_up() {
-            // Released tick by tick as the frame catches up (`update_at`).
-            self.catch_up_ms = Some(now_ms);
-        } else {
-            self.play_out(now_ms, &mut sim_events);
-        }
+        let events = std::mem::take(&mut self.after_catch_up);
+        let (now_ticks, now_ms) = self.after_catch_up_at;
+        let mut sim_events = Vec::new();
+        self.session_events(events, now_ticks, now_ms, &mut sim_events);
         self.handle_events(&sim_events);
     }
 
@@ -4423,6 +4482,40 @@ mod hidden_tests {
         assert_eq!(state(&hidden).3, state(&seen).3);
     }
 
+    /// What the session hands over when the tab wakes after `secs`: a
+    /// report from ship 8 a second before the end, firing a bullet east at
+    /// us, as `pump_network` gets it.
+    fn shot_report(end_ms: u32) -> SessionEvent {
+        SessionEvent::PlayerMoved {
+            pid: 8,
+            pos: oss_session::RemotePosition {
+                x: 8000,
+                y: 5000,
+                rotation: 10,
+                server_ticks: (end_ms - 1_000) / 10,
+                weapon: Some(oss_proto::WeaponInfo(0x0021)),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// The server's clock (ms) at the hidden frame's end, in these tests.
+    const END_MS: u32 = 1_000_000;
+
+    /// A ship at rest with ship 8 west of it, hidden, and the session's
+    /// `events` taken in as `pump_network` takes them, then the minute-long
+    /// frame they came in run. Returns our energy at full, and the sandbox.
+    fn wake_with(events: Vec<SessionEvent>) -> (i32, Sandbox) {
+        let (mut s, t0) = flying((8192, 5000), (0, 0));
+        let full = state(&s).2;
+        enemy(&mut s, 8, (8000, 5000));
+        enemy(&mut s, 9, (8000, 4000));
+        s.set_hidden(true);
+        s.take_events(events, END_MS / 10, END_MS);
+        s.update_at(&mut InputState::default(), end(t0, 60));
+        (full, s)
+    }
+
     /// A shot that comes in while the tab is throttled, fired a second
     /// before the end of a minute-long gap, lands as the frame catches up,
     /// at the tick it stands for. (Released before the first tick, as a
@@ -4430,28 +4523,53 @@ mod hidden_tests {
     /// energy would long have come back.)
     #[test]
     fn a_shot_during_a_long_gap_lands_at_its_tick() {
-        let (mut s, t0) = flying((8192, 5000), (0, 0));
-        let full = state(&s).2;
-        enemy(&mut s, 8, (8000, 5000));
-        s.set_hidden(true);
-        // The server's clock at the frame's end, as `pump_network` sets it.
-        let end_ms: u32 = 1_000_000;
-        let fired = oss_session::RemotePosition {
-            x: 8000,
-            y: 5000,
-            rotation: 10,
-            server_ticks: (end_ms - 1_000) / 10,
-            weapon: Some(oss_proto::WeaponInfo(0x0021)),
-            ..Default::default()
-        };
-        s.playout.push_ms(8, fired.server_ticks, end_ms, fired);
-        s.catch_up_ms = Some(end_ms);
-        s.update_at(&mut InputState::default(), end(t0, 60));
+        let (full, s) = wake_with(vec![shot_report(END_MS)]);
         let (_, _, energy, alive) = state(&s);
         assert!(
             energy < full || !alive,
             "the shot landed: energy {energy} of {full}, alive {alive}"
         );
+    }
+
+    /// The shooter is killed in the same gap, after firing: the kill comes
+    /// in with the shot, but is applied after the ticks, so the shot still
+    /// lands and the shooter still dies. (Applied first, it threw away the
+    /// shooter's reports still queued, the shot among them.)
+    #[test]
+    fn a_shot_lands_though_its_shooter_was_killed_after() {
+        let kill = SessionEvent::Kill {
+            killer: 9,
+            killed: 8,
+            bounty: 0,
+            green: 0,
+            flags: 0,
+        };
+        let (full, s) = wake_with(vec![shot_report(END_MS), kill]);
+        let (_, _, energy, alive) = state(&s);
+        assert!(
+            energy < full || !alive,
+            "the shot landed: energy {energy} of {full}, alive {alive}"
+        );
+        let shooter = s.world.ship_index(8).unwrap();
+        assert!(!s.world.ships[shooter].is_alive(), "and the kill too");
+    }
+
+    /// The first frame after the window is seen again runs the whole gap
+    /// since the last hidden one, not a seen frame's 250 ms.
+    #[test]
+    fn the_frame_that_wakes_runs_its_whole_gap() {
+        let (mut s, t0) = flying((8192, 5000), (1000, 0));
+        let mut input = InputState::default();
+        s.set_hidden(true);
+        s.update_at(&mut input, end(t0, 1));
+        let tick = s.world.tick;
+        s.set_hidden(false);
+        s.update_at(&mut input, end(t0, 2));
+        assert_eq!(s.world.tick.wrapping_sub(tick), 100);
+        // and after it, frames are seen ones again
+        assert!(!s.behind);
+        s.update_at(&mut input, end(t0, 4));
+        assert_eq!(s.world.tick.wrapping_sub(tick), 125, "cut to 250 ms");
     }
 
     /// Thrust held as the tab went: hidden, the ship coasts at the speed it
