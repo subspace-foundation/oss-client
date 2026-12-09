@@ -33,6 +33,9 @@ and music for API 2 packs) is from spec commit `0af2ccb`
 `lua-client-api/follow.json` (the client API page at 0.14.0: shapes that
 follow a ship) is from spec commit `1e6dd39` (subspace-extensions#85).
 
+`lua-sandbox/limits.json` (the sandbox page at 0.3.0: the per-second
+instruction budget) is from spec commit `2ded783` (subspace-extensions#99).
+
 `source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.
 The server module API vectors (`lua-server-api/`) are not vendored: the client
 has no server profile. All of it is synthetic test data made for the spec.

@@ -100,7 +100,7 @@ impl Run {
             ..ClientState::default()
         });
         let limits = Limits {
-            cpu_per_second: None,
+            wall_per_second: None,
             call_time: None,
             ..Limits::default()
         };
