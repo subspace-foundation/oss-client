@@ -3254,6 +3254,7 @@ end",
     ) -> Load {
         let start = web_time::Instant::now();
         let cpu = packs.list[0].script.cpu_time();
+        let instructions = packs.list[0].script.instructions();
         let mut runs = [0u32; 3];
         let mut steps = 0u32;
         let r = reserved();
@@ -3298,6 +3299,7 @@ end",
         let used = packs.list[0].script.cpu_time() - cpu;
         Load {
             ms: used.as_secs_f64() * 1000.0 / secs,
+            instructions: (packs.list[0].script.instructions() - instructions) as f64 / secs,
             world_runs: f64::from(runs[1]) / secs,
             hud_runs: f64::from(runs[2]) / secs,
             steps,
@@ -3306,10 +3308,13 @@ end",
 
     /// What [`run_at_100hz`] measured for pack 0.
     struct Load {
-        /// CPU in milliseconds a second: what the per-second cap counts. It
+        /// Wall-clock milliseconds a second: what the backstop counts. It
         /// depends on the machine, so the tests print it and assert nothing
-        /// on it; a pack the cap stopped fails their `is_running` check.
+        /// on it; a pack the backstop stopped fails their `is_running` check.
         ms: f64,
+        /// Instructions a second: what the per-second budget counts. The
+        /// same on any machine, apart from how many frames fit in the run.
+        instructions: f64,
         /// World and HUD hook runs a second. These do not depend on the
         /// machine's speed: a pack whose hooks run on every tick runs them
         /// about 100 times a second.
@@ -3353,8 +3358,8 @@ end",
             }
         });
         eprintln!(
-            "Neon HUD at 100 Hz: {:.2} ms of CPU a second, {:.1} world and {:.1} HUD runs a second",
-            load.ms, load.world_runs, load.hud_runs
+            "Neon HUD at 100 Hz: {:.2} ms and {:.0} instructions a second, {:.1} world and {:.1} HUD runs a second",
+            load.ms, load.instructions, load.world_runs, load.hud_runs
         );
         assert!(
             load.hud_runs < MAX_RUNS_A_SECOND && load.world_runs < MAX_RUNS_A_SECOND,
@@ -3506,8 +3511,8 @@ end",
             }
         });
         eprintln!(
-            "Shop at 100 Hz: {:.2} ms of CPU a second, {:.1} HUD runs a second",
-            load.ms, load.hud_runs
+            "Shop at 100 Hz: {:.2} ms and {:.0} instructions a second, {:.1} HUD runs a second",
+            load.ms, load.instructions, load.hud_runs
         );
         assert!(
             load.hud_runs < MAX_RUNS_A_SECOND,
@@ -3545,8 +3550,8 @@ end",
             player(1, 1)
         });
         eprintln!(
-            "Shop catalogue of 4096: {:.2} ms of CPU a second, {:.1} HUD runs a second, {} steps",
-            load.ms, load.hud_runs, load.steps
+            "Shop catalogue of 4096: {:.2} ms and {:.0} instructions a second, {:.1} HUD runs a second, {} steps",
+            load.ms, load.instructions, load.hud_runs, load.steps
         );
         let p = &packs.list[0];
         assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
@@ -3582,8 +3587,8 @@ end",
             player(1, 1)
         });
         eprintln!(
-            "Shop catalogue and inventory together: {:.2} ms of CPU a second, {:.1} HUD runs a second, {} steps",
-            load.ms, load.hud_runs, load.steps
+            "Shop catalogue and inventory together: {:.2} ms and {:.0} instructions a second, {:.1} HUD runs a second, {} steps",
+            load.ms, load.instructions, load.hud_runs, load.steps
         );
         let p = &packs.list[0];
         assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
@@ -3803,8 +3808,8 @@ end",
             }
         });
         eprintln!(
-            "Time Trial at 100 Hz: {:.2} ms of CPU a second, {:.1} world and {:.1} HUD runs a second",
-            load.ms, load.world_runs, load.hud_runs
+            "Time Trial at 100 Hz: {:.2} ms and {:.0} instructions a second, {:.1} world and {:.1} HUD runs a second",
+            load.ms, load.instructions, load.world_runs, load.hud_runs
         );
         assert!(
             load.hud_runs < MAX_STEP_RUNS_A_SECOND && load.world_runs < MAX_STEP_RUNS_A_SECOND,
@@ -4502,7 +4507,7 @@ end",
     /// take and win, and an arrow to the ring while it is off screen.
     #[test]
     fn the_hill_pack_shows_the_zones_hill() {
-        let mut packs = Packs::default();
+        let mut packs = on_test_clock();
         packs.start(&load_example("hill"), 4, reserved());
         packs.arena(Some("scf"));
         let me = player(1, 1); // freq 0, far from the ring
@@ -4547,10 +4552,12 @@ end",
         assert_eq!(sounds(&out), ["sounds/won.wav"]);
         assert!(hud_text(&mut packs).contains(&"Your team wins the round!".to_owned()));
 
-        // Junk is ignored, and the hill goes away when the zone stops sending.
+        // Junk is ignored, and the hill goes away when the zone stops sending
+        // (3 s on the pack's clock), the banner with it.
         for junk in [&[][..], &[0x11, 1, 2], &[0x12, 9, 0, 0], &[0x55; 40]] {
             assert!(packs.ext(4, junk).is_empty());
         }
+        packs.test_now = Some(6000);
         packs.tick(
             6.0,
             Some(me.clone()),
@@ -4564,6 +4571,161 @@ end",
             "{:?}",
             hud_text(&mut packs)
         );
+    }
+
+    /// `examples/hill` in a contested fight on the ring, on screen, at
+    /// 100 Hz, with STATE as often as the spec allows (10 a second): the
+    /// world hook runs once per message and the HUD twice, not on every
+    /// tick, and no call overruns. 1.0.0 drew it all in the HUD on every
+    /// tick, several hundred lines, and the CPU cap stopped it within a
+    /// second (#246). Counts, the same on any machine; the CPU is printed.
+    #[test]
+    fn the_hill_pack_draws_a_contested_ring_only_when_told() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("hill"), 4, reserved());
+        packs.arena(Some("scf"));
+        let mut sent = 0u32;
+        let load = run_at_100hz(&mut packs, 3.0, |packs, t| {
+            if t >= f64::from(sent) * 0.1 {
+                sent += 1;
+                packs.ext(4, &hill_state(1, 2, (sent * 7 % 250) as u8 + 2, true));
+            }
+            oss_sandbox::client::Player {
+                alive: Some(true),
+                on_screen: Some(true),
+                ..at(7936.0, 6752.0)
+            }
+        });
+        let per_state = |runs: f64| runs * 3.0 / f64::from(sent);
+        eprintln!(
+            "Hill, contested, at 100 Hz: {:.2} ms of CPU a second, {} STATEs, {:.1} world and {:.1} HUD runs a second",
+            load.ms, sent, load.world_runs, load.hud_runs
+        );
+        let p = &packs.list[0];
+        assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
+        assert_no_overrun(&packs);
+        assert!(
+            per_state(load.world_runs) <= 1.2,
+            "the ring is drawn once a STATE: {:.1} world runs a second",
+            load.world_runs
+        );
+        assert!(
+            per_state(load.hud_runs) <= 2.4,
+            "the HUD runs twice a STATE: {:.1} HUD runs a second",
+            load.hud_runs
+        );
+        assert!(
+            p.world.iter().any(|op| matches!(op, DrawOp::Line { .. })),
+            "the ring is drawn"
+        );
+    }
+
+    /// Where a world point marked by a pack lands on screen, frame by frame,
+    /// while the camera moves (oss-client#244). Each frame the client hands
+    /// the hooks that frame's camera, then draws. A world-layer shape is
+    /// placed with that same camera, so it is on its point every frame at any
+    /// frame rate. A HUD shape placed with `ui.from_world` is placed by the
+    /// hook, which runs again only on a tick (100 Hz): above 100 frames a
+    /// second it holds still between ticks while the camera moves on.
+    #[test]
+    fn a_world_layer_shape_stays_on_its_point_every_frame() {
+        use super::{Draw, Layer as L};
+        use crate::game::art::Art;
+        use crate::game::view::Canvas;
+        use crate::gfx::TextureId;
+        const SRC: &str = "\
+function on_draw_world(g)
+  g.line(5040, 5000, 5000, 5040, {color = '#ffffff'})
+end
+function on_draw_hud(ui)
+  local x1, y1 = ui.from_world(5040, 5000)
+  local x2, y2 = ui.from_world(5000, 5040)
+  ui.line(x1, y1, x2, y2, {color = '#ffffff'})
+end";
+        let art = Art::default();
+        let files = BTreeMap::new();
+        let sizes = BTreeMap::new();
+        // the largest distance, in screen pixels, between where each shape is
+        // drawn and where its world point is this frame
+        let off_by = |rate: f64| -> (f32, f32) {
+            let mut packs = Packs::default();
+            let mut pack = script_pack(SRC);
+            pack.manifest.api_version = 2;
+            packs.start(&pack, 1, reserved());
+            let (mut world_off, mut hud_off) = (0.0f32, 0.0f32);
+            let frames = (rate * 1.5) as u32;
+            for n in 1..=frames {
+                let t = f64::from(n) / rate;
+                // a ship crossing the point at 320 pixels a second, the camera on it
+                let cam = (4760.0 + 320.0 * t as f32, 5000.0);
+                let me = oss_sandbox::client::Player {
+                    x: Some(f64::from(cam.0)),
+                    y: Some(f64::from(cam.1)),
+                    ..player(1, 1)
+                };
+                packs.tick(
+                    1.0 / rate,
+                    Some(me.clone()),
+                    std::slice::from_ref(&me),
+                    Shown::default(),
+                    Some("Arena One"),
+                    &reserved(),
+                );
+                let world = Canvas::new(&art, TextureId::for_test(0), (640, 480), 1, cam);
+                let ui = Canvas::new(&art, TextureId::for_test(0), (640, 480), 1, cam);
+                // as `draw_packs` builds it from the frame's canvases
+                let screen = Screen {
+                    camera_x: f64::from(world.cam.0),
+                    camera_y: f64::from(world.cam.1),
+                    zoom: f64::from(world.scale / ui.scale),
+                    ..Screen::new(
+                        f64::from(ui.view_w),
+                        f64::from(ui.view_h),
+                        f64::from(ui.scale),
+                    )
+                };
+                packs.draw_hooks(L::World, screen);
+                packs.draw_hooks(L::Hud, screen);
+                let want = world.world_to(&ui, 5040.0, 5000.0);
+                let p = &packs.list[0];
+                let at = |layer, ops: &[DrawOp]| {
+                    let Some(&DrawOp::Line { x1, y1, .. }) = ops.first() else {
+                        panic!("no line on {layer:?}: {ops:?}");
+                    };
+                    let c = Draw {
+                        layer,
+                        world: &world,
+                        ui: &ui,
+                        pack_id: &p.pack_id,
+                        files: &files,
+                        sizes: &sizes,
+                    };
+                    let (x, y) = c.at(x1, y1);
+                    (x - want.0).abs().max((y - want.1).abs())
+                };
+                world_off = world_off.max(at(L::World, &p.world));
+                hud_off = hud_off.max(at(L::Hud, &p.hud));
+            }
+            assert!(p_running(&packs), "the pack stopped");
+            (world_off, hud_off)
+        };
+        fn p_running(packs: &Packs) -> bool {
+            packs.list[0].script.is_running()
+        }
+        for rate in [60.0, 120.0, 1000.0] {
+            let (world, hud) = off_by(rate);
+            assert!(
+                world < 0.01,
+                "at {rate} Hz the world-layer line was {world} px off its point"
+            );
+            if rate > 100.0 {
+                // what the issue reported: the HUD line lags the camera by
+                // up to a tick of travel (3.2 px at 320 px/s)
+                assert!(hud > 1.0, "at {rate} Hz the HUD line was only {hud} px off");
+            } else {
+                assert!(hud <= 1.0, "at {rate} Hz the HUD line was {hud} px off");
+            }
+        }
     }
 
     /// The console keeps its newest lines and goes away after a while.
@@ -4810,10 +4972,10 @@ end",
     }
 
     /// oss-client#106: an uncapped frame rate must not push light per-frame
-    /// hooks (Arena Clock, empty hooks) over the CPU budget, while a pack that
-    /// really uses too much time is still stopped: one whose hooks each run a
-    /// long loop (the CPU budget), and one that never returns (the
-    /// instruction budget).
+    /// hooks (Arena Clock, empty hooks) over the budget, while a pack that
+    /// really does too much is still stopped: one whose hooks each run a long
+    /// loop (the per-second budget), and one that never returns (the per-call
+    /// budget).
     #[test]
     fn an_uncapped_frame_rate_stops_only_packs_that_use_too_much_time() {
         let mut packs = Packs::default();
@@ -4864,8 +5026,11 @@ end",
         }
         let (_, heavy) = state("test.heavy");
         assert!(
-            heavy.unwrap().message.contains("ms of CPU"),
-            "stopped by the CPU budget"
+            heavy
+                .unwrap()
+                .message
+                .contains("instructions in one second"),
+            "stopped by the per-second budget"
         );
     }
 

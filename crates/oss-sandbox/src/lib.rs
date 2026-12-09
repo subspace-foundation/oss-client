@@ -80,21 +80,30 @@ pub const OVERRUNS_TO_DISABLE: usize = 3;
 
 /// The approximate limits. The spec's margins: a call must be able to run
 /// 5 000 loop iterations and must stop before 10 000 000; a script must be
-/// able to hold 1 MiB and must stop before 16 MiB.
+/// able to run 50 000 a second and is over its second before 100 000 000;
+/// a script must be able to hold 1 MiB and must stop before 16 MiB.
+///
+/// The budgets count work (instructions), so a script gets the same room on
+/// a busy or slow machine as on a quiet one. Wall-clock time is only a
+/// backstop against a script that holds its thread far longer than any
+/// healthy one does: work inside library functions is not fully counted.
 #[derive(Clone, Debug)]
 pub struct Limits {
     /// Instruction budget per call, in Luau interrupts (one per loop
     /// iteration and function call).
     pub instructions: u64,
+    /// Instructions a script may run per second of host time, across all
+    /// its calls; more is an overrun. `None` turns the check off.
+    pub instructions_per_second: Option<u64>,
     /// Memory cap for the whole script state, in bytes.
     pub memory: usize,
-    /// CPU time per script per second of host time; more is an overrun.
-    /// `None` turns the check off (the conformance vectors run on host time
-    /// only, so they leave it off).
-    pub cpu_per_second: Option<Duration>,
-    /// Wall-clock time one call may take before it ends as `budget`, checked
-    /// inside the call. `None` turns the check off (the vectors run on host
-    /// time only).
+    /// The backstop: wall-clock time a script's calls may take per second of
+    /// host time; more is an overrun. `None` turns it off (the conformance
+    /// vectors run on host time only, so they leave it off).
+    pub wall_per_second: Option<Duration>,
+    /// The backstop: wall-clock time one call may take before it ends as
+    /// `budget`, checked inside the call. `None` turns it off (the vectors
+    /// run on host time only).
     pub call_time: Option<Duration>,
 }
 
@@ -102,8 +111,9 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             instructions: 100_000,
+            instructions_per_second: Some(1_000_000),
             memory: 8 << 20,
-            cpu_per_second: Some(Duration::from_millis(20)),
+            wall_per_second: Some(Duration::from_millis(200)),
             call_time: Some(Duration::from_millis(50)),
         }
     }
@@ -457,7 +467,10 @@ pub fn limit(message: impl Into<String>) -> mlua::Error {
 /// The two uncatchable outcomes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Abort {
+    /// The call ran its instruction budget.
     Budget,
+    /// The call ran past its wall-clock time (the backstop), in ms.
+    Late(u64),
     Memory,
 }
 
@@ -466,6 +479,7 @@ impl fmt::Display for Abort {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Budget => f.write_str("instruction budget exceeded"),
+            Self::Late(ms) => write!(f, "call took over {ms} ms of wall-clock time"),
             Self::Memory => f.write_str("memory cap exceeded"),
         }
     }
@@ -482,7 +496,7 @@ impl Abort {
 
     fn class(self) -> ErrorClass {
         match self {
-            Self::Budget => ErrorClass::Budget,
+            Self::Budget | Self::Late(_) => ErrorClass::Budget,
             Self::Memory => ErrorClass::Memory,
         }
     }
@@ -527,11 +541,18 @@ impl Meter {
         self.started.set(Some(Instant::now()));
     }
 
-    /// Whether the call has run past its wall-clock time. Checked every
-    /// 256 interrupts, so the clock is read rarely.
-    fn late(&self, used: u64) -> bool {
-        used.is_multiple_of(256)
-            && matches!((self.call_time, self.started.get()), (Some(max), Some(t)) if t.elapsed() > max)
+    /// The call's wall-clock limit in ms, if it has run past it. Checked
+    /// every 256 interrupts, so the clock is read rarely.
+    fn late(&self, used: u64) -> Option<u64> {
+        if !used.is_multiple_of(256) {
+            return None;
+        }
+        match (self.call_time, self.started.get()) {
+            (Some(max), Some(t)) if t.elapsed() > max => {
+                Some(u64::try_from(max.as_millis()).unwrap_or(u64::MAX))
+            }
+            _ => None,
+        }
     }
 
     fn mark(&self, a: Abort) -> mlua::Error {
@@ -540,6 +561,25 @@ impl Meter {
         }
         a.error()
     }
+}
+
+#[cfg(feature = "lua")]
+/// What one call cost.
+#[derive(Clone, Copy)]
+struct Cost {
+    wall: Duration,
+    instructions: u64,
+}
+
+#[cfg(feature = "lua")]
+/// One second of host time's cost, for the per-second budget and backstop.
+#[derive(Default)]
+struct Second {
+    second: u64,
+    wall: Duration,
+    instructions: u64,
+    /// Whether this second already counted as an overrun.
+    over: bool,
 }
 
 #[cfg(feature = "lua")]
@@ -678,8 +718,11 @@ impl State {
             }
             let used = m.used.get() + 1;
             m.used.set(used);
-            if used > m.limit || m.late(used) {
+            if used > m.limit {
                 return Err(m.mark(Abort::Budget));
+            }
+            if let Some(max) = m.late(used) {
+                return Err(m.mark(Abort::Late(max)));
             }
             Ok(VmState::Continue)
         });
@@ -716,12 +759,16 @@ impl State {
     }
 
     /// Runs one call: resets the meter, runs `f`, and classifies the result.
-    fn run(&self, f: impl FnOnce(&Lua) -> mlua::Result<MultiValue>) -> (Outcome, Duration) {
+    /// Also returns the call's wall-clock time and the instructions it ran.
+    fn run(&self, f: impl FnOnce(&Lua) -> mlua::Result<MultiValue>) -> (Outcome, Cost) {
         self.shared.meter.start();
         self.shared.effects.borrow_mut().clear();
         let started = Instant::now();
         let res = f(&self.lua);
-        let elapsed = started.elapsed();
+        let cost = Cost {
+            wall: started.elapsed(),
+            instructions: self.shared.meter.used.get(),
+        };
         let abort = self.shared.meter.abort.get();
         self.shared.meter.abort.set(None);
         let result = match (res, abort) {
@@ -739,7 +786,7 @@ impl State {
             let _ = self.lua.gc_collect();
         }
         let effects = std::mem::take(&mut *self.shared.effects.borrow_mut());
-        (Outcome { result, effects }, elapsed)
+        (Outcome { result, effects }, cost)
     }
 }
 
@@ -1055,10 +1102,13 @@ pub struct Script<A: Api> {
     state: Option<State>,
     disabled: Option<Failure>,
     overruns: VecDeque<u64>,
-    cpu: (u64, Duration, bool),
-    /// All the CPU time the script's calls were charged, for
+    second: Second,
+    /// All the wall-clock time the script's calls took, for
     /// [`Script::cpu_time`].
     cpu_total: Duration,
+    /// All the instructions the script's calls ran, for
+    /// [`Script::instructions`].
+    instructions_total: u64,
 }
 
 #[cfg(feature = "lua")]
@@ -1081,8 +1131,9 @@ impl<A: Api> Script<A> {
             state: None,
             disabled: None,
             overruns: VecDeque::new(),
-            cpu: (0, Duration::ZERO, false),
+            second: Second::default(),
             cpu_total: Duration::ZERO,
+            instructions_total: 0,
         };
         let outcome = match script.start(source, now_ms) {
             Ok((state, outcome)) => {
@@ -1134,11 +1185,18 @@ impl<A: Api> Script<A> {
         self.disabled.as_ref()
     }
 
-    /// All the CPU time the script's calls have been charged since it was
-    /// loaded: the time the per-second cap counts. For a host's tests and
+    /// All the wall-clock time the script's calls have taken since it was
+    /// loaded: the time the backstop counts. For a host's tests and
     /// statistics; it changes nothing.
     pub fn cpu_time(&self) -> Duration {
         self.cpu_total
+    }
+
+    /// All the instructions the script's calls have run since it was
+    /// loaded: what the per-second budget counts. For a host's tests and
+    /// statistics; it changes nothing.
+    pub fn instructions(&self) -> u64 {
+        self.instructions_total
     }
 
     /// Whether the running script defines a global function `name`.
@@ -1179,8 +1237,8 @@ impl<A: Api> Script<A> {
             }
             return Outcome::failed(ErrorClass::Runtime, format!("no function '{name}'"));
         };
-        let (outcome, elapsed) = state.run(|lua| f.call::<MultiValue>(args(lua)?));
-        self.account(&outcome, elapsed, now_ms);
+        let (outcome, cost) = state.run(|lua| f.call::<MultiValue>(args(lua)?));
+        self.account(&outcome, cost, now_ms);
         outcome
     }
 
@@ -1211,11 +1269,11 @@ impl<A: Api> Script<A> {
             return self.not_running();
         };
         state.shared.now.set(now_ms);
-        let (outcome, elapsed) = state.run(|lua| {
+        let (outcome, cost) = state.run(|lua| {
             let (f, args) = pick(lua)?;
             f.call::<MultiValue>(args)
         });
-        self.account(&outcome, elapsed, now_ms);
+        self.account(&outcome, cost, now_ms);
         outcome
     }
 
@@ -1252,8 +1310,9 @@ impl<A: Api> Script<A> {
 
     /// Records an overrun or CPU time, and disables the script on the third
     /// overrun in the window.
-    fn account(&mut self, outcome: &Outcome, elapsed: Duration, now: u64) {
-        self.cpu_total += elapsed;
+    fn account(&mut self, outcome: &Outcome, cost: Cost, now: u64) {
+        self.cpu_total += cost.wall;
+        self.instructions_total += cost.instructions;
         if let Some(class) = outcome.error()
             && class.is_overrun()
         {
@@ -1270,23 +1329,43 @@ impl<A: Api> Script<A> {
                 },
             );
         }
-        if let Some(cap) = self.limits.cpu_per_second {
-            let second = now / 1000;
-            if self.cpu.0 != second {
-                self.cpu = (second, Duration::ZERO, false);
-            }
-            self.cpu.1 += elapsed;
-            if self.cpu.1 > cap && !self.cpu.2 {
-                self.cpu.2 = true;
-                self.overrun(
-                    now,
-                    Failure {
-                        class: ErrorClass::Budget,
-                        message: format!("over {} ms of CPU in one second", cap.as_millis()),
-                    },
-                );
-            }
+        // A new second starts the count again. A call reported at an
+        // earlier time (a timer firing at its due time, behind a hook that
+        // already ran later) counts toward the current second, so a
+        // backlog cannot reset the count over and over.
+        let second = now / 1000;
+        if second > self.second.second {
+            self.second = Second {
+                second,
+                ..Second::default()
+            };
         }
+        self.second.wall += cost.wall;
+        self.second.instructions += cost.instructions;
+        if self.second.over {
+            return;
+        }
+        let why = match (
+            self.limits.instructions_per_second,
+            self.limits.wall_per_second,
+        ) {
+            (Some(cap), _) if self.second.instructions > cap => {
+                format!("over {cap} instructions in one second")
+            }
+            (_, Some(cap)) if self.second.wall > cap => format!(
+                "over {} ms of wall-clock time in one second",
+                cap.as_millis()
+            ),
+            _ => return,
+        };
+        self.second.over = true;
+        self.overrun(
+            now,
+            Failure {
+                class: ErrorClass::Budget,
+                message: why,
+            },
+        );
     }
 
     fn overrun(&mut self, now: u64, why: Failure) {
@@ -1356,8 +1435,8 @@ impl<A: Api> Script<A> {
             }
             let Some(f) = f else { continue };
             state.shared.now.set(due);
-            let (outcome, elapsed) = state.run(|_| f.call::<MultiValue>(()));
-            self.account(&outcome, elapsed, due);
+            let (outcome, cost) = state.run(|_| f.call::<MultiValue>(()));
+            self.account(&outcome, cost, due);
             effects.extend(outcome.effects);
             if first_error.is_none()
                 && let Err(e) = outcome.result
@@ -1412,7 +1491,7 @@ impl<A: Api> Script<A> {
         self.state = Some(state);
         self.disabled = None;
         self.overruns.clear();
-        self.cpu = (0, Duration::ZERO, false);
+        self.second = Second::default();
         self.api.reloaded();
         let load = self.run_hook(self.api.load_hook(), now_ms);
         let after = self.run_after_load(now_ms);
@@ -1484,9 +1563,9 @@ mod tests {
     }
 
     #[test]
-    fn cpu_overruns_disable_a_script() {
+    fn wall_clock_overruns_disable_a_script() {
         let limits = Limits {
-            cpu_per_second: Some(Duration::ZERO),
+            wall_per_second: Some(Duration::ZERO),
             ..Limits::default()
         };
         let (mut s, load) = Script::load(
@@ -1497,11 +1576,257 @@ mod tests {
             0,
         );
         assert!(load.result.is_ok());
-        // Each call is in a new second, and each second's CPU is over a zero cap.
+        // Each call is in a new second, and each second's time is over a zero cap.
         for t in [1000, 2000, 3000] {
             assert!(s.call("f", &[], t).result.is_ok());
         }
         assert_eq!(s.call("f", &[], 4000).error(), Some(ErrorClass::Disabled));
         assert_eq!(s.disabled().map(|f| f.class), Some(ErrorClass::Budget));
+    }
+
+    /// A script that loops `n` times a call.
+    fn looper(limits: Limits) -> Script<Common> {
+        let (s, load) = Script::load(
+            Common,
+            b"function f(n) local s = 0 for i = 1, n do s = s + 1 end return s end",
+            BTreeMap::new(),
+            limits,
+            0,
+        );
+        assert!(load.result.is_ok());
+        s
+    }
+
+    fn n(v: f64) -> [Value; 1] {
+        [Value::Number(v)]
+    }
+
+    #[test]
+    fn instruction_overruns_disable_a_script() {
+        let mut s = looper(Limits {
+            wall_per_second: None,
+            call_time: None,
+            ..Limits::default()
+        });
+        // 12 calls of 90 000 in each second: over 1 000 000, one overrun a
+        // second however many calls go over it
+        for second in 0..3 {
+            for k in 0..12 {
+                let r = s.call("f", &n(90_000.0), second * 1000 + k * 50);
+                assert!(r.result.is_ok(), "second {second}, call {k}: {r:?}");
+            }
+        }
+        assert_eq!(
+            s.call("f", &n(1.0), 3000).error(),
+            Some(ErrorClass::Disabled)
+        );
+        let why = s.disabled().unwrap();
+        assert_eq!(why.class, ErrorClass::Budget);
+        assert_eq!(why.message, "over 1000000 instructions in one second");
+    }
+
+    #[test]
+    fn work_under_the_budget_is_never_an_overrun() {
+        let mut s = looper(Limits {
+            wall_per_second: None,
+            call_time: None,
+            ..Limits::default()
+        });
+        // 10 calls of 90 000 (900 000 a second) for a minute
+        for second in 0..60 {
+            for k in 0..10 {
+                assert!(
+                    s.call("f", &n(90_000.0), second * 1000 + k * 100)
+                        .result
+                        .is_ok()
+                );
+            }
+        }
+        assert!(s.is_running());
+        assert!(s.instructions() >= 60 * 900_000);
+    }
+
+    /// Runs `f` while twice as many threads as the machine has cores spin.
+    fn on_a_busy_machine<T>(f: impl FnOnce() -> T) -> T {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = Arc::new(AtomicBool::new(false));
+        let busy = std::thread::available_parallelism().map_or(4, |n| n.get()) * 2;
+        let hogs: Vec<_> = (0..busy)
+            .map(|_| {
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    let mut x = 0u64;
+                    while !stop.load(Ordering::Relaxed) {
+                        x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(7));
+                    }
+                })
+            })
+            .collect();
+        let out = f();
+        stop.store(true, Ordering::Relaxed);
+        for h in hogs {
+            h.join().unwrap();
+        }
+        out
+    }
+
+    /// The per-second budget counts work, so a busy machine changes nothing
+    /// about it: the same calls are charged the same instructions with the
+    /// CPU oversubscribed as on a quiet machine, and 400 000 a second is
+    /// never an overrun.
+    ///
+    /// Only the budget is on here. The wall-clock backstops (50 ms a call,
+    /// 200 ms a second) can stop a script on a badly oversubscribed machine
+    /// by design: they measure time, and a call waiting for a CPU takes
+    /// longer. They are tested on their own (`a_call_past_its_wall_clock_*`,
+    /// `wall_clock_overruns_*`, `native_heavy_work_*`).
+    #[test]
+    fn a_busy_machine_does_not_change_the_budget() {
+        let limits = Limits {
+            wall_per_second: None,
+            call_time: None,
+            ..Limits::default()
+        };
+        let run = || {
+            let mut s = looper(limits.clone());
+            for second in 0..10 {
+                for k in 0..10 {
+                    let r = s.call("f", &n(40_000.0), second * 1000 + k * 100);
+                    assert!(r.result.is_ok(), "second {second}, call {k}: {r:?}");
+                }
+            }
+            assert!(s.is_running());
+            assert!(s.overruns.is_empty());
+            s.instructions()
+        };
+        let quiet = run();
+        let busy = on_a_busy_machine(run);
+        assert_eq!(busy, quiet, "the same work is charged the same");
+    }
+
+    /// The two ways a call ends as `budget` say which limit it hit.
+    #[test]
+    fn a_stopped_call_says_which_limit_it_hit() {
+        let mut s = looper(Limits {
+            call_time: None,
+            ..Limits::default()
+        });
+        let r = s.call("f", &n(1e12), 0);
+        assert_eq!(r.error(), Some(ErrorClass::Budget));
+        assert_eq!(r.result.unwrap_err().message, "instruction budget exceeded");
+
+        let mut s = looper(Limits {
+            instructions: u64::MAX,
+            call_time: Some(Duration::from_millis(5)),
+            wall_per_second: None,
+            ..Limits::default()
+        });
+        let r = s.call("f", &n(1e12), 0);
+        assert_eq!(r.error(), Some(ErrorClass::Budget));
+        assert_eq!(
+            r.result.unwrap_err().message,
+            "call took over 5 ms of wall-clock time"
+        );
+        // still an overrun, and pcall still cannot catch it
+        assert_eq!(s.overruns.len(), 1);
+        let (mut s, _) = Script::load(
+            Common,
+            b"function f() return pcall(function() while true do end end) end",
+            BTreeMap::new(),
+            Limits {
+                instructions: u64::MAX,
+                call_time: Some(Duration::from_millis(5)),
+                wall_per_second: None,
+                ..Limits::default()
+            },
+            0,
+        );
+        let r = s.call("f", &[], 0);
+        assert_eq!(
+            r.result.unwrap_err().message,
+            "call took over 5 ms of wall-clock time"
+        );
+    }
+
+    #[test]
+    fn a_runaway_call_is_still_stopped() {
+        let mut s = looper(Limits::default());
+        assert_eq!(s.call("f", &n(1e12), 0).error(), Some(ErrorClass::Budget));
+        let (mut s, _) = Script::load(
+            Common,
+            b"function spin() while true do end end",
+            BTreeMap::new(),
+            Limits::default(),
+            0,
+        );
+        for t in [0, 1000, 2000] {
+            assert_eq!(s.call("spin", &[], t).error(), Some(ErrorClass::Budget));
+        }
+        assert_eq!(
+            s.call("spin", &[], 3000).error(),
+            Some(ErrorClass::Disabled)
+        );
+    }
+
+    /// A call reported at an earlier time than the last one counts toward
+    /// the current second rather than starting the count again.
+    #[test]
+    fn an_earlier_time_does_not_reset_the_second() {
+        let mut s = looper(Limits {
+            wall_per_second: None,
+            call_time: None,
+            ..Limits::default()
+        });
+        for (t, k) in [(1500, 90_000.0), (900, 90_000.0)].repeat(6) {
+            assert!(s.call("f", &n(k), t).result.is_ok());
+        }
+        // 12 calls of 90 000, all in second 1
+        assert_eq!(s.overruns.len(), 1, "one overrun for second 1");
+    }
+
+    /// Work done inside library functions is hardly counted as instructions,
+    /// so the wall-clock backstop is what bounds it: a script that spends
+    /// over 200 ms a second in `string.rep`, `upper`, `reverse` and a plain
+    /// `find` is stopped, while
+    /// staying far under the instruction budget.
+    #[test]
+    fn native_heavy_work_is_bounded_by_the_wall_clock_backstop() {
+        let (mut s, load) = Script::load(
+            Common,
+            b"function f()\n\
+              local n = 0\n\
+              for i = 1, 16 do\n\
+                local big = string.rep('ab', 131072)\n\
+                n = n + #big:upper():reverse() + (big:find('zz', 1, true) or 0)\n\
+              end\n\
+              return n\n\
+            end",
+            BTreeMap::new(),
+            Limits::default(),
+            0,
+        );
+        assert!(load.result.is_ok(), "{load:?}");
+        for second in 0..3u64 {
+            let wall = s.cpu_time();
+            let instructions = s.instructions();
+            let mut k = 0;
+            // call within this second until its calls took over 250 ms
+            // (the third second's overrun disables it on the way)
+            while s.is_running() && s.cpu_time() - wall <= Duration::from_millis(250) {
+                let r = s.call("f", &[], second * 1000 + (k % 1000));
+                assert!(r.result.is_ok(), "second {second}, call {k}: {r:?}");
+                k += 1;
+            }
+            assert!(k > 1, "second {second}: more than one call");
+            assert!(
+                s.instructions() - instructions < 1_000_000 / 10,
+                "far under the instruction budget: {}",
+                s.instructions() - instructions
+            );
+        }
+        let why = s.disabled().expect("stopped by the backstop");
+        assert_eq!(why.class, ErrorClass::Budget);
+        assert_eq!(why.message, "over 200 ms of wall-clock time in one second");
     }
 }

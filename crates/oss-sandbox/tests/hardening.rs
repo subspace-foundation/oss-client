@@ -10,7 +10,7 @@ use oss_sandbox::{Common, Effect, ErrorClass, Limits, Script, Value};
 
 fn limits() -> Limits {
     Limits {
-        cpu_per_second: None,
+        wall_per_second: None,
         call_time: None,
         ..Limits::default()
     }
@@ -203,7 +203,7 @@ fn a_call_past_its_wall_clock_time_ends_as_budget() {
     let l = Limits {
         instructions: u64::MAX,
         call_time: Some(Duration::from_millis(5)),
-        cpu_per_second: None,
+        wall_per_second: None,
         ..Limits::default()
     };
     let started = Instant::now();

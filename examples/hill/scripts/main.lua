@@ -15,9 +15,17 @@
 --
 -- Without the pack the game still plays: the zone announces takes and wins
 -- in arena messages.
+--
+-- An API 2 pack, so its draw hooks run only when something changed: the ring
+-- is drawn in the world, where the client moves it with the camera, and is
+-- drawn again on each STATE (at most 10 a second) and event. The HUD runs on
+-- each message too, and on every tick only while the ring is off screen or
+-- near the edge, for the arrow (see on_draw_hud). Version 1.0.0 drew
+-- everything in the HUD on every tick, several hundred lines in a contested
+-- fight, and the CPU cap stopped it.
 
-local SEGMENTS = 40       -- sides of a drawn ring
-local STALE = 3           -- seconds without STATE before the hill is hidden
+local SEGMENTS = 32       -- sides of a drawn ring
+local STALE_MS = 3000     -- without STATE this long, the hill is hidden
 local NONE = 0xFFFF
 
 ---@class HillScore
@@ -42,10 +50,8 @@ local NONE = 0xFFFF
 
 ---@type HillState?
 local hill = nil          -- the last STATE, decoded
-local age = 0             -- seconds since it came
-local clock = 0
-local banner, banner_color, banner_left = nil, 'white', 0
-local shown_progress = 0  -- eased toward hill.progress for a smooth arc
+local stale_timer, banner_timer
+local banner, banner_color = nil, 'white'
 
 ---------------------------------------------------------------- messages
 
@@ -95,9 +101,18 @@ end
 
 ---------------------------------------------------------------- events
 
+-- Your freq, as of the last message: the world hook reads this rather than
+-- `oss.me()`, which would make it run on every tick. STATE comes at least
+-- once a second, so a team change shows within a second.
+local mine = nil
+
 local function my_freq()
+  return mine
+end
+
+local function note_my_freq()
   local me = oss.me()
-  return me and me.freq
+  mine = me and me.freq
 end
 
 local function team_color(f)
@@ -111,8 +126,19 @@ local function team_name(f)
   return 'Freq ' .. f
 end
 
+-- A banner for `secs` seconds (3 by default).
 local function show(text, color, secs)
-  banner, banner_color, banner_left = text, color or 'white', secs or 3
+  banner, banner_color = text, color or 'white'
+  if banner_timer then timer.cancel(banner_timer) end
+  banner_timer = timer.after(math.floor((secs or 3) * 1000), function()
+    banner_timer, banner = nil, nil
+  end)
+end
+
+local function forget()
+  if stale_timer then timer.cancel(stale_timer) end
+  if banner_timer then timer.cancel(banner_timer) end
+  hill, banner, stale_timer, banner_timer = nil, nil, nil, nil
 end
 
 ---@param e HillEvent
@@ -144,10 +170,15 @@ local function on_event(e)
 end
 
 function on_ext(payload)
+  note_my_freq()
   local t = payload:byte(1)
   if t == 0x11 then
     local s = decode_state(payload)
-    if s then hill, age = s, 0 end
+    if s then
+      hill = s
+      if stale_timer then timer.cancel(stale_timer) end
+      stale_timer = timer.after(STALE_MS, function() stale_timer, hill = nil, nil end)
+    end
   elseif t == 0x12 then
     local e = decode_event(payload)
     if e then on_event(e) end
@@ -155,43 +186,54 @@ function on_ext(payload)
 end
 
 function on_arena_enter(name)
-  hill, banner_left = nil, 0
+  forget()
 end
 
 function on_arena_leave()
-  hill = nil
-end
-
-function on_tick(dt)
-  clock = clock + dt
-  age = age + dt
-  banner_left = math.max(0, banner_left - dt)
-  local h = hill
-  if h then
-    local want = h.capturing and h.progress or 0
-    shown_progress = shown_progress + (want - shown_progress) * math.min(1, dt * 8)
-  end
+  forget()
 end
 
 ---------------------------------------------------------------- drawing
 
-local function arc(ui, x, y, r, from, to, color)
+-- An arc of the circle around (x, y), in world pixels; angles from straight up,
+-- clockwise. `opts` is the lines' options.
+local function arc(g, x, y, r, from, to, opts)
   local steps = math.max(1, math.ceil((to - from) / (2 * math.pi) * SEGMENTS))
   local px, py = x + math.sin(from) * r, y - math.cos(from) * r
   for i = 1, steps do
     local a = from + (to - from) * i / steps
     local nx, ny = x + math.sin(a) * r, y - math.cos(a) * r
-    ui.line(px, py, nx, ny, { color = color })
+    g.line(px, py, nx, ny, opts)
     px, py = nx, ny
   end
 end
 
-local function ring(ui, x, y, r, color)
-  arc(ui, x, y, r, 0, 2 * math.pi, color)
-end
-
-local function on_screen(ui, x, y, r)
-  return x + r >= 0 and y + r >= 0 and x - r <= ui.width and y - r <= ui.height
+-- The ring, its marks, the red pulse while contested, the capture arc and
+-- the label, in the world: the client keeps them in place as the camera
+-- moves, and pulses the red ring on its own.
+function on_draw_world(g)
+  local st = hill
+  if not st then return end
+  local x, y, r = st.x, st.y, st.radius
+  local color = team_color(st.owner)
+  arc(g, x, y, r, 0, 2 * math.pi, { color = color, width = 2 })
+  -- marks inside the ring, so it reads as a zone
+  for i = 0, 7 do
+    local a = i * math.pi / 4
+    local ix, iy = math.sin(a), -math.cos(a)
+    g.line(x + ix * (r - 10), y + iy * (r - 10), x + ix * (r - 4), y + iy * (r - 4), { color = color })
+  end
+  if st.contested then
+    arc(g, x, y, r + 10, 0, 2 * math.pi,
+      { color = 'red', width = 2, pulse = { rate = 2.5, alpha = 0.2 } })
+  end
+  if st.capturing and st.progress > 1 then
+    arc(g, x, y, r + 5, 0, 2 * math.pi * st.progress / 255,
+      { color = team_color(st.capturing), width = 2 })
+  end
+  local label = st.owner and team_name(st.owner) or 'HILL'
+  if st.contested then label = 'CONTESTED' end
+  g.text(x, y - 6, label, { color = st.contested and 'red' or color, align = 'center' })
 end
 
 local function edge_arrow(ui, x, y, dist, color)
@@ -215,41 +257,28 @@ local function edge_arrow(ui, x, y, dist, color)
     { color = color, align = 'center' })
 end
 
+-- Whether the HUD's last look found the ring's centre well inside the screen.
+local in_view = false
+
+-- The arrow at the screen's edge while the ring is off screen. Returns
+-- whether the ring's centre is well inside the screen, at least 64 units in:
+-- from there the ring is a long way from leaving it.
 ---@param st HillState
-local function draw_ring(ui, zoom, st)
+local function arrow(ui, st)
   local x, y = ui.from_world(st.x, st.y)
-  local r = st.radius * zoom
-  if not on_screen(ui, x, y, r + 24) then
-    local me = oss.me()
-    local dist = 0
-    if me and me.x then
-      dist = math.sqrt((st.x - me.x) ^ 2 + (st.y - me.y) ^ 2)
-    end
-    edge_arrow(ui, x, y, dist, st.contested and 'red' or team_color(st.owner))
-    return
+  local x1 = ui.from_world(st.x + 1000, st.y)
+  local r = st.radius * (x1 - x) / 1000 + 24
+  if x >= 64 and y >= 64 and x <= ui.width - 64 and y <= ui.height - 64 then
+    return true
   end
-  local color = team_color(st.owner)
-  ring(ui, x, y, r, color)
-  ring(ui, x, y, r - 2, color)
-  -- tick marks inside the ring, turning slowly, so it reads as a zone
-  for i = 0, 11 do
-    local a = i * math.pi / 6 + clock * 0.4
-    local ix, iy = math.sin(a), -math.cos(a)
-    ui.line(x + ix * (r - 10), y + iy * (r - 10), x + ix * (r - 4), y + iy * (r - 4), { color = color })
+  if x + r >= 0 and y + r >= 0 and x - r <= ui.width and y - r <= ui.height then return false end
+  local me = oss.me()
+  local dist = 0
+  if me and me.x then
+    dist = math.sqrt((st.x - me.x) ^ 2 + (st.y - me.y) ^ 2)
   end
-  if st.contested then
-    local pulse = r + 8 + 4 * math.abs(math.sin(clock * 5))
-    ring(ui, x, y, pulse, 'red')
-  end
-  if st.capturing and shown_progress > 1 then
-    local c = team_color(st.capturing)
-    local to = 2 * math.pi * shown_progress / 255
-    arc(ui, x, y, r + 5, 0, to, c)
-    arc(ui, x, y, r + 7, 0, to, c)
-  end
-  local label = st.owner and team_name(st.owner) or 'HILL'
-  if st.contested then label = 'CONTESTED' end
-  ui.text(x, y - 6, label, { color = st.contested and 'red' or color, align = 'center' })
+  edge_arrow(ui, x, y, dist, st.contested and 'red' or team_color(st.owner))
+  return false
 end
 
 ---@param st HillState
@@ -273,8 +302,8 @@ local function panel(ui, st)
   -- capture meter
   local bx, by, bw = x + 8, y + 32, w - 16
   ui.rect(bx, by, bw, 8, { color = 'white' })
-  if st.capturing and shown_progress > 1 then
-    ui.rect(bx + 1, by + 1, math.floor((bw - 2) * shown_progress / 255), 6,
+  if st.capturing and st.progress > 1 then
+    ui.rect(bx + 1, by + 1, math.floor((bw - 2) * st.progress / 255), 6,
       { color = team_color(st.capturing), fill = true })
   end
   if rows == 0 then
@@ -287,7 +316,6 @@ local function panel(ui, st)
     local c = team_color(s.freq)
     ui.text(x + 8, ry, s.freq == my_freq() and 'You' or ('Freq ' .. s.freq), { color = c })
     local mw = w - 110
-    ui.rect(x + 66, ry + 3, mw, 6, { color = c })
     ui.rect(x + 66, ry + 3, math.floor(mw * math.min(1, s.score / st.target)), 6, { color = c, fill = true })
     ui.text(x + w - 8, ry, tostring(s.score), { color = c, align = 'right' })
   end
@@ -295,14 +323,19 @@ end
 
 function on_draw_hud(ui)
   local st = hill
-  if st and age <= STALE then
-    local x0 = ui.from_world(0, 0)
-    local x1 = ui.from_world(1000, 0)
-    local zoom = (x1 - x0) / 1000
-    draw_ring(ui, zoom, st)
+  if st then
+    -- Reading `ui.from_world` makes the HUD run again on every tick. So
+    -- while the ring is well in view, the run after a look doesn't look,
+    -- and the HUD rests until the next message (STATE comes at least once a
+    -- second). Off screen it looks on every tick, to keep the arrow on it.
+    if in_view then
+      in_view = false
+    else
+      in_view = arrow(ui, st)
+    end
     panel(ui, st)
   end
-  if banner_left > 0 and banner then
+  if banner then
     local w = ui.text_width(banner) + 24
     local bx = math.floor((ui.width - w) / 2)
     ui.panel(bx, 150, w, 24)

@@ -34,7 +34,7 @@ fn files() -> BTreeMap<String, Vec<u8>> {
 
 fn limits() -> Limits {
     Limits {
-        cpu_per_second: None,
+        wall_per_second: None,
         call_time: None,
         ..Limits::default()
     }
