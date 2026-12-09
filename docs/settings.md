@@ -133,7 +133,7 @@ also 0-100 and 100 by default, so turning one down leaves the others alone:
 |---|---|
 | `weapons` | Guns, bombs, mines, explosions, repels and the other items |
 | `ui` | Prizes, flags, goals, and switches such as cloak or X-radar |
-| `voice` | The Voice Menu pack's clips |
+| `voice` | The Voice Menu pack's clips (`foundation.voice-menu`, and the older `example.voice-menu`) |
 | `engine` | Thrust |
 | `packs` | Sounds from the zone's other packs (Pack sounds in the settings window) |
 
