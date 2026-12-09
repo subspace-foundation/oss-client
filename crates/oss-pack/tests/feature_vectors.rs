@@ -1,0 +1,198 @@
+//! Runs the vendored feature-bundle conformance vectors
+//! (`tests/vectors/feature-bundle`, see its README for their source) against
+//! `oss_pack::feature` and `oss_pack::sign`.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use oss_pack::feature::{self, Bad, Feature, Zone};
+use oss_pack::sign;
+use oss_session::pack;
+use serde_json::{Value, json};
+
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/feature-bundle")
+}
+
+fn cases(file: &str) -> Vec<Value> {
+    let text = std::fs::read_to_string(dir().join(file)).unwrap();
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let cases = v["cases"].as_array().unwrap().clone();
+    assert!(!cases.is_empty(), "{file} has no cases");
+    cases
+}
+
+fn fixture(input: &Value) -> Vec<u8> {
+    let name = input["archive_file"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap();
+    std::fs::read(dir().join("fixtures").join(name)).unwrap()
+}
+
+fn invalid(b: &Bad) -> Value {
+    let mut v = json!({ "valid": false, "code": b.code, "where": b.at, "message": b.message });
+    if let Some(inner) = b.inner {
+        v["inner"] = json!(inner);
+    }
+    v
+}
+
+fn feature_json(f: &Feature) -> Value {
+    json!({
+        "id": f.id,
+        "version": f.version,
+        "name": f.name,
+        "summary": f.summary,
+        "license": f.license,
+        "authors": f.authors,
+        "homepage": f.homepage,
+        "module": f.module,
+        "pack": f.pack.as_ref().map(|p| json!({
+            "id": p.id, "version": p.version, "sha256": p.sha256, "cosmetic": p.cosmetic,
+        })),
+        "requires": {
+            "server_api": f.requires.server_api,
+            "client_api": f.requires.client_api,
+            "server": f.requires.server,
+            "features": f.requires.features,
+        },
+        "uses": {
+            "ledger": f.uses.ledger.as_ref().map(|l| json!({
+                "earn_per_player_hour": l.earn_per_player_hour,
+                "spend_per_player_hour": l.spend_per_player_hour,
+                "items": l.items,
+                "items_per_player_hour": l.items_per_player_hour,
+            })),
+            "store": f.uses.store,
+            "scope": f.uses.scope,
+        },
+        "migrate": f.migrate.iter().map(|(v, e)| (v.clone(), json!({
+            "rename": e.rename, "drop": e.drop,
+        }))).collect::<serde_json::Map<_, _>>(),
+    })
+}
+
+#[test]
+fn manifest_vectors() {
+    for c in cases("manifest.json") {
+        let got = match feature::parse_feature(c["input"]["feature_toml"].as_str().unwrap()) {
+            Ok(f) => json!({ "valid": true, "feature": feature_json(&f) }),
+            Err(b) => invalid(&b),
+        };
+        assert_eq!(got, c["expect"]["ok"], "{}", c["id"]);
+    }
+}
+
+#[test]
+fn archive_vectors() {
+    for c in cases("archive.json") {
+        let input = &c["input"];
+        let mut data = fixture(input);
+        let zeros = input["append_zeros"].as_u64().unwrap_or(0) as usize;
+        data.resize(data.len() + zeros, 0);
+        let got = match feature::check(&data) {
+            Ok(b) => json!({
+                "valid": true,
+                "archive_sha256_hex": pack::hex(&b.archive_sha256),
+                "feature": feature_json(&b.feature),
+                "module": b.module.as_ref().map(|m| json!({
+                    "id": m.id, "version": m.version, "api": m.api,
+                })),
+                "pack": b.pack.as_ref().map(|p| json!({
+                    "path": p.path,
+                    "archive_sha256_hex": pack::hex(&p.archive_sha256),
+                    "content_hash_hex": pack::hex(&p.content_hash),
+                })),
+            }),
+            Err(b) => invalid(&b),
+        };
+        assert_eq!(got, c["expect"]["ok"], "{}", c["id"]);
+    }
+}
+
+#[test]
+fn resolve_vectors() {
+    for c in cases("resolve.json") {
+        let input = &c["input"];
+        let f = feature::parse_feature(input["feature_toml"].as_str().unwrap()).unwrap();
+        let z = &input["zone"];
+        let zone = Zone {
+            server_api: z["server_api"].as_str().unwrap().to_string(),
+            capabilities: z["capabilities"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_u64().unwrap()))
+                .collect(),
+            features: z["features"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+                .collect(),
+            modules: z["modules"]
+                .as_object()
+                .map(|m| {
+                    m.iter()
+                        .map(|(k, v)| (k.clone(), v.as_str().map(str::to_string)))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let module = input["module_id"]
+            .as_str()
+            .map(|id| (id, input["module_api"].as_str().unwrap()));
+        let unmet = feature::resolve(&f, module, &zone, input["scope"].as_str().unwrap());
+        let got = json!({
+            "runnable": unmet.is_empty(),
+            "unmet": unmet.iter().map(|u| json!({
+                "kind": u.kind, "name": u.name, "need": u.need, "have": u.have,
+            })).collect::<Vec<_>>(),
+        });
+        assert_eq!(got, c["expect"]["ok"], "{}", c["id"]);
+    }
+}
+
+#[test]
+fn migrate_vectors() {
+    for c in cases("migrate.json") {
+        let input = &c["input"];
+        let f = feature::parse_feature(input["feature_toml"].as_str().unwrap()).unwrap();
+        let settings: BTreeMap<String, String> = input["settings"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.as_str().unwrap().to_string()))
+            .collect();
+        let m = feature::migrate(&f, input["from_version"].as_str().unwrap(), &settings);
+        let got = json!({
+            "settings": m.settings,
+            "renamed": m.renamed.iter().map(|(a, b)| json!({ "from": a, "to": b })).collect::<Vec<_>>(),
+            "dropped": m.dropped,
+            "conflicts": m.conflicts,
+        });
+        assert_eq!(got, c["expect"]["ok"], "{}", c["id"]);
+    }
+}
+
+#[test]
+fn signature_vectors() {
+    for c in cases("signature.json") {
+        let input = &c["input"];
+        let sha = pack::sha256(&fixture(input));
+        let keys: Vec<[u8; 32]> = input["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|k| sign::parse_key(k.as_str().unwrap()).expect("vector keys are hex"))
+            .collect();
+        let got = match sign::verify(&sha, input["signature"].as_str().unwrap().as_bytes(), &keys) {
+            Ok(k) => json!({ "valid": true, "key": pack::hex(&k) }),
+            Err(b) => invalid(&b),
+        };
+        assert_eq!(got, c["expect"]["ok"], "{}", c["id"]);
+    }
+}
