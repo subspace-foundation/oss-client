@@ -19,8 +19,10 @@ const ROW: f32 = 12.0;
 pub const DEFAULT_ROWS: usize = 20;
 /// The most rows a box may be set to, whatever the view.
 pub const MAX_ROWS: usize = 100;
-/// Room kept under the box for the message log's newest lines.
-const ROOM_BELOW: f32 = 120.0;
+/// Where the log's bottom row sits above the view's bottom edge, and the gap
+/// kept between the box and the log's top row.
+const LOG_BOTTOM: f32 = 16.0;
+const LOG_GAP: f32 = 4.0;
 /// Names are cut to this many characters.
 const NAME_CHARS: usize = 12;
 
@@ -179,10 +181,11 @@ impl Default for StatBox {
     }
 }
 
-/// How many rows fit in a view `view_h` units high, leaving room under the
-/// box for the message log; at least one.
-pub fn rows_fitting(view_h: f32) -> usize {
-    let room = view_h - ROOM_BELOW - HEADER_HEIGHT - 2.0 * BORDER;
+/// How many rows fit in a view `view_h` units high above a message log of
+/// `log_rows` rows (the typing line included); at least one.
+pub fn rows_fitting(view_h: f32, log_rows: usize) -> usize {
+    let log = LOG_BOTTOM + log_rows as f32 * ROW + LOG_GAP;
+    let room = view_h - log - HEADER_HEIGHT - 2.0 * BORDER;
     ((room / ROW).floor().max(1.0) as usize).min(MAX_ROWS)
 }
 
@@ -202,9 +205,9 @@ impl StatBox {
         self.rows = rows.clamp(1, MAX_ROWS);
     }
 
-    /// The view being drawn is `view_h` high.
-    pub fn fit_to(&mut self, view_h: f32) {
-        self.fit = rows_fitting(view_h);
+    /// The view being drawn is `view_h` high, over a log of `log_rows` rows.
+    pub fn fit_to(&mut self, view_h: f32, log_rows: usize) {
+        self.fit = rows_fitting(view_h, log_rows);
     }
 
     /// Esc+PgUp (`grow` false) and Esc+PgDn (`grow` true): one row fewer or
@@ -633,10 +636,22 @@ mod tests {
         }
         assert_eq!(sb.asked_rows(), 1, "never fewer than one");
         assert!(!sb.resize(false));
-        // A 640x480 view fits what is left above the log.
-        sb.fit_to(480.0);
-        let fit = rows_fitting(480.0);
+        // A 640x480 view fits what is left above the log: five rows and the
+        // typing line there.
+        sb.fit_to(480.0, 6);
+        let fit = rows_fitting(480.0, 6);
         assert!((DEFAULT_ROWS..40).contains(&fit), "{fit}");
+        // The box at its largest ends above the log's top row, at any height.
+        for h in [480.0f32, 768.0, 1080.0, 1440.0] {
+            let log_rows = h as usize / 100 + 2;
+            let n = rows_fitting(h, log_rows);
+            let bottom = 2.0 * BORDER + HEADER_HEIGHT + n as f32 * ROW;
+            let log_top = h - LOG_BOTTOM - log_rows as f32 * ROW;
+            assert!(
+                bottom <= log_top,
+                "{h}: box ends at {bottom}, log starts at {log_top}"
+            );
+        }
         for _ in 0..200 {
             sb.resize(true);
         }

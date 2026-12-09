@@ -203,48 +203,7 @@ impl Sandbox {
             "7 = Lancaster",
             "8 = Shark",
         ];
-        let mut keys: Vec<(String, Stroke)> = vec![
-            ("Q  = Quit".into(), Stroke::press(KeyCode::KeyQ).typing('q')),
-            ("F1 = Help".into(), Stroke::press(KeyCode::F1)),
-            ("F2 = Stat box".into(), Stroke::press(KeyCode::F2)),
-            (
-                on_off("F3 = Name tags", self.display.name_tags),
-                Stroke::press(KeyCode::F3),
-            ),
-            (
-                on_off("F4 = Radar", self.display.radar),
-                Stroke::press(KeyCode::F4),
-            ),
-            (
-                on_off("F5 = Messages", self.display.messages),
-                Stroke::press(KeyCode::F5),
-            ),
-            (
-                on_off("F8 = Engine sounds", self.display.engine_sounds),
-                Stroke::press(KeyCode::F8),
-            ),
-        ];
-        if self.online() {
-            keys.push((
-                " A = Arena list".into(),
-                Stroke::press(KeyCode::KeyA).typing('a'),
-            ));
-        }
-        if !self.news.is_empty() {
-            keys.push((
-                " N = Zone news".into(),
-                Stroke::press(KeyCode::KeyN).typing('n'),
-            ));
-        }
-        keys.push((
-            " O = Options".into(),
-            Stroke::press(KeyCode::KeyO).typing('o'),
-        ));
-        keys.push((
-            " P = Packs".into(),
-            Stroke::press(KeyCode::KeyP).typing('p'),
-        ));
-        keys.push(("F12= Frame rate".into(), Stroke::press(KeyCode::F12)));
+        let keys = menu_keys(&self.display, self.online(), !self.news.is_empty());
         self.menu_spots.clear();
         // Spectator is a row under the eight ships, and it is there whether or
         // not there is a zone: "there's no spectator mode anywhere in the game
@@ -311,6 +270,58 @@ impl Sandbox {
             "Any other key to resume game",
         );
     }
+}
+
+/// The menu's key column: each row's text and the keystroke a click on it
+/// is. The arena list is there in a zone, the news row when there is news.
+fn menu_keys(
+    display: &crate::config::Display,
+    online: bool,
+    has_news: bool,
+) -> Vec<(String, Stroke)> {
+    let mut keys: Vec<(String, Stroke)> = vec![
+        ("Q  = Quit".into(), Stroke::press(KeyCode::KeyQ).typing('q')),
+        ("F1 = Help".into(), Stroke::press(KeyCode::F1)),
+        ("F2 = Stat box".into(), Stroke::press(KeyCode::F2)),
+        (
+            on_off("F3 = Name tags", display.name_tags),
+            Stroke::press(KeyCode::F3),
+        ),
+        (
+            on_off("F4 = Radar", display.radar),
+            Stroke::press(KeyCode::F4),
+        ),
+        (
+            on_off("F5 = Messages", display.messages),
+            Stroke::press(KeyCode::F5),
+        ),
+        (
+            on_off("F8 = Engine sounds", display.engine_sounds),
+            Stroke::press(KeyCode::F8),
+        ),
+    ];
+    if online {
+        keys.push((
+            " A = Arena list".into(),
+            Stroke::press(KeyCode::KeyA).typing('a'),
+        ));
+    }
+    if has_news {
+        keys.push((
+            " N = Zone news".into(),
+            Stroke::press(KeyCode::KeyN).typing('n'),
+        ));
+    }
+    keys.push((
+        " O = Options".into(),
+        Stroke::press(KeyCode::KeyO).typing('o'),
+    ));
+    keys.push((
+        " P = Packs".into(),
+        Stroke::press(KeyCode::KeyP).typing('p'),
+    ));
+    keys.push(("F12= Frame rate".into(), Stroke::press(KeyCode::F12)));
+    keys
 }
 
 /// The menu box's height for `rows` rows of keys: the title, the rows, the
@@ -390,7 +401,7 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MenuChoice, flip_display, may_leave, menu_choice, menu_height, on_off};
+    use super::{MenuChoice, flip_display, may_leave, menu_choice, menu_height, menu_keys, on_off};
     use crate::config::Display;
     use crate::game::input::{Action, InputState, Stroke};
     use crate::game::sandbox::Sandbox;
@@ -461,8 +472,14 @@ mod tests {
     /// below it.
     #[test]
     fn the_menu_fits_a_640_by_480_view() {
-        // Q, F1-F5, F8, A, N, O, P, F12: twelve, and one spare for the next.
-        assert!(4.0 + menu_height(13) <= 480.0 / 2.0);
+        let keys = menu_keys(&Display::default(), true, true);
+        // The ship column is eight ships, its heading and Spectator.
+        let rows = keys.len().max(10);
+        assert!(
+            4.0 + menu_height(rows) <= 480.0 / 2.0,
+            "{rows} rows are {} high",
+            menu_height(rows)
+        );
     }
 
     fn menu_up() -> (Sandbox, InputState) {

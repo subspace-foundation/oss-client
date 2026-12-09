@@ -10,7 +10,7 @@
 %Y A              %WThe arena list: PgUp, PgDn and Enter
 %Y O              %WOptions: keys, sound, screen, macros
 %Y F              %WFrame rate and ping
-%Y F3 F4 F5 F8     %WName tags, radar, messages, engine
+%Y F3 F4 F5 F8    %WName tags, radar, messages, engine
 %Y PgUp/PgDn      %WFewer or more player list rows
 %Y Ctrl+PgUp/PgDn %WScroll the chat log (or the wheel)
 %pIn anything you send

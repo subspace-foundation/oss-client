@@ -91,8 +91,9 @@ by default and are flipped in the game, not in the settings window: Esc, then F3
 | `engine_sounds` | Esc+F8 | No engine sound |
 
 `statbox_rows` (1-100, 20 by default) is how many rows the stat box shows. Esc then Page Up
-makes it one fewer and Page Down one more; on a view too short for it, the box shows as many as
-fit, and the number is kept for a taller one.
+makes it one fewer and Page Down one more, never past what fits above the message log. A number
+saved on a taller screen shows as many rows as fit on a shorter one, and is kept until Page Up or
+Page Down is pressed there: those count from what is shown, and save that.
 
 ### Lighting
 

@@ -3326,7 +3326,9 @@ impl Sandbox {
     fn draw_statbox(&mut self, c: &Canvas, r: &mut Renderer) {
         let entries = self.statbox_entries();
         self.statbox.set_rows(self.display.statbox_rows as usize);
-        self.statbox.fit_to(c.view_h);
+        // The log's own rows and the typing line under them.
+        let log_rows = self.chat.visible_rows(c.view_h, false) + 1;
+        self.statbox.fit_to(c.view_h, log_rows);
         let layout = self.statbox.layout(self.viewer_pid(), &entries);
         if std::mem::take(&mut self.statbox_moved) {
             self.statbox_pick = Some(self.statbox.selected());
@@ -3598,8 +3600,17 @@ fn draw_link_prompt(c: &Canvas, r: &mut Renderer, url: &str) {
 /// The log's width in characters: it stops short of the radar, as in
 /// Continuum, and takes the whole width while Esc+F4 has the radar off.
 fn chat_width(c: &Canvas, radar: bool) -> usize {
-    let radar_w = if radar { hud::radar_dim(c) } else { 0.0 };
-    ((c.view_w - radar_w - 12.0) / 8.0).max(16.0) as usize
+    chat_columns(c.view_w, radar)
+}
+
+/// [`chat_width`] for a view `view_w` wide.
+fn chat_columns(view_w: f32, radar: bool) -> usize {
+    let radar_w = if radar {
+        hud::small_radar_dim(view_w)
+    } else {
+        0.0
+    };
+    ((view_w - radar_w - 12.0) / 8.0).max(16.0) as usize
 }
 
 /// `me_id` while playing a replay: no real player, so everyone is a remote ship.
@@ -3750,6 +3761,22 @@ fn buffer_update(
 
 #[cfg(test)]
 mod tests {
+    /// With Esc+F4's radar off the log runs the full width; with it on it
+    /// stops short of the radar.
+    #[test]
+    fn the_log_takes_the_radars_room_when_it_is_off() {
+        let (on, off) = (
+            super::chat_columns(1280.0, true),
+            super::chat_columns(1280.0, false),
+        );
+        assert_eq!(off, (1280 - 12) / 8);
+        assert_eq!(
+            on,
+            ((1280.0 - crate::game::hud::small_radar_dim(1280.0) - 12.0) / 8.0) as usize
+        );
+        assert!(on < off);
+    }
+
     /// `ship_frame` with a pack sheet in the atlas (spec page `ship-visual`,
     /// "Drawing a skin"): a skin is drawn on the ship it lists, and stock on
     /// any other ship or when the viewer asked for stock ships; a sheet that
@@ -3757,6 +3784,7 @@ mod tests {
     #[test]
     fn ship_frame_draws_a_skin_only_on_its_own_ship() {
         use oss_proto::ext::{ShipSprite, ShipVisual};
+
         let mut s = super::Sandbox::for_test();
         // Sheet 3 of pack 0 is a skin for the Warbird (0); sheet 4 is a skin
         // for the Javelin (1); sheet 5 is not a skin.
