@@ -610,6 +610,7 @@ impl App {
     /// a zone (`--server`) or in the sandbox never saw one, so one is made from the
     /// settings and from what that run was playing -- the originals always have a
     /// front end to come back to, and vanishing is the thing being fixed.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     fn back_to_front_end(&mut self) -> Result<(), String> {
         let Some(run) = self.running.as_mut() else {
             return Ok(());
@@ -1702,10 +1703,25 @@ impl App {
                 }
                 if game.leave {
                     game.disconnect();
+                    // In a browser the page around the game is its front end:
+                    // the run ends and the page takes over (`ossGameEnded`).
+                    // The client's own front end there would be a dead end, a
+                    // zone list the browser cannot fetch and no way back.
+                    #[cfg(target_arch = "wasm32")]
+                    event_loop.exit();
+                    #[cfg(not(target_arch = "wasm32"))]
                     if let Err(e) = self.back_to_front_end() {
                         return self.fail(event_loop, e);
                     }
                     return;
+                }
+                // A lost connection ends a browser run at once, with why, so the
+                // page can say so plainly. The desktop client stays in the arena
+                // with the reason in chat, as the originals do.
+                #[cfg(target_arch = "wasm32")]
+                if let Some(why) = game.lost() {
+                    let why = format!("The connection to the zone was lost: {why}.");
+                    return self.fail(event_loop, why);
                 }
                 if std::mem::take(&mut game.open_settings) {
                     self.settings = Some(SettingsUi::new(current_config(&self.options)));

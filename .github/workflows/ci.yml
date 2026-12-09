@@ -189,6 +189,8 @@ jobs:
         with:
           workspaces: oss-client
       - run: cargo clippy --target wasm32-unknown-unknown -p oss-session -p oss-assets -- -D warnings
+      # The page's own logic (web/*.mjs) that runs without a browser.
+      - run: node --test web/tests/*.test.mjs
       - run: cargo clippy --target wasm32-unknown-unknown -p oss-client --no-default-features -- -D warnings
       - name: WASI SDK (for Luau)
         working-directory: .
