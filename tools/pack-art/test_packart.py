@@ -55,6 +55,11 @@ class Fake(BaseHTTPRequestHandler):
     # A raw answer body to send instead of an image, or a redirect target.
     body = None
     redirect = None
+    # Run while the call is in flight (before answering), or how to break
+    # the answer: "short" sends less than its Content-Length, "drop" closes
+    # the connection without answering.
+    during = None
+    cut = None
     usage = {
         "input_tokens": 60,
         "input_tokens_details": {"text_tokens": 60, "image_tokens": 0},
@@ -66,6 +71,11 @@ class Fake(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         Fake.calls.append({"path": self.path, "auth": self.headers.get("Authorization"), "body": body})
+        if Fake.during:
+            Fake.during()
+        if Fake.cut == "drop":
+            self.close_connection = True
+            return
         if Fake.redirect:
             self.send_response(302)
             self.send_header("Location", Fake.redirect)
@@ -93,6 +103,10 @@ class Fake(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
+        if Fake.cut == "short":
+            self.wfile.write(data[: len(data) // 2])
+            self.close_connection = True
+            return
         self.wfile.write(data)
 
     def log_message(self, *a):
@@ -118,6 +132,8 @@ class Elsewhere(BaseHTTPRequestHandler):
 
 
 class PackArt(unittest.TestCase):
+    USAGE = dict(Fake.usage)
+
     @classmethod
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
@@ -136,6 +152,8 @@ class PackArt(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         Fake.calls, Fake.fail, Fake.image = [], None, staticmethod(panel)
         Fake.body, Fake.redirect, Elsewhere.hits = None, None, []
+        Fake.during, Fake.cut = None, None
+        Fake.usage = dict(PackArt.USAGE)
         self.env = {name: os.environ.pop(name, None) for name in ("OPENAI_API_KEY", "CI")}
         os.environ["OPENAI_API_KEY"] = KEY
 
@@ -530,6 +548,84 @@ class PackArt(unittest.TestCase):
             t.join()
         self.assertEqual(sorted(results), [0, 2, 2, 2, 2, 2])
         self.assertEqual(len(Fake.calls), 1)
+
+    def test_usage_of_zero_tokens_counts_at_the_estimate(self):
+        # An answer with an image can't have cost nothing: a usage of 0 in or
+        # 0 out is recorded at the estimate, never as $0.
+        for zero in ("input_tokens", "output_tokens"):
+            Fake.usage = dict(PackArt.USAGE, **{zero: 0})
+            name = f"z{zero[0]}.png"
+            code, out, err = self.paid(out=name)
+            self.assertEqual(code, 0, err)
+            self.assertIn("the usage was incomplete", out)
+        calls = json.loads(self.read("ledger.json"))["calls"]
+        self.assertEqual(len(calls), 2)
+        for entry in calls:
+            self.assertEqual(entry["cost_from"], "estimate")
+            self.assertEqual(entry["cost_usd"], entry["estimate_usd"])
+            self.assertGreater(entry["cost_usd"], 0)
+
+    def test_a_ledger_deleted_mid_call_gets_the_call_again(self):
+        ledger = self.path("ledger.json")
+        Fake.during = lambda: os.remove(ledger)
+        code, _, err = self.paid()
+        self.assertEqual(code, 0, err)
+        self.assertIn("was missing when the call came back", err)
+        (entry,) = json.loads(self.read("ledger.json"))["calls"]
+        self.assertEqual(entry["cost_from"], "usage")
+        self.assertGreater(entry["cost_usd"], 0)
+        self.assertEqual(json.loads(self.read("ledger.json"))["spent_usd"], entry["cost_usd"])
+
+    def test_a_ledger_that_lost_the_call_gets_it_again(self):
+        # replaced mid-call by one without this call: it is added, not dropped
+        ledger = self.path("ledger.json")
+
+        def swap():
+            with open(ledger, "w", encoding="utf-8") as f:
+                json.dump({"calls": [{"id": "older", "estimate_usd": 0.5, "cost_usd": 0.25}]}, f)
+
+        Fake.during = swap
+        code, _, err = self.paid()
+        self.assertEqual(code, 0, err)
+        self.assertIn("was without this call", err)
+        calls = json.loads(self.read("ledger.json"))["calls"]
+        self.assertEqual([c["id"] for c in calls][0], "older")
+        self.assertEqual(len(calls), 2)
+        self.assertGreater(calls[1]["cost_usd"], 0)
+
+    def test_an_existing_response_file_is_refused_before_paying(self):
+        with open(self.path("frame.raw.response.json"), "wb"):
+            pass
+        code, _, err = self.paid()
+        self.assertEqual(code, 2)
+        self.assertIn("frame.raw.response.json exists", err)
+        self.assertEqual(Fake.calls, [])
+        self.assertFalse(os.path.exists(self.path("ledger.json")))
+
+    def test_a_cut_off_answer_is_a_plain_refusal_counted_at_its_estimate(self):
+        # http.client's IncompleteRead (an answer cut short) and
+        # RemoteDisconnected (no answer at all)
+        errs = {}
+        for cut in ("short", "drop"):
+            Fake.cut = cut
+            code, _, err = self.paid(out=f"{cut}.png")
+            errs[cut] = err
+            self.assertEqual(code, 2, cut)
+            self.assertIn("the request failed:", err)
+            self.assertIn("counted at its estimate", err)
+            self.assertNotIn("Traceback", err)
+            self.assertNotIn(KEY, err)
+            self.assertFalse(os.path.exists(self.path(f"{cut}.png")))
+        self.assertIn("IncompleteRead", errs["short"])
+        self.assertIn("RemoteDisconnected", errs["drop"])
+        calls = json.loads(self.read("ledger.json"))["calls"]
+        self.assertEqual(len(calls), 2)
+        for entry in calls:
+            self.assertIsNone(entry["cost_usd"])
+        self.assertEqual(
+            json.loads(self.read("ledger.json"))["spent_usd"],
+            round(sum(c["estimate_usd"] for c in calls), 4),
+        )
 
 
 if __name__ == "__main__":
