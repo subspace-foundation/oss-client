@@ -355,6 +355,13 @@ impl Sandbox {
         self.net.as_ref().map(|n| n.connection().0)
     }
 
+    /// Why the connection to the zone ended, once it has: the session's own
+    /// sentence ("Disconnected (Timeout)"). None offline or while connected.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn lost(&self) -> Option<&str> {
+        self.net.as_ref().and_then(|n| n.error.as_deref())
+    }
+
     pub fn new_online(
         renderer: &mut Renderer,
         dir: &AssetDirs,

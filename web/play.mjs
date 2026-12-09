@@ -2,6 +2,7 @@
 // (see config.example.json): the zone, the gateway that carries the game's packets to it, and
 // the page's wording. The game is pkg/ (from build.sh); transport.mjs is its WebTransport link.
 import { setupProblem } from "./setup.mjs";
+import { PLAYING_STATE, isPlayingState, endNote, packNote, unpackNote, stalled, stallLine } from "./leave.mjs";
 
 const here = (path) => new URL(path, import.meta.url);
 const $ = (id) => document.getElementById(id);
@@ -66,6 +67,7 @@ globalThis.openGateway = () => {
     if (!closed) bridge.error = error?.message ?? String(error ?? "The gateway disconnected.");
   };
   const onPacket = (packet) => {
+    lastPacket = performance.now();
     if (!closed && queue.length < 256) queue.push(packet);
   };
   connectZone(config.gateway, onPacket, failed, { certHash: config.certHash || undefined })
@@ -81,12 +83,53 @@ globalThis.openGateway = () => {
   return bridge;
 };
 
-// The game has ended (the player left, or the connection was lost): back to this page, with why.
+// The game has ended (the player left, or the connection was lost), or the browser's Back left it:
+// back to this page, with why (leave.mjs). The game has a history entry of its own while it runs, so
+// Back lands here rather than on whatever page came before this one.
 const LEFT_KEY = `${STORE}left`;
-globalThis.ossGameEnded = (reason) => {
-  try { sessionStorage.setItem(LEFT_KEY, reason ? String(reason) : ""); } catch {}
+let lastPacket = 0;   // when the zone last sent anything (performance.now()), 0 before the first packet
+let ending = false;
+function endGame(note) {
+  if (ending) return;
+  ending = true;
+  try { sessionStorage.setItem(LEFT_KEY, packNote(note)); } catch {}
   location.reload();
+}
+globalThis.ossGameEnded = (reason) => {
+  const note = endNote(reason);
+  // Drop the game's own history entry first, so Back from the page does not land on it again;
+  // popstate then reloads.
+  if (isPlayingState(history.state)) {
+    try { sessionStorage.setItem(LEFT_KEY, packNote(note)); } catch {}
+    ending = true;
+    history.back();
+    setTimeout(() => location.reload(), 1000); // in case popstate never comes
+    return;
+  }
+  endGame(note);
 };
+addEventListener("popstate", () => {
+  if (ending) { location.reload(); return; }
+  if (document.body.classList.contains("playing")) endGame(endNote(null, "back"));
+});
+
+// While the zone sends nothing, say so over the game at once; the session itself waits 30 s.
+const stall = document.createElement("p");
+stall.id = "stall";
+stall.setAttribute("role", "alert");
+stall.hidden = true;
+Object.assign(stall.style, {
+  position: "fixed", left: "50%", top: "16px", transform: "translateX(-50%)", zIndex: "10", margin: "0",
+  maxWidth: "min(90vw, 640px)", padding: "10px 16px", borderRadius: "6px", font: "600 15px/1.4 system-ui, sans-serif",
+  color: "#fff", background: "rgba(170, 30, 30, 0.92)", boxShadow: "0 4px 16px rgba(0,0,0,.5)", textAlign: "center",
+});
+document.body.append(stall);
+setInterval(() => {
+  const now = performance.now();
+  const on = stalled({ now, lastPacket, playing: document.body.classList.contains("playing"), hidden: document.hidden });
+  if (on) stall.textContent = stallLine(now, lastPacket);
+  stall.hidden = !on;
+}, 1000);
 
 // ---- what the game keeps between visits (IndexedDB) ------------------------------------------
 // Downloaded packs, maps and the settings. The game works on a copy in memory: as it loads, the page
@@ -277,10 +320,12 @@ form.addEventListener("submit", async (event) => {
     }).observe(document.body, { childList: true });
     const password = $("password").value;
     $("password").value = "";
+    if (!isPlayingState(history.state)) history.pushState(PLAYING_STATE, "");
     game.start(name, password, $("arena").value.trim());
   } catch (error) {
     entry.hidden = false;
     document.body.classList.remove("playing");
+    if (isPlayingState(history.state)) history.back(); // the game's entry, for a game that never started
     say(error?.message ?? String(error), true);
     button.disabled = false;
   }
@@ -288,11 +333,9 @@ form.addEventListener("submit", async (event) => {
 
 // ---- start ----------------------------------------------------------------------------------
 try {
-  const left = sessionStorage.getItem(LEFT_KEY);
-  if (left !== null) {
-    sessionStorage.removeItem(LEFT_KEY);
-    if (left) say(left, true);
-  }
+  const left = unpackNote(sessionStorage.getItem(LEFT_KEY));
+  sessionStorage.removeItem(LEFT_KEY);
+  if (left) say(left.text, left.error);
 } catch {}
 const missing = setupProblem(config) || (await missingFeature());
 if (missing) {
