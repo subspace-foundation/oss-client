@@ -175,7 +175,8 @@ nothing is copied. They need a client that supports API 2.
   refusal the zone can send shows as a plain sentence, and a reply that never comes is
   reported. Usable items get an ability bar with their cooldowns. Needs a zone running
   oss-server's `items` module with a catalogue (its `zone/conf/items.conf` is a sample).
-  The art and sounds came with the contributed pack and were machine-generated for it.
+  Its art and sounds were generated with ChatGPT (OpenAI) and contributed by the project's
+  maintainer; see [Orbital Exchange's art and sounds](#orbital-exchanges-art-and-sounds).
   Its memory margin is thin for the largest catalogues: every shape the page allows fits the
   client's 8 MB pack cap, but some of 3,400 to 3,900 items stop the pack under a 6 MB cap. A
   catalogue past what it can hold is dropped with "This zone's catalogue is too large".
@@ -188,6 +189,30 @@ oss-server's `hill` module with an arena that sets `[Hill] Radius` (its
 `zone/arenas/scf/arena.conf` has one to uncomment). Name Effects needs a zone running
 oss-server's `nameeffects` module (after `grants`) with some effects in `[NameEffects]`. oss-server's test zone kit offers Big
 Ship with `prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
+
+## Orbital Exchange's art and sounds
+
+The project's maintainer generated every image and sound in `shop/` with ChatGPT (OpenAI)
+for the project, and contributed them with the pack (oss-client#236). They are licensed like
+the rest of this repository, GPL-2.0-or-later, and are used as they came. None of them was
+taken from Continuum, SubSpace or any other game. New art for the pack is made with
+[`tools/pack-art`](../tools/pack-art), and its provenance lines are added here.
+
+| File | What it is | Made with |
+|---|---|---|
+| `shop/assets/frame.png` | 784 x 446 window frame | ChatGPT (OpenAI) image generation |
+| `shop/assets/detail.png` | 320 x 294 detail and credits panel | ChatGPT (OpenAI) image generation |
+| `shop/assets/button.png` | 248 x 68 button | ChatGPT (OpenAI) image generation |
+| `shop/assets/active.png` | 248 x 68 selected button | ChatGPT (OpenAI) image generation |
+| `shop/assets/flare.png` | 160 x 70 activation flare | ChatGPT (OpenAI) image generation |
+| `shop/assets/equipment.png` | 1792 x 128 sheet of 14 module icons | ChatGPT (OpenAI) image generation |
+| `shop/assets/hulls.png` | 896 x 112 sheet of 8 hull silhouettes | ChatGPT (OpenAI) image generation |
+| `shop/sounds/buy.wav` | 0.40 s buy tone, 22 kHz mono | ChatGPT (OpenAI) |
+| `shop/sounds/sell.wav` | 0.36 s sell tone, 22 kHz mono | ChatGPT (OpenAI) |
+| `shop/sounds/refuse.wav` | 0.28 s refusal tone, 22 kHz mono | ChatGPT (OpenAI) |
+| `shop/sounds/ready.wav` | 0.32 s ability-ready chime, 22 kHz mono | ChatGPT (OpenAI) |
+
+## Pack identity
 
 A zone names a pack by the SHA-256 of its zip, so the hashes above are what a zone that
 serves these zips pins. A test (`crates/oss-pack`, `the_examples_list_matches_the_zips`)
