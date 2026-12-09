@@ -3351,6 +3351,106 @@ end",
         );
     }
 
+    /// A shop catalogue (spec page `shop`, `CATALOG`) of `n` items in four
+    /// categories, item 1 an ability with a 15 s cooldown.
+    fn shop_catalog(n: u16) -> Vec<u8> {
+        let mut out = vec![0x11, 7, 0, 0, 0, 4];
+        for (c, name) in [
+            (1u8, "Power"),
+            (2, "Engines"),
+            (3, "Ordnance"),
+            (4, "Utility"),
+        ] {
+            out.push(c);
+            out.push(name.len() as u8);
+            out.extend_from_slice(name.as_bytes());
+        }
+        out.extend_from_slice(&n.to_le_bytes());
+        for id in 1..=n {
+            let name = format!("Part {id}");
+            let desc = "A part that does something useful for a ship.";
+            out.extend_from_slice(&id.to_le_bytes());
+            out.push((id % 4 + 1) as u8);
+            out.push(name.len() as u8);
+            out.extend_from_slice(name.as_bytes());
+            out.push(desc.len() as u8);
+            out.extend_from_slice(desc.as_bytes());
+            out.extend_from_slice(&400u32.to_le_bytes());
+            out.extend_from_slice(&200u32.to_le_bytes());
+            out.push(0xff);
+            out.extend_from_slice(&4u16.to_le_bytes());
+            out.push(if id == 1 { 1 } else { 0 });
+            out.extend_from_slice(&(if id == 1 { 1500u32 } else { 0 }).to_le_bytes());
+            out.push(2);
+            for (k, d) in [("energy", 150i32), ("recharge", -20)] {
+                out.push(k.len() as u8);
+                out.extend_from_slice(k.as_bytes());
+                out.extend_from_slice(&d.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    fn shop_inventory(money: u32, items: &[(u16, u16)]) -> Vec<u8> {
+        let mut out = vec![0x12];
+        out.extend_from_slice(&money.to_le_bytes());
+        out.push(1);
+        out.extend_from_slice(&(items.len() as u16).to_le_bytes());
+        for (id, c) in items {
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&c.to_le_bytes());
+        }
+        out
+    }
+
+    /// The shop example draws its HUD after a message, the player's input
+    /// or its cooldown clock (4 times a second), not on every tick, with the
+    /// window open, a catalogue of 200 items, a trade answered every half
+    /// second and an ability cooling down; and stays under the CPU cap.
+    #[test]
+    fn shop_draws_after_a_message_or_input_not_every_tick() {
+        let mut packs = Packs::default();
+        packs.start(&load_example("shop"), 4, reserved());
+        packs.arena(Some("scf"));
+        packs.ext(4, &shop_catalog(200));
+        packs.ext(4, &shop_inventory(5000, &[(1, 1), (5, 2)]));
+        let mut step = 0;
+        let load = run_at_100hz(&mut packs, 3.0, |packs, t| {
+            if step == 0 {
+                packs.key("F9", true);
+                packs.key("F9", false);
+            }
+            if t >= step as f64 * 0.5 {
+                step += 1;
+                let mut answer = vec![0x13, step as u8, 0, 1, 0, 2, 0, 0];
+                answer[1] = step as u8;
+                packs.ext(4, &answer);
+                packs.ext(4, &shop_inventory(5000 - 400 * step, &[(1, 1), (5, 2)]));
+                packs.ext(4, &[0x14, 1, 0, 0xdc, 0x05, 0, 0]);
+            }
+            oss_sandbox::client::Player {
+                x: Some(8192.0),
+                y: Some(8192.0),
+                ..player(1, 1)
+            }
+        });
+        eprintln!(
+            "Shop at 100 Hz: {:.2} ms of CPU a second, {:.1} HUD runs a second",
+            load.ms, load.hud_runs
+        );
+        assert!(
+            load.hud_runs < MAX_RUNS_A_SECOND,
+            "the HUD runs after a message, input or the cooldown clock: {:.1} a second",
+            load.hud_runs
+        );
+        let p = &packs.list[0];
+        assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
+        let console = packs.console_text();
+        assert!(!console.iter().any(|l| l.contains("error")), "{console:?}");
+        assert!(step >= 6, "{step} trades");
+        assert!(load.ms < 20.0, "{:.1} ms of CPU a second (cap 20)", load.ms);
+    }
+
     fn load_example(name: &str) -> Pack {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../examples")
