@@ -295,11 +295,28 @@ function view.draw(ui, S)
   end
   -- A reward rises from beside the credits and fades out over 1.5 s.
   local toast = S.toast
-  if toast and toast.amount ~= 0 then
-    local _, start = hud.at(0, 22)
-    hud.text(150, 2, signed_credits(toast.amount), 1.25, toast.amount > 0 and gold or red, 60, {
+  if toast and (toast.money ~= 0 or toast.exp ~= 0) then
+    local parts = {}
+    if toast.money ~= 0 then parts[#parts + 1] = signed_credits(toast.money) end
+    if toast.exp ~= 0 then parts[#parts + 1] = signed_credits(toast.exp) .. ' EXP' end
+    local color = mint
+    if toast.money ~= 0 then
+      color = toast.money > 0 and gold or red
+    elseif toast.exp < 0 then
+      color = red
+    end
+    -- The amounts, and under them the zone's reason or text, centred in the
+    -- space left of the Shop button.
+    local _, start = hud.at(0, 20)
+    hud.text(140, 2, table.concat(parts, '  '), 1.1, color, 136, {
       align = 'center', key = 'reward' .. toast.serial, alpha = 0, ease = 1.5, from = { alpha = 1, y = start },
     })
+    if toast.label then
+      local _, below = hud.at(0, 34)
+      hud.text(140, 16, toast.label, 0.85, muted, 136, {
+        align = 'center', key = 'why' .. toast.serial, alpha = 0, ease = 1.5, from = { alpha = 1, y = below },
+      })
+    end
   end
   hud.button(211, 14, 96, 28, S.keys.open and ('Shop  ' .. S.keys.open) or 'Shop', 'open')
 

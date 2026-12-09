@@ -1,9 +1,9 @@
--- The shop page's DATA messages (spec page `shop` 0.1.1). The streaming
+-- The shop page's DATA messages (spec page `shop` 0.2.1). The streaming
 -- entry point bounds the work done in each sandbox call.
 local wire = {}
 local names = {
   [1] = 'catalog_req', [2] = 'buy', [3] = 'sell', [4] = 'use',
-  [17] = 'catalog', [18] = 'inventory', [19] = 'result', [20] = 'cooldown',
+  [17] = 'catalog', [18] = 'inventory', [19] = 'result', [20] = 'cooldown', [21] = 'reward',
 }
 local actions = { 'buy', 'sell', 'use' }
 
@@ -78,6 +78,11 @@ function wire.start(payload, server_only, index)
     pos = pos + 4
     return a + 256 * b + 65536 * c + 16777216 * d
   end
+  local function i32()
+    local n = u32()
+    if n >= 2147483648 then n = n - 4294967296 end
+    return n
+  end
   local function positive(n)
     check(n > 0)
     return n
@@ -120,6 +125,14 @@ function wire.start(payload, server_only, index)
         m.remaining = u32()
         return m
       end
+      if t == 21 then
+        m.money_delta = i32()
+        m.exp_delta = i32()
+        m.reason = u8()
+        m.text = str(0, 64)
+        check(m.money_delta ~= 0 or m.exp_delta ~= 0)
+        return m
+      end
       -- The pack's own copy keeps an inventory's entries as they came, 4
       -- bytes each (see `wire.stack`), and a catalogue's items only in the
       -- index: no list per message.
@@ -154,6 +167,11 @@ function wire.start(payload, server_only, index)
     for _ = 1, phase == 'inventory' and 256 or 32 do
       if pos - start > 2048 then break end
       if left == 0 then
+        if phase == 'inventory' then
+          -- Since 0.2.0, the player's exp may follow the items.
+          if pos <= size then m.exp = u32() end
+          return m
+        end
         if phase ~= 'categories' then return m end
         left = u16()
         check(left <= 4096)
@@ -238,6 +256,10 @@ function wire.start(payload, server_only, index)
         end
       end
       left = left - 1
+    end
+    if left == 0 and phase == 'inventory' then
+      if pos <= size then m.exp = u32() end
+      return m
     end
     if left == 0 and phase ~= 'categories' then return m end
   end

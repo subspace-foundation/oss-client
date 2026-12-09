@@ -24,7 +24,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.0.1 | `e456d5953435cfc92ed63c678639f47a6c32359c056b4bf0e6c9e9e25ba7dda6` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.0 | `f1fea2e50bb1b2029e05b2133d6005e5c11c2dbf2cf44baa736baf72aa95f52b` |
-| [Orbital Exchange](shop) | `example.shop` | 0.2.0 | `60480604ff95743ad421b2b6522f4ce03b3e9462a18fcf9a5c98e5cb44d97bf2` |
+| [Orbital Exchange](shop) | `example.shop` | 0.2.0 | `d5729d3444a8f9e722deff9af0f43f3e1c33feb29ceee56583231b19933cdc7c` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -186,11 +186,13 @@ nothing is copied. They need a client that supports API 2.
   the zone requires the pack) there is no key, since the function keys packs can bind are
   shared, and the button is the way in. Trading is always a click. Every
   refusal the zone can send shows as a plain sentence, and a reply that never comes is
-  reported. Usable items get an ability bar with their cooldowns. Money the zone pays or
-  takes outside the player's own trades (a reward for a kill, a flag, time online) rises
-  from the credits as a toast, joined by any more within a second, with one quiet sound;
-  the panel counts the session's earnings since entering the arena. An experience readout
-  is built in but draws nothing until a zone sends experience. Needs a zone running
+  reported. Usable items get an ability bar with their cooldowns. It speaks shop 0.2:
+  a zone's `REWARD` (money or exp, with why: a kill, time online, an objective, or the
+  zone's own text) rises from the credits as a toast, joined by any more within a second,
+  with one quiet sound, and the panel counts the session's earnings since entering the
+  arena. The player's exp shows when the zone's `INVENTORY` carries it. From a 0.1 zone,
+  which never says why, a money change outside the player's own trade is toasted the same
+  way, and the inventory after a trade never is. Needs a zone running
   oss-server's `items` module with a catalogue (its `zone/conf/items.conf` is a sample).
   Its art and sounds are drawn procedurally by
   [scripts/example-shop-art.py](../scripts/example-shop-art.py); no image-generation model

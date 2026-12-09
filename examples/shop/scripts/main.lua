@@ -39,10 +39,14 @@ local function reset()
     serial = 0, keys = keys,
     -- Money changes that were not the player's own trades, this arena.
     earned = 0,
-    -- What the confirmed trades not yet seen in an inventory move the money
-    -- by, and how many inventories had arrived when the last was confirmed.
-    owed = 0, owed_after = 0,
-    -- Experience, for a zone that one day sends it: nil draws nothing.
+    -- A confirmed buy or sell not yet seen in an inventory, and how many
+    -- inventories had arrived when the last was confirmed.
+    traded = false, traded_after = 0,
+    -- Whether the zone has sent a REWARD (shop 0.2) in this arena: it then
+    -- says why money changes, and the pack stops guessing from them.
+    told = false,
+    -- The player's exp, from the newest INVENTORY that carries it (shop
+    -- 0.2); nil draws nothing.
     exp = nil,
   }
 end
@@ -68,12 +72,8 @@ local function reply(m)
   elseif m.action ~= 'use' then
     sound(m.action)
     -- The zone sends the trade's INVENTORY next: its money change is the
-    -- trade's, not a reward.
-    local item = S.catalog and S.catalog.index.items[m.item_id]
-    if item then
-      S.owed = S.owed + (m.action == 'buy' and -item.buy_price or item.sell_price)
-      S.owed_after = S.inventories
-    end
+    -- trade's, never a reward.
+    S.traded, S.traded_after = true, S.inventories
   else
     S.activation = m.item_id
     S.serial = S.serial + 1
@@ -114,16 +114,21 @@ local function start(kind, run)
   if not loader then loader = timer.after(SLICE_MS, pump) end
 end
 
--- A money change that was not the player's trade: a toast that rises and
--- fades, joined by any more within a second, and one quiet sound.
-local function reward(amount)
-  S.earned = S.earned + amount
+local reasons = { 'kill', 'play time', 'objective', 'staff' }
+
+-- A change of money or exp that was not the player's trade: a toast that
+-- rises and fades, joined by any more within a second, and one quiet sound.
+-- `label` is the zone's text or reason, if it gave one.
+local function reward(money, exp, label)
+  S.earned = S.earned + money
   S.serial = S.serial + 1
-  if reward_timer and S.toast then
-    S.toast.amount, S.toast.serial = S.toast.amount + amount, S.serial
+  local toast = S.toast
+  if reward_timer and toast then
+    toast.money, toast.exp, toast.serial = toast.money + money, toast.exp + exp, S.serial
+    if toast.label ~= label then toast.label = nil end
     return
   end
-  S.toast = { amount = amount, serial = S.serial }
+  S.toast = { money = money, exp = exp, label = label, serial = S.serial }
   sound('reward', 0.4)
   reward_timer = timer.after(1000, function()
     reward_timer = nil
@@ -298,17 +303,22 @@ local function apply(m, index)
     end
     S.inventory_seq = index.seq
     local old = S.inventory
-    -- Trades confirmed before this inventory arrived are in its money.
-    local trade = 0
-    if index.seq > S.owed_after then trade, S.owed = S.owed, 0 end
+    S.exp = m.exp
+    -- A trade confirmed before this inventory arrived is in its money: the
+    -- change is shown as the trade's, and never toasted, even if a reward
+    -- came with it (a price may have changed, or hit the cap).
+    local traded = S.traded and index.seq > S.traded_after
+    if traded then S.traded = false end
     if old and old.money ~= m.money then
       local change = m.money - old.money
-      if trade ~= 0 then
-        S.money_delta = trade
+      if traded then
+        S.money_delta = change
         S.serial = S.serial + 1
         S.money_serial = S.serial
+      elseif not S.told then
+        -- A shop 0.1 zone says nothing of why: any other change is a reward.
+        reward(change, 0)
       end
-      if change ~= trade then reward(change - trade) end
     end
     if not old or old.ship ~= m.ship then
       if m.ship < 8 then S.hull = m.ship end
@@ -325,6 +335,12 @@ local function apply(m, index)
     end
   elseif m.msg == 'result' then
     reply(m)
+  elseif m.msg == 'reward' then
+    -- Shop 0.2: the zone says why money or exp changed, before the
+    -- INVENTORY with the new totals.
+    S.told = true
+    local label = m.text ~= '' and m.text or reasons[m.reason]
+    reward(m.money_delta, m.exp_delta, label)
   elseif m.msg == 'cooldown' then
     local id = m.item_id
     -- Only an ability of the catalogue is timed (any id until it arrives,
@@ -371,7 +387,7 @@ end
 
 function on_ext(payload)
   local kind = payload:byte(1)
-  if kind ~= 17 and kind ~= 18 and kind ~= 19 and kind ~= 20 then return end
+  if not kind or kind < 17 or kind > 21 then return end
   local index = { groups = {}, items = {}, counts = {} }
   if kind == 18 then
     S.inventories = S.inventories + 1
