@@ -4615,6 +4615,114 @@ end",
         );
     }
 
+    /// Where a world point marked by a pack lands on screen, frame by frame,
+    /// while the camera moves (oss-client#244). Each frame the client hands
+    /// the hooks that frame's camera, then draws. A world-layer shape is
+    /// placed with that same camera, so it is on its point every frame at any
+    /// frame rate. A HUD shape placed with `ui.from_world` is placed by the
+    /// hook, which runs again only on a tick (100 Hz): above 100 frames a
+    /// second it holds still between ticks while the camera moves on.
+    #[test]
+    fn a_world_layer_shape_stays_on_its_point_every_frame() {
+        use super::{Draw, Layer as L};
+        use crate::game::art::Art;
+        use crate::game::view::Canvas;
+        use crate::gfx::TextureId;
+        const SRC: &str = "\
+function on_draw_world(g)
+  g.line(5040, 5000, 5000, 5040, {color = '#ffffff'})
+end
+function on_draw_hud(ui)
+  local x1, y1 = ui.from_world(5040, 5000)
+  local x2, y2 = ui.from_world(5000, 5040)
+  ui.line(x1, y1, x2, y2, {color = '#ffffff'})
+end";
+        let art = Art::default();
+        let files = BTreeMap::new();
+        let sizes = BTreeMap::new();
+        // the largest distance, in screen pixels, between where each shape is
+        // drawn and where its world point is this frame
+        let off_by = |rate: f64| -> (f32, f32) {
+            let mut packs = Packs::default();
+            let mut pack = script_pack(SRC);
+            pack.manifest.api_version = 2;
+            packs.start(&pack, 1, reserved());
+            let (mut world_off, mut hud_off) = (0.0f32, 0.0f32);
+            let frames = (rate * 1.5) as u32;
+            for n in 1..=frames {
+                let t = f64::from(n) / rate;
+                // a ship crossing the point at 320 pixels a second, the camera on it
+                let cam = (4760.0 + 320.0 * t as f32, 5000.0);
+                let me = oss_sandbox::client::Player {
+                    x: Some(f64::from(cam.0)),
+                    y: Some(f64::from(cam.1)),
+                    ..player(1, 1)
+                };
+                packs.tick(
+                    1.0 / rate,
+                    Some(me.clone()),
+                    std::slice::from_ref(&me),
+                    Shown::default(),
+                    Some("Arena One"),
+                    &reserved(),
+                );
+                let world = Canvas::new(&art, TextureId::for_test(0), (640, 480), 1, cam);
+                let ui = Canvas::new(&art, TextureId::for_test(0), (640, 480), 1, cam);
+                // as `draw_packs` builds it from the frame's canvases
+                let screen = Screen {
+                    camera_x: f64::from(world.cam.0),
+                    camera_y: f64::from(world.cam.1),
+                    zoom: f64::from(world.scale / ui.scale),
+                    ..Screen::new(
+                        f64::from(ui.view_w),
+                        f64::from(ui.view_h),
+                        f64::from(ui.scale),
+                    )
+                };
+                packs.draw_hooks(L::World, screen);
+                packs.draw_hooks(L::Hud, screen);
+                let want = world.world_to(&ui, 5040.0, 5000.0);
+                let p = &packs.list[0];
+                let at = |layer, ops: &[DrawOp]| {
+                    let Some(&DrawOp::Line { x1, y1, .. }) = ops.first() else {
+                        panic!("no line on {layer:?}: {ops:?}");
+                    };
+                    let c = Draw {
+                        layer,
+                        world: &world,
+                        ui: &ui,
+                        pack_id: &p.pack_id,
+                        files: &files,
+                        sizes: &sizes,
+                    };
+                    let (x, y) = c.at(x1, y1);
+                    (x - want.0).abs().max((y - want.1).abs())
+                };
+                world_off = world_off.max(at(L::World, &p.world));
+                hud_off = hud_off.max(at(L::Hud, &p.hud));
+            }
+            assert!(p_running(&packs), "the pack stopped");
+            (world_off, hud_off)
+        };
+        fn p_running(packs: &Packs) -> bool {
+            packs.list[0].script.is_running()
+        }
+        for rate in [60.0, 120.0, 1000.0] {
+            let (world, hud) = off_by(rate);
+            assert!(
+                world < 0.01,
+                "at {rate} Hz the world-layer line was {world} px off its point"
+            );
+            if rate > 100.0 {
+                // what the issue reported: the HUD line lags the camera by
+                // up to a tick of travel (3.2 px at 320 px/s)
+                assert!(hud > 1.0, "at {rate} Hz the HUD line was only {hud} px off");
+            } else {
+                assert!(hud <= 1.0, "at {rate} Hz the HUD line was {hud} px off");
+            }
+        }
+    }
+
     /// The console keeps its newest lines and goes away after a while.
     #[test]
     fn the_console_keeps_its_newest_lines_for_a_while() {
