@@ -3254,6 +3254,7 @@ end",
     ) -> Load {
         let start = web_time::Instant::now();
         let cpu = packs.list[0].script.cpu_time();
+        let instructions = packs.list[0].script.instructions();
         let mut runs = [0u32; 3];
         let mut steps = 0u32;
         let r = reserved();
@@ -3298,6 +3299,7 @@ end",
         let used = packs.list[0].script.cpu_time() - cpu;
         Load {
             ms: used.as_secs_f64() * 1000.0 / secs,
+            instructions: (packs.list[0].script.instructions() - instructions) as f64 / secs,
             world_runs: f64::from(runs[1]) / secs,
             hud_runs: f64::from(runs[2]) / secs,
             steps,
@@ -3306,10 +3308,13 @@ end",
 
     /// What [`run_at_100hz`] measured for pack 0.
     struct Load {
-        /// CPU in milliseconds a second: what the per-second cap counts. It
+        /// Wall-clock milliseconds a second: what the backstop counts. It
         /// depends on the machine, so the tests print it and assert nothing
-        /// on it; a pack the cap stopped fails their `is_running` check.
+        /// on it; a pack the backstop stopped fails their `is_running` check.
         ms: f64,
+        /// Instructions a second: what the per-second budget counts. The
+        /// same on any machine, apart from how many frames fit in the run.
+        instructions: f64,
         /// World and HUD hook runs a second. These do not depend on the
         /// machine's speed: a pack whose hooks run on every tick runs them
         /// about 100 times a second.
@@ -3353,8 +3358,8 @@ end",
             }
         });
         eprintln!(
-            "Neon HUD at 100 Hz: {:.2} ms of CPU a second, {:.1} world and {:.1} HUD runs a second",
-            load.ms, load.world_runs, load.hud_runs
+            "Neon HUD at 100 Hz: {:.2} ms and {:.0} instructions a second, {:.1} world and {:.1} HUD runs a second",
+            load.ms, load.instructions, load.world_runs, load.hud_runs
         );
         assert!(
             load.hud_runs < MAX_RUNS_A_SECOND && load.world_runs < MAX_RUNS_A_SECOND,
@@ -3506,8 +3511,8 @@ end",
             }
         });
         eprintln!(
-            "Shop at 100 Hz: {:.2} ms of CPU a second, {:.1} HUD runs a second",
-            load.ms, load.hud_runs
+            "Shop at 100 Hz: {:.2} ms and {:.0} instructions a second, {:.1} HUD runs a second",
+            load.ms, load.instructions, load.hud_runs
         );
         assert!(
             load.hud_runs < MAX_RUNS_A_SECOND,
@@ -3545,8 +3550,8 @@ end",
             player(1, 1)
         });
         eprintln!(
-            "Shop catalogue of 4096: {:.2} ms of CPU a second, {:.1} HUD runs a second, {} steps",
-            load.ms, load.hud_runs, load.steps
+            "Shop catalogue of 4096: {:.2} ms and {:.0} instructions a second, {:.1} HUD runs a second, {} steps",
+            load.ms, load.instructions, load.hud_runs, load.steps
         );
         let p = &packs.list[0];
         assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
@@ -3582,8 +3587,8 @@ end",
             player(1, 1)
         });
         eprintln!(
-            "Shop catalogue and inventory together: {:.2} ms of CPU a second, {:.1} HUD runs a second, {} steps",
-            load.ms, load.hud_runs, load.steps
+            "Shop catalogue and inventory together: {:.2} ms and {:.0} instructions a second, {:.1} HUD runs a second, {} steps",
+            load.ms, load.instructions, load.hud_runs, load.steps
         );
         let p = &packs.list[0];
         assert!(p.script.is_running(), "stopped: {:?}", p.script.disabled());
@@ -3803,8 +3808,8 @@ end",
             }
         });
         eprintln!(
-            "Time Trial at 100 Hz: {:.2} ms of CPU a second, {:.1} world and {:.1} HUD runs a second",
-            load.ms, load.world_runs, load.hud_runs
+            "Time Trial at 100 Hz: {:.2} ms and {:.0} instructions a second, {:.1} world and {:.1} HUD runs a second",
+            load.ms, load.instructions, load.world_runs, load.hud_runs
         );
         assert!(
             load.hud_runs < MAX_STEP_RUNS_A_SECOND && load.world_runs < MAX_STEP_RUNS_A_SECOND,
@@ -4967,10 +4972,10 @@ end";
     }
 
     /// oss-client#106: an uncapped frame rate must not push light per-frame
-    /// hooks (Arena Clock, empty hooks) over the CPU budget, while a pack that
-    /// really uses too much time is still stopped: one whose hooks each run a
-    /// long loop (the CPU budget), and one that never returns (the
-    /// instruction budget).
+    /// hooks (Arena Clock, empty hooks) over the budget, while a pack that
+    /// really does too much is still stopped: one whose hooks each run a long
+    /// loop (the per-second budget), and one that never returns (the per-call
+    /// budget).
     #[test]
     fn an_uncapped_frame_rate_stops_only_packs_that_use_too_much_time() {
         let mut packs = Packs::default();
@@ -5021,8 +5026,11 @@ end";
         }
         let (_, heavy) = state("test.heavy");
         assert!(
-            heavy.unwrap().message.contains("ms of CPU"),
-            "stopped by the CPU budget"
+            heavy
+                .unwrap()
+                .message
+                .contains("instructions in one second"),
+            "stopped by the per-second budget"
         );
     }
 

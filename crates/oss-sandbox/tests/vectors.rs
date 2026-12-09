@@ -19,11 +19,11 @@ fn dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors")
 }
 
-/// Vectors run on host time only, so the CPU-time check (a SHOULD measured on
-/// the real clock) is off.
+/// Vectors run on host time only, so the wall-clock backstop (a SHOULD
+/// measured on the real clock) is off. The instruction budgets stay on.
 fn limits() -> Limits {
     Limits {
-        cpu_per_second: None,
+        wall_per_second: None,
         call_time: None,
         ..Limits::default()
     }

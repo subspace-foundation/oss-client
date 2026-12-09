@@ -706,8 +706,11 @@ supports (1 or 2 today). The pack-format page of the extension spec has every fi
 `validate` tells you which one a pack breaks.
 
 While it runs, a script gets the spec's sandbox budget: about 100 000 instructions per call
-and 20 ms of CPU per second. Three overruns within a minute stop the pack, and the client
-says so ("it used too much time"). The client calls the hooks at the game's logic rate,
+and 1 000 000 a second across its calls. These count work, not time, so a pack gets the
+same room on a busy or slow computer as on a fast one. Wall-clock time is only a backstop
+for a script that holds the game far longer than any healthy pack does: a call may take
+50 ms and a second's calls 200 ms. Three overruns within a minute stop the pack, and the
+client says so ("it used too much time"). The client calls the hooks at the game's logic rate,
 not once per frame, so a light pack stays well inside the budget at any frame rate:
 
 - `on_tick(dt)` runs at most 100 times a second. `dt` is the time since its last run.
