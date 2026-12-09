@@ -23,7 +23,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `3106d5f02a1e68b84a18ecf2953738ac1da04b7c333f308b0f38ef82249399dc` |
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
-| [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.0 | `f1fea2e50bb1b2029e05b2133d6005e5c11c2dbf2cf44baa736baf72aa95f52b` |
+| [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.1 | `65e036cb870d3c0cc9747dd81af2f4bd5dc9f4c1d3a34f04969c89a66e9adbe5` |
 | [Orbital Exchange](shop) | `example.shop` | 0.1.3 | `63ea9a0304fe1c6169243917f02f99eebafa7c9e81944384a43efa9dd08f521d` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
