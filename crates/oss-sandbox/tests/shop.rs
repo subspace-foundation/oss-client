@@ -1229,16 +1229,25 @@ fn a_trade_is_not_a_reward() {
 
 /// A hundred inventories in one second, with money going up and down and
 /// out to the extremes, three seconds running, under the client's own
-/// limits: no call fails and the pack is never stopped for overrunning.
+/// instruction budgets: no call fails, the pack never overruns, and each
+/// second uses under half of the budget. The wall-clock backstop is off, as
+/// in the conformance vectors, so a slow test machine can't trip it.
 #[test]
 fn a_hundred_inventories_in_a_second() {
-    let mut r = Run::with_limits(Limits::default());
+    let limits = Limits {
+        wall_per_second: None,
+        call_time: None,
+        ..Limits::default()
+    };
+    let per_second = limits.instructions_per_second.unwrap();
+    let mut r = Run::with_limits(limits);
     r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
     r.ext(&shop_catalog());
     r.ext(&inventory(1000, 0, &[]));
     for _ in 0..3 {
         let runs = r.hud_runs;
         let sounds = plays(&r, "sounds/reward.wav");
+        let used = r.script.instructions();
         for i in 0..100u32 {
             let money = match i % 4 {
                 0 => 0,
@@ -1258,6 +1267,9 @@ fn a_hundred_inventories_in_a_second() {
         );
         // The harness draws the HUD every 10 ms, as often as these arrive.
         assert_eq!(r.hud_runs - runs, 100);
+        let used = r.script.instructions() - used;
+        assert!(used < per_second / 2, "{used} instructions in one second");
+        assert!(r.script.disabled().is_none(), "{:?}", r.script.disabled());
     }
     assert!(r.script.is_running(), "{:?}", r.script.disabled());
     // The burst settles to one toast, and later rewards still show.
