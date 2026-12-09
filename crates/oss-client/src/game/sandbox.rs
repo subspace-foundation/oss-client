@@ -193,10 +193,6 @@ pub struct Sandbox {
     keys_taken: Vec<KeyCode>,
     /// `?ignore` and Esc+I: whose lines and which lines are hidden.
     pub(super) chat_filters: chat::Filters,
-    /// The player last ticked in the stat box on purpose (PgUp/PgDn and
-    /// their Shift forms), as their id and name then; bare `?ignore` acts on
-    /// them.
-    pub(super) ticked: Option<(i16, String)>,
     /// A kill notice shown in the middle of the screen (`?kill`), its
     /// colour, and the clock time it goes at.
     centre_note: Option<(String, u32, f32)>,
@@ -600,7 +596,6 @@ impl Sandbox {
             display_changed: false,
             keys_taken: Vec::new(),
             chat_filters: chat::Filters::default(),
-            ticked: None,
             centre_note: None,
             ticker: Default::default(),
             tips: Vec::new(),
@@ -3404,10 +3399,6 @@ impl Sandbox {
         let layout = self.statbox.layout(self.viewer_pid(), &entries);
         if std::mem::take(&mut self.statbox_moved) {
             self.statbox_pick = Some(self.statbox.selected());
-            self.ticked = self.statbox.selected().and_then(|pid| {
-                let name = entries.iter().find(|e| e.pid == pid)?.name.clone();
-                Some((pid, name))
-            });
         }
         let Some(l) = layout else {
             // Measured: with the player list closed Continuum puts reference 3 at the

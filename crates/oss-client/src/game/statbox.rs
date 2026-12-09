@@ -160,12 +160,22 @@ pub struct StatBox {
     rows: usize,
     /// Rows a view the last drawn height fits, at least 1.
     fit: usize,
-    /// Index into the sorted list.
+    /// Index into the sorted list, as of the last layout (or moved since).
     selected: usize,
+    /// Whether PgUp/PgDn moved `selected` since the last layout.
+    moved: bool,
     /// First row shown.
     top: usize,
-    /// Player at the selection, from the last layout.
+    /// Player at the selection, from the last layout. The next layout finds
+    /// them again wherever the sort has put them, as the original does, so
+    /// the selection follows the player and not the row; before anyone is
+    /// selected it is you.
     selected_pid: Option<i16>,
+    /// The player the player selected themselves (PgUp/PgDn and the Shift
+    /// forms), by id and name, while the selection is still on them. It
+    /// clears when they leave, when their id comes to name someone else, or
+    /// when the selection moves off them.
+    ticked: Option<(i16, String)>,
 }
 
 impl Default for StatBox {
@@ -175,8 +185,10 @@ impl Default for StatBox {
             rows: DEFAULT_ROWS,
             fit: MAX_ROWS,
             selected: 0,
+            moved: false,
             top: 0,
             selected_pid: None,
+            ticked: None,
         }
     }
 }
@@ -238,6 +250,7 @@ impl StatBox {
         } else {
             self.selected.saturating_sub(step)
         };
+        self.moved = true;
     }
 
     /// F2: next view.
@@ -251,14 +264,23 @@ impl StatBox {
             self.view = View::Names;
         } else if down {
             self.selected += 1;
+            self.moved = true;
         } else {
             self.selected = self.selected.saturating_sub(1);
+            self.moved = true;
         }
     }
 
     /// The selected player, as of the last layout.
     pub fn selected(&self) -> Option<i16> {
         self.selected_pid
+    }
+
+    /// The player the player selected on purpose, as of the last layout, if
+    /// the selection is still on that same player: not you by default, and
+    /// not whoever the selection passed to when they left.
+    pub fn ticked(&self) -> Option<i16> {
+        self.ticked.as_ref().map(|(pid, _)| *pid)
     }
 
     /// Sorts `players` for the current view and lays the box out. `me` is your
@@ -270,8 +292,24 @@ impl StatBox {
         }
         let my_freq = me_entry.freq;
         let order = sorted(self.view, me, my_freq, players);
+        let moved = std::mem::take(&mut self.moved);
+        if !moved {
+            let wanted = self.selected_pid.unwrap_or(me);
+            if let Some(i) = order.iter().position(|e| e.pid == wanted) {
+                self.selected = i;
+            }
+        }
         self.selected = self.selected.min(order.len().saturating_sub(1));
         self.selected_pid = order.get(self.selected).map(|e| e.pid);
+        if moved {
+            self.ticked = order.get(self.selected).map(|e| (e.pid, e.name.clone()));
+        } else if let Some((pid, name)) = &self.ticked {
+            let same = self.selected_pid == Some(*pid)
+                && order.iter().any(|e| e.pid == *pid && e.name == *name);
+            if !same {
+                self.ticked = None;
+            }
+        }
         if self.selected < self.top {
             self.top = self.selected;
         } else if self.selected >= self.top + self.shown_rows() {
@@ -663,6 +701,52 @@ mod tests {
         assert_eq!(sb.shown_rows(), fit);
         sb.set_rows(0);
         assert_eq!(sb.asked_rows(), 1);
+    }
+
+    /// The selection stays on the player through a re-sort; when they leave
+    /// it passes to whoever is next in their place but is no longer a tick;
+    /// a fresh box selects you, which is no tick either.
+    #[test]
+    fn the_selection_follows_the_player_not_the_row() {
+        let mut ps = vec![
+            p(1, "me", 0, 0, 0, 0),
+            p(2, "ann", 1, 30, 0, 0),
+            p(3, "bob", 1, 20, 0, 0),
+            p(4, "cat", 1, 10, 0, 0),
+        ];
+        let mut sb = StatBox {
+            view: View::PointSort,
+            ..StatBox::default()
+        };
+        sb.layout(1, &ps);
+        assert_eq!(sb.selected(), Some(1), "a fresh box selects you");
+        assert_eq!(sb.ticked(), None, "which is no tick");
+        // Point Sort: ann, bob, cat, me. Two up from you is bob.
+        sb.move_selection(false);
+        sb.move_selection(false);
+        sb.layout(1, &ps);
+        assert_eq!((sb.selected(), sb.ticked()), (Some(3), Some(3)), "bob");
+        // Points move bob to the top: still bob.
+        ps[2].kill_points = 50;
+        sb.layout(1, &ps);
+        assert_eq!((sb.selected(), sb.ticked()), (Some(3), Some(3)));
+        // A newcomer sorts in above him: still bob.
+        ps.push(p(5, "dan", 1, 90, 0, 0));
+        sb.layout(1, &ps);
+        assert_eq!((sb.selected(), sb.ticked()), (Some(3), Some(3)));
+        // Bob leaves: the selection passes on, the tick does not.
+        ps.retain(|e| e.pid != 3);
+        sb.layout(1, &ps);
+        assert!(sb.selected().is_some_and(|pid| pid != 3));
+        assert_eq!(sb.ticked(), None);
+        // Ticking again, then someone else taking that id: no tick.
+        sb.move_selection(true);
+        sb.layout(1, &ps);
+        let pid = sb.ticked().expect("ticked");
+        let e = ps.iter_mut().find(|e| e.pid == pid).unwrap();
+        e.name = "eve".into();
+        sb.layout(1, &ps);
+        assert_eq!(sb.ticked(), None, "the id is someone else's now");
     }
 
     /// Shift+PgUp/PgDn move the selection a box at a time.
