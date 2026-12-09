@@ -59,7 +59,8 @@ end
 
 local function refresh()
   if S.catalog or not refresh_allowed then return end
-  if not oss.send(wire.request('catalog_req')) then return end
+  local msg = wire.request('catalog_req')
+  if not msg or not oss.send(msg) then return end
   refresh_allowed = false
   timer.after(10000, function()
     refresh_allowed = true
@@ -82,7 +83,8 @@ local function trade(action, item)
   end
   req = (req + 1) % 65536
   local id = item.item_id
-  if not oss.send(wire.request(action, req, id)) then
+  local msg = wire.request(action, req, id)
+  if not msg or not oss.send(msg) then
     S.notice, S.detail, S.error = 'Request queue full. Try again.', nil, true
     sound('refuse')
     return

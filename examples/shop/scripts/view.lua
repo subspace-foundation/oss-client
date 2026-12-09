@@ -57,7 +57,7 @@ local function wrap(ui, remaining, width, lines, opts)
     if remaining == '' then break end
     local row = remaining
     if line < lines and ui.text_width(row, opts) > width then
-      local i, finish, space = 1, 0
+      local i, finish, space = 1, 0, nil
       while i <= #remaining do
         local stop = glyph_end(remaining, i)
         if ui.text_width(remaining:sub(1, stop), opts) > width then break end
