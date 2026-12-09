@@ -63,6 +63,8 @@ local function reply(m)
   pending = nil
   timer.cancel(request_timer)
   request_timer = nil
+  -- A new trade's RESULT ends any earlier trade's wait for its INVENTORY.
+  S.traded = false
   S.waiting = false
   S.notice = status[m.status] or status[11]
   S.detail = m.message
@@ -72,8 +74,14 @@ local function reply(m)
   elseif m.action ~= 'use' then
     sound(m.action)
     -- The zone sends the trade's INVENTORY next: its money change is the
-    -- trade's, never a reward.
+    -- trade's, never a reward. If it never comes (a server breaking the
+    -- spec), the mark lapses so later changes are rewards again. The
+    -- request's timer slot is free now, so it times this too.
     S.traded, S.traded_after = true, S.inventories
+    request_timer = timer.after(2000, function()
+      request_timer = nil
+      S.traded = false
+    end)
   else
     S.activation = m.item_id
     S.serial = S.serial + 1
@@ -180,8 +188,10 @@ local function trade(action, item)
   end
   pending = { req = req, id = id, action = action }
   S.waiting, S.notice, S.detail = true, nil, nil
+  if request_timer then timer.cancel(request_timer) end
   request_timer = timer.after(4000, function()
     request_timer, pending = nil, nil
+    S.traded = false
     S.waiting = false
     S.notice, S.detail, S.error = 'No exchange reply. Check your inventory before retrying.', nil, true
   end)
@@ -339,7 +349,7 @@ local function apply(m, index)
     -- Shop 0.2: the zone says why money or exp changed, before the
     -- INVENTORY with the new totals.
     S.told = true
-    local label = m.text ~= '' and m.text or reasons[m.reason]
+    local label = m.text ~= '' and m.text or reasons[m.reason] or 'other'
     reward(m.money_delta, m.exp_delta, label)
   elseif m.msg == 'cooldown' then
     local id = m.item_id

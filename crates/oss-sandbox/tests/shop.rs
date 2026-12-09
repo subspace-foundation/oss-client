@@ -1340,7 +1340,7 @@ fn a_reward_message_is_toasted_once() {
     assert!(r.shows("Session +50") && r.shows("EXP 15"), "{:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 2);
 
-    // A loss with the zone's own text; an unknown reason says nothing more.
+    // A loss with the zone's own text; an unknown reason is shown as other.
     r.run(1000);
     r.ext(&reward(-100, 0, 4, "Fine"));
     r.ext(&inventory_exp(950, 0, &[], 15));
@@ -1352,7 +1352,7 @@ fn a_reward_message_is_toasted_once() {
     r.run(1000);
     r.ext(&reward(1, 0, 200, ""));
     assert!(
-        r.shows("+1") && !r.shows("Fine") && !r.shows("other"),
+        r.shows("+1") && !r.shows("Fine") && r.shows("other"),
         "{:?}",
         r.texts
     );
@@ -1388,4 +1388,59 @@ fn reward_messages_within_a_second_join() {
     r.run(100);
     assert!(r.shows("+65  +6 EXP") && !r.shows("kill"), "{:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 1);
+}
+
+/// A `REWARD` without text is labelled by its reason; reason 0 and values
+/// the spec doesn't name are shown as "other".
+#[test]
+fn an_unnamed_reason_is_other() {
+    let mut r = in_shop();
+    r.ext(&reward(30, 0, 0, ""));
+    assert!(r.shows("+30") && r.shows("other"), "{:?}", r.texts);
+    r.run(1000);
+    r.ext(&reward(0, 4, 9, ""));
+    assert!(r.shows("+4 EXP") && r.shows("other"), "{:?}", r.texts);
+    r.run(1000);
+    r.ext(&reward(0, 4, 2, ""));
+    assert!(r.shows("play time") && !r.shows("other"), "{:?}", r.texts);
+}
+
+/// A confirmed trade whose `INVENTORY` never comes (a server breaking the
+/// spec) doesn't hide later money changes: after two seconds the next one is
+/// a reward again.
+#[test]
+fn a_lost_trade_inventory_does_not_hide_rewards() {
+    let mut r = in_shop();
+    r.click("open");
+    r.click("buy:1");
+    r.ext(&result(1, 1, 0, 1, "Bought."));
+    r.run(3000);
+    r.ext(&inventory(1040, 0, &[]));
+    assert!(r.shows("Session +40"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 1);
+}
+
+/// Trade A is confirmed and its `INVENTORY` never comes; trade B starts at
+/// once, which takes A's lapse timer. Whether B is refused or gets no
+/// reply, the later money change is a reward again.
+#[test]
+fn a_lost_trade_inventory_lapses_behind_a_second_trade() {
+    for refused in [true, false] {
+        let mut r = in_shop();
+        r.click("open");
+        r.click("buy:1");
+        r.ext(&result(1, 1, 0, 1, "Bought."));
+        r.sent();
+        r.click("buy:1");
+        assert_eq!(r.sent().len(), 1, "B was sent");
+        if refused {
+            r.ext(&result(2, 1, 6, 1, "No."));
+        } else {
+            r.run(5000);
+            assert!(r.shows("No exchange reply"), "{:?}", r.texts);
+        }
+        r.ext(&inventory(1040, 0, &[]));
+        assert!(r.shows("Session +40"), "refused {refused}: {:?}", r.texts);
+        assert_eq!(plays(&r, "sounds/reward.wav"), 1, "refused {refused}");
+    }
 }
