@@ -12,6 +12,10 @@ page was added in `e9bc219`):
 pack-format page at 0.3.0: `cosmetic`, `ogg` and `needs_api_2`) are from spec
 commit `0af2ccb` (subspace-extensions#81).
 
+`layouts.json` (the pack-format page at 0.4.0: `[[layout]]` and the
+`load_layouts` operation) is from spec commit `0d92bfb`
+(subspace-extensions#146); the other files are unchanged at that commit.
+
 `archive_file` names in `archive.json` (`pack-format/<name>.zip`) resolve to
 `fixtures/<name>.zip` here. All of it is synthetic test data made for the spec.
 Refresh by copying the same files again; `tests/pack_vectors.rs` runs every case.
