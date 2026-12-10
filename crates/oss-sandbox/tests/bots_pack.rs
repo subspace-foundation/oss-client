@@ -1,0 +1,299 @@
+#![cfg(feature = "lua")]
+//! The `foundation.bots` pack (`packs/bots`, spec page `bots`, 0.3.0) run
+//! against the client API with a pretend clock: its window shows each bot's
+//! skill from a 0.3.0 `LIST` (and the arena's level from a 0.2.0 one), drops
+//! a `LIST` whose skills break the page's rules, and its add and set forms
+//! pick a skill with S and send it as the trailing `skill` byte.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use oss_sandbox::client::{ClientApi, ClientState, Player, Screen, UiEvent};
+use oss_sandbox::{DrawOp, Effect, Layer, Limits, Outcome, Script};
+
+const IDX: u16 = 4;
+const LIST: u8 = 0x10;
+const ADD_REQ: u8 = 0x02;
+const SET_REQ: u8 = 0x05;
+
+fn files() -> BTreeMap<String, Vec<u8>> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/bots/scripts/main.lua");
+    BTreeMap::from([("scripts/main.lua".to_string(), std::fs::read(path).unwrap())])
+}
+
+struct Run {
+    script: Script<ClientApi>,
+    now: u64,
+    sends: Vec<Vec<u8>>,
+    texts: Vec<String>,
+    buttons: Vec<String>,
+}
+
+impl Run {
+    fn new() -> Self {
+        let files = files();
+        let source = files["scripts/main.lua"].clone();
+        let api = ClientApi::new(ClientState {
+            pack_idx: IDX,
+            me: Some(Player {
+                pid: Some(1),
+                name: Some("Pilot".into()),
+                ship: Some(1),
+                freq: Some(0),
+                ..Player::default()
+            }),
+            arena_name: Some("Arena One".into()),
+            api_version: 1,
+            ..ClientState::default()
+        });
+        let limits = Limits {
+            wall_per_second: None,
+            call_time: None,
+            ..Limits::default()
+        };
+        let (script, load) = Script::load(api, &source, files, limits, 0);
+        let mut run = Self {
+            script,
+            now: 0,
+            sends: Vec::new(),
+            texts: Vec::new(),
+            buttons: Vec::new(),
+        };
+        run.take(&load);
+        run
+    }
+
+    fn take(&mut self, o: &Outcome) {
+        assert!(o.result.is_ok(), "{o:?}");
+        for e in &o.effects {
+            if let Effect::Send { pack_idx, payload } = e {
+                assert_eq!(*pack_idx, IDX);
+                self.sends.push(payload.clone());
+            }
+        }
+    }
+
+    fn run(&mut self, ms: u64) {
+        let end = self.now + ms;
+        while self.now < end {
+            self.now += 10;
+            let o = self.script.tick(0.01, self.now);
+            self.take(&o);
+            let o = self.script.advance_to(self.now);
+            self.take(&o);
+            let o = self
+                .script
+                .draw(Layer::Hud, Screen::new(1024.0, 768.0, 1.0), self.now);
+            self.take(&o);
+            self.texts.clear();
+            self.buttons.clear();
+            for e in &o.effects {
+                if let Effect::Draw { op, .. } = e {
+                    match op {
+                        DrawOp::Text { text, .. } => self.texts.push(text.clone()),
+                        DrawOp::Button { id: Some(id), .. } => self.buttons.push(id.clone()),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn key(&mut self, key: &str) {
+        let o = self.script.ui_event(
+            &UiEvent::Key {
+                key: key.into(),
+                down: true,
+            },
+            self.now,
+        );
+        self.take(&o);
+        let o = self.script.ui_event(
+            &UiEvent::Key {
+                key: key.into(),
+                down: false,
+            },
+            self.now,
+        );
+        self.take(&o);
+        self.run(10);
+    }
+
+    fn keys(&mut self, keys: &[&str]) {
+        for k in keys {
+            self.key(k);
+        }
+    }
+
+    fn click(&mut self, id: &str) {
+        assert!(
+            self.buttons.iter().any(|b| b == id),
+            "no button {id}: {:?}",
+            self.buttons
+        );
+        let o = self
+            .script
+            .ui_event(&UiEvent::Click { id: id.into() }, self.now);
+        self.take(&o);
+        self.run(10);
+    }
+
+    fn ext(&mut self, payload: &[u8]) {
+        let o = self.script.ext(payload, self.now);
+        self.take(&o);
+        self.run(10);
+    }
+
+    /// The line of the list that names `bot`.
+    fn row(&self, bot: &str) -> String {
+        self.texts
+            .iter()
+            .find(|t| t.contains(bot) && !t.starts_with("-="))
+            .unwrap_or_else(|| panic!("no row for {bot}: {:?}", self.texts))
+            .clone()
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        self.texts.iter().any(|t| t.contains(text))
+    }
+
+    fn sent(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.sends)
+    }
+}
+
+/// A bot as `LIST` has it: playing, a Spider that roams, team 1, priority 5.
+fn bot(name: &str) -> Vec<u8> {
+    let mut out = vec![2, 3, 2, 1, 0, 5, name.len() as u8];
+    out.extend_from_slice(name.as_bytes());
+    out
+}
+
+/// A `LIST` that lets the player manage bots, of `names` and no match sizes,
+/// followed by `skills` (none for a 0.2.0 zone).
+fn list(names: &[&str], skills: &[u8]) -> Vec<u8> {
+    let mut out = vec![LIST, 1, 8, names.len() as u8];
+    for n in names {
+        out.extend(bot(n));
+    }
+    out.push(0);
+    out.extend_from_slice(skills);
+    out
+}
+
+/// The window open, with a list from the zone.
+fn open_with(payload: &[u8]) -> Run {
+    let mut r = Run::new();
+    r.run(10);
+    r.key("B");
+    assert_eq!(r.sent(), vec![vec![0x01]], "opening asks for the list");
+    r.ext(payload);
+    r
+}
+
+#[test]
+fn the_list_shows_each_bots_skill() {
+    // The spec's example: Sparrow, hard.
+    let mut r = open_with(&list(&["Sparrow"], &[0x03]));
+    assert!(r.shows("Skill"), "a Skill column: {:?}", r.texts);
+    assert!(r.row("Sparrow").ends_with("hard"), "{:?}", r.row("Sparrow"));
+
+    // Three bots: the low four bits first, and the last byte's high bits
+    // unused.
+    r.ext(&list(&["Ann", "Bo", "Cy"], &[0x41, 0x00]));
+    assert!(r.row("Ann").ends_with("easy"), "{}", r.row("Ann"));
+    assert!(r.row("Bo").ends_with("expert"), "{}", r.row("Bo"));
+    assert!(r.row("Cy").ends_with("arena"), "{}", r.row("Cy"));
+}
+
+#[test]
+fn a_zone_without_skills_shows_the_arenas_level() {
+    let r = open_with(&list(&["Sparrow", "Wren"], &[]));
+    assert!(r.row("Sparrow").ends_with("arena"), "{}", r.row("Sparrow"));
+    assert!(r.row("Wren").ends_with("arena"), "{}", r.row("Wren"));
+}
+
+#[test]
+fn a_list_with_bad_skills_is_dropped_whole() {
+    let mut r = open_with(&list(&["Sparrow"], &[0x02]));
+    assert!(r.row("Sparrow").ends_with("normal"));
+    // A skill of 5, then a skills block one byte short: each LIST is dropped
+    // and the window keeps the last good one.
+    r.ext(&list(&["Wren"], &[0x05]));
+    r.ext(&list(&["Ann", "Bo", "Cy"], &[0x21]));
+    r.ext(&list(&["Dee", "Eve"], &[0x52]));
+    assert!(r.row("Sparrow").ends_with("normal"), "{:?}", r.texts);
+    for gone in ["Wren", "Ann", "Dee"] {
+        assert!(!r.shows(gone), "{gone}: {:?}", r.texts);
+    }
+}
+
+#[test]
+fn the_add_form_picks_a_skill_and_sends_it_last() {
+    let mut r = open_with(&list(&[], &[]));
+    r.key("A");
+    assert!(r.buttons.iter().any(|b| b == "skill"), "{:?}", r.buttons);
+    assert!(
+        r.shows("arena"),
+        "the arena's level to start: {:?}",
+        r.texts
+    );
+
+    // A deploy without a pick asks for the arena's level: skill 0.
+    r.key("D");
+    assert_eq!(r.sent(), vec![vec![ADD_REQ, 1, 2, 0, 0, 5, 0, 0]]);
+
+    // S steps easy, normal, hard; the spec's example: a Spider that roams
+    // on team 1, "Sparrow", hard.
+    r.key("A");
+    r.keys(&["3", "S", "S", "S"]);
+    assert!(r.shows("hard"), "{:?}", r.texts);
+    r.keys(&["T", "1", "T", "N", "S", "P", "A", "R", "R", "O", "W", "Esc"]);
+    r.key("D");
+    let mut want = vec![ADD_REQ, 3, 2, 1, 0, 5, 7];
+    want.extend_from_slice(b"Sparrow");
+    want.push(3);
+    assert_eq!(r.sent(), vec![want]);
+
+    // A patrol's skill comes after its route; S wraps from expert to arena.
+    r.key("A");
+    // The form keeps the last bot's fields: ship 3, team 1, "Sparrow", hard.
+    r.keys(&["R", "R", "S"]);
+    assert!(r.shows("expert"), "{:?}", r.texts);
+    r.keys(&["W", "1", "0", "N", "2", "0", "W", "D"]);
+    let mut want = vec![ADD_REQ, 3, 4, 1, 0, 5, 7];
+    want.extend_from_slice(b"Sparrow");
+    want.extend_from_slice(&[1, 10, 0, 20, 0, 4]);
+    assert_eq!(r.sent(), vec![want]);
+    r.key("A");
+    r.key("S");
+    assert!(r.shows("arena"), "{:?}", r.texts);
+}
+
+#[test]
+fn the_set_form_changes_a_skill() {
+    let mut r = open_with(&list(&["Sparrow"], &[0x03]));
+    r.click("set:Sparrow");
+    assert!(
+        r.shows("hard"),
+        "the form starts at the bot's skill: {:?}",
+        r.texts
+    );
+    assert!(r.shows("next starts"), "{:?}", r.texts);
+    r.key("S");
+    assert!(r.shows("expert"), "{:?}", r.texts);
+    r.keys(&["T", "2", "T", "P", "8", "D"]);
+    // The spec's example: "Sparrow", team 2, priority 8, expert.
+    let mut want = vec![SET_REQ, 7];
+    want.extend_from_slice(b"Sparrow");
+    want.extend_from_slice(&[2, 0, 8, 4]);
+    assert_eq!(r.sent(), vec![want]);
+
+    // Back to the arena's level: S from expert wraps to 0.
+    r.click("set:Sparrow");
+    r.keys(&["S", "S", "D"]);
+    let mut want = vec![SET_REQ, 7];
+    want.extend_from_slice(b"Sparrow");
+    want.extend_from_slice(&[1, 0, 5, 0]);
+    assert_eq!(r.sent(), vec![want]);
+}
