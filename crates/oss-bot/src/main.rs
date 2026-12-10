@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use oss_bot::arena;
 use oss_bot::behave::{self, Behaviour, Brain};
 use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
-use oss_bot::perception::{Knobs, Perception};
+use oss_bot::perception::{Knobs, Overrides, Perception, Senses};
 use oss_bot::probe::{self, Manoeuvre, PHASE_TICKS, Trace};
 use oss_sandbox::client::{PackSettings, Player as PackPlayer};
 use oss_session::map::{MapCache, default_cache_dir};
@@ -108,16 +108,20 @@ Options:
                          there when a phase ends more than 600 pixels away
   --die-every <secs>     Report a death every n seconds, killed by the first
                          other player in the arena (for timing kill messages)
+  --senses <how>         human (default): the brain learns what the network
+                         says late and reacts like a player, so it can be
+                         snuck up on; machine: no added delay or reaction
+                         time, and every ship the zone sends. Either way it
+                         never sees a cloaked enemy, nor a stealthed one off
+                         screen. Each setting below goes over the profile:
   --perceive-ms <ms>     How late the brain learns what the network says
-                         (default 100): a bot on the zone's own host would
-                         otherwise see everything before any player could
+                         (human 100, machine 0)
   --react-ms <ms>        How long before the brain acts on a ship coming into
-                         view or changing course (default 300)
+                         view or changing course (human 300, machine 0)
   --react-spread-ms <ms> How much the reaction time varies, either way
-                         (default 80)
-  --aware-px <px>        How far the brain sees other ships (default 900);
-                         it never sees a cloaked enemy, nor a stealthed one
-                         off screen
+                         (human 80, machine 0)
+  --aware-px <px>        How far the brain sees other ships (human 900,
+                         machine as far as the zone sends)
   --trace <file>         Write every position sent and received, with the
                          wall clock, as CSV (one bot only; see
                          docs/latency-audit.md)
@@ -173,11 +177,20 @@ struct Options {
     fire_every: u32,
     start: Option<(i32, i32)>,
     die_every: Option<Duration>,
-    /// What the brain may know, and how late (`--perceive-ms`, `--react-ms`,
-    /// `--react-spread-ms`, `--aware-px`).
-    perception: Knobs,
+    /// How the brain senses the arena (`--senses`), and each setting given
+    /// over it (`--perceive-ms`, `--react-ms`, `--react-spread-ms`, `--aware-px`).
+    senses: Senses,
+    senses_over: Overrides,
     trace: Option<PathBuf>,
     poll: Duration,
+}
+
+impl Options {
+    /// The perception settings: the `--senses` profile, with each setting
+    /// given on its own over it.
+    fn perception(&self) -> Knobs {
+        self.senses_over.over(self.senses.knobs())
+    }
 }
 
 /// A whole number of milliseconds, at most 10 seconds.
@@ -235,7 +248,8 @@ fn parse_args(
         fire_every: 0,
         start: None,
         die_every: None,
-        perception: Knobs::default(),
+        senses: Senses::Human,
+        senses_over: Overrides::default(),
         trace: None,
         poll: Duration::from_millis(5),
     };
@@ -349,20 +363,25 @@ fn parse_args(
                     .ok_or("--die-every must be seconds")?;
                 o.die_every = Some(Duration::from_secs_f64(s));
             }
-            "--perceive-ms" => {
-                o.perception.perceive_ms = ms(&value("--perceive-ms")?, "--perceive-ms")?
+            "--senses" => {
+                o.senses =
+                    Senses::parse(&value("--senses")?).ok_or("--senses must be human or machine")?
             }
-            "--react-ms" => o.perception.react_ms = ms(&value("--react-ms")?, "--react-ms")?,
+            "--perceive-ms" => {
+                o.senses_over.perceive_ms = Some(ms(&value("--perceive-ms")?, "--perceive-ms")?)
+            }
+            "--react-ms" => o.senses_over.react_ms = Some(ms(&value("--react-ms")?, "--react-ms")?),
             "--react-spread-ms" => {
-                o.perception.react_spread_ms =
-                    ms(&value("--react-spread-ms")?, "--react-spread-ms")?
+                o.senses_over.react_spread_ms =
+                    Some(ms(&value("--react-spread-ms")?, "--react-spread-ms")?)
             }
             "--aware-px" => {
-                o.perception.aware_px = value("--aware-px")?
+                o.senses_over.aware_px = value("--aware-px")?
                     .parse()
                     .ok()
                     .filter(|&px: &u32| (1..=16384).contains(&px))
                     .map(f64::from)
+                    .map(Some)
                     .ok_or("--aware-px must be pixels, 1 to 16384")?
             }
             "--trace" => o.trace = Some(PathBuf::from(value("--trace")?)),
@@ -1329,7 +1348,7 @@ fn main() {
             dead: Default::default(),
             probe,
             brain: None,
-            perception: Perception::new(opts.perception, seed.rotate_left(7) | 1),
+            perception: Perception::new(opts.perception(), seed.rotate_left(7) | 1),
         });
     }
     log::info!("{} bot(s) connecting to {}", bots.len(), opts.server);
@@ -1738,15 +1757,15 @@ mod tests {
     }
 
     #[test]
-    fn perception_defaults_to_normal_and_takes_its_knobs() {
+    fn perception_defaults_to_human_and_takes_each_setting_over_its_profile() {
         let o = parse("--server x:1").unwrap().unwrap();
-        assert_eq!(o.perception, Knobs::default());
+        assert_eq!(o.perception(), Knobs::default());
         let o =
             parse("--server x:1 --perceive-ms 50 --react-ms 0 --react-spread-ms 0 --aware-px 1200")
                 .unwrap()
                 .unwrap();
         assert_eq!(
-            o.perception,
+            o.perception(),
             Knobs {
                 perceive_ms: 50,
                 react_ms: 0,
@@ -1754,6 +1773,17 @@ mod tests {
                 aware_px: 1200.0
             }
         );
+        let machine = parse("--server x:1 --senses machine").unwrap().unwrap();
+        assert_eq!(machine.perception(), Knobs::machine());
+        // A setting goes over the profile, given before it or after.
+        for args in [
+            "--server x:1 --react-ms 200 --senses machine",
+            "--server x:1 --senses machine --react-ms 200",
+        ] {
+            let k = parse(args).unwrap().unwrap().perception();
+            assert_eq!((k.react_ms, k.perceive_ms), (200, 0), "{args}");
+        }
+        assert!(parse("--server x:1 --senses robot").is_err());
         assert!(parse("--server x:1 --react-ms 10001").is_err());
         assert!(parse("--server x:1 --perceive-ms -5").is_err());
         assert!(parse("--server x:1 --aware-px 0").is_err());

@@ -38,7 +38,8 @@ const SPEED_EVENT: f64 = 120.0;
 /// Reports held per player at most; more means the clock went wrong.
 const MAX_HELD: usize = 256;
 
-/// The perception settings, which difficulty levels set.
+/// The perception settings. A [`Senses`] profile gives them all, and each can
+/// be set on its own over it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Knobs {
     pub perceive_ms: u32,
@@ -60,14 +61,66 @@ impl Default for Knobs {
 }
 
 impl Knobs {
-    /// No delay, no reaction time, unlimited awareness: the brain sees what
-    /// the session has as soon as it has it.
-    pub fn instant() -> Self {
+    /// The [`Senses::Machine`] profile: no delay, no reaction time, and
+    /// awareness as far as the zone sends. It still sees only what a client
+    /// shows: no cloaked enemy, nor a stealthed one off screen.
+    pub fn machine() -> Self {
         Self {
             perceive_ms: 0,
             react_ms: 0,
             react_spread_ms: 0,
             aware_px: f64::INFINITY,
+        }
+    }
+}
+
+/// How a bot senses the arena: like a player (the default), or as fast as
+/// what the client is sent allows, for fighting the bot itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Senses {
+    /// Perceived delay, reaction time and a limited view, as a player has.
+    #[default]
+    Human,
+    /// No added delay or reaction time, and everything the zone sends, short
+    /// of what a client would not show.
+    Machine,
+}
+
+impl Senses {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "human" => Some(Self::Human),
+            "machine" => Some(Self::Machine),
+            _ => None,
+        }
+    }
+
+    /// The profile's settings.
+    pub fn knobs(self) -> Knobs {
+        match self {
+            Self::Human => Knobs::default(),
+            Self::Machine => Knobs::machine(),
+        }
+    }
+}
+
+/// Settings given one by one, over a [`Senses`] profile.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Overrides {
+    pub perceive_ms: Option<u32>,
+    pub react_ms: Option<u32>,
+    pub react_spread_ms: Option<u32>,
+    pub aware_px: Option<f64>,
+}
+
+impl Overrides {
+    /// `base` with each setting given here in its place.
+    pub fn over(&self, base: Knobs) -> Knobs {
+        Knobs {
+            perceive_ms: self.perceive_ms.unwrap_or(base.perceive_ms),
+            react_ms: self.react_ms.unwrap_or(base.react_ms),
+            react_spread_ms: self.react_spread_ms.unwrap_or(base.react_spread_ms),
+            aware_px: self.aware_px.unwrap_or(base.aware_px),
         }
     }
 }
@@ -283,8 +336,8 @@ mod tests {
     }
 
     #[test]
-    fn instant_knobs_show_a_report_at_once() {
-        let mut p = Perception::new(Knobs::instant(), 1);
+    fn machine_senses_show_a_report_at_once() {
+        let mut p = Perception::new(Senses::Machine.knobs(), 1);
         p.report(3, 1, &pos(8100, 8000, 0, 0), 0, 0.0);
         let v = view(&mut p, 0.0);
         assert_eq!((v.len(), v[0].x, v[0].pid), (1, 8100.0, 3));
@@ -364,6 +417,43 @@ mod tests {
         assert_eq!(times(1), Some(a), "the same seed, the same time");
         let all: std::collections::BTreeSet<_> = (1..20).filter_map(times).collect();
         assert!(all.len() > 3, "a spread of times: {all:?}");
+    }
+
+    #[test]
+    fn machine_senses_see_far_but_no_more_than_a_client_shows() {
+        let mut p = Perception::new(Senses::Machine.knobs(), 1);
+        p.report(1, 1, &pos(8000, 12000, 0, 0), 0, 0.0); // 4000 px away
+        let mut cloaked = pos(8100, 8000, 0, 0);
+        cloaked.status = status::CLOAK;
+        p.report(2, 1, &cloaked, 0, 0.0);
+        let mut stealth_far = pos(8800, 8000, 0, 0);
+        stealth_far.status = status::STEALTH;
+        p.report(3, 1, &stealth_far, 0, 0.0);
+        let pids: Vec<i16> = view(&mut p, 0.0).iter().map(|o| o.pid).collect();
+        assert_eq!(pids, vec![1]);
+    }
+
+    #[test]
+    fn each_setting_goes_over_the_profile_on_its_own() {
+        let o = Overrides {
+            react_ms: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            o.over(Senses::Human.knobs()),
+            Knobs {
+                react_ms: 0,
+                ..Knobs::default()
+            }
+        );
+        let o = Overrides {
+            aware_px: Some(900.0),
+            ..Default::default()
+        };
+        assert_eq!(o.over(Senses::Machine.knobs()).aware_px, 900.0);
+        assert_eq!(o.over(Senses::Machine.knobs()).perceive_ms, 0);
+        assert_eq!(Senses::parse("machine"), Some(Senses::Machine));
+        assert_eq!(Senses::parse("robot"), None);
     }
 
     #[test]
