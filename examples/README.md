@@ -14,7 +14,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.0 | `751b8331799e15a58bdfe7c5fdad43eb130b77aee668be02d79c1bd2650f1d84` |
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
 | [Skins](skins) | `example.skins` | 1.0.0 | `dd4a2567cce42e5d50d97634d41db5e3a1afa5a69b5bb3bfb44826fd0402901c` |
-| [Time Trial](time-trial) | `foundation.time-trial` | 1.3.0 | `248014db8e8f56449fbe279d97270ff37e348581be9e9d6ce1873cbc70bea65c` |
+| [Time Trial](time-trial) | `foundation.time-trial` | 1.4.0 | `c2467f3f0aa57f5708b62fe5f917975b293e8292474d197e4934384d07e0ebc8` |
 | [Hill](hill) | `foundation.hill` | 1.1.0 | `5ae2edd570a3da4b474e2c29b75f0409af877b93015f6c53626356c2b2fcf967` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.1 | `352bcef8db24534d7948a6990b31bd9e989c7ea2e03dac91c495d072f921348d` |
 | [Name Effects](name-fx) | `foundation.name-fx` | 1.2.0 | `aea6c45c259daa4249bd9f5f22341ea97d40a8671533b599d2c06d08d5c51222` |
@@ -81,7 +81,12 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   Best times, splits and the ghost are kept per zone with `oss.save`. Courses come from the
   zone first: staff the zone lets configure the pack press PgUp (or F8) for Setup, lay a course
   with Insert, Delete and End, and it is saved in the zone's pack settings for everyone in the
-  arena (oss-server's `packsettings` module; spec page `pack-settings`). Without a zone course,
+  arena (oss-server's `packsettings` module; spec page `pack-settings`). From 1.4.0 an arena's
+  owner can also place its course on the arena's map through a feature's pack choices, which the
+  zone writes to the same settings: `feature.start` (the start line, two tiles), `feature.gates`
+  (the checkpoints, in order) and `feature.finish` (a finish line, if the lap does not end back
+  at the start), each tiles `tx,ty` separated by `;`. That "Arena course" is listed with the
+  zone's courses, and a value not in that form is skipped. Without a zone course,
   they come by arena name from `scripts/courses.lua` (one is included for the bundled `scf`
   arena, and three for Wormhole's `race` arena). An arena may list several courses: every START is drawn and the
   one you fly through is the one you race, each with its own best. A course may have a finish
