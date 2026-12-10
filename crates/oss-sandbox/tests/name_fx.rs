@@ -77,6 +77,8 @@ struct Run {
     now: u64,
     sends: Vec<Vec<u8>>,
     bursts: Vec<Layer>,
+    /// Each burst's particle count, in the order of `bursts`.
+    burst_counts: Vec<u32>,
     hud_draws: usize,
     /// What the last run of the under hook drew: each shape's key.
     under: Vec<String>,
@@ -118,6 +120,7 @@ impl Run {
             now: 0,
             sends: Vec::new(),
             bursts: Vec::new(),
+            burst_counts: Vec::new(),
             hud_draws: 0,
             under: Vec::new(),
             under_at: Vec::new(),
@@ -135,7 +138,10 @@ impl Run {
                     assert_eq!(*pack_idx, IDX);
                     self.sends.push(payload.clone());
                 }
-                Effect::Burst(b) => self.bursts.push(b.layer),
+                Effect::Burst(b) => {
+                    self.bursts.push(b.layer);
+                    self.burst_counts.push(b.count);
+                }
                 Effect::Draw { layer, .. } => assert_ne!(*layer, Layer::World),
                 _ => {}
             }
@@ -378,10 +384,11 @@ fn pilot_w(pid: i64, dx: f64, dy: f64, w: f64) -> Player {
     }
 }
 
-/// Flames are a band of fire along the name, drawn pixel for pixel: pieces of
-/// the strip, each drawn at exactly its own size, side by side from just
-/// before the name to just after it, its base behind the letters, all of one
-/// frame that changes as the fire flickers.
+/// Flames are a band of fire standing on the name, drawn pixel for pixel:
+/// pieces of the strip, each drawn at exactly its own size, side by side from
+/// just before the name to just after it, its base on the letters' tops and
+/// rising about a letter's height above them, all of one frame that changes
+/// as the fire flickers.
 #[test]
 fn flames_are_the_strip_tiled_pixel_for_pixel_along_the_name() {
     for (w, pieces) in [
@@ -409,13 +416,16 @@ fn flames_are_the_strip_tiled_pixel_for_pixel_along_the_name() {
             for s in &band {
                 let [sx, sy, sw, sh] = s.src.expect("a piece of the strip");
                 assert_eq!((s.w, s.h), (sw, sh), "drawn at its own size: {s:?}");
-                assert_eq!(sh, 28.0);
+                assert_eq!(sh, 16.0);
                 assert!(sx >= 0.0 && sx + sw <= 256.0, "{s:?}");
-                assert_eq!(sy % 28.0, 0.0, "a whole frame: {s:?}");
+                assert_eq!(sy % 16.0, 0.0, "a whole frame: {s:?}");
                 assert_eq!(s.x, x, "side by side: {s:?}");
-                assert_eq!(s.y + s.h, 12.0 + 9.0, "its base behind the letters: {s:?}");
+                // The label's top is at 12: the band's base 3 below it, on the
+                // capitals' tops, and its top 13 above it.
+                assert_eq!(s.y + s.h, 12.0 + 3.0, "its base on the letters: {s:?}");
+                assert_eq!(s.y, 12.0 - 13.0, "rising above the name: {s:?}");
                 x += sw;
-                frames.insert(sy as i64 / 28);
+                frames.insert(sy as i64 / 16);
             }
             assert_eq!(
                 x,
@@ -526,4 +536,26 @@ fn the_decoder_passes_the_spec_vectors() {
         assert_eq!(entries, want_entries, "{id}");
     }
     assert_eq!(n, 19, "decode cases");
+}
+
+/// A short name's flames send up fewer embers, so its few pixels of fire
+/// aren't lost among sparks; a long name's send the most, 6 a burst.
+#[test]
+fn a_short_names_flames_send_fewer_embers() {
+    for (w, most) in [(24.0, 1u32), (60.0, 3), (200.0, 6)] {
+        let mut r = Run::new(vec![pilot_w(2, 0.0, 0.0, w)]);
+        r.ext(&entries(ALL, &[(2, 1)]));
+        r.run(3000);
+        assert!(!r.burst_counts.is_empty(), "embers for a {w}-wide name");
+        assert!(
+            r.burst_counts.iter().all(|&n| n >= 1 && n <= most),
+            "a {w}-wide name: {:?}",
+            r.burst_counts
+        );
+        assert!(
+            r.burst_counts.contains(&most),
+            "a {w}-wide name: {:?}",
+            r.burst_counts
+        );
+    }
 }

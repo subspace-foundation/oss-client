@@ -278,8 +278,10 @@ end
 
 local BURSTS = {
   [1] = function(b, k) -- embers rising from the flames
-    return { x = b.x + b.w * hash(k, CLOCK, 1), y = b.y + b.h * 0.3, image = IMG.spark,
-      count = 6, speed = { 25, 60 }, angle = { -2.1, -1.0 }, life = { 0.5, 1.0 },
+    return { x = b.x + b.w * hash(k, CLOCK, 1), y = b.y - FLAME_RISE * 0.5, image = IMG.spark,
+      -- fewer on a short name, so its few pixels of fire aren't lost in sparks
+      count = math.max(1, math.min(6, math.floor(b.w / 18))), speed = { 25, 60 },
+      angle = { -2.1, -1.0 }, life = { 0.5, 1.0 },
       scale = { 0.8, 0.2 }, color = '#ffb347', blend = 'add', gravity = -40 }
   end,
   [2] = function(b, k) -- glints
@@ -333,19 +335,22 @@ end
 
 SHAPES = {}
 
--- Flames: a band of fire along the name, from `flames.png` (PixelLab art:
--- examples/name-fx.ART.md), its base behind the letters' lower half. The
--- band is drawn pixel for pixel, never scaled: a name is filled with pieces
--- of the strip, its own two ends at the name's ends and, for a name longer
--- than those, a stretch of its middle repeated between them. Pieces meet
--- where the flames are low (FLAME_TALL), so the joins hide among the
--- tongues. The 8 frames loop at FLAME_FPS, each name from its own frame.
-local FLAME_W, FLAME_H, FLAME_FRAMES = 256, 28, 8 -- one frame; frames one under another
+-- Flames: a band of fire standing on the name, from `flames.png` (PixelLab
+-- art: examples/name-fx.ART.md): its bright base on the letters' tops and
+-- its tongues rising about a letter's height above them. The band is drawn
+-- pixel for pixel, never scaled: a name is filled with pieces of the strip,
+-- its own two ends at the name's ends and, for a name longer than those, a
+-- stretch of its middle repeated between them. Pieces meet where the flames
+-- are low (FLAME_TALL), so the joins hide among the tongues. The 8 frames
+-- loop at FLAME_FPS, each name from its own frame.
+local FLAME_W, FLAME_H, FLAME_FRAMES = 256, 16, 8 -- one frame; frames one under another
 local FLAME_FPS = 10
+local FLAME_BASE = 3   -- the band's bottom row, down from the label's top: on the capitals' tops
+FLAME_RISE = FLAME_H - FLAME_BASE -- how far it reaches above the label (a global, for the embers)
 -- How tall the flames stand at each column of the strip, 0 to 9, over all
 -- its frames (measured from flames.png).
-local FLAME_TALL = '0123333578766555644337887654456654444567987645666544456777664543345544588887544344555356777665355557898754467876675244665446998866446533566456777776444444655447887533567775444543477775345533454336688864332456554358887644664566667767889964576455678876322110'
-local FLAME_L, FLAME_R = 116, 135 -- a long name keeps the strip up to x 116 and from x 135
+local FLAME_TALL = '0134444688988877876548998876668876666788998866788876578998877864567766699998765567777557998887477778999876678988775366877657999987668744777668999888666566777668988755788986666764689987568745675558999876554677776458999966986677779888999967788678899987533210'
+local FLAME_L, FLAME_R = 115, 135 -- a long name keeps the strip up to x 115 and from x 135
 local FLAME_MID = { 64, 140 }     -- repeated between them: the strip from x 64, 140 wide
 local FLAME_OVER = 3              -- the band reaches this far past each end of the name
 
@@ -388,7 +393,7 @@ SHAPES[1] = function(ops, key, b, a, k)
   halo(ops, key, b, '#ff5a18', a * 0.3, 9, 1.3)
   local w = math.floor(b.w + 0.5) + 2 * FLAME_OVER
   local frame = math.floor(CLOCK * FLAME_FPS + k * FLAME_FRAMES) % FLAME_FRAMES
-  local top = math.floor(b.h * 0.75 + 0.5) - FLAME_H
+  local top = FLAME_BASE - FLAME_H
   local x = -FLAME_OVER
   for i, piece in ipairs(flame_pieces(w)) do
     img(ops, key .. 'f' .. i, IMG.flames, x, top, piece[2], FLAME_H, {
