@@ -160,14 +160,45 @@ pub struct Feature {
     pub pack_settings: BTreeMap<String, PackChoice>,
 }
 
-/// One `[pack_settings]` entry. This version defines one kind: `layout`, a
-/// `choice` whose choices are the embedded pack's `[[layout]]` ids.
+/// One `[pack_settings]` entry: `layout`, a `choice` whose choices are the
+/// embedded pack's `[[layout]]` ids, or (feature-bundle 0.7.0) a `point` or
+/// a `path` of tiles on the arena's map under any other key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackChoice {
-    /// Always `choice` in this version.
+    /// `choice`, `point` or `path`.
     pub ty: String,
-    /// Always `layouts` in this version.
-    pub from: String,
+    /// `layouts` for a `choice`; `None` otherwise.
+    pub from: Option<String>,
+    /// A `path`'s `min` and `max` tiles, defaults filled in; `None` otherwise.
+    pub tiles: Option<(u32, u32)>,
+}
+
+impl PackChoice {
+    /// A `point` or `path` choice as the setting it is checked as, its range
+    /// its entry's; `None` for a `choice`.
+    fn as_setting(&self, key: &str) -> Option<module_toml::Setting> {
+        let ty = match self.ty.as_str() {
+            "point" => "point",
+            "path" => "path",
+            _ => return None,
+        };
+        Some(module_toml::Setting {
+            key: key.to_string(),
+            ty,
+            min: self.tiles.map(|(lo, _)| f64::from(lo)),
+            max: self.tiles.map(|(_, hi)| f64::from(hi)),
+            choices: Vec::new(),
+        })
+    }
+}
+
+/// A pack choice key (feature-bundle 0.7.0): 1 to 24 of `a`–`z`, `0`–`9`
+/// and `_`, beginning with a letter.
+fn is_choice_key(k: &str) -> bool {
+    (1..=24).contains(&k.len())
+        && k.as_bytes()[0].is_ascii_lowercase()
+        && k.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 impl Feature {
@@ -542,9 +573,11 @@ fn written(v: &Value) -> String {
     }
 }
 
-/// `[pack_settings]` (feature-bundle 0.5.0), as the page's messages order it:
-/// the table, then `bad_requires` without a pack, then each entry in byte
-/// order of its key, `type` before `from` and an unknown member last.
+/// `[pack_settings]` (feature-bundle 0.5.0, 0.7.0), as the page's messages
+/// order it: the table, then `bad_requires` without a pack, then each entry
+/// in byte order of its key (the key rule, at most 8): `type`, whether its
+/// kind fits the key, `from` or a path's `min`, `max` and `min` over `max`,
+/// and an unknown member last.
 fn pack_settings_table(v: Option<&Value>, pack: bool) -> R<BTreeMap<String, PackChoice>> {
     let mut out = BTreeMap::new();
     let Some(v) = v else {
@@ -565,36 +598,64 @@ fn pack_settings_table(v: Option<&Value>, pack: bool) -> R<BTreeMap<String, Pack
         Value::String(t) => t.clone(),
         other => written(other),
     };
-    for k in sorted_keys(t) {
-        if k != "layout" {
+    for (i, k) in sorted_keys(t).into_iter().enumerate() {
+        if !is_choice_key(k) || i >= 8 {
             return Err(bad_pack_settings("pack_settings", k));
         }
         let e = t[k]
             .as_table()
             .ok_or_else(|| bad_pack_settings("pack_settings", k))?;
         let f = format!("pack_settings.{k}");
-        for (m, want) in [("type", "choice"), ("from", "layouts")] {
-            match e.get(m) {
-                None => return Err(bad_pack_settings(&f, m)),
-                Some(v) if v.as_str() != Some(want) => {
-                    return Err(bad_pack_settings(&f, shown(v)));
-                }
-                Some(_) => {}
-            }
+        let ty = match e.get("type") {
+            None => return Err(bad_pack_settings(&f, "type")),
+            Some(v) => match v.as_str() {
+                Some(ty @ ("choice" | "point" | "path")) => ty,
+                _ => return Err(bad_pack_settings(&f, shown(v))),
+            },
+        };
+        if (ty == "choice") != (k == "layout") {
+            return Err(bad_pack_settings("pack_settings", k));
         }
+        let mut choice = PackChoice {
+            ty: ty.into(),
+            from: None,
+            tiles: None,
+        };
+        let members: &[&str] = match ty {
+            "choice" => {
+                match e.get("from") {
+                    None => return Err(bad_pack_settings(&f, "from")),
+                    Some(v) if v.as_str() != Some("layouts") => {
+                        return Err(bad_pack_settings(&f, shown(v)));
+                    }
+                    Some(_) => {}
+                }
+                choice.from = Some("layouts".into());
+                &["type", "from"]
+            }
+            "point" => &["type"],
+            _ => {
+                let count = |m: &str, default: u32| match e.get(m) {
+                    None => Ok(default),
+                    Some(Value::Integer(n)) if (2..=64).contains(n) => Ok(*n as u32),
+                    Some(v) => Err(bad_pack_settings(&f, shown(v))),
+                };
+                let lo = count("min", 2)?;
+                let hi = count("max", 64)?;
+                if lo > hi {
+                    return Err(bad_pack_settings(&f, lo));
+                }
+                choice.tiles = Some((lo, hi));
+                &["type", "min", "max"]
+            }
+        };
         if let Some(m) = sorted_keys(e)
             .into_iter()
-            .find(|m| !matches!(m.as_str(), "type" | "from"))
+            .find(|m| !members.contains(&m.as_str()))
         {
             return Err(bad_pack_settings(&f, m));
         }
-        out.insert(
-            k.clone(),
-            PackChoice {
-                ty: "choice".into(),
-                from: "layouts".into(),
-            },
-        );
+        out.insert(k.clone(), choice);
     }
     Ok(out)
 }
@@ -695,6 +756,16 @@ fn check_owner(f: &Feature, settings: &[module_toml::Setting]) -> R<()> {
         let Some(s) = settings.iter().find(|s| s.key.eq_ignore_ascii_case(k)) else {
             return Err(owner_mismatch(k, "the module has no such setting."));
         };
+        owner_entry_fits(k, lim, s)?;
+    }
+    Ok(())
+}
+
+/// One `[owner] settings` entry against the setting it names: its members
+/// allowed for the type, each within its own end of the setting's range, and
+/// `min` at most `max`.
+fn owner_entry_fits(k: &str, lim: &OwnerSetting, s: &module_toml::Setting) -> R<()> {
+    {
         let not_allowed =
             |m: &str| owner_mismatch(k, format!("{m} is not allowed for a {} setting.", s.ty));
         for (m, given) in [("min", lim.min), ("max", lim.max)] {
@@ -1529,7 +1600,7 @@ fn check_pack(p: &PackRef, at: &str, zip_bytes: &[u8]) -> R<PackInfo> {
 /// some, and the `[owner]` entries that name a pack choice fit it.
 fn check_pack_choices(f: &Feature, p: &PackInfo) -> R<()> {
     for (k, c) in &f.pack_settings {
-        if c.from == "layouts" && p.layouts.is_empty() {
+        if c.from.as_deref() == Some("layouts") && p.layouts.is_empty() {
             return Err(Bad::new(
                 "no_layouts",
                 Some("pack_settings"),
@@ -1548,6 +1619,16 @@ fn check_pack_choices(f: &Feature, p: &PackInfo) -> R<()> {
         .iter()
         .filter(|(k, _)| f.pack_choice(k).is_some())
     {
+        // a point or path: as that setting, its range its entry's (0.7.0)
+        let choice = f
+            .pack_settings
+            .iter()
+            .find(|(p, _)| p.eq_ignore_ascii_case(k))
+            .map(|(_, c)| c);
+        if let Some(s) = choice.and_then(|c| c.as_setting(k)) {
+            owner_entry_fits(k, lim, &s)?;
+            continue;
+        }
         for (m, given) in [("min", lim.min.is_some()), ("max", lim.max.is_some())] {
             if given {
                 return Err(owner_mismatch(
