@@ -37,6 +37,17 @@ const TURN_EVENT_DEG: f64 = 20.0;
 const SPEED_EVENT: f64 = 120.0;
 /// Reports held per player at most; more means the clock went wrong.
 const MAX_HELD: usize = 256;
+/// Reports nearer together than this do not update the turn estimate, in
+/// milliseconds: their velocities differ by little but noise.
+const MIN_TURN_MS: f64 = 40.0;
+/// Below this speed a ship's turn is not estimated, in pixels per second:
+/// the direction of a slow velocity is mostly noise.
+const MIN_TURN_SPEED: f64 = 40.0;
+/// The fastest turn believed, in radians per second. Steering turns a
+/// velocity by at most a few radians a second; a bounce off a wall turns it
+/// by up to half a turn between two reports, which is far more, and resets
+/// the estimate.
+const MAX_TURN: f64 = 8.0;
 
 /// The perception settings. A [`Senses`] profile gives them all, and each can
 /// be set on its own over it.
@@ -152,10 +163,13 @@ struct Seen {
 }
 
 impl Seen {
-    /// Carried forward along its velocity to `now_ms`.
-    fn at(&self, now_ms: f64) -> (f64, f64) {
+    /// Carried forward to `now_ms` along its velocity, turning at `turn`
+    /// radians per second ([`crate::aim::arc`]): where it is and its
+    /// velocity.
+    fn at(&self, now_ms: f64, turn: f64) -> (f64, f64, f64, f64) {
         let dt = ((now_ms - self.at_ms) / 1000.0).max(0.0);
-        (self.x + self.vx * dt, self.y + self.vy * dt)
+        let (dx, dy, vx, vy) = crate::aim::arc(self.vx, self.vy, turn, dt);
+        (self.x + dx, self.y + dy, vx, vy)
     }
 
     /// Whether `next` is a change the brain must react to.
@@ -189,6 +203,39 @@ struct Track {
     /// looked: when it may be shown, after the reaction time. `None` while out
     /// of view.
     in_view_at: Option<f64>,
+    /// How fast its velocity turns, in radians per second (the sign as
+    /// [`crate::behave::Other::turn`]), estimated from the reports shown.
+    turn: f64,
+}
+
+impl Track {
+    /// Shows `seen` to the brain, updating the turn estimate.
+    fn show(&mut self, seen: Seen) {
+        self.turn = match self.shown {
+            Some(was) if seen.at_ms - was.at_ms < MIN_TURN_MS => self.turn,
+            Some(was)
+                if was.vx.hypot(was.vy) >= MIN_TURN_SPEED
+                    && seen.vx.hypot(seen.vy) >= MIN_TURN_SPEED =>
+            {
+                let dt = (seen.at_ms - was.at_ms) / 1000.0;
+                let cross = was.vx * seen.vy - was.vy * seen.vx;
+                let dot = was.vx * seen.vx + was.vy * seen.vy;
+                let angle = cross.atan2(dot);
+                let w = angle / dt;
+                // More than a quarter turn between two reports is a bounce,
+                // a hit or a reversal, however far apart they are.
+                if w.abs() > MAX_TURN || angle.abs() > std::f64::consts::FRAC_PI_2 {
+                    0.0
+                } else {
+                    // Half the old estimate, half the new: one jerky report
+                    // does not swing the aim.
+                    (self.turn + w) / 2.0
+                }
+            }
+            _ => 0.0,
+        };
+        self.shown = Some(seen);
+    }
 }
 
 /// The brain's view of the other players.
@@ -272,13 +319,13 @@ impl Perception {
                     (None, true) => {
                         t.pending = Some((due + reaction(&mut self.rng, react, spread), seen))
                     }
-                    (None, false) => t.shown = Some(seen),
+                    (None, false) => t.show(seen),
                 }
             }
             if let Some((at, seen)) = t.pending
                 && at <= now_ms
             {
-                t.shown = Some(seen);
+                t.show(seen);
                 t.pending = None;
             }
             if t.dead_after_ms.is_some_and(|d| d <= now_ms) {
@@ -303,7 +350,7 @@ impl Perception {
             .iter_mut()
             .filter_map(|(&pid, t)| {
                 let s = t.shown?;
-                let (x, y) = s.at(now_ms);
+                let (x, y, vx, vy) = s.at(now_ms, t.turn);
                 let d = (x - me_x).hypot(y - me_y);
                 let enemy = s.freq != freq;
                 let hidden = enemy
@@ -323,8 +370,9 @@ impl Perception {
                     freq: s.freq,
                     x,
                     y,
-                    vx: s.vx,
-                    vy: s.vy,
+                    vx,
+                    vy,
+                    turn: t.turn,
                 })
             })
             .collect()
@@ -376,6 +424,29 @@ mod tests {
             .map(|k| f64::from(k) * 10.0)
             .find(|&t| !view(&mut p, t).is_empty());
         assert_eq!(first, Some(400.0), "perceived at 100, reacted to at 400");
+    }
+
+    #[test]
+    fn a_turning_ship_is_seen_turning_and_carried_along_its_turn() {
+        let mut p = Perception::new(knobs(0, 0), 1);
+        // Reports every 100 ms of a ship at 200 px/s turning a radian a second.
+        let at = |k: u32| {
+            let a = f64::from(k) * 0.1;
+            let (vx, vy) = (200.0 * a.cos(), 200.0 * a.sin());
+            pos(8000, 8000, (vx * 10.0) as i16, (vy * 10.0) as i16)
+        };
+        let mut last = Vec::new();
+        for k in 0..10 {
+            p.report(3, 1, &at(k), 0, f64::from(k) * 100.0);
+            p.advance(f64::from(k) * 100.0);
+            last = p.others(8000.0, 8000.0, 0, f64::from(k) * 100.0);
+        }
+        let o = last[0];
+        assert!((o.turn - 1.0).abs() < 0.1, "{}", o.turn);
+        // A bounce (the velocity reversed) is not a turn.
+        p.report(3, 1, &pos(8000, 8000, -1500, -1500), 0, 1000.0);
+        p.advance(1000.0);
+        assert_eq!(p.others(8000.0, 8000.0, 0, 1000.0)[0].turn, 0.0);
     }
 
     #[test]
@@ -560,6 +631,8 @@ mod tests {
             vy: 0.0,
             heading: 0.0,
             freq: 0,
+            energy: 1000.0,
+            max_energy: 1000.0,
         };
         // An enemy to the right, reported at 0 and 500 ms.
         let stream = [(0, pos(8400, 8000, 0, 0)), (500, pos(8400, 8000, 0, 0))];

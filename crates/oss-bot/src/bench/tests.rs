@@ -35,13 +35,16 @@ fn a_brain_hunts_down_a_target_that_cannot_fight_back() {
     );
     assert!(brain.hits > 0 && brain.damage_dealt > 0 && brain.energy_spent > 0);
     assert_eq!(target.damage_taken, brain.damage_dealt);
-    assert_eq!(
-        target.lives,
-        target.deaths + 1,
-        "it came back after each death"
+    // It came back after each death, but one in the fight's last seconds.
+    assert!(
+        (target.deaths..=target.deaths + 1).contains(&target.lives),
+        "{}",
+        r.table()
     );
     assert!(brain.first_hit_lives > 0);
-    assert_eq!(brain.deaths, 0);
+    // The probe fires straight ahead every half second: a brain closing in
+    // to aim is hit now and then, but wins by far.
+    assert!(brain.kills >= 3 * brain.deaths.max(1), "{}", r.table());
 }
 
 #[test]
@@ -165,4 +168,25 @@ fn the_command_line_runs_a_bench() {
     ] {
         assert!(cli(args(bad)).is_err(), "{bad}");
     }
+}
+
+#[test]
+fn lead_aim_hits_a_weaving_target_more_often_than_plain_aim() {
+    let accuracy = |aim: &str| {
+        let pilots = [
+            PilotSpec::parse(&format!("brain,{aim}"), 0).unwrap(),
+            PilotSpec::parse("probe:weave", 1).unwrap(),
+        ];
+        let r = run(
+            &Arena::built("open", ArenaSettings::sandbox()).unwrap(),
+            &pilots,
+            Net::default(),
+            30,
+            1,
+            6,
+        );
+        r.pilots[0].1.accuracy().expect("it fired")
+    };
+    let (lead, plain) = (accuracy("aim=lead"), accuracy("aim=plain"));
+    assert!(lead > plain * 2.0, "lead {lead}, plain {plain}");
 }

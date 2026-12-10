@@ -88,7 +88,7 @@ oss-bot bench --pilot brain --pilot brain,senses=machine --pilot jink --pilot st
 
 Each `--pilot` is a ship and who flies it:
 
-- `brain`: the bot's brain, seeing the others through its perception;
+- `brain`: the bot's brain, seeing the others through its perception. Its options set the senses and the aim (`aim_error`, `lead`, `accel`, `reserve`, `weapons`, as the bot's own `--aim-error` and so on), and `aim=plain` gives the plain aim from before lead aim, to compare against;
 - `straight`, `circle` or `jink`: scripted pilots;
 - `stand`: a turret;
 - `probe:<manoeuvre>`: a `--manoeuvre`;
