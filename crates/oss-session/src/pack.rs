@@ -93,6 +93,21 @@ pub struct Manifest {
     /// The `[lighting]` table as written (spec page `lighting`), if any. A bad
     /// entry doesn't make the pack invalid; [`Pack::lighting`] checks it.
     pub lighting: Option<crate::lighting::LightingDecl>,
+    /// The `[[layout]]` layouts the pack offers (pack-format 0.4.0), in order:
+    /// the first is its default. Empty when it has none, or when the table
+    /// breaks a rule; then [`Manifest::layout_problem`] says which.
+    pub layouts: Vec<Layout>,
+    /// The first problem with `[[layout]]`, if any. It never makes the pack
+    /// invalid: the pack just offers no layouts. A tool shows it to the author.
+    pub layout_problem: Option<PackError>,
+}
+
+/// One of a pack's named, ready-made layouts (pack-format 0.4.0 "Layouts").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Layout {
+    pub id: String,
+    pub name: String,
+    pub description: String,
 }
 
 /// A pack that passed every check, held in memory.
@@ -490,6 +505,7 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
             ),
         ));
     }
+    let (layouts, layout_problem) = load_layouts(doc.get("layout"));
     Ok(Manifest {
         pack_id,
         version,
@@ -507,7 +523,116 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
         files,
         ship_sheets: sheet_decls(doc.as_table()),
         lighting: crate::lighting::LightingDecl::from_manifest(doc.as_table()),
+        layouts,
+        layout_problem,
     })
+}
+
+// ---- layouts (pack-format 0.4.0) ----
+
+/// Most layouts a pack offers.
+pub const MAX_LAYOUTS: usize = 16;
+
+fn layout_type() -> PackError {
+    PackError::new(
+        "layout_type",
+        Some("layout"),
+        "layout must be a list of tables, each with the text fields id, name and description."
+            .into(),
+    )
+}
+
+/// The spec's `load_layouts`: a manifest's `layout` value (`[[layout]]`, or
+/// the same written inline as `layout = [{ .. }]`), or `None` without one.
+/// Gives the layouts in order, or none and the first problem.
+pub fn load_layouts(item: Option<&toml_edit::Item>) -> (Vec<Layout>, Option<PackError>) {
+    match read_layouts(item) {
+        Ok(l) => (l, None),
+        Err(e) => (Vec::new(), Some(e)),
+    }
+}
+
+fn read_layouts(item: Option<&toml_edit::Item>) -> Result<Vec<Layout>, PackError> {
+    let Some(item) = item.filter(|i| !i.is_none()) else {
+        return Ok(Vec::new());
+    };
+    // Each entry as a table, or `None` for one that is not a table.
+    let entries: Vec<Option<&dyn toml_edit::TableLike>> = if let Some(a) = item.as_array_of_tables()
+    {
+        a.iter()
+            .map(|t| Some(t as &dyn toml_edit::TableLike))
+            .collect()
+    } else if let Some(a) = item.as_array() {
+        a.iter()
+            .map(|v| v.as_inline_table().map(|t| t as &dyn toml_edit::TableLike))
+            .collect()
+    } else {
+        return Err(layout_type());
+    };
+    if !(1..=MAX_LAYOUTS).contains(&entries.len()) {
+        return Err(PackError::new(
+            "layout_count",
+            Some("layout"),
+            format!("layout must list 1 to {MAX_LAYOUTS} layouts."),
+        ));
+    }
+    let mut out: Vec<Layout> = Vec::with_capacity(entries.len());
+    for (n, t) in entries.into_iter().enumerate() {
+        let i = n + 1;
+        let t = t.ok_or_else(layout_type)?;
+        let field = |f: &str| -> Result<String, PackError> {
+            match t.get(f).filter(|v| !v.is_none()) {
+                None => Err(PackError::new(
+                    "layout_missing",
+                    Some(&format!("layout.{i}.{f}")),
+                    format!("layout {i} is missing the field \"{f}\"."),
+                )),
+                Some(v) => v.as_str().map(str::to_string).ok_or_else(layout_type),
+            }
+        };
+        let length = |f: &str, v: &str, hi: usize| {
+            if (1..=hi).contains(&chars(v)) {
+                Ok(())
+            } else {
+                Err(PackError::new(
+                    "layout_length",
+                    Some(&format!("layout.{i}.{f}")),
+                    format!("layout {i} {f} must be 1 to {hi} characters long."),
+                ))
+            }
+        };
+        let id = field("id")?;
+        let id_ok = (1..=32).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-');
+        if !id_ok {
+            return Err(PackError::new(
+                "layout_id",
+                Some(&format!("layout.{i}.id")),
+                format!(
+                    "layout {i} id \"{id}\" is not valid: use lowercase letters, digits, \"_\" or \"-\" (at most 32)."
+                ),
+            ));
+        }
+        if out.iter().any(|l| l.id == id) {
+            return Err(PackError::new(
+                "layout_duplicate",
+                Some(&format!("layout.{i}.id")),
+                format!("layout {i} id \"{id}\" is already used by an earlier layout."),
+            ));
+        }
+        let name = field("name")?;
+        length("name", &name, 64)?;
+        let description = field("description")?;
+        length("description", &description, 280)?;
+        out.push(Layout {
+            id,
+            name,
+            description,
+        });
+    }
+    Ok(out)
 }
 
 // ---- ship sheets (spec page `ship-visual`) ----

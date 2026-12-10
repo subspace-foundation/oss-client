@@ -448,6 +448,9 @@ fn validate(args: &[String]) -> Result<ExitCode, Usage> {
             for note in oss_pack::ship_sheet_notes(&pack) {
                 println!("  {note}");
             }
+            for note in layout_notes(&pack.manifest) {
+                println!("  {note}");
+            }
             if let Some(sha) = pack.archive_sha256 {
                 println!(
                     "  identity (the zip's SHA-256): {}",
@@ -462,6 +465,26 @@ fn validate(args: &[String]) -> Result<ExitCode, Usage> {
             Ok(ExitCode::SUCCESS)
         }
         Err(p) => Ok(fail(&p)),
+    }
+}
+
+/// What `[[layout]]` (pack-format 0.4.0) offers, or why it offers nothing: a
+/// bad table leaves the pack valid, so this is a warning for the author.
+fn layout_notes(m: &oss_session::pack::Manifest) -> Vec<String> {
+    if let Some(p) = &m.layout_problem {
+        let at = p.at.as_deref().unwrap_or("layout");
+        return vec![format!(
+            "warning: {at}: {} [{}] The pack stays valid, but offers no layouts until this is fixed.",
+            p.message, p.code
+        )];
+    }
+    match m.layouts.split_first() {
+        None => Vec::new(),
+        Some((first, rest)) => {
+            let mut ids = vec![format!("{} (the default)", first.id)];
+            ids.extend(rest.iter().map(|l| l.id.clone()));
+            vec![format!("layouts: {}", ids.join(", "))]
+        }
     }
 }
 
@@ -499,6 +522,9 @@ fn pack(args: &[String]) -> Result<ExitCode, Usage> {
     }
     for s in &packed.skipped {
         println!("Left out hidden {s}.");
+    }
+    for note in layout_notes(&packed.pack.manifest) {
+        println!("  {note}");
     }
     println!(
         "Wrote {} ({} bytes): pack {} {}, {} file(s).",

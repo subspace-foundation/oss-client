@@ -570,6 +570,8 @@ mod tests {
                 files: None,
                 ship_sheets: Vec::new(),
                 lighting: None,
+                layouts: Vec::new(),
+                layout_problem: None,
             },
             entry: Some("scripts/main.lua".into()),
             files,
