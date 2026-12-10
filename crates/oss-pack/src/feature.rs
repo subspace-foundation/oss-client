@@ -665,15 +665,23 @@ fn owner_table(v: Option<&Value>) -> R<Option<Owner>> {
 /// Which setting types a member of an `[owner]` entry narrows.
 fn member_allowed(m: &str, ty: &str) -> bool {
     match m {
-        "min" => matches!(ty, "int" | "number" | "regions" | "path" | "stops"),
-        "max" => matches!(ty, "int" | "number" | "text" | "regions" | "path" | "stops"),
+        "min" => matches!(
+            ty,
+            "int" | "number" | "regions" | "staged_regions" | "path" | "stops"
+        ),
+        "max" => matches!(
+            ty,
+            "int" | "number" | "text" | "regions" | "staged_regions" | "path" | "stops"
+        ),
         "choices" => ty == "choice",
         _ => false,
     }
 }
 
 /// `[owner] settings` against the module's settings (step 11.6), or, for a
-/// bundle without a module (step 12), against none.
+/// bundle without a module (step 12), against none. Since feature-bundle
+/// 0.6.0 a `staged_regions` setting may be one, `min` and `max` counting its
+/// stages within its own (1 to 16 when it gives none).
 fn check_owner(f: &Feature, settings: &[module_toml::Setting]) -> R<()> {
     let Some(owner) = &f.owner else {
         return Ok(());
@@ -727,12 +735,6 @@ fn check_owner(f: &Feature, settings: &[module_toml::Setting]) -> R<()> {
                     format!("\"{c}\" is not one of the setting's choices."),
                 ));
             }
-        }
-        if s.ty == "staged_regions" {
-            return Err(owner_mismatch(
-                k,
-                "a staged_regions setting cannot be an owner setting.",
-            ));
         }
     }
     Ok(())

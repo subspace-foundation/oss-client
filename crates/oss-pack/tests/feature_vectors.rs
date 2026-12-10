@@ -178,7 +178,7 @@ fn run_feature_cases(file: &str, at_least: usize) {
 /// with the module in a bundle.
 #[test]
 fn owner_vectors() {
-    run_feature_cases("owner.json", 24);
+    run_feature_cases("owner.json", 25);
 }
 
 /// feature-bundle 0.5.0's pack choices: `[pack_settings]` in the manifest,
