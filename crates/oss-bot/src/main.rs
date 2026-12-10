@@ -16,6 +16,7 @@ use oss_session::security::{
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use oss_bot::aim::{AimKnobs, Arms};
 use oss_bot::arena;
 use oss_bot::behave::{self, Behaviour, Brain};
 use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
@@ -124,6 +125,16 @@ Options:
                          (human 80, machine 0)
   --aware-px <px>        How far the brain sees other ships (human 900,
                          machine as far as the zone sends)
+  --aim-error <headings> Error added to each shot's aim, up to this many of
+                         the 40 headings either way (default 0)
+  --lead <share>         How much of the computed lead the aim uses, 0 to 1
+                         (default 1)
+  --accel <on|off>       Whether the lead adds the target's acceleration
+                         (default on)
+  --reserve <share>      Energy kept back, as a share of the maximum
+                         (default 0.3)
+  --weapons <which>      gun, gun,bombs (bombs when no gun shot is good) or
+                         value (the most damage per energy; default)
   --trace <file>         Write every position sent and received, with the
                          wall clock, as CSV (one bot only; see
                          docs/latency-audit.md)
@@ -183,6 +194,9 @@ struct Options {
     /// over it (`--perceive-ms`, `--react-ms`, `--react-spread-ms`, `--aware-px`).
     senses: Senses,
     senses_over: Overrides,
+    /// How the brain aims and fires (`--aim-error`, `--lead`, `--accel`,
+    /// `--reserve`, `--weapons`).
+    aim: AimKnobs,
     trace: Option<PathBuf>,
     poll: Duration,
 }
@@ -252,6 +266,7 @@ fn parse_args(
         die_every: None,
         senses: Senses::Human,
         senses_over: Overrides::default(),
+        aim: AimKnobs::default(),
         trace: None,
         poll: Duration::from_millis(5),
     };
@@ -386,6 +401,12 @@ fn parse_args(
                     .map(Some)
                     .ok_or("--aware-px must be pixels, 1 to 16384")?
             }
+            "--aim-error" | "--lead" | "--accel" | "--reserve" | "--weapons" => {
+                let v = value(&a)?;
+                o.aim
+                    .set(&a[2..].replace('-', "_"), &v)
+                    .map_err(|e| format!("--{}", e.replace('_', "-")))?
+            }
             "--trace" => o.trace = Some(PathBuf::from(value("--trace")?)),
             "--poll-ms" => {
                 o.poll = Duration::from_millis(
@@ -446,6 +467,8 @@ struct Bot {
     loud: bool,
     map: Option<Vec<u8>>,
     green_seed: u32,
+    /// How its brain aims, and the seed for its aim errors.
+    aim: (AimKnobs, u32),
     world: Option<World>,
     rng: Rng,
     chatted: bool,
@@ -990,12 +1013,17 @@ impl Bot {
         for p in self.session.players() {
             arena::set_player_ship(&mut world, pid, p.pid, p.ship, p.freq);
         }
+        let s = &world.ships[0];
+        let arms = Arms::new(&world.settings, s.kind, s.guns, s.bombs);
         self.world = Some(world);
+        let (knobs, seed) = self.aim;
         self.brain = b.map(|b| {
-            Brain::new(b.clone(), self.map.as_deref()).map_err(|e| {
-                // Every bot says it: each may be in a different arena.
-                log::error!("{}: {e}; holding still", self.label);
-            })
+            Brain::new(b.clone(), self.map.as_deref())
+                .map(|b| b.with_arms(arms, knobs, seed))
+                .map_err(|e| {
+                    // Every bot says it: each may be in a different arena.
+                    log::error!("{}: {e}; holding still", self.label);
+                })
         });
     }
 
@@ -1033,7 +1061,9 @@ impl Bot {
             let r = self.rng.next_u32();
             let input = match (&mut self.brain, opts.manoeuvre) {
                 (Some(Ok(brain)), _) => {
-                    let me = behave::Me::from_ship(&world.ships[0], freq);
+                    let s = &world.ships[0];
+                    brain.set_arms(Arms::new(&world.settings, s.kind, s.guns, s.bombs));
+                    let me = behave::Me::from_ship(s, freq);
                     // A chasing bot with no enemy roams.
                     brain
                         .input(&me, &others)
@@ -1327,6 +1357,7 @@ fn main() {
             loud: i == 0 || opts.verbose,
             map: None,
             green_seed: 0,
+            aim: (opts.aim, seed.rotate_left(13) | 1),
             world: None,
             rng: Rng::new(seed | 1),
             chatted: false,
@@ -1892,6 +1923,7 @@ mod tests {
             y: 7400.0,
             vx: 0.0,
             vy: 0.0,
+            turn: 0.0,
         };
         let mut brain = Brain::new(Behaviour::Chase, None).expect("brain");
         let world = fly_for(&mut brain, 3_000, &[enemy]);

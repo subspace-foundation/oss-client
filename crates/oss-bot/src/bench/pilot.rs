@@ -4,6 +4,7 @@ use oss_proto::{Packet, position::C2SPosition};
 use oss_session::RemotePosition;
 use oss_sim::ShipInput;
 
+use crate::aim::AimKnobs;
 use crate::behave::Behaviour;
 use crate::perception::{Knobs, Senses};
 use crate::probe::Manoeuvre;
@@ -30,6 +31,9 @@ pub enum PilotKind {
     Brain {
         behaviour: Behaviour,
         knobs: Knobs,
+        /// How it aims ([`crate::aim`]); `None` is the plain aim from before
+        /// lead aim (`aim=plain`), straight at the target.
+        aim: Option<AimKnobs>,
     },
     Script(Script),
     /// One of oss-bot's measuring manoeuvres (`--manoeuvre`), firing every
@@ -56,8 +60,9 @@ impl PilotSpec {
     /// Kinds: `brain` (chases), `straight`, `circle`, `jink`, `stand`,
     /// `probe:<manoeuvre>` and `replay:<file>`. Options: `ship=1..8`
     /// (default 1), `freq=<n>` (default the pilot's number, so everyone is an
-    /// enemy), and for a brain `senses=human|machine` and the four perception
-    /// settings `perceive_ms`, `react_ms`, `react_spread_ms`, `aware_px`.
+    /// enemy), and for a brain `senses=human|machine`, the four perception
+    /// settings `perceive_ms`, `react_ms`, `react_spread_ms`, `aware_px`,
+    /// `aim=lead|plain`, and the aim knobs ([`AimKnobs::set`]).
     /// `index` is the pilot's place on the command line, from 0.
     pub fn parse(text: &str, index: usize) -> Result<Self, String> {
         let mut parts = text.split(',');
@@ -67,6 +72,7 @@ impl PilotSpec {
         let mut ship = 0u8;
         let mut freq = index as u16;
         let mut over = crate::perception::Overrides::default();
+        let (mut aim, mut plain, mut aimed) = (AimKnobs::default(), false, false);
         for opt in parts {
             let (k, v) = opt
                 .split_once('=')
@@ -102,6 +108,18 @@ impl PilotSpec {
                             .into(),
                     )
                 }
+                "aim" => {
+                    plain = match v {
+                        "plain" => true,
+                        "lead" => false,
+                        _ => return Err(bad()),
+                    };
+                    aimed = true;
+                }
+                k if AimKnobs::NAMES.contains(&k) => {
+                    aim.set(k, v).map_err(|e| format!("--pilot {text}: {e}"))?;
+                    aimed = true;
+                }
                 _ => return Err(format!("--pilot {text}: unknown option {k}")),
             }
         }
@@ -109,6 +127,7 @@ impl PilotSpec {
             ("brain", "") => PilotKind::Brain {
                 behaviour: Behaviour::Chase,
                 knobs: over.over(knobs),
+                aim: (!plain).then_some(aim),
             },
             ("straight", "") => PilotKind::Script(Script::Straight),
             ("circle", "") => PilotKind::Script(Script::Circle),
@@ -124,9 +143,9 @@ impl PilotSpec {
             }
             _ => return Err(format!("--pilot {text}: unknown pilot")),
         };
-        if over != Default::default() && !matches!(kind, PilotKind::Brain { .. }) {
+        if (over != Default::default() || aimed) && !matches!(kind, PilotKind::Brain { .. }) {
             return Err(format!(
-                "--pilot {text}: perception settings are for a brain"
+                "--pilot {text}: perception and aim settings are for a brain"
             ));
         }
         Ok(Self {

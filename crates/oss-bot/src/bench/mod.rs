@@ -294,8 +294,22 @@ pub fn fight(
         let pilot_seed = seed ^ (i as u32 + 1).wrapping_mul(0x9E37_79B9);
         drivers.push(Driver {
             brain: match &p.kind {
-                PilotKind::Brain { behaviour, knobs } => Some((
-                    Brain::new(behaviour.clone(), None).expect("chase needs no map"),
+                PilotKind::Brain {
+                    behaviour,
+                    knobs,
+                    aim,
+                } => Some((
+                    {
+                        let b = Brain::new(behaviour.clone(), None).expect("chase needs no map");
+                        match aim {
+                            Some(k) => b.with_arms(
+                                arms_of(&world, index),
+                                *k,
+                                pilot_seed.rotate_left(13) | 1,
+                            ),
+                            None => b,
+                        }
+                    },
                     Perception::new(*knobs, pilot_seed.rotate_left(7) | 1),
                 )),
                 _ => None,
@@ -603,6 +617,12 @@ fn report_of(ship: &oss_sim::Ship) -> RemotePosition {
     }
 }
 
+/// The weapons of ship `i` as they are now.
+fn arms_of(world: &World, i: usize) -> crate::aim::Arms {
+    let s = &world.ships[i];
+    crate::aim::Arms::new(&world.settings, s.kind, s.guns, s.bombs)
+}
+
 /// The controls pilot `i` holds this tick.
 fn pilot_input(
     world: &World,
@@ -621,6 +641,7 @@ fn pilot_input(
         PilotKind::Brain { .. } => {
             let r = d.rng.next_u32();
             let (brain, perception) = d.brain.as_mut().expect("a brain pilot has one");
+            brain.set_arms(arms_of(world, i));
             perception.advance(now_ms);
             let me = Me::from_ship(ship, ship.freq as i16);
             let others = perception.others(me.x, me.y, me.freq, now_ms);
