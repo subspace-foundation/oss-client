@@ -1,0 +1,666 @@
+#![cfg(feature = "lua")]
+//! The CTF HUD pack (`examples/ctf-hud`) against the client API with a
+//! pretend clock, fed game-hud 0.2.0 `DATA` as oss-server's `ctf` module
+//! sends it: a state with the captures, an `object` marker for each flag
+//! (0 the first team's, 1 the second's), banners and points.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use oss_sandbox::client::{ClientApi, ClientState, Player, Screen, UiEvent};
+use oss_sandbox::graphics::Style;
+use oss_sandbox::{DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
+
+const NONE: u16 = 0xFFFF;
+const MINE: [u8; 4] = [0xff, 0xcf, 0x4a, 255];
+const OTHERS: [u8; 4] = [0x5e, 0xa8, 0xff, 255];
+const NEUTRAL: [u8; 4] = [0xc8, 0xd0, 0xe0, 255];
+const RED: [u8; 4] = [0xff, 0x5a, 0x5a, 255];
+
+/// Marker states, as the spec numbers them.
+const IDLE: u8 = 0;
+const MOVING: u8 = 1;
+const RETURNING: u8 = 3;
+
+/// Where each flag stands at home: yours left of the camera, theirs right.
+const MY_HOME: (u16, u16) = (7900, 8192);
+const THEIR_HOME: (u16, u16) = (8500, 8192);
+
+fn pack_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/ctf-hud")
+}
+
+fn files(dir: &Path, base: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let path = e.unwrap().path();
+        if path.is_dir() {
+            files(&path, base, out);
+        } else {
+            let rel = path
+                .strip_prefix(base)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .replace('\\', "/");
+            if rel != "manifest.toml" {
+                out.insert(rel, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+}
+
+/// The camera is at (8192, 8192) on a 1280 by 800 screen at a zoom of 1.
+fn screen() -> Screen {
+    Screen {
+        camera_x: 8192.0,
+        camera_y: 8192.0,
+        ..Screen::new(1280.0, 800.0, 1.0)
+    }
+}
+
+/// A player in a ship at (x, y).
+fn pilot(pid: i64, name: &str, freq: i64, x: f64, y: f64) -> Player {
+    Player {
+        pid: Some(pid),
+        name: Some(name.into()),
+        ship: Some(1),
+        freq: Some(freq),
+        x: Some(x),
+        y: Some(y),
+        alive: Some(true),
+        on_screen: Some(true),
+        ..Player::default()
+    }
+}
+
+/// The player: pid 1 on `freq`, at the camera.
+fn me(freq: i64) -> Player {
+    pilot(1, "Pilot1", freq, 8192.0, 8192.0)
+}
+
+struct Run {
+    script: Script<ClientApi>,
+    now: u64,
+    effects: Vec<Effect>,
+    hud: Vec<Effect>,
+    world: Vec<Effect>,
+}
+
+impl Run {
+    /// The pack loaded for a player on freq 0.
+    fn new() -> Self {
+        Self::on(0)
+    }
+
+    fn on(freq: i64) -> Self {
+        let dir = pack_dir();
+        let mut all = BTreeMap::new();
+        files(&dir, &dir, &mut all);
+        let source = all.remove("scripts/main.lua").unwrap();
+        let images = all
+            .iter()
+            .filter(|(p, _)| p.ends_with(".png"))
+            .map(|(path, png)| {
+                let n = |at: usize| u32::from_be_bytes(png[at..at + 4].try_into().unwrap());
+                (path.clone(), (n(16), n(20)))
+            })
+            .collect();
+        let sounds = all
+            .keys()
+            .filter(|p| p.starts_with("sounds/"))
+            .cloned()
+            .collect();
+        let api = ClientApi::new(ClientState {
+            pack_idx: 1,
+            me: Some(me(freq)),
+            visible_players: vec![me(freq)],
+            arena_name: Some("Arena One".into()),
+            api_version: 2,
+            images,
+            sounds,
+            ..ClientState::default()
+        });
+        let (script, load) = Script::load(api, &source, all, Limits::default(), 0);
+        let mut run = Self {
+            script,
+            now: 0,
+            effects: Vec::new(),
+            hud: Vec::new(),
+            world: Vec::new(),
+        };
+        run.keep(load);
+        run
+    }
+
+    fn keep(&mut self, o: Outcome) {
+        assert!(o.result.is_ok(), "{o:?}");
+        self.effects.extend(
+            o.effects
+                .into_iter()
+                .filter(|e| !matches!(e, Effect::Draw { .. })),
+        );
+    }
+
+    fn draws(&mut self, layer: Layer) -> Vec<Effect> {
+        let o = self.script.draw(layer, screen(), self.now);
+        assert!(o.result.is_ok(), "{o:?}");
+        let (draws, rest): (Vec<_>, Vec<_>) = o
+            .effects
+            .into_iter()
+            .partition(|e| matches!(e, Effect::Draw { .. }));
+        self.effects.extend(rest);
+        draws
+    }
+
+    /// Runs for `ms`: a tick every 10 ms, the draw hooks every 100 ms.
+    fn run(&mut self, ms: u64) {
+        let end = self.now + ms;
+        while self.now < end {
+            self.now += 10;
+            let o = self.script.tick(0.01, self.now);
+            self.keep(o);
+            if self.now.is_multiple_of(100) {
+                self.hud = self.draws(Layer::Hud);
+                self.world = self.draws(Layer::World);
+            }
+        }
+    }
+
+    fn ext(&mut self, payload: &[u8]) {
+        let o = self.script.ext(payload, self.now);
+        self.keep(o);
+    }
+
+    fn key(&mut self, key: &str) {
+        for down in [true, false] {
+            let o = self.script.ui_event(
+                &UiEvent::Key {
+                    key: key.into(),
+                    down,
+                },
+                self.now,
+            );
+            self.keep(o);
+        }
+    }
+
+    /// The players the client shows: you, and `others`.
+    fn visible(&mut self, others: &[Player]) {
+        self.script.api().update(|s| {
+            let mut all = vec![s.me.clone().expect("me")];
+            all.extend(others.iter().cloned());
+            s.visible_players = all;
+        });
+    }
+
+    fn take(&mut self) -> Vec<Effect> {
+        std::mem::take(&mut self.effects)
+    }
+
+    /// The game as the module starts it: round 1, ten minutes, 0 to 0, both
+    /// flags home.
+    fn start(&mut self) {
+        self.ext(&state(
+            2,
+            1,
+            600_000,
+            3,
+            "Capture the flag: first to 3",
+            &[(0, 0), (1, 0)],
+        ));
+        self.ext(&marker(0, 0, MY_HOME.0, MY_HOME.1, IDLE));
+        self.ext(&marker(1, 1, THEIR_HOME.0, THEIR_HOME.1, IDLE));
+        self.run(100);
+        self.take();
+    }
+}
+
+// ---- game-hud 0.2.0 payloads, from the spec's layouts ----
+
+fn state(
+    phase: u8,
+    round: u16,
+    ms: u32,
+    flags: u8,
+    objective: &str,
+    rows: &[(u16, i32)],
+) -> Vec<u8> {
+    let mut p = vec![0x01, phase];
+    p.extend(round.to_le_bytes());
+    p.extend(ms.to_le_bytes());
+    p.push(flags);
+    p.push(objective.len() as u8);
+    p.extend(objective.as_bytes());
+    p.push(rows.len() as u8);
+    for (f, s) in rows {
+        p.extend(f.to_le_bytes());
+        p.extend(s.to_le_bytes());
+    }
+    p
+}
+
+fn banner(style: u8, freq: u16, ms: u16, text: &str) -> Vec<u8> {
+    let mut p = vec![0x02, style];
+    p.extend(freq.to_le_bytes());
+    p.extend(ms.to_le_bytes());
+    p.push(text.len() as u8);
+    p.extend(text.as_bytes());
+    p
+}
+
+fn point(freq: u16, delta: i16, pid: u16) -> Vec<u8> {
+    let mut p = vec![0x03];
+    p.extend(freq.to_le_bytes());
+    p.extend(delta.to_le_bytes());
+    p.extend(pid.to_le_bytes());
+    p
+}
+
+/// An `object` marker: a flag.
+fn marker(id: u8, freq: u16, x: u16, y: u16, st: u8) -> Vec<u8> {
+    marker_of(id, 1, freq, x, y, st)
+}
+
+fn marker_of(id: u8, kind: u8, freq: u16, x: u16, y: u16, st: u8) -> Vec<u8> {
+    let mut p = vec![0x04, id, kind];
+    p.extend(freq.to_le_bytes());
+    p.extend(x.to_le_bytes());
+    p.extend(y.to_le_bytes());
+    p.push(st);
+    p.extend(0u16.to_le_bytes());
+    p
+}
+
+fn remove(id: u8) -> Vec<u8> {
+    let mut p = vec![0x04, id, 0];
+    p.extend(NONE.to_le_bytes());
+    p.extend([0; 7]);
+    p
+}
+
+// ---- reading what was drawn and played ----
+
+struct Img<'a> {
+    asset: &'a str,
+    x: f64,
+    y: f64,
+    style: Option<&'a Style>,
+}
+
+fn imgs(draws: &[Effect]) -> Vec<Img<'_>> {
+    draws
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Draw {
+                op: DrawOp::Image { asset, x, y, .. },
+                style,
+                ..
+            } => Some(Img {
+                asset,
+                x: *x,
+                y: *y,
+                style: style.as_deref(),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn find<'a>(draws: &'a [Effect], asset: &str) -> Vec<Img<'a>> {
+    imgs(draws)
+        .into_iter()
+        .filter(|i| i.asset == format!("assets/img/{asset}"))
+        .collect()
+}
+
+fn tint(i: &Img) -> Option<[u8; 4]> {
+    i.style.and_then(|s| s.tint)
+}
+
+/// The world flag drawn at marker position (x, y).
+fn flag_at<'a>(draws: &'a [Effect], x: u16, y: u16) -> Img<'a> {
+    let all: Vec<_> = find(draws, "flag.png")
+        .into_iter()
+        .filter(|i| (i.x, i.y) == (f64::from(x) - 12.0, f64::from(y) - 40.0))
+        .collect();
+    assert_eq!(all.len(), 1, "a flag at ({x}, {y}): {draws:?}");
+    all.into_iter().next().unwrap()
+}
+
+fn texts(draws: &[Effect]) -> Vec<String> {
+    draws
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Draw {
+                op: DrawOp::Text { text, .. },
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn has(draws: &[Effect], want: &str) -> bool {
+    texts(draws).iter().any(|t| t == want)
+}
+
+fn played(effects: &[Effect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Sound { asset, .. } => Some(asset.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn sounds(r: &mut Run) -> Vec<String> {
+    let e = r.take();
+    played(&e)
+}
+
+// ---- tests ----
+
+/// The module's opening state: the round, the clock, the objective, the
+/// captures yours first, a row for each flag at home, and each flag in the
+/// world in its team's colour.
+#[test]
+fn the_round_the_score_and_both_flags_at_home() {
+    let mut r = Run::new();
+    r.ext(&state(
+        2,
+        2,
+        240_000,
+        3,
+        "Capture the flag: first to 3",
+        &[(1, 2), (0, 1)],
+    ));
+    r.ext(&marker(0, 0, MY_HOME.0, MY_HOME.1, IDLE));
+    r.ext(&marker(1, 1, THEIR_HOME.0, THEIR_HOME.1, IDLE));
+    r.run(100);
+    for want in [
+        "ROUND 2",
+        "4:00",
+        "Capture the flag: first to 3",
+        "YOUR FLAG",
+        "THEIR FLAG",
+        "1",
+        " - ",
+        "2",
+    ] {
+        assert!(has(&r.hud, want), "{want} in {:?}", texts(&r.hud));
+    }
+    assert_eq!(texts(&r.hud).iter().filter(|t| *t == "HOME").count(), 2);
+    // the score reads yours (1) then theirs (2), each in its colour
+    let t = texts(&r.hud);
+    let at = |s: &str| t.iter().position(|x| x == s).unwrap();
+    assert!(
+        at("2") < at(" - ") && at(" - ") < at("1"),
+        "drawn right to left: {t:?}"
+    );
+    assert_eq!(tint(&flag_at(&r.world, MY_HOME.0, MY_HOME.1)), Some(MINE));
+    assert_eq!(
+        tint(&flag_at(&r.world, THEIR_HOME.0, THEIR_HOME.1)),
+        Some(OTHERS)
+    );
+    let chips = find(&r.hud, "chip.png");
+    assert_eq!(chips.len(), 2);
+    assert_eq!(tint(&chips[0]), Some(MINE), "your flag's row first");
+    assert_eq!(tint(&chips[1]), Some(OTHERS));
+    assert!(find(&r.world, "ring.png").is_empty(), "nothing carried");
+    assert!(sounds(&mut r).is_empty(), "nothing to sound at the start");
+}
+
+/// A carried flag says who carries it: the player shown nearest to it, or
+/// YOU, and keeps the name while it stays carried out of sight. Theirs taken
+/// by your team grabs; yours taken warns.
+#[test]
+fn a_carried_flag_names_its_carrier() {
+    let mut r = Run::new();
+    r.start();
+
+    // a raider of the other team takes your flag
+    r.visible(&[pilot(7, "Raider", 1, 7905.0, 8190.0)]);
+    r.ext(&marker(0, 0, 7906, 8192, MOVING));
+    r.run(100);
+    assert!(has(&r.hud, "TAKEN BY Raider"), "{:?}", texts(&r.hud));
+    assert_eq!(sounds(&mut r), vec!["sounds/taken.wav".to_string()]);
+    let ring = find(&r.world, "ring.png");
+    assert_eq!(ring.len(), 1);
+    assert_eq!(tint(&ring[0]), Some(MINE));
+
+    // out of sight it is still the raider's, and makes no new sound
+    r.visible(&[]);
+    r.ext(&marker(0, 0, 7000, 8100, MOVING));
+    r.run(100);
+    assert!(has(&r.hud, "TAKEN BY Raider"), "{:?}", texts(&r.hud));
+    assert!(sounds(&mut r).is_empty());
+
+    // you take theirs
+    r.ext(&marker(1, 1, 8192, 8192, MOVING));
+    r.run(100);
+    assert!(has(&r.hud, "TAKEN BY YOU"), "{:?}", texts(&r.hud));
+    assert_eq!(sounds(&mut r), vec!["sounds/grab.wav".to_string()]);
+
+    // a flag no one shown is near: taken, by no name
+    let mut r = Run::new();
+    r.start();
+    r.ext(&marker(1, 1, 9000, 9000, MOVING));
+    r.run(100);
+    assert!(has(&r.hud, "TAKEN"), "{:?}", texts(&r.hud));
+}
+
+/// A dropped flag pulses, an arrow at the screen's edge points to it while
+/// it is off screen, and its return home sounds; a flag at home off screen
+/// has no arrow.
+#[test]
+fn a_dropped_flag_and_its_return() {
+    let mut r = Run::new();
+    r.start();
+    assert!(find(&r.hud, "arrow.png").is_empty());
+    // theirs is dropped far to the right, off screen
+    r.ext(&marker(1, 1, 9500, 8192, RETURNING));
+    r.run(100);
+    assert!(has(&r.hud, "DROPPED"), "{:?}", texts(&r.hud));
+    let f = flag_at(&r.world, 9500, 8192);
+    assert!(
+        f.style.and_then(|s| s.pulse.as_ref()).is_some(),
+        "a dropped flag pulses"
+    );
+    let arrows = find(&r.hud, "arrow.png");
+    assert_eq!(arrows.len(), 1);
+    assert_eq!(tint(&arrows[0]), Some(OTHERS));
+    assert!(arrows[0].x > 1200.0, "at the right edge: {}", arrows[0].x);
+    r.take();
+    r.ext(&marker(1, 1, THEIR_HOME.0, THEIR_HOME.1, IDLE));
+    r.run(100);
+    assert_eq!(sounds(&mut r), vec!["sounds/returned.wav".to_string()]);
+    assert_eq!(texts(&r.hud).iter().filter(|t| *t == "HOME").count(), 2);
+    assert!(find(&r.hud, "arrow.png").is_empty());
+}
+
+/// A capture (HUD_POINT) sounds, louder for your team; the round's end
+/// plays a win or a loss from the captures, once, and a draw plays
+/// neither. A win banner naming a team plays it too, but not twice.
+#[test]
+fn captures_and_the_result() {
+    let mut r = Run::new();
+    r.start();
+    r.ext(&point(0, 1, 1));
+    r.ext(&point(1, 1, 7));
+    assert_eq!(
+        sounds(&mut r),
+        vec![
+            "sounds/capture.wav".to_string(),
+            "sounds/capture.wav".to_string()
+        ]
+    );
+    // the module's winning capture: a win banner with no team, then the state
+    r.ext(&banner(1, NONE, 3000, "Red wins round 1"));
+    r.ext(&state(
+        3,
+        1,
+        0,
+        0,
+        "Capture the flag: first to 3",
+        &[(0, 3), (1, 1)],
+    ));
+    r.run(100);
+    assert_eq!(sounds(&mut r), vec!["sounds/win.wav".to_string()]);
+    assert!(has(&r.hud, "ROUND OVER"));
+    assert!(has(&r.hud, "Red wins round 1"));
+
+    // a loss
+    r.run(3000);
+    r.start();
+    r.ext(&state(3, 2, 0, 0, "", &[(1, 3), (0, 2)]));
+    r.run(100);
+    assert_eq!(sounds(&mut r), vec!["sounds/lose.wav".to_string()]);
+
+    // a draw
+    r.run(3000);
+    r.start();
+    r.ext(&state(3, 3, 0, 0, "", &[(0, 1), (1, 1)]));
+    r.run(100);
+    assert!(sounds(&mut r).is_empty());
+
+    // a banner naming the winner sounds once with the state after it
+    r.run(3000);
+    r.start();
+    r.ext(&banner(1, 1, 3000, "Blue wins"));
+    r.ext(&state(3, 4, 0, 0, "", &[(1, 2), (0, 0)]));
+    r.run(100);
+    assert_eq!(sounds(&mut r), vec!["sounds/lose.wav".to_string()]);
+}
+
+/// A player on neither team sees each flag by its freq in neutral colours,
+/// the two highest scores, and no grab, taken or result sounds.
+#[test]
+fn a_spectator_sees_both_teams_alike() {
+    let mut r = Run::on(8025);
+    r.ext(&state(2, 1, 60_000, 3, "", &[(1, 2), (0, 1)]));
+    r.ext(&marker(0, 0, MY_HOME.0, MY_HOME.1, IDLE));
+    r.ext(&marker(1, 1, THEIR_HOME.0, THEIR_HOME.1, IDLE));
+    r.run(100);
+    assert!(
+        has(&r.hud, "FREQ 0") && has(&r.hud, "FREQ 1"),
+        "{:?}",
+        texts(&r.hud)
+    );
+    assert!(!has(&r.hud, "YOUR FLAG"));
+    assert_eq!(
+        tint(&flag_at(&r.world, MY_HOME.0, MY_HOME.1)),
+        Some(NEUTRAL)
+    );
+    let t = texts(&r.hud);
+    let at = |s: &str| t.iter().position(|x| x == s).unwrap();
+    assert!(
+        at("1") < at("2"),
+        "the leader (2) on the left, drawn last: {t:?}"
+    );
+    r.take();
+    r.ext(&marker(1, 1, 8400, 8100, MOVING));
+    r.ext(&state(3, 1, 0, 0, "", &[(1, 3), (0, 1)]));
+    r.run(100);
+    assert!(sounds(&mut r).is_empty());
+}
+
+/// The clock counts down from the last state, turns red in its last ten
+/// seconds, and the state is dropped after 15 seconds without one; the
+/// flags stay.
+#[test]
+fn the_clock_and_a_stale_state() {
+    let mut r = Run::new();
+    r.ext(&state(2, 1, 12_000, 3, "", &[(0, 0), (1, 0)]));
+    r.ext(&marker(0, 0, MY_HOME.0, MY_HOME.1, IDLE));
+    // 3.5 s later: 8.5 s left, shown as 0:09 (seconds round up)
+    r.run(3500);
+    assert!(has(&r.hud, "0:09"), "{:?}", texts(&r.hud));
+    r.run(12_500);
+    assert!(find(&r.hud, "panel.png").is_empty(), "stale");
+    assert_eq!(find(&r.hud, "chip.png").len(), 1, "the flag's row stays");
+    // a contested flag's glow is red
+    r.ext(&marker(0, 0, MY_HOME.0, MY_HOME.1, 2));
+    r.run(100);
+    let glow = find(&r.world, "glow.png");
+    assert_eq!(tint(&glow[0]), Some(RED));
+    assert!(has(&r.hud, "CONTESTED"));
+}
+
+/// Malformed messages change nothing; markers other than objects are not
+/// flags; a removed marker goes; a new arena starts clean.
+#[test]
+fn bad_payloads_other_markers_and_a_new_arena() {
+    let mut r = Run::new();
+    r.start();
+    let bad: Vec<Vec<u8>> = vec![
+        vec![],
+        vec![0x09, 1, 2, 3],
+        marker(16, 0, 1, 1, IDLE),
+        marker(0, 0, 16384, 1, IDLE),
+        marker(0, 10000, 1, 1, IDLE),
+        marker(0, 0, 1, 1, 4),
+        marker_of(0, 4, 0, 1, 1, IDLE),
+        marker(0, 0, 9000, 9000, MOVING)[..8].to_vec(),
+        point(NONE, 1, 1),
+        point(0, 0, 1),
+        point(0, 1, 1)[..5].to_vec(),
+        state(4, 0, 0, 0, "", &[]),
+        state(2, 0, 5, 0, "", &[]),
+        state(2, 0, 0, 1, "", &[(0, 1), (1, 2)]),
+        banner(3, 0, 1000, "x"),
+        banner(0, 0, 50, "x"),
+        vec![0x02, 0, 0, 0, 0xe8, 0x03, 2, 0xff, 0xfe],
+    ];
+    for p in &bad {
+        r.ext(p);
+    }
+    r.run(100);
+    assert!(sounds(&mut r).is_empty());
+    flag_at(&r.world, MY_HOME.0, MY_HOME.1);
+    assert!(has(&r.hud, "ROUND 1"));
+    assert!(find(&r.hud, "banner.png").is_empty());
+
+    // a waypoint or zone is not a flag
+    r.ext(&marker_of(5, 3, 0, 8000, 8000, IDLE));
+    r.ext(&marker_of(6, 2, 0, 8000, 8000, IDLE));
+    r.run(100);
+    assert_eq!(find(&r.world, "flag.png").len(), 2);
+    r.ext(&remove(1));
+    r.run(100);
+    assert_eq!(find(&r.world, "flag.png").len(), 1);
+    assert_eq!(find(&r.hud, "chip.png").len(), 1);
+
+    let o = r.script.call(
+        "on_arena_enter",
+        &[Value::String(b"Arena Two".to_vec())],
+        r.now,
+    );
+    r.keep(o);
+    r.run(100);
+    assert!(find(&r.world, "flag.png").is_empty());
+    assert!(find(&r.hud, "panel.png").is_empty());
+    assert!(find(&r.hud, "chip.png").is_empty());
+}
+
+/// The preview key plays a made-up round without a server: a grab, a
+/// capture, your flag taken, dropped and returned, a win; and it ends with
+/// nothing left on screen.
+#[test]
+fn the_preview() {
+    let mut r = Run::new();
+    r.key("F9");
+    r.run(200);
+    assert!(has(&r.hud, "ROUND 1"), "{:?}", texts(&r.hud));
+    assert_eq!(find(&r.world, "flag.png").len(), 2);
+    r.run(6500);
+    assert!(has(&r.hud, "DROPPED"), "{:?}", texts(&r.hud));
+    r.run(8000);
+    let p = sounds(&mut r);
+    for want in ["grab", "capture", "taken", "returned", "win"] {
+        assert!(p.contains(&format!("sounds/{want}.wav")), "{want}: {p:?}");
+    }
+    assert!(find(&r.world, "flag.png").is_empty());
+    assert!(find(&r.hud, "panel.png").is_empty());
+    assert!(find(&r.hud, "chip.png").is_empty());
+}

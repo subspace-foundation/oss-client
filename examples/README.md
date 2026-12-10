@@ -24,6 +24,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.1 | `65e036cb870d3c0cc9747dd81af2f4bd5dc9f4c1d3a34f04969c89a66e9adbe5` |
+| [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.0.0 | `5fbeea9fede19cc982d26115834c5481c2670998b5c2311c1cc5024c00bae87a` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.2 | `f3c80fc845752d5a5b29e9bfbd19ce07140ff9b96372045c22b5b3a4bbbbceb7` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
 
@@ -187,6 +188,17 @@ nothing is copied. They need a client that supports API 2.
   it is held, and music for the final push. The key plays a preview round without a zone.
   It shows any mode's markers and track. Needs a zone running oss-server's `escort` module
   with the pack set as its HUD pack. See [Escort HUD's art and sounds](#escort-huds-art-and-sounds).
+- **CTF HUD**: the HUD for oss-server's `ctf` (capture the flag) module, drawn from the
+  game-hud messages it sends. At the top are the round, the clock, the objective and the
+  captures, yours first; under them a row for each flag: HOME, TAKEN BY and the carrier's
+  name (the player the client shows nearest the carried flag, or YOU), DROPPED or
+  CONTESTED. Each flag is drawn in the world in its team's colour, with a turning ring
+  while carried and a pulse while dropped, and an arrow at the screen's edge points to a
+  flag away from home and off screen. Sounds play when your team takes the other flag,
+  when yours is taken, when a flag goes home, at a capture, and for a win or a loss. A
+  player on neither team sees both by frequency. The key (the first free of F9, F10 and
+  F11) plays a preview round without a zone. Needs a zone running oss-server's `ctf` module
+  with the pack set as its HUD pack. See [CTF HUD's art and sounds](#ctf-huds-art-and-sounds).
 - **Orbital Exchange** (a shop): the client side of the [`shop`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/shop.md)
   page. The Shop button on the credits panel opens a market of the zone's catalogue by
   category, with Buy and Sell buttons, and a hangar of what each hull carries. Its one key
@@ -309,3 +321,14 @@ Everything in `escort-hud/` is made by scripts in
 The scripts were written with an AI coding assistant for the project's maintainer and
 contributed with the pack (oss-client#225) under the repository's licence
 (GPL-2.0-or-later), as are the images, sounds and models they make.
+
+## CTF HUD's art and sounds
+
+Everything in `ctf-hud/` is made by [tools/ctf-hud/art.py](../tools/ctf-hud/art.py), and
+nothing was recorded or made by an image or sound generation model: the panels, the team
+rows, the flag, the arrow, the glow and the ring are drawn with Pillow, and the sounds are
+made from sine waves. The display font is Round HUD's, copied from `escort-hud/` (drawn by
+[scripts/example-art.py](../scripts/example-art.py)). The script was written with an AI
+coding assistant for the project's maintainer and contributed with the pack
+(oss-client#311) under the repository's licence (GPL-2.0-or-later), as are the images and
+sounds it makes.
