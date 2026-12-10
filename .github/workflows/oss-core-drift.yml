@@ -30,7 +30,7 @@ env:
 jobs:
   drift:
     name: Gates against oss-core main
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: oss-client
@@ -44,7 +44,7 @@ jobs:
           path: oss-core
 
       - name: Linux system libraries (windowing, audio, gamepad)
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+        run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_PINNED }}
