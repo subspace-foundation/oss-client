@@ -144,10 +144,10 @@ env:
 
 jobs:
   # Is this fit to release, and what oss-core does it build against?
-  # Everything else waits on these answers. ubuntu-latest, as ci.yml tests on;
+  # Everything else waits on these answers. ubuntu-24.04, as ci.yml tests on;
   # only the Linux build is pinned older.
   check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: oss-client

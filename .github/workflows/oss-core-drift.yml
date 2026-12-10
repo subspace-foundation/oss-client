@@ -30,7 +30,7 @@ env:
 jobs:
   drift:
     name: Gates against oss-core main
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: oss-client

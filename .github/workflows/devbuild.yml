@@ -114,10 +114,9 @@ name: Dev build
 #     signed or notarised. Gatekeeper will object to it on a machine it was not
 #     built on. Fixing that needs an Apple Developer identity and secrets this
 #     workflow does not have.
-#   * The Linux binary is built on `ubuntu-latest`, so it carries whatever glibc
-#     floor that image has on the day it runs, and it links the system windowing
-#     and audio libraries installed below -- any desktop Linux has them, a bare
-#     container does not.
+#   * The Linux binary is built on `ubuntu-24.04`, so it needs that image's
+#     glibc or newer, and it links the system windowing and audio libraries
+#     installed below -- any desktop Linux has them, a bare container does not.
 
 on:
   workflow_dispatch:
@@ -151,7 +150,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc

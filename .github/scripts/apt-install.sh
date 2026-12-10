@@ -32,6 +32,12 @@ for i in $(seq 1 "$tries"); do
 done
 
 if [ "${#missing[@]}" -gt 0 ]; then
+  # Say why when it is the usual cause: an image whose apt sources hold no
+  # Ubuntu archive at all, only third-party repositories (#317).
+  if ! apt-cache policy 2>/dev/null | grep -q 'o=Ubuntu'; then
+    origins=$(apt-cache policy 2>/dev/null | awk '/^ *[0-9]+ https?:/ {print $2}' | sort -u | paste -sd ' ' -)
+    echo "::error::no Ubuntu archive in apt sources (only: ${origins:-none}); this runner image cannot install ${missing[*]}"
+  fi
   echo "::error::after $tries tries the package lists still lack: ${missing[*]}"
   exit 1
 fi

@@ -79,7 +79,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # The Linux entry keeps the name ubuntu-latest, since "test (ubuntu-latest)"
+    # is a required check, but runs on ubuntu-24.04: some ubuntu-latest (26.04)
+    # images have no Ubuntu archive in their apt sources (#317).
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     defaults:
       run:
         working-directory: oss-client
@@ -219,7 +222,7 @@ jobs:
   # Why the frame is checked structurally rather than against a stored image
   # is written at the top of crates/oss-client/tests/render_smoke.rs.
   render-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: oss-client
@@ -264,7 +267,7 @@ jobs:
   # Voice Menu pack, so the launcher a person runs by hand does not rot. Then
   # scripts/pack-list-e2e.sh against the same oss-server build.
   playtest-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -322,7 +325,7 @@ jobs:
         run: tail -n 40 "$RUNNER_TEMP"/playtest/*.log "$RUNNER_TEMP"/pack-list/*.log || true
 
   docs:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: oss-client

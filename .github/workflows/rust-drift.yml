@@ -75,7 +75,7 @@ env:
 jobs:
   drift:
     name: Gates on floating stable
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # Belt and braces; see the header. The `on:` block above is what actually
     # keeps this out of the checks of every pull request.
     continue-on-error: true
