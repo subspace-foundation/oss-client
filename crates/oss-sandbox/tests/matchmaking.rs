@@ -718,3 +718,77 @@ fn what_a_zone_sends_cannot_stop_the_pack() {
     r.key("F9");
     r.sees("2v2  Two on two.");
 }
+
+/// Where the pack drew the button `id` on a HUD of `screen`, if it did.
+fn button_at(run: &mut Run, screen: Screen, id: &str) -> Option<(f64, f64, f64, f64)> {
+    let o = run.script.draw(Layer::Hud, screen, run.now);
+    run.take(&o);
+    o.effects.iter().find_map(|e| match e {
+        Effect::Draw {
+            op:
+                DrawOp::Button {
+                    x,
+                    y,
+                    w,
+                    h,
+                    id: Some(b),
+                    ..
+                },
+            ..
+        } if b == id => Some((*x, *y, *w, *h)),
+        _ => None,
+    })
+}
+
+#[test]
+fn ready_stays_on_screen_in_the_largest_match_at_any_scale() {
+    let mut r = Run::new();
+    const NAMES: [&str; 8] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight",
+    ];
+    let qs: Vec<Q> = NAMES
+        .iter()
+        .enumerate()
+        .map(|(i, n)| Q {
+            name: n,
+            description: "A queue with a long description",
+            queued: 7,
+            est_wait: 90,
+            state: if i == 0 { 2 } else { u8::from(i % 2 == 1) },
+            wait: 30,
+        })
+        .collect();
+    r.ext(&queues(&qs, Some(0)));
+    r.ext(&group_state(&["Pilot", "Rook", "Vega"], "Orion", 3000));
+    const A: [&str; 8] = [
+        "Pilot", "Rook", "Vega", "Orion", "Lyra", "Draco", "Ara", "Cetus",
+    ];
+    const B: [&str; 8] = [
+        "Hydra", "Pyxis", "Norma", "Mensa", "Volans", "Crux", "Musca", "Indus",
+    ];
+    let a: Vec<Slot> = A.iter().map(|n| (*n, 1, 0, 1)).collect();
+    let b: Vec<Slot> = B.iter().map(|n| (*n, 2, 2, 3)).collect();
+    r.ext(&match_state(42, 2, 3000, &[(100, 0, &a), (101, 0, &b)]));
+    r.ext(&match_end(
+        41,
+        100,
+        1,
+        &[("Pilot", 100, 12), ("Hydra", 101, -12)],
+    ));
+    assert!(r.has_button("ready"), "{:?}", r.buttons);
+    // a 1024x768 window, at UI scale 1 and at the largest: the client's own
+    // scale plus the most `ui_scale` adds (4)
+    for scale in [1.0, 2.0, 5.0] {
+        let (w, h) = (1024.0 / scale, 768.0 / scale);
+        let (x, y, bw, bh) = button_at(&mut r, Screen::new(w, h, scale), "ready")
+            .unwrap_or_else(|| panic!("no Ready at scale {scale}"));
+        assert!(
+            x >= 0.0 && x + bw <= w,
+            "Ready across the edge at scale {scale}: x {x}"
+        );
+        assert!(
+            y >= 0.0 && y + bh <= h,
+            "Ready below the HUD at scale {scale}: y {y} of {h}"
+        );
+    }
+}

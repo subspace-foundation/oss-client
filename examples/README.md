@@ -25,7 +25,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.1 | `65e036cb870d3c0cc9747dd81af2f4bd5dc9f4c1d3a34f04969c89a66e9adbe5` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.2 | `f3c80fc845752d5a5b29e9bfbd19ce07140ff9b96372045c22b5b3a4bbbbceb7` |
-| [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `d7b3b2896daabf5c47d22c8ec358b9cedeef5a8afb10071d4ae1f97248c9197f` |
+| [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -229,8 +229,12 @@ nothing is copied. They need a client that supports API 2.
   - **Keys:** one key opens and closes the window: F9, or F10 or F8, whichever is free. All
     three were checked against the original client's keys, which this client keeps as its
     defaults (`crates/oss-client/src/game/input.rs`, and [docs/playing.md](../docs/playing.md)).
-    None of the three is bound there: F7 is attach, F11 spectate and F12 the frame rate, and
-    the editing keys fire weapons. Everything else is a click.
+    None of the three is bound on its own: F7 is attach, F11 spectate and F12 the frame rate,
+    and the editing keys fire weapons. F8 does have a use with the Esc menu open, where it
+    turns the engine sound on or off, and a key a pack binds reaches the pack with the menu
+    open too. So the pack takes F8 only when F9 and F10 are both taken, and then the engine
+    sound is left to the engine level in Options (Audio) or `engine_sounds` in the settings
+    file. Everything else is a click.
   - **Older zones:** a zone at 0.1.0 sends `QUEUES` without the hold, and ignores `READY` and
     `GROUP`. There the pack hides its ready and group controls and says to use `?ready` and
     `?group`.

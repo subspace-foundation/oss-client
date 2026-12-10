@@ -81,7 +81,15 @@ function on_load()
   end
 end
 
+-- The player's own name, read once when they enter an arena rather than
+-- every frame.
+local function learn_name()
+  local me = oss.me()
+  S.name = me and me.name or S.name
+end
+
 function on_arena_enter()
+  learn_name()
   S.queues, S.hold, S.group, S.match, S.offer, S.version = nil, nil, nil, nil, nil, nil
   send({ msg = 'status_req' })
 end
@@ -103,8 +111,7 @@ end
 
 -- Whether the player's own name is in one of the match's slots.
 local function mine(m)
-  local me = oss.me()
-  local name = me and me.name
+  local name = S.name
   if not name then return false end
   for _, team in ipairs(m.teams) do
     for _, s in ipairs(team.slots) do
@@ -229,5 +236,5 @@ function on_ui_event(ev)
 end
 
 function on_draw_hud(ui)
-  view.draw(ui, S, oss.me())
+  view.draw(ui, S)
 end

@@ -7,8 +7,8 @@ authors = ["Open SubSpace contributors"]
 license = "GPL-2.0-or-later"
 
 [files]
-"scripts/main.lua" = "519606775fe901b49c70eb570f190ce8d09358c6e97f4b0dd5fa506976c3a1e4"
-"scripts/view.lua" = "b706cd049b94b90a4323cf4c416072a8dd0f59fa1fd2701531289525f91df952"
+"scripts/main.lua" = "43872d81ac8b905a58873a6a26b7c949c131677d953031a6ead48c4c74c2121b"
+"scripts/view.lua" = "1eb3a33830dbe9b7c7a6d882b167b59ca2a76bbe6ffe97697d3fd8f455a5648e"
 "scripts/wire.lua" = "149b9e967ab032f8f2a524a0c344f27c9977c7d72b02ffbe201a055cf3143dde"
 "sounds/end.wav" = "0f9a30f8dac44bdc4c7599ab94b6ff824d87449cf3d5e505c1d012be000a9872"
 "sounds/found.wav" = "36a597c3094966b48fd8bb97da559d9c6286cce1705cefc511d288786ccee9ea"
