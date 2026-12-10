@@ -86,9 +86,18 @@ fn feature_json(f: &Feature) -> Value {
                 (k.clone(), Value::Object(e))
             }).collect::<serde_json::Map<_, _>>(),
         })),
-        "pack_settings": f.pack_settings.iter().map(|(k, c)| (k.clone(), json!({
-            "type": c.ty, "from": c.from,
-        }))).collect::<serde_json::Map<_, _>>(),
+        "pack_settings": f.pack_settings.iter().map(|(k, c)| {
+            let mut e = serde_json::Map::new();
+            e.insert("type".into(), json!(c.ty));
+            if let Some(from) = &c.from {
+                e.insert("from".into(), json!(from));
+            }
+            if let Some((min, max)) = c.tiles {
+                e.insert("min".into(), json!(min));
+                e.insert("max".into(), json!(max));
+            }
+            (k.clone(), Value::Object(e))
+        }).collect::<serde_json::Map<_, _>>(),
     })
 }
 
@@ -186,7 +195,7 @@ fn owner_vectors() {
 /// that name one.
 #[test]
 fn pack_settings_vectors() {
-    run_feature_cases("pack-settings.json", 27);
+    run_feature_cases("pack-settings.json", 51);
 }
 
 #[test]

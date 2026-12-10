@@ -18,6 +18,10 @@ missing `pack_settings` as `{}` and a missing `layouts` as `[]`.
 `8f32e17` (the feature-bundle page at 0.6.0): a `staged_regions` setting may
 be an owner setting, with `min` and `max` on its stage count.
 
+`pack-settings.json` and the `pc-map-*` fixtures again, from subspace-extensions
+`a997ed7` (the feature-bundle page at 0.7.1): `point` and `path` pack choices,
+pack choice keys and their count, and `[owner]` entries naming them.
+
 `archive_file` names in the vectors (`feature-bundle/<name>.feature.zip`)
 resolve to `fixtures/<name>.feature.zip` here. All of it is synthetic test
 data made for the spec, and every key in `signature.json` is an invented test
