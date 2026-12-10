@@ -80,7 +80,7 @@ pub struct Me {
     pub freq: i16,
 }
 
-/// Another player the bot has a position for.
+/// Another player as the bot perceives them ([`crate::perception`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Other {
     pub pid: i16,
@@ -88,6 +88,9 @@ pub struct Other {
     /// Position in pixels.
     pub x: f64,
     pub y: f64,
+    /// Velocity in pixels per second.
+    pub vx: f64,
+    pub vy: f64,
 }
 
 /// A `--guard` region, read from the map.
@@ -328,7 +331,14 @@ mod tests {
     }
 
     fn enemy(pid: i16, x: f64, y: f64) -> Other {
-        Other { pid, freq: 1, x, y }
+        Other {
+            pid,
+            freq: 1,
+            x,
+            y,
+            vx: 0.0,
+            vy: 0.0,
+        }
     }
 
     #[test]
@@ -352,6 +362,8 @@ mod tests {
             freq: 0,
             x: 100.0,
             y: 120.0,
+            vx: 0.0,
+            vy: 0.0,
         };
         let i = b
             .input(&me(100.0, 100.0, 0.0), &[far, near, friend])

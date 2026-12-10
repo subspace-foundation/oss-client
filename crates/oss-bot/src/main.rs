@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use oss_bot::arena;
 use oss_bot::behave::{self, Behaviour, Brain};
 use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
+use oss_bot::perception::{Knobs, Overrides, Perception, Senses};
 use oss_bot::probe::{self, Manoeuvre, PHASE_TICKS, Trace};
 use oss_sandbox::client::{PackSettings, Player as PackPlayer};
 use oss_session::map::{MapCache, default_cache_dir};
@@ -107,6 +108,20 @@ Options:
                          there when a phase ends more than 600 pixels away
   --die-every <secs>     Report a death every n seconds, killed by the first
                          other player in the arena (for timing kill messages)
+  --senses <how>         human (default): the brain learns what the network
+                         says late and reacts like a player, so it can be
+                         snuck up on; machine: no added delay or reaction
+                         time, and every ship the zone sends. Either way it
+                         never sees a cloaked enemy, nor a stealthed one off
+                         screen. Each setting below goes over the profile:
+  --perceive-ms <ms>     How late the brain learns what the network says
+                         (human 100, machine 0)
+  --react-ms <ms>        How long before the brain acts on a ship coming into
+                         view or changing course (human 300, machine 0)
+  --react-spread-ms <ms> How much the reaction time varies, either way
+                         (human 80, machine 0)
+  --aware-px <px>        How far the brain sees other ships (human 900,
+                         machine as far as the zone sends)
   --trace <file>         Write every position sent and received, with the
                          wall clock, as CSV (one bot only; see
                          docs/latency-audit.md)
@@ -162,8 +177,28 @@ struct Options {
     fire_every: u32,
     start: Option<(i32, i32)>,
     die_every: Option<Duration>,
+    /// How the brain senses the arena (`--senses`), and each setting given
+    /// over it (`--perceive-ms`, `--react-ms`, `--react-spread-ms`, `--aware-px`).
+    senses: Senses,
+    senses_over: Overrides,
     trace: Option<PathBuf>,
     poll: Duration,
+}
+
+impl Options {
+    /// The perception settings: the `--senses` profile, with each setting
+    /// given on its own over it.
+    fn perception(&self) -> Knobs {
+        self.senses_over.over(self.senses.knobs())
+    }
+}
+
+/// A whole number of milliseconds, at most 10 seconds.
+fn ms(v: &str, flag: &str) -> Result<u32, String> {
+    v.parse()
+        .ok()
+        .filter(|&ms| ms <= 10_000)
+        .ok_or_else(|| format!("{flag} must be milliseconds, 0 to 10000"))
 }
 
 /// The environment variable a password can come in instead of `--password`.
@@ -213,6 +248,8 @@ fn parse_args(
         fire_every: 0,
         start: None,
         die_every: None,
+        senses: Senses::Human,
+        senses_over: Overrides::default(),
         trace: None,
         poll: Duration::from_millis(5),
     };
@@ -326,6 +363,27 @@ fn parse_args(
                     .ok_or("--die-every must be seconds")?;
                 o.die_every = Some(Duration::from_secs_f64(s));
             }
+            "--senses" => {
+                o.senses =
+                    Senses::parse(&value("--senses")?).ok_or("--senses must be human or machine")?
+            }
+            "--perceive-ms" => {
+                o.senses_over.perceive_ms = Some(ms(&value("--perceive-ms")?, "--perceive-ms")?)
+            }
+            "--react-ms" => o.senses_over.react_ms = Some(ms(&value("--react-ms")?, "--react-ms")?),
+            "--react-spread-ms" => {
+                o.senses_over.react_spread_ms =
+                    Some(ms(&value("--react-spread-ms")?, "--react-spread-ms")?)
+            }
+            "--aware-px" => {
+                o.senses_over.aware_px = value("--aware-px")?
+                    .parse()
+                    .ok()
+                    .filter(|&px: &u32| (1..=16384).contains(&px))
+                    .map(f64::from)
+                    .map(Some)
+                    .ok_or("--aware-px must be pixels, 1 to 16384")?
+            }
             "--trace" => o.trace = Some(PathBuf::from(value("--trace")?)),
             "--poll-ms" => {
                 o.poll = Duration::from_millis(
@@ -406,6 +464,8 @@ struct Bot {
     /// `--chase`, `--patrol` or `--guard`, once flying. `Err` when it cannot be done (a
     /// `--guard` region the map lacks): the ship then holds still.
     brain: Option<Result<Brain, ()>>,
+    /// The brain's only view of the other players.
+    perception: Perception,
 }
 
 /// What a measuring bot keeps (see [`oss_bot::probe`]).
@@ -630,6 +690,7 @@ impl Bot {
                 }
                 SessionEvent::PlayerLeft(pid) => {
                     self.dead.remove(&pid);
+                    self.perception.forget(pid);
                     let me = self.me_id();
                     if let Some(w) = self.world.as_mut() {
                         arena::remove_player(w, me, pid);
@@ -645,6 +706,8 @@ impl Bot {
                     }
                 }
                 SessionEvent::ShipChanged { pid, ship, freq } => {
+                    // A new ship is a new sight: it shows with its next report.
+                    self.perception.forget(pid);
                     let me = self.me_id();
                     if let Some(w) = self.world.as_mut() {
                         arena::set_player_ship(w, me, pid, ship, freq);
@@ -663,6 +726,8 @@ impl Bot {
                 }
                 SessionEvent::Kill { killer, killed, .. } => {
                     self.dead.insert(killed);
+                    let now = self.driver.now_ms() as f64;
+                    self.perception.killed(killed, now);
                     let me = self.me_id();
                     if let Some(w) = self.world.as_mut() {
                         arena::player_killed(w, me, killed, killer);
@@ -675,6 +740,12 @@ impl Bot {
                 SessionEvent::PlayerMoved { pid, pos } => {
                     self.dead.remove(&pid);
                     let (me, age) = (self.me_id(), self.report_age(&pos));
+                    if pid as u16 != me
+                        && let Some(p) = self.session.player(pid)
+                    {
+                        let now = self.driver.now_ms() as f64;
+                        self.perception.report(pid, p.freq, &pos, age * 10, now);
+                    }
                     if let Some(w) = self.world.as_mut() {
                         arena::apply_report(w, me, pid, &pos, age, &mut Vec::new());
                     }
@@ -942,25 +1013,14 @@ impl Bot {
             return;
         };
         let mut fired = None;
-        // The other players the bot has a position for, in a ship, for its brain.
+        // The other players as the brain may know them now.
+        self.perception.advance(now as f64);
         let others: Vec<behave::Other> = match self.brain {
             Some(Ok(_)) => {
-                let me = self.session.pid();
-                self.session
-                    .players()
-                    .filter(|p| {
-                        Some(p.pid) != me && p.ship != SPECTATOR && !self.dead.contains(&p.pid)
-                    })
-                    .filter_map(|p| {
-                        let pos = p.position?;
-                        Some(behave::Other {
-                            pid: p.pid,
-                            freq: p.freq,
-                            x: f64::from(pos.x),
-                            y: f64::from(pos.y),
-                        })
-                    })
-                    .collect()
+                let p = world.ships[0].pos.pixels();
+                let freq = self.session.me().map_or(0, |p| p.freq);
+                self.perception
+                    .others(f64::from(p.x), f64::from(p.y), freq, now as f64)
             }
             _ => Vec::new(),
         };
@@ -1288,6 +1348,7 @@ fn main() {
             dead: Default::default(),
             probe,
             brain: None,
+            perception: Perception::new(opts.perception(), seed.rotate_left(7) | 1),
         });
     }
     log::info!("{} bot(s) connecting to {}", bots.len(), opts.server);
@@ -1696,6 +1757,39 @@ mod tests {
     }
 
     #[test]
+    fn perception_defaults_to_human_and_takes_each_setting_over_its_profile() {
+        let o = parse("--server x:1").unwrap().unwrap();
+        assert_eq!(o.perception(), Knobs::default());
+        let o =
+            parse("--server x:1 --perceive-ms 50 --react-ms 0 --react-spread-ms 0 --aware-px 1200")
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            o.perception(),
+            Knobs {
+                perceive_ms: 50,
+                react_ms: 0,
+                react_spread_ms: 0,
+                aware_px: 1200.0
+            }
+        );
+        let machine = parse("--server x:1 --senses machine").unwrap().unwrap();
+        assert_eq!(machine.perception(), Knobs::machine());
+        // A setting goes over the profile, given before it or after.
+        for args in [
+            "--server x:1 --react-ms 200 --senses machine",
+            "--server x:1 --senses machine --react-ms 200",
+        ] {
+            let k = parse(args).unwrap().unwrap().perception();
+            assert_eq!((k.react_ms, k.perceive_ms), (200, 0), "{args}");
+        }
+        assert!(parse("--server x:1 --senses robot").is_err());
+        assert!(parse("--server x:1 --react-ms 10001").is_err());
+        assert!(parse("--server x:1 --perceive-ms -5").is_err());
+        assert!(parse("--server x:1 --aware-px 0").is_err());
+    }
+
+    #[test]
     fn the_behaviours_are_taken_one_at_a_time_and_mean_flying() {
         let o = parse("--server x:1 --ship 1 --chase").unwrap().unwrap();
         assert_eq!((o.behaviour, o.fly), (Some(Behaviour::Chase), true));
@@ -1805,6 +1899,8 @@ mod tests {
             freq: 1,
             x: 9000.0,
             y: 7400.0,
+            vx: 0.0,
+            vy: 0.0,
         };
         let mut brain = Brain::new(Behaviour::Chase, None).expect("brain");
         let world = fly_for(&mut brain, 3_000, &[enemy]);
