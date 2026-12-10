@@ -5496,9 +5496,26 @@ end";
             ],
         );
         packs.ext(3, &[0x10, 0x01, 0x08, 0x00, 2, 2, 0, 4, 1, 0, 4]);
+        // Names the page refuses: 21 bytes, a control byte, DEL.
+        let one = |name: &[u8]| {
+            let mut p = vec![0x10, 0x01, 0x08, 0x01, 2, 3, 2, 1, 0, 5, name.len() as u8];
+            p.extend(name);
+            p.push(0);
+            p
+        };
+        for name in [&b"RheaRheaRheaRheaRhea1"[..], b"Rhea\x07", b"Rhea\x7f"] {
+            packs.ext(3, &one(name));
+        }
         let shown = hud_text(&mut packs).join("\n");
         assert!(shown.contains("Vega") && !shown.contains("Rhea"), "{shown}");
         assert!(!shown.contains("Match sizes"), "{shown}");
+        // And the longest name it takes, 20 bytes, is shown.
+        packs.ext(3, &one(b"RheaRheaRheaRheaRhea"));
+        let shown = hud_text(&mut packs).join("\n");
+        assert!(
+            shown.contains("RheaRheaRheaRheaRhea roam") && !shown.contains("Vega"),
+            "{shown}"
+        );
     }
 
     /// V opens the menu with the chat line empty; G then H says "Hi!" as

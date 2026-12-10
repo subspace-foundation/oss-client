@@ -100,7 +100,8 @@ local function read_list(p)
     end
     local name
     name, i = name_field(p, i + 6)
-    if not name or name == '' then return end
+    -- A bot name is 1 to 20 bytes, each printable ASCII (0x20 to 0x7E).
+    if not name or #name < 1 or #name > 20 or name:find('[^\32-\126]') then return end
     list[#list + 1] = { state = STATES[state], ship = ship, does = DOES[does], team = team, prio = prio, name = name }
   end
   local n = p:byte(i)
@@ -534,7 +535,7 @@ local function lines()
   else
     push('-= Bots in ' .. arena .. ' =-', 'green')
   end
-  push('   ' .. pad('Name', 14) .. pad('Does', 7) .. pad('Ship', 10) .. pad('Team', 6) .. 'Pri', 'green')
+  push('   ' .. pad('Name', 21) .. pad('Does', 7) .. pad('Ship', 10) .. pad('Team', 6) .. 'Pri', 'green')
   if not loaded then
     push('   Loading...', 'yellow')
   elseif #bots == 0 then
@@ -543,7 +544,7 @@ local function lines()
   local seen = {}
   for _, b in ipairs(bots) do
     seen[b.state] = true
-    push(MARKS[b.state] .. '  ' .. pad(b.name, 14) .. pad(b.does, 7) .. pad(SHIPS[b.ship], 10)
+    push(MARKS[b.state] .. '  ' .. pad(b.name, 21) .. pad(b.does, 7) .. pad(SHIPS[b.ship], 10)
       .. pad('t' .. b.team, 6) .. b.prio, b.state == 'playing' and 'white' or 'yellow', manage and b.name or nil)
   end
   -- What the marks of bots not playing mean, in words.

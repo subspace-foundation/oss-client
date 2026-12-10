@@ -38,9 +38,9 @@ takes every option below, and the list it prints is the one to trust. The main o
 | `--arena <name>` | the arena to enter; otherwise any public one |
 | `--ship <1-8\|spec>` | the ship to fly, or spectator mode (the default) |
 | `--fly` | fly around and fire at random (needs a ship) |
-| `--chase` | fly after the nearest enemy (another freq) and fire when it is in front and in range |
-| `--patrol <x,y;x,y;…>` | fly to each waypoint in turn, in pixels (0–16383), and loop; up to 64 |
-| `--guard <region>` | stay in the map region of that name (the map's eLVL regions, any case), braking to a stop inside it, and go after enemies that come into it; a map without that region is reported and the ship holds still |
+| `--chase` | fly after the nearest enemy (another freq) and fire when it is in front and in range; with no enemy in the arena, fly around as `--fly` does |
+| `--patrol <x,y;x,y;…>` | fly to each waypoint in turn, in pixels (0–16383), and loop; up to 64. It fires at an enemy in front of it and in range, without leaving its route |
+| `--guard <region>` | stay in the map region of that name (the map's eLVL regions, by exact name, or in any case if no region has the exact name), braking to a stop inside it, and go after enemies that come into it; a map without that region is reported and the ship holds still |
 | `--count <n>` | run *n* bots in one process; their names are numbered |
 | `--chat <text>` | say this once in the arena |
 | `--duration <secs>` | leave after this long, instead of running until Ctrl+C |

@@ -39,9 +39,10 @@ pub const MAP_PIXELS: i32 = 1024 * 16;
 /// What a bot does once it is flying.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Behaviour {
-    /// `--chase`: go after the nearest enemy and fire at it.
+    /// `--chase`: go after the nearest enemy and fire at it; with no enemy, roam.
     Chase,
-    /// `--patrol x,y;x,y;…`: fly to each waypoint (pixels) in turn, and loop.
+    /// `--patrol x,y;x,y;…`: fly to each waypoint (pixels) in turn, and loop, firing at enemies
+    /// in front of it on the way without leaving the route.
     Patrol(Vec<(i32, i32)>),
     /// `--guard <region>`: stay in the map region of that name, and go after enemies in it.
     Guard(String),
@@ -118,9 +119,10 @@ pub struct Brain {
 }
 
 impl Brain {
-    /// A brain for `behaviour`. `--guard` reads its region from `map` (the arena's level file):
-    /// a map without a region of that name (compared without regard to case) is an error that
-    /// lists the regions it has.
+    /// A brain for `behaviour`. `--guard` reads its region from `map` (the arena's level file),
+    /// by its exact name as the zone matches it; only when no region has that exact name, one
+    /// whose name differs only in case (a convenience for `--guard` typed by hand). A map with
+    /// neither is an error that lists the regions it has.
     pub fn new(behaviour: Behaviour, map: Option<&[u8]>) -> Result<Self, String> {
         let region = match &behaviour {
             Behaviour::Guard(name) => Some(find_region(map, name)?),
@@ -138,14 +140,12 @@ impl Brain {
         self.next
     }
 
-    /// The inputs for this tick.
-    pub fn input(&mut self, me: &Me, others: &[Other]) -> ShipInput {
-        let enemies = others.iter().filter(|o| o.freq != me.freq);
-        match &self.behaviour {
-            Behaviour::Chase => match nearest(me, enemies) {
-                Some(e) => attack(me, e),
-                None => ShipInput::default(),
-            },
+    /// The inputs for this tick; `None` when the bot is to roam (a chasing bot with no enemy
+    /// in the arena), which the caller flies as its random walk.
+    pub fn input(&mut self, me: &Me, others: &[Other]) -> Option<ShipInput> {
+        let mut enemies = others.iter().filter(|o| o.freq != me.freq);
+        Some(match &self.behaviour {
+            Behaviour::Chase => attack(me, nearest(me, enemies)?),
             Behaviour::Patrol(points) => {
                 let (x, y) = points[self.next % points.len()];
                 let (x, y) = (f64::from(x), f64::from(y));
@@ -153,15 +153,19 @@ impl Brain {
                     self.next = (self.next + 1) % points.len();
                 }
                 let (x, y) = points[self.next];
-                go_to(me, f64::from(x), f64::from(y), 0.0)
+                let mut input = go_to(me, f64::from(x), f64::from(y), 0.0);
+                // It fires at an enemy it meets, but keeps its course: only one in range and
+                // already in its sights.
+                input.gun = enemies.any(|e| in_sights(me, e));
+                input
             }
             Behaviour::Guard(_) => {
                 let Some(region) = &self.region else {
-                    return ShipInput::default();
+                    return Some(ShipInput::default());
                 };
                 let inside = enemies.filter(|e| region.contains(e.x, e.y));
                 if let Some(e) = nearest(me, inside) {
-                    return attack(me, e);
+                    return Some(attack(me, e));
                 }
                 if region.contains(me.x, me.y) {
                     brake(me)
@@ -169,7 +173,7 @@ impl Brain {
                     go_to(me, region.home.0, region.home.1, 0.0)
                 }
             }
-        }
+        })
     }
 }
 
@@ -180,9 +184,11 @@ fn find_region(map: Option<&[u8]>, name: &str) -> Result<Region, String> {
         .map_err(|e| format!("--guard: the arena's map could not be read: {e}"))?
         .unwrap_or_default();
     let regions: Vec<_> = level.metadata.iter().flat_map(|m| m.regions()).collect();
-    let found = regions
-        .iter()
-        .find(|r| r.name().is_some_and(|n| n.eq_ignore_ascii_case(name)));
+    let found = regions.iter().find(|r| r.name() == Some(name)).or_else(|| {
+        regions
+            .iter()
+            .find(|r| r.name().is_some_and(|n| n.eq_ignore_ascii_case(name)))
+    });
     let Some(found) = found else {
         let names: Vec<&str> = regions.iter().filter_map(|r| r.name()).collect();
         return Err(if names.is_empty() {
@@ -283,13 +289,17 @@ fn go_to(me: &Me, x: f64, y: f64, stop: f64) -> ShipInput {
     fly_at(me, wx, wy, Some(bearing(me, x, y)))
 }
 
+/// Whether an enemy is in range and the bot faces it.
+fn in_sights(me: &Me, e: &Other) -> bool {
+    distance(me, e.x, e.y) < FIRE_RANGE && turn(me.heading, bearing(me, e.x, e.y)).abs() <= AIMED
+}
+
 /// Close on an enemy, and fire when it is in front and in range.
 fn attack(me: &Me, e: &Other) -> ShipInput {
     let heading = bearing(me, e.x, e.y);
-    let dist = distance(me, e.x, e.y);
     let (wx, wy) = towards(me, e.x, e.y, CHASE_CLOSE);
     let mut input = fly_at(me, wx, wy, Some(heading));
-    input.gun = dist < FIRE_RANGE && turn(me.heading, heading).abs() <= AIMED;
+    input.gun = in_sights(me, e);
     input
 }
 
@@ -343,22 +353,26 @@ mod tests {
             x: 100.0,
             y: 120.0,
         };
-        let i = b.input(&me(100.0, 100.0, 0.0), &[far, near, friend]);
+        let i = b
+            .input(&me(100.0, 100.0, 0.0), &[far, near, friend])
+            .expect("input");
         assert!(i.right && !i.left, "turns right, towards the nearest enemy");
         assert!(!i.forward && !i.gun, "not facing it yet");
-        let i = b.input(&me(100.0, 100.0, 0.25), &[far, near, friend]);
+        let i = b
+            .input(&me(100.0, 100.0, 0.25), &[far, near, friend])
+            .expect("input");
         assert!(i.forward && i.gun && !i.left && !i.right, "{i:?}");
         // Out of range: closes in without firing.
-        let i = b.input(&me(100.0, 100.0, 0.5), &[far]);
+        let i = b.input(&me(100.0, 100.0, 0.5), &[far]).expect("input");
         assert!(i.forward && !i.gun);
         // Close: stops thrusting so it does not ram.
-        let i = b.input(&me(100.0, 100.0, 0.25), &[enemy(5, 200.0, 100.0)]);
+        let i = b
+            .input(&me(100.0, 100.0, 0.25), &[enemy(5, 200.0, 100.0)])
+            .expect("input");
         assert!(!i.forward && i.gun);
-        // Its own team and nobody: nothing to do.
-        assert_eq!(
-            b.input(&me(100.0, 100.0, 0.0), &[friend]),
-            ShipInput::default()
-        );
+        // Only its own team, or nobody: it roams.
+        assert_eq!(b.input(&me(100.0, 100.0, 0.0), &[friend]), None);
+        assert_eq!(b.input(&me(100.0, 100.0, 0.0), &[]), None);
     }
 
     #[test]
@@ -384,23 +398,47 @@ mod tests {
     fn a_patrolling_bot_flies_to_each_waypoint_in_turn_and_loops() {
         let points = vec![(1000, 100), (1000, 1000), (100, 1000)];
         let mut b = Brain::new(Behaviour::Patrol(points), None).expect("brain");
-        let i = b.input(&me(100.0, 100.0, 0.25), &[]);
+        let i = b.input(&me(100.0, 100.0, 0.25), &[]).expect("input");
         assert!(
             i.forward && !i.left && !i.right && !i.gun,
             "faces the first"
         );
         assert_eq!(b.waypoint(), 0);
         // Reaching it, it turns for the next one (down from there).
-        let i = b.input(&me(990.0, 100.0, 0.25), &[]);
+        let i = b.input(&me(990.0, 100.0, 0.25), &[]).expect("input");
         assert_eq!(b.waypoint(), 1);
         assert!(i.right && !i.forward, "{i:?}");
         b.input(&me(1000.0, 990.0, 0.5), &[]);
         assert_eq!(b.waypoint(), 2);
         b.input(&me(110.0, 1000.0, 0.75), &[]);
         assert_eq!(b.waypoint(), 0, "and back to the first");
-        // Enemies don't turn it from its round.
-        let i = b.input(&me(1000.0, 900.0, 0.0), &[enemy(2, 1000.0, 800.0)]);
-        assert!(i.forward && !i.gun);
+    }
+
+    #[test]
+    fn a_patrolling_bot_fires_at_an_enemy_it_meets_without_leaving_its_route() {
+        let points = vec![(1000, 100), (1000, 1000)];
+        let mut b = Brain::new(Behaviour::Patrol(points.clone()), None).expect("brain");
+        // Flying up towards (1000, 100), facing up.
+        let at = me(1000.0, 900.0, 0.0);
+        let alone = b.input(&at, &[]).expect("input");
+        assert!(alone.forward && !alone.gun, "{alone:?}");
+        // An enemy ahead and in range: it fires, and flies just as it would have.
+        let ahead = enemy(2, 1000.0, 700.0);
+        let i = b.input(&at, &[ahead]).expect("input");
+        assert!(i.gun, "{i:?}");
+        assert_eq!(ShipInput { gun: false, ..i }, alone, "same course");
+        assert_eq!(b.waypoint(), 0, "and the same waypoint");
+        // One off to the side, behind, out of range or on its own team: no shot, no turn.
+        let friend = Other { freq: 0, ..ahead };
+        for other in [
+            enemy(3, 1300.0, 900.0),
+            enemy(4, 1000.0, 1100.0),
+            enemy(5, 1000.0, 100.0),
+            friend,
+        ] {
+            let i = b.input(&at, &[other]).expect("input");
+            assert_eq!(i, alone, "{other:?}");
+        }
     }
 
     /// A map with no tiles and an eLVL section holding these regions.
@@ -436,6 +474,20 @@ mod tests {
             "the test map has its eLVL section"
         );
         assert!(Brain::new(Behaviour::Guard("base".into()), Some(&map)).is_ok());
+        // An exact name wins over one that differs only in case.
+        let two = map_with(&[("gate", &[(10, 10)]), ("Gate", &[(500, 500)])]);
+        let mut b = Brain::new(Behaviour::Guard("Gate".into()), Some(&two)).expect("brain");
+        let i = b.input(&me(8008.0, 9000.0, 0.0), &[]).expect("input");
+        assert!(
+            i.forward && !i.left && !i.right,
+            "flies up, to Gate at (500, 500): {i:?}"
+        );
+        let mut b = Brain::new(Behaviour::Guard("gate".into()), Some(&two)).expect("brain");
+        let i = b.input(&me(168.0, 1000.0, 0.0), &[]).expect("input");
+        assert!(
+            i.forward && !i.left && !i.right,
+            "flies up, to gate at (10, 10): {i:?}"
+        );
         let e = Brain::new(Behaviour::Guard("flagroom".into()), Some(&map)).expect_err("none");
         assert!(e.contains("Base, Centre"), "{e}");
         let e = Brain::new(Behaviour::Guard("base".into()), None).expect_err("no map");
@@ -451,27 +503,31 @@ mod tests {
         let map = map_with(&[("Gate", &tiles)]);
         let mut b = Brain::new(Behaviour::Guard("gate".into()), Some(&map)).expect("brain");
         // Outside, below it: flies up, back to the region's centre tile.
-        let i = b.input(&me(1608.0, 3000.0, 0.0), &[]);
+        let i = b.input(&me(1608.0, 3000.0, 0.0), &[]).expect("input");
         assert!(i.forward && !i.left && !i.right, "{i:?}");
         // An enemy outside the region is left alone.
-        let i = b.input(&me(1608.0, 3000.0, 0.0), &[enemy(2, 1608.0, 2900.0)]);
+        let i = b
+            .input(&me(1608.0, 3000.0, 0.0), &[enemy(2, 1608.0, 2900.0)])
+            .expect("input");
         assert!(!i.gun && i.forward);
         // Inside and at rest: nothing to do.
         let at_home = me(1608.0, 1608.0, 0.0);
-        assert_eq!(b.input(&at_home, &[]), ShipInput::default());
+        assert_eq!(b.input(&at_home, &[]), Some(ShipInput::default()));
         // Inside but drifting right: turns against the drift and brakes.
         let drifting = Me {
             vx: 300.0,
             heading: 0.75,
             ..at_home
         };
-        let i = b.input(&drifting, &[]);
+        let i = b.input(&drifting, &[]).expect("input");
         assert!(
             i.forward && !i.left && !i.right,
             "faces left and thrusts: {i:?}"
         );
         // An enemy inside the region: attacks it, even from outside.
-        let i = b.input(&me(1608.0, 2000.0, 0.0), &[enemy(3, 1608.0, 1600.0)]);
+        let i = b
+            .input(&me(1608.0, 2000.0, 0.0), &[enemy(3, 1608.0, 1600.0)])
+            .expect("input");
         assert!(i.gun && i.forward, "{i:?}");
     }
 }

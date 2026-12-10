@@ -58,9 +58,10 @@ Options:
   --ship <1-8|spec>      Ship to fly (default spec)
   --count <n>            Run n bots (default 1)
   --fly                  Fly around (needs a ship): thrust, turn and shoot at random
-  --chase                Fly after the nearest enemy and fire at it (needs a ship)
-  --patrol <x,y;x,y;…>   Fly to each waypoint (pixels) in turn and loop, up to 64
-                         (needs a ship)
+  --chase                Fly after the nearest enemy and fire at it, or fly around
+                         when there is none (needs a ship)
+  --patrol <x,y;x,y;…>   Fly to each waypoint (pixels) in turn and loop, up to 64,
+                         firing at enemies ahead on the way (needs a ship)
   --guard <region>       Stay in the map region of that name (from the map's eLVL
                          regions) and go after enemies inside it (needs a ship)
   --commands             Ask the zone for its command list once in the arena, and
@@ -919,10 +920,12 @@ impl Bot {
         while self.last_step_ms + 10 <= now {
             self.last_step_ms += 10;
             let t = world.tick;
+            let r = self.rng.next_u32();
             let input = match (&mut self.brain, opts.manoeuvre) {
                 (Some(Ok(brain)), _) => {
                     let me = brain_me(&world.ships[0], freq);
-                    brain.input(&me, &others)
+                    // A chasing bot with no enemy roams.
+                    brain.input(&me, &others).unwrap_or_else(|| roam(t, r))
                 }
                 (Some(Err(())), _) => {
                     world.ships[0].vel = Vel::default();
@@ -941,19 +944,7 @@ impl Bot {
                     }
                     m.input(t, opts.fire_every)
                 }
-                (None, None) => {
-                    // Random walk: mostly thrust, turn in bursts, shoot now and then.
-                    let r = self.rng.next_u32();
-                    ShipInput {
-                        forward: t % 400 < 300,
-                        left: (t / 150) % 3 == 0,
-                        right: (t / 150) % 3 == 1,
-                        gun: r.is_multiple_of(40),
-                        bomb: r % 600 == 1,
-                        afterburner: t % 1000 < 100,
-                        ..Default::default()
-                    }
-                }
+                (None, None) => roam(t, r),
             };
             if opts
                 .manoeuvre
@@ -1052,6 +1043,20 @@ fn brain_me(ship: &oss_sim::Ship, freq: i16) -> behave::Me {
         vy: f64::from(v.y) / 10.0,
         heading: f64::from(ship.rotation % 40_000) / 40_000.0,
         freq,
+    }
+}
+
+/// The random walk, which is how a bot roams (`--fly`, and `--chase` with no enemy): mostly
+/// thrust, turn in bursts, shoot now and then (`r` is this tick's random number).
+fn roam(t: u32, r: u32) -> ShipInput {
+    ShipInput {
+        forward: t % 400 < 300,
+        left: (t / 150).is_multiple_of(3),
+        right: (t / 150) % 3 == 1,
+        gun: r.is_multiple_of(40),
+        bomb: r % 600 == 1,
+        afterburner: t % 1000 < 100,
+        ..Default::default()
     }
 }
 
@@ -1701,7 +1706,9 @@ mod tests {
         world.ships[0].pos = Pos::from_pixels(8000, 8000);
         world.ships[0].vel = Vel::default();
         for _ in 0..ticks {
-            let input = brain.input(&brain_me(&world.ships[0], 0), others);
+            let input = brain
+                .input(&brain_me(&world.ships[0], 0), others)
+                .unwrap_or_default();
             world.step(&[input]);
         }
         world
@@ -1722,7 +1729,9 @@ mod tests {
         world.ships[0].pos = Pos::from_pixels(8000, 8000);
         world.ships[0].vel = Vel::default();
         for _ in 0..12_000 {
-            let input = brain.input(&brain_me(&world.ships[0], 0), &[]);
+            let input = brain
+                .input(&brain_me(&world.ships[0], 0), &[])
+                .unwrap_or_default();
             world.step(&[input]);
             if brain.waypoint() != last {
                 last = brain.waypoint();
