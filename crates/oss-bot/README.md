@@ -88,7 +88,7 @@ oss-bot bench --pilot brain --pilot brain,senses=machine --pilot jink --pilot st
 
 Each `--pilot` is a ship and who flies it:
 
-- `brain`: the bot's brain, seeing the others through its perception. Its options set the senses and the aim (`aim_error`, `lead`, `accel`, `reserve`, `weapons`, as the bot's own `--aim-error` and so on), and `aim=plain` gives the plain aim from before lead aim, to compare against;
+- `brain`: the bot's brain, seeing the others through its perception. Its options set the senses, the aim (`aim_error`, `lead`, `accel`, `reserve`, `weapons`, as the bot's own `--aim-error` and so on) and the dodging (`dodge_ms`, `dodge_candidates`), and `aim=plain` gives the plain aim from before lead aim, to compare against;
 - `straight`, `circle` or `jink`: scripted pilots;
 - `stand`: a turret;
 - `probe:<manoeuvre>`: a `--manoeuvre`;
@@ -107,9 +107,22 @@ For each pilot the report shows:
 - dodge rate: enemy shots that came within 48 pixels and missed;
 - for brains, measured reaction: from an enemy coming into view, while the brain acts on no one,
   to its first controls that differ from what it would do seeing no one;
-- wall hits.
+- wall hits;
+- for brains, dodges (look-ahead plans that changed course) and the share of a CPU core its
+  thinking took.
 
 `oss-bot bench --help` lists every option.
+
+### Dodging
+
+After the brain picks its controls, it looks ahead: every 50 ms it flies its own ship forward in a
+copy of the world, for `--dodge-ms` (default 600), first with those controls and, if they end in a
+hit or a wall, with up to `--dodge-candidates` other manoeuvres (default 16), and flies the one that
+costs least: damage, then walls, then straying from where it meant to go. The copy holds only shots
+the bot could know of: its own, and others' once they are older than its perception delay and
+reaction time, so a slower bot dodges later. While one of its own bombs is in flight it looks far
+enough ahead to keep out of the blast, and it holds back a bomb that would go off on itself.
+`--dodge-ms 0` turns dodging off. It costs well under 1% of a core per bot.
 
 ### The ladder and the CI suite
 

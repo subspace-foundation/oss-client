@@ -11,6 +11,8 @@ pub struct Metrics {
     /// energy points.
     pub damage_dealt: u64,
     pub damage_taken: u64,
+    /// The part of `damage_taken` from its own weapons.
+    pub self_damage: u64,
     /// Guns, bombs and mines fired (a multifire volley is one shot).
     pub shots: u32,
     /// Hits on another ship.
@@ -34,7 +36,25 @@ pub struct Metrics {
     pub reactions: u32,
     /// Times it bounced off a wall.
     pub wall_hits: u32,
+    /// Look-ahead plans that changed its course, for brains that dodge.
+    pub dodges: u32,
+    /// Time its pilot took to choose its controls (perception, brain and
+    /// look-ahead), for brains.
+    pub think: Cpu,
 }
+
+/// Time spent thinking. It differs from run to run, so it does not count
+/// when reports are compared: two runs of the same fights are equal.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Cpu(pub std::time::Duration);
+
+impl PartialEq for Cpu {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Cpu {}
 
 impl Metrics {
     pub fn add(&mut self, o: &Metrics) {
@@ -42,6 +62,7 @@ impl Metrics {
         self.deaths += o.deaths;
         self.damage_dealt += o.damage_dealt;
         self.damage_taken += o.damage_taken;
+        self.self_damage += o.self_damage;
         self.shots += o.shots;
         self.hits += o.hits;
         self.energy_spent += o.energy_spent;
@@ -54,6 +75,15 @@ impl Metrics {
         self.reaction_ticks += o.reaction_ticks;
         self.reactions += o.reactions;
         self.wall_hits += o.wall_hits;
+        self.dodges += o.dodges;
+        self.think.0 += o.think.0;
+    }
+
+    /// Thinking time as a share of one core, per second of its ship's life:
+    /// what one bot like it costs to run.
+    pub fn cpu_share(&self) -> Option<f64> {
+        (self.think.0 > std::time::Duration::ZERO && self.alive_ticks > 0)
+            .then(|| self.think.0.as_secs_f64() / (self.alive_ticks as f64 / 100.0))
     }
 
     /// Kills per death (kills when it never died).
@@ -102,7 +132,7 @@ impl Report {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "{} fight(s) of {} s\n{:<16} {:>5} {:>5} {:>5} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8} {:>6} {:>7} {:>6} {:>6} {:>5}",
+            "{} fight(s) of {} s\n{:<16} {:>5} {:>5} {:>5} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6}",
             self.fights,
             self.seconds,
             "pilot",
@@ -119,7 +149,9 @@ impl Report {
             "dodge%",
             "react",
             "walls",
-            "lives"
+            "lives",
+            "dodges",
+            "cpu%"
         );
         let opt = |v: Option<f64>, scale: f64, prec: usize| {
             v.map_or("-".to_string(), |v| format!("{:.prec$}", v * scale))
@@ -127,7 +159,7 @@ impl Report {
         for (label, m) in &self.pilots {
             let _ = writeln!(
                 out,
-                "{:<16} {:>5} {:>5} {:>5.2} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8.1} {:>6} {:>7} {:>6} {:>6} {:>5}",
+                "{:<16} {:>5} {:>5} {:>5.2} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8.1} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6}",
                 label,
                 m.kills,
                 m.deaths,
@@ -143,6 +175,8 @@ impl Report {
                 opt(m.reaction_ms(), 1.0, 0),
                 m.wall_hits,
                 m.lives,
+                m.dodges,
+                opt(m.cpu_share(), 100.0, 2),
             );
         }
         out

@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use oss_bot::aim::{AimKnobs, Arms};
 use oss_bot::arena;
 use oss_bot::behave::{self, Behaviour, Brain};
+use oss_bot::dodge::{DodgeKnobs, Dodger};
 use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
 use oss_bot::perception::{Knobs, Overrides, Perception, Senses};
 use oss_bot::probe::{self, Manoeuvre, PHASE_TICKS, Trace};
@@ -135,6 +136,9 @@ Options:
                          (default 0.3)
   --weapons <which>      gun, gun,bombs (bombs when no gun shot is good) or
                          value (the most damage per energy; default)
+  --dodge-ms <ms>        How far ahead the brain looks to dodge shots and
+                         walls, 0 (no dodging) to 2000 (default 600)
+  --dodge-candidates <n> How many manoeuvres it tries, 2 to 16 (default 16)
   --trace <file>         Write every position sent and received, with the
                          wall clock, as CSV (one bot only; see
                          docs/latency-audit.md)
@@ -197,6 +201,8 @@ struct Options {
     /// How the brain aims and fires (`--aim-error`, `--lead`, `--accel`,
     /// `--reserve`, `--weapons`).
     aim: AimKnobs,
+    /// How the brain looks ahead to dodge (`--dodge-ms`, `--dodge-candidates`).
+    dodge: DodgeKnobs,
     trace: Option<PathBuf>,
     poll: Duration,
 }
@@ -267,6 +273,7 @@ fn parse_args(
         senses: Senses::Human,
         senses_over: Overrides::default(),
         aim: AimKnobs::default(),
+        dodge: DodgeKnobs::default(),
         trace: None,
         poll: Duration::from_millis(5),
     };
@@ -407,6 +414,12 @@ fn parse_args(
                     .set(&a[2..].replace('-', "_"), &v)
                     .map_err(|e| format!("--{}", e.replace('_', "-")))?
             }
+            "--dodge-ms" | "--dodge-candidates" => {
+                let v = value(&a)?;
+                o.dodge
+                    .set(&a[2..].replace('-', "_"), &v)
+                    .map_err(|e| format!("--{}", e.replace('_', "-")))?
+            }
             "--trace" => o.trace = Some(PathBuf::from(value("--trace")?)),
             "--poll-ms" => {
                 o.poll = Duration::from_millis(
@@ -469,6 +482,8 @@ struct Bot {
     green_seed: u32,
     /// How its brain aims, and the seed for its aim errors.
     aim: (AimKnobs, u32),
+    /// How its brain looks ahead to dodge ([`oss_bot::dodge`]).
+    dodger: Dodger,
     world: Option<World>,
     rng: Rng,
     chatted: bool,
@@ -1065,9 +1080,11 @@ impl Bot {
                     brain.set_arms(Arms::new(&world.settings, s.kind, s.guns, s.bombs));
                     let me = behave::Me::from_ship(s, freq);
                     // A chasing bot with no enemy roams.
-                    brain
+                    let chosen = brain
                         .input(&me, &others)
-                        .unwrap_or_else(|| behave::roam(t, r))
+                        .unwrap_or_else(|| behave::roam(t, r));
+                    // Then it looks ahead, to dodge and keep off walls.
+                    self.dodger.adjust(world, 0, chosen)
                 }
                 (Some(Err(())), _) => {
                     world.ships[0].vel = Vel::default();
@@ -1358,6 +1375,10 @@ fn main() {
             map: None,
             green_seed: 0,
             aim: (opts.aim, seed.rotate_left(13) | 1),
+            dodger: Dodger::new(opts.dodge, {
+                let k = opts.perception();
+                f64::from(k.perceive_ms + k.react_ms)
+            }),
             world: None,
             rng: Rng::new(seed | 1),
             chatted: false,

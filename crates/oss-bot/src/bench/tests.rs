@@ -190,3 +190,27 @@ fn lead_aim_hits_a_weaving_target_more_often_than_plain_aim() {
     let (lead, plain) = (accuracy("aim=lead"), accuracy("aim=plain"));
     assert!(lead > plain * 2.0, "lead {lead}, plain {plain}");
 }
+
+#[test]
+fn dodging_takes_less_damage_and_hits_fewer_walls() {
+    let run_with = |dodge: &str| {
+        let p = pilots(&[&format!("brain,{dodge}"), "stand"]);
+        let r = run(&arena("pillars"), &p, Net::default(), 30, 1, 4);
+        r.pilots[0].1.clone()
+    };
+    let (on, off) = (run_with("dodge_ms=600"), run_with("dodge_ms=0"));
+    assert!(on.dodges > 0 && off.dodges == 0);
+    assert!(
+        on.damage_taken * 2 < off.damage_taken,
+        "{} vs {}",
+        on.damage_taken,
+        off.damage_taken
+    );
+    assert!(
+        on.wall_hits < off.wall_hits,
+        "{} vs {}",
+        on.wall_hits,
+        off.wall_hits
+    );
+    assert!(on.cpu_share().is_some());
+}
