@@ -86,7 +86,23 @@ fn feature_json(f: &Feature) -> Value {
                 (k.clone(), Value::Object(e))
             }).collect::<serde_json::Map<_, _>>(),
         })),
+        "pack_settings": f.pack_settings.iter().map(|(k, c)| (k.clone(), json!({
+            "type": c.ty, "from": c.from,
+        }))).collect::<serde_json::Map<_, _>>(),
     })
+}
+
+/// An expectation written before feature-bundle 0.5.0, as the page says to
+/// compare it: a missing `pack_settings` is `{}` and a missing `layouts` `[]`.
+fn expected(c: &Value) -> Value {
+    let mut e = c["expect"]["ok"].clone();
+    if let Some(f) = e.get_mut("feature").and_then(Value::as_object_mut) {
+        f.entry("pack_settings").or_insert(json!({}));
+    }
+    if let Some(p) = e.get_mut("pack").and_then(Value::as_object_mut) {
+        p.entry("layouts").or_insert(json!([]));
+    }
+    e
 }
 
 /// A limit as the vectors write it: a whole number stays whole.
@@ -123,6 +139,7 @@ fn check_json(c: &Value) -> Value {
                 "path": p.path,
                 "archive_sha256_hex": pack::hex(&p.archive_sha256),
                 "content_hash_hex": pack::hex(&p.content_hash),
+                "layouts": p.layouts,
             })),
         }),
         Err(b) => invalid(&b),
@@ -132,14 +149,28 @@ fn check_json(c: &Value) -> Value {
 #[test]
 fn manifest_vectors() {
     for c in cases("manifest.json") {
-        assert_eq!(parse_json(&c), c["expect"]["ok"], "{}", c["id"]);
+        assert_eq!(parse_json(&c), expected(&c), "{}", c["id"]);
     }
 }
 
 #[test]
 fn archive_vectors() {
     for c in cases("archive.json") {
-        assert_eq!(check_json(&c), c["expect"]["ok"], "{}", c["id"]);
+        assert_eq!(check_json(&c), expected(&c), "{}", c["id"]);
+    }
+}
+
+/// The cases of a file whose ops are `parse_feature` and `check_feature`.
+fn run_feature_cases(file: &str, at_least: usize) {
+    let all = cases(file);
+    assert!(all.len() >= at_least, "{file}: {} cases", all.len());
+    for c in all {
+        let got = match c["op"].as_str().unwrap() {
+            "parse_feature" => parse_json(&c),
+            "check_feature" => check_json(&c),
+            op => panic!("{}: unknown op {op}", c["id"]),
+        };
+        assert_eq!(got, expected(&c), "{}", c["id"]);
     }
 }
 
@@ -147,16 +178,15 @@ fn archive_vectors() {
 /// with the module in a bundle.
 #[test]
 fn owner_vectors() {
-    let all = cases("owner.json");
-    assert!(all.len() >= 24, "{} cases", all.len());
-    for c in all {
-        let got = match c["op"].as_str().unwrap() {
-            "parse_feature" => parse_json(&c),
-            "check_feature" => check_json(&c),
-            op => panic!("{}: unknown op {op}", c["id"]),
-        };
-        assert_eq!(got, c["expect"]["ok"], "{}", c["id"]);
-    }
+    run_feature_cases("owner.json", 24);
+}
+
+/// feature-bundle 0.5.0's pack choices: `[pack_settings]` in the manifest,
+/// against the module (clash) and the pack (layouts), and `[owner]` entries
+/// that name one.
+#[test]
+fn pack_settings_vectors() {
+    run_feature_cases("pack-settings.json", 27);
 }
 
 #[test]

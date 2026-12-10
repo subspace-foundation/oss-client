@@ -1,12 +1,17 @@
 # Feature-bundle conformance vectors (vendored)
 
 Copied unchanged from the Open SubSpace extension spec repository,
-`subspace-foundation/subspace-extensions`, at commit `78efd41` (the
-feature-bundle page at 0.4.0, with the `[owner]` table):
+`subspace-foundation/subspace-extensions`, at commit `ca3decc` (the
+feature-bundle page at 0.5.0, with `[pack_settings]` pack choices):
 
 - `manifest.json`, `archive.json`, `resolve.json`, `migrate.json`,
-  `signature.json` and `owner.json` from `conformance/vectors/feature-bundle/`
+  `signature.json`, `owner.json` and `pack-settings.json` from
+  `conformance/vectors/feature-bundle/`
 - `fixtures/*.feature.zip` from `conformance/fixtures/feature-bundle/`
+
+The files written before 0.5.0 have no `pack_settings` or pack `layouts` in
+their results; as the page says, `tests/feature_vectors.rs` compares a
+missing `pack_settings` as `{}` and a missing `layouts` as `[]`.
 
 `archive_file` names in the vectors (`feature-bundle/<name>.feature.zip`)
 resolve to `fixtures/<name>.feature.zip` here. All of it is synthetic test
