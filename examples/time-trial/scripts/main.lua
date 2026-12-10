@@ -18,7 +18,9 @@
 -- lap. Best times and the ghost are kept on your machine, per zone.
 --
 -- The courses come from, first to last: the player's own (the editor's), the
--- zone's (its pack settings, which staff set up in game), and courses.lua by
+-- arena's own course that its owner placed on the map (the feature's pack
+-- choices: feature.start, feature.gates and feature.finish) with the zone's
+-- (its pack settings, which staff set up in game), and courses.lua by
 -- arena name. Home opens the course editor: Insert puts a gate where your
 -- ship is, Delete takes the last one off, End saves the course for you alone
 -- (and prints it, ready for courses.lua). Saving an empty course goes back to
@@ -239,8 +241,67 @@ local function zone_courses()
   return out
 end
 
+-- The arena's own course, placed on its map by the arena's owner (or the
+-- zone's staff) through the feature's pack choices, which the zone writes to
+-- this pack's settings as tiles "tx,ty" separated by ";" (pack-settings
+-- 0.3.0): feature.start, the start line (its two end tiles); feature.gates,
+-- the checkpoints in order, if any; feature.finish, the finish line, if the
+-- lap does not end back through the start. A value not in that form is
+-- skipped, never an error.
+local CHECKPOINT_R = 80    -- a checkpoint tile's gate radius, in world pixels
+
+-- A tile number 0..1023 written as the store writes it (no leading zeros).
+local function tile_number(s)
+  if s ~= '0' and not s:match('^[1-9]%d?%d?%d?$') then return nil end
+  local n = tonumber(s)
+  return n <= 1023 and n or nil
+end
+
+-- "tx,ty;tx,ty;..." as a list of { tx, ty }, or nil when not in that form.
+local function tiles(v)
+  if type(v) ~= 'string' or v == '' then return nil end
+  local out = {}
+  for part in (v .. ';'):gmatch('([^;]*);') do
+    local a, b = part:match('^(%d+),(%d+)$')
+    local x, y = a and tile_number(a), b and tile_number(b)
+    if not x or not y then return nil end
+    out[#out + 1] = { x, y }
+  end
+  return out
+end
+
+-- A tile's centre in world pixels.
+local function centre(t) return 16 * t[1] + 8, 16 * t[2] + 8 end
+
+-- A line of two tiles as a gate: centred between them, wide enough to span
+-- both tiles.
+local function line_gate(v)
+  local t = tiles(v)
+  if not t or #t ~= 2 then return nil end
+  local ax, ay = centre(t[1])
+  local bx, by = centre(t[2])
+  local half = math.sqrt((bx - ax) ^ 2 + (by - ay) ^ 2) / 2
+  return { math.floor((ax + bx) / 2 + 0.5), math.floor((ay + by) / 2 + 0.5), math.max(48, math.floor(half + 8 + 0.5)) }
+end
+
+local function arena_course()
+  local settings = zone_settings and zone_settings()
+  if not settings then return nil end
+  local start = line_gate(settings['feature.start'])
+  if not start then return nil end
+  local gates = { start }
+  for _, t in ipairs(tiles(settings['feature.gates']) or {}) do
+    local x, y = centre(t)
+    gates[#gates + 1] = { x, y, CHECKPOINT_R }
+  end
+  local finish = line_gate(settings['feature.finish'])
+  local placed = table.concat({ settings['feature.start'], settings['feature.gates'] or '', settings['feature.finish'] or '' }, '|')
+  return make_course({ name = "Arena course", gates = gates, finish = finish }, '@feature#' .. checksum(placed))
+end
+
 -- The courses for this arena: the player's own if they saved one, else the
--- zone's from its settings, else those in courses.lua. An arena's entry there
+-- arena's own (placed on its map) and the zone's from its settings, else
+-- those in courses.lua. An arena's entry there
 -- is one course ({ name, gates, ... }) or a list of them.
 local function load_course()
   courses, course, fits, race_list = {}, nil, nil, nil
@@ -248,6 +309,8 @@ local function load_course()
   if not arena then return end
   local own = decode_course(oss.load(key('course')))
   local zone = zone_courses()
+  local placed = arena_course()
+  if placed then table.insert(zone, 1, placed) end
   if #own >= 2 then
     courses[1] = make_course({ name = 'Your course', gates = own, own = true })
   elseif #zone > 0 then
