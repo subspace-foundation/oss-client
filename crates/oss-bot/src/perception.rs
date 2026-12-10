@@ -1,0 +1,449 @@
+//! What a bot's brain is allowed to know about the other players, and when.
+//!
+//! A bot the zone launches runs on the zone's own host: its reports arrive
+//! almost at once, and a brain fed straight from the session would see and
+//! answer everything faster than any player could. [`Perception`] sits
+//! between the session and the brain, and is the brain's only view of the
+//! other players:
+//!
+//! - **Perceived delay** (`perceive_ms`): what the bot learns from the network
+//!   is held this long before the brain sees it. A report keeps its true age
+//!   plus the delay, and the brain sees each ship carried forward along its
+//!   reported velocity to now, as a lagged player's client draws it: a ship
+//!   flying straight is where it is, and a turn shows late.
+//! - **Reaction time** (`react_ms` ± `react_spread_ms`): an *event* (a ship
+//!   coming into view, or one changing course) changes what the brain sees
+//!   only after this, per event. Until then the brain goes on seeing the ship
+//!   as it was, flying its old course. Small corrections are not events.
+//! - **Awareness** (`aware_px`): ships further than this are not seen, nor an
+//!   enemy that is cloaked, nor a stealthed enemy beyond [`SCREEN_PX`], which
+//!   only a radar would show.
+//!
+//! Everything here is deterministic for a given seed, so a recorded stream of
+//! reports gives the same view every time.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use crate::behave::Other;
+use oss_proto::position::status;
+use oss_session::RemotePosition;
+use oss_sim::fixed::Rng;
+
+/// How far a player sees on screen, in pixels: half a wide screen across.
+pub const SCREEN_PX: f64 = 640.0;
+/// A change of course of at least this many degrees is an event.
+const TURN_EVENT_DEG: f64 = 20.0;
+/// A change of speed of at least this many pixels per second is an event.
+const SPEED_EVENT: f64 = 120.0;
+/// Reports held per player at most; more means the clock went wrong.
+const MAX_HELD: usize = 256;
+
+/// The perception settings, which difficulty levels set.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Knobs {
+    pub perceive_ms: u32,
+    pub react_ms: u32,
+    pub react_spread_ms: u32,
+    pub aware_px: f64,
+}
+
+impl Default for Knobs {
+    /// The design's `normal` level.
+    fn default() -> Self {
+        Self {
+            perceive_ms: 100,
+            react_ms: 300,
+            react_spread_ms: 80,
+            aware_px: 900.0,
+        }
+    }
+}
+
+impl Knobs {
+    /// No delay, no reaction time, unlimited awareness: the brain sees what
+    /// the session has as soon as it has it.
+    pub fn instant() -> Self {
+        Self {
+            perceive_ms: 0,
+            react_ms: 0,
+            react_spread_ms: 0,
+            aware_px: f64::INFINITY,
+        }
+    }
+}
+
+/// One report as the brain may know it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Seen {
+    freq: i16,
+    /// Pixels, as reported.
+    x: f64,
+    y: f64,
+    /// Pixels per second.
+    vx: f64,
+    vy: f64,
+    status: u8,
+    /// When it was true, in the session's milliseconds: when it arrived
+    /// less its age.
+    at_ms: f64,
+}
+
+impl Seen {
+    /// Carried forward along its velocity to `now_ms`.
+    fn at(&self, now_ms: f64) -> (f64, f64) {
+        let dt = ((now_ms - self.at_ms) / 1000.0).max(0.0);
+        (self.x + self.vx * dt, self.y + self.vy * dt)
+    }
+
+    /// Whether `next` is a change the brain must react to.
+    fn is_event(&self, next: &Seen) -> bool {
+        let (a, b) = (self.vx.hypot(self.vy), next.vx.hypot(next.vy));
+        if (a - b).abs() >= SPEED_EVENT {
+            return true;
+        }
+        if a < SPEED_EVENT || b < SPEED_EVENT {
+            return false;
+        }
+        let turn =
+            (self.vx * next.vy - self.vy * next.vx).atan2(self.vx * next.vx + self.vy * next.vy);
+        turn.abs().to_degrees() >= TURN_EVENT_DEG
+    }
+}
+
+/// What the brain knows of one player.
+#[derive(Debug, Default)]
+struct Track {
+    /// Reports not yet perceived: when each may be, and the report.
+    held: VecDeque<(f64, Seen)>,
+    /// What the brain sees now.
+    shown: Option<Seen>,
+    /// A perceived event waiting for its reaction time: when it shows, and
+    /// the report it shows. Later reports replace the report but not the time.
+    pending: Option<(f64, Seen)>,
+    /// Dead since the zone said so, until a report after the death is perceived.
+    dead_after_ms: Option<f64>,
+}
+
+/// The brain's view of the other players.
+#[derive(Debug)]
+pub struct Perception {
+    knobs: Knobs,
+    tracks: BTreeMap<i16, Track>,
+    rng: Rng,
+}
+
+impl Perception {
+    pub fn new(knobs: Knobs, seed: u32) -> Self {
+        Self {
+            knobs,
+            tracks: BTreeMap::new(),
+            rng: Rng::new(seed),
+        }
+    }
+
+    pub fn knobs(&self) -> Knobs {
+        self.knobs
+    }
+
+    /// A report of player `pid` on `freq` arrived at `now_ms`, `age_ms` old.
+    /// A report of (-1, -1) is a dead or unspawned ship.
+    pub fn report(&mut self, pid: i16, freq: i16, pos: &RemotePosition, age_ms: u32, now_ms: f64) {
+        let t = self.tracks.entry(pid).or_default();
+        if t.held.len() >= MAX_HELD {
+            t.held.pop_front();
+        }
+        let seen = Seen {
+            freq,
+            x: f64::from(pos.x),
+            y: f64::from(pos.y),
+            // The wire's speeds are pixels per 10 seconds.
+            vx: f64::from(pos.x_speed) / 10.0,
+            vy: f64::from(pos.y_speed) / 10.0,
+            status: pos.status,
+            at_ms: now_ms - f64::from(age_ms),
+        };
+        t.held
+            .push_back((now_ms + f64::from(self.knobs.perceive_ms), seen));
+    }
+
+    /// The zone said `pid` died, at `now_ms`; the brain learns it after the
+    /// perceived delay, and sees no ship until a later report.
+    pub fn killed(&mut self, pid: i16, now_ms: f64) {
+        let t = self.tracks.entry(pid).or_default();
+        t.dead_after_ms = Some(now_ms + f64::from(self.knobs.perceive_ms));
+    }
+
+    /// The player left, or is a spectator now: forgotten at once, as a
+    /// client stops drawing them.
+    pub fn forget(&mut self, pid: i16) {
+        self.tracks.remove(&pid);
+    }
+
+    /// Moves time on to `now_ms`: perceives the reports that are due, and
+    /// shows the events whose reaction time is over.
+    pub fn advance(&mut self, now_ms: f64) {
+        let (react, spread) = (self.knobs.react_ms, self.knobs.react_spread_ms);
+        for t in self.tracks.values_mut() {
+            while t.held.front().is_some_and(|(due, _)| *due <= now_ms) {
+                let (due, seen) = t.held.pop_front().expect("checked");
+                if t.dead_after_ms.is_some_and(|d| d <= due) && seen.x >= 0.0 {
+                    // A report perceived after the death was perceived: back.
+                    t.dead_after_ms = None;
+                    t.shown = None;
+                    t.pending = None;
+                }
+                if seen.x < 0.0 || seen.y < 0.0 {
+                    t.shown = None;
+                    t.pending = None;
+                    continue;
+                }
+                let event = match &t.shown {
+                    None => true,
+                    Some(s) => s.is_event(&seen),
+                };
+                match (&mut t.pending, event) {
+                    (Some((_, p)), _) => *p = seen,
+                    (None, true) => {
+                        let jitter = if spread == 0 {
+                            0
+                        } else {
+                            i64::from(self.rng.below(2 * spread + 1)) - i64::from(spread)
+                        };
+                        let delay = (i64::from(react) + jitter).max(0) as f64;
+                        t.pending = Some((due + delay, seen));
+                    }
+                    (None, false) => t.shown = Some(seen),
+                }
+            }
+            if let Some((at, seen)) = t.pending
+                && at <= now_ms
+            {
+                t.shown = Some(seen);
+                t.pending = None;
+            }
+            if t.dead_after_ms.is_some_and(|d| d <= now_ms) {
+                t.shown = None;
+                t.pending = None;
+            }
+        }
+    }
+
+    /// The other players the brain sees at `now_ms`, from where the bot is
+    /// and on its `freq`, nearest first by pid order otherwise.
+    pub fn others(&self, me_x: f64, me_y: f64, freq: i16, now_ms: f64) -> Vec<Other> {
+        self.tracks
+            .iter()
+            .filter_map(|(&pid, t)| {
+                let s = t.shown?;
+                let (x, y) = s.at(now_ms);
+                let d = (x - me_x).hypot(y - me_y);
+                let enemy = s.freq != freq;
+                let hidden = enemy
+                    && (s.status & status::CLOAK != 0
+                        || (s.status & status::STEALTH != 0 && d > SCREEN_PX));
+                (d <= self.knobs.aware_px && !hidden).then_some(Other {
+                    pid,
+                    freq: s.freq,
+                    x,
+                    y,
+                    vx: s.vx,
+                    vy: s.vy,
+                })
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pos(x: i16, y: i16, xs: i16, ys: i16) -> RemotePosition {
+        RemotePosition {
+            x,
+            y,
+            x_speed: xs,
+            y_speed: ys,
+            ..Default::default()
+        }
+    }
+
+    fn knobs(perceive_ms: u32, react_ms: u32) -> Knobs {
+        Knobs {
+            perceive_ms,
+            react_ms,
+            react_spread_ms: 0,
+            aware_px: 2000.0,
+        }
+    }
+
+    fn view(p: &mut Perception, now: f64) -> Vec<Other> {
+        p.advance(now);
+        p.others(8000.0, 8000.0, 0, now)
+    }
+
+    #[test]
+    fn instant_knobs_show_a_report_at_once() {
+        let mut p = Perception::new(Knobs::instant(), 1);
+        p.report(3, 1, &pos(8100, 8000, 0, 0), 0, 0.0);
+        let v = view(&mut p, 0.0);
+        assert_eq!((v.len(), v[0].x, v[0].pid), (1, 8100.0, 3));
+    }
+
+    #[test]
+    fn a_new_ship_shows_after_the_delay_and_the_reaction_time() {
+        let mut p = Perception::new(knobs(100, 300), 1);
+        p.report(3, 1, &pos(8100, 8000, 0, 0), 0, 0.0);
+        assert!(view(&mut p, 99.0).is_empty(), "not yet perceived");
+        assert!(
+            view(&mut p, 399.0).is_empty(),
+            "perceived, not yet reacted to"
+        );
+        assert_eq!(view(&mut p, 400.0).len(), 1);
+    }
+
+    #[test]
+    fn a_ship_is_carried_forward_by_its_full_age() {
+        let mut p = Perception::new(knobs(100, 0), 1);
+        // 200 px/s to the right, reported 50 ms old.
+        p.report(3, 1, &pos(8100, 8000, 2000, 0), 50, 1000.0);
+        let v = view(&mut p, 1100.0);
+        assert!(
+            (v[0].x - 8130.0).abs() < 1e-9,
+            "150 ms at 200 px/s: {}",
+            v[0].x
+        );
+        assert_eq!((v[0].vx, v[0].vy), (200.0, 0.0));
+    }
+
+    #[test]
+    fn small_corrections_show_after_the_delay_only() {
+        let mut p = Perception::new(knobs(100, 300), 1);
+        p.report(3, 1, &pos(8100, 8000, 2000, 0), 0, 0.0);
+        view(&mut p, 400.0);
+        p.report(3, 1, &pos(8190, 8000, 2100, 0), 0, 450.0);
+        let v = view(&mut p, 550.0);
+        assert_eq!(v[0].vx, 210.0, "no reaction time for a small change");
+    }
+
+    #[test]
+    fn a_change_of_course_shows_after_the_reaction_time() {
+        let mut p = Perception::new(knobs(100, 300), 1);
+        p.report(3, 1, &pos(8100, 8000, 2000, 0), 0, 0.0);
+        view(&mut p, 400.0);
+        // Reverses at 500 ms.
+        p.report(3, 1, &pos(8200, 8000, -2000, 0), 0, 500.0);
+        let v = view(&mut p, 800.0);
+        assert_eq!(v[0].vx, 200.0, "still flying the old course");
+        assert!(
+            (v[0].x - 8260.0).abs() < 1e-9,
+            "carried along the old course: {}",
+            v[0].x
+        );
+        let v = view(&mut p, 900.0);
+        assert_eq!(v[0].vx, -200.0);
+    }
+
+    #[test]
+    fn the_reaction_time_varies_by_its_spread_and_the_seed() {
+        let times = |seed| {
+            let mut p = Perception::new(
+                Knobs {
+                    perceive_ms: 0,
+                    react_ms: 300,
+                    react_spread_ms: 80,
+                    aware_px: 2000.0,
+                },
+                seed,
+            );
+            p.report(3, 1, &pos(8100, 8000, 0, 0), 0, 0.0);
+            (0..=400).find(|&t| !view(&mut p, f64::from(t)).is_empty())
+        };
+        let a = times(1).expect("shown");
+        assert!((220..=380).contains(&a), "{a}");
+        assert_eq!(times(1), Some(a), "the same seed, the same time");
+        let all: std::collections::BTreeSet<_> = (1..20).filter_map(times).collect();
+        assert!(all.len() > 3, "a spread of times: {all:?}");
+    }
+
+    #[test]
+    fn far_cloaked_and_stealthed_enemies_are_not_seen() {
+        let mut p = Perception::new(
+            Knobs {
+                aware_px: 1200.0,
+                ..knobs(0, 0)
+            },
+            1,
+        );
+        p.report(1, 1, &pos(8000, 9500, 0, 0), 0, 0.0); // 1500 px: beyond awareness
+        let mut cloaked = pos(8100, 8000, 0, 0);
+        cloaked.status = status::CLOAK;
+        p.report(2, 1, &cloaked, 0, 0.0);
+        let mut stealth_far = pos(8800, 8000, 0, 0);
+        stealth_far.status = status::STEALTH;
+        p.report(3, 1, &stealth_far, 0, 0.0); // off screen: only a radar would show it
+        let mut stealth_near = pos(8300, 8000, 0, 0);
+        stealth_near.status = status::STEALTH;
+        p.report(4, 1, &stealth_near, 0, 0.0);
+        p.report(5, 0, &cloaked, 0, 0.0); // a cloaked teammate
+        let pids: Vec<i16> = view(&mut p, 0.0).iter().map(|o| o.pid).collect();
+        assert_eq!(pids, vec![4, 5]);
+    }
+
+    #[test]
+    fn a_death_hides_the_ship_until_it_is_back() {
+        let mut p = Perception::new(knobs(100, 0), 1);
+        p.report(3, 1, &pos(8100, 8000, 0, 0), 0, 0.0);
+        assert_eq!(view(&mut p, 100.0).len(), 1);
+        p.killed(3, 200.0);
+        assert_eq!(
+            view(&mut p, 250.0).len(),
+            1,
+            "the death is not perceived yet"
+        );
+        assert!(view(&mut p, 300.0).is_empty());
+        p.report(3, 1, &pos(9000, 8000, 0, 0), 0, 1000.0);
+        assert_eq!(view(&mut p, 1100.0)[0].x, 9000.0);
+        p.forget(3);
+        assert!(view(&mut p, 1200.0).is_empty());
+    }
+
+    /// The brain needs nothing but its own ship and this view: the same
+    /// recorded reports give the same keys every time.
+    #[test]
+    fn a_brain_runs_from_a_recorded_stream_alone() {
+        use crate::behave::{Behaviour, Brain, Me};
+        let me = Me {
+            x: 8000.0,
+            y: 8000.0,
+            vx: 0.0,
+            vy: 0.0,
+            heading: 0.0,
+            freq: 0,
+        };
+        // An enemy to the right, reported at 0 and 500 ms.
+        let stream = [(0, pos(8400, 8000, 0, 0)), (500, pos(8400, 8000, 0, 0))];
+        let run = || {
+            let mut p = Perception::new(Knobs::default(), 9);
+            let mut brain = Brain::new(Behaviour::Chase, None).expect("brain");
+            let mut keys = Vec::new();
+            for t in (0..1000).step_by(10) {
+                for (at, r) in &stream {
+                    if *at == t {
+                        p.report(3, 1, r, 0, f64::from(t));
+                    }
+                }
+                p.advance(f64::from(t));
+                keys.push(brain.input(&me, &p.others(me.x, me.y, 0, f64::from(t))));
+            }
+            keys
+        };
+        let keys = run();
+        assert_eq!(keys, run());
+        assert!(
+            keys[..32].iter().all(Option::is_none),
+            "nothing to chase before the delay and the reaction time: it roams"
+        );
+        assert!(keys.last().copied().flatten().is_some_and(|k| k.right));
+    }
+}

@@ -4,4 +4,5 @@
 pub mod arena;
 pub mod behave;
 pub mod packs;
+pub mod perception;
 pub mod probe;

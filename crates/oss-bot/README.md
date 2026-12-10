@@ -61,6 +61,13 @@ by the shots that would hit a player there, loses energy, and dies; it then tell
 killed it, as a client does, and comes back after the arena's `EnterDelay`. As for a player, a safe
 zone takes no damage.
 
+The brain knows no more than a player would, and no sooner. It sees the other ships only through
+a perception layer: what comes from the network reaches it `--perceive-ms` late (100 by default),
+since a bot on the zone's own host would otherwise see everything first; a ship coming into view
+or changing course changes its plan only after `--react-ms` (300, varying by `--react-spread-ms`,
+80); and it sees ships only within `--aware-px` (900), never a cloaked enemy, nor a stealthed one
+off screen.
+
 A swarm of three ships flying around a local zone:
 
 ```sh
