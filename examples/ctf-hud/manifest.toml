@@ -1,10 +1,25 @@
 pack_id = "foundation.ctf-hud"
-version = "1.0.0"
+version = "1.1.0"
 api_version = 2
 name = "CTF HUD"
 description = "The HUD for capture the flag: each flag at home, taken (and by whom) or dropped, the captures, the clock, the round, banners, and sounds for grabs, captures and the result. Draws what the zone's game-hud messages say (API 2)."
 authors = ["Open SubSpace contributors"]
 license = "GPL-2.0-or-later"
+
+[[layout]]
+id = "classic"
+name = "Classic"
+description = "A panel at the top with the round, the clock, the captures and the objective, and a row for each flag under it."
+
+[[layout]]
+id = "minimal"
+name = "Minimal"
+description = "One small line in the top right corner: the clock, the captures, and a small flag for each that says only when it is away."
+
+[[layout]]
+id = "big-score"
+name = "Big score"
+description = "The captures large at the top middle, the clock under them, and the flags' rows at the bottom of the screen."
 
 [files]
 "assets/fonts/display.png" = "e1238fbcc4e35c65274cf6a4d1e6c780eaf00a73f72f0d2a8fcad69dbb7eb890"
@@ -15,7 +30,7 @@ license = "GPL-2.0-or-later"
 "assets/img/glow.png" = "c2d10bc53e8acdc16505aac018fbe24d07857891d1cb35a9e75350cbfa50da81"
 "assets/img/panel.png" = "58aeb20b67d65f67fac08f9437dcb0cbc341e980d806f153c3b0b80c85b08178"
 "assets/img/ring.png" = "6920be91ed250ac84ab73b9541f74d1942ac195e8a25d8caec83ead228eddc94"
-"scripts/main.lua" = "ce73250ef89c6b4fe93dd2aa608b1d0461ed223d9f686aec3f0a31793f667c9f"
+"scripts/main.lua" = "ddca0d9a703ba8b98ed9e0e3aee8f4b8fa8b41297d133b8d8b15e57922d6e123"
 "sounds/capture.wav" = "e52c90d8c43c96ea2b652423748d221aee41a275cd956b3a185b41eb5dd16130"
 "sounds/grab.wav" = "f0760feab6c758b9e12b5191bb7d1a6f9489a0eff5c9d02104a0cd0a6ac00e9b"
 "sounds/lose.wav" = "66a6c9edf9bd315dbba0a22909a7cdeada6e7d0dfcdbccb869baabffa11bf047"

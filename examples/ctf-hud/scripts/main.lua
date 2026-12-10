@@ -24,6 +24,17 @@
 --
 -- A key (the first free of F9, F10 and F11) plays a short preview from
 -- made-up messages, to see it all without a server.
+--
+-- Layouts (pack-format 0.4.0, named in manifest.toml): the zone picks one
+-- with the pack setting `layout`, and anything else, or no settings, draws
+-- the first.
+-- - classic: the panel at the top (phase, clock, captures, objective) and a
+--   row for each flag under it;
+-- - minimal: one small line in the top right corner, the clock and the
+--   captures, and a small flag for each that says only when it is away;
+-- - big-score: the captures large at the top middle, the clock under them,
+--   and the flags' rows at the bottom of the screen.
+-- Every layout draws the flags in the world, the edge arrows and banners.
 
 local FONT = 'assets/fonts/display.png'
 local ADV = 11             -- the display font's advance
@@ -53,6 +64,20 @@ local FLAGS = {}     -- marker id -> flag marker, with `carrier` (a name) while 
 local SOUNDED = -10  -- CLOCK a win or loss last played
 
 local PREVIEW        -- the preview's queued messages: { at, payload }
+
+-- The layouts, in manifest.toml's order: the first is the default.
+local LAYOUTS = { 'classic', 'minimal', 'big-score' }
+
+-- The layout to draw: the zone's `layout` setting when it names one of
+-- LAYOUTS, otherwise the first. A global, so the tests can check it.
+function layout()
+  local s = oss.settings()
+  local want = s and s.layout
+  for _, id in ipairs(LAYOUTS) do
+    if id == want then return id end
+  end
+  return LAYOUTS[1]
+end
 
 -- ---- decoding (game-hud 0.2.0) -----------------------------------------------------
 
@@ -480,6 +505,34 @@ local function score_pair()
   return mine, theirs
 end
 
+-- The captures, yours (or the higher) then the other, drawn right to left
+-- so the right one ends at `rx`. Returns the width drawn.
+local function draw_score(ui, rx, y, scale)
+  local a, b = score_pair()
+  if not (a or b) then return 0 end
+  local o = { font = FONT, font_advance = ADV, align = 'right', scale = scale ~= 1 and scale or nil }
+  local function width(t) return ui.text_width(t, { font = FONT, font_advance = ADV }) * scale end
+  local left = a and tostring(a.score) or '0'
+  local right = b and tostring(b.score) or '0'
+  o.color = b and team_hex(b.freq) or OTHERS
+  ui.text(rx, y, right, o)
+  local rw = width(right)
+  o.color = LIGHT
+  ui.text(rx - rw, y, ' - ', o)
+  local dw = width(' - ')
+  o.color = a and team_hex(a.freq) or MINE
+  ui.text(rx - rw - dw, y, left, o)
+  return rw + dw + width(left)
+end
+
+-- The width the captures take at `scale`.
+local function score_width(ui, scale)
+  local a, b = score_pair()
+  if not (a or b) then return 0 end
+  local t = (a and tostring(a.score) or '0') .. ' - ' .. (b and tostring(b.score) or '0')
+  return ui.text_width(t, { font = FONT, font_advance = ADV }) * scale
+end
+
 local function draw_top(ui)
   local w, h = 400, 74
   local x = math.floor((ui.width - w) / 2)
@@ -493,19 +546,7 @@ local function draw_top(ui)
       color = secs <= 10 and STATE.running and RED or LIGHT,
     })
   end
-  local a, b = score_pair()
-  if a or b then
-    local left = a and tostring(a.score) or '0'
-    local right = b and tostring(b.score) or '0'
-    local rx = x + w - 14
-    ui.text(rx, y + 10, right, { font = FONT, font_advance = ADV, align = 'right',
-      color = b and team_hex(b.freq) or OTHERS })
-    local rw = ui.text_width(right, { font = FONT, font_advance = ADV })
-    ui.text(rx - rw, y + 10, ' - ', { font = FONT, font_advance = ADV, align = 'right', color = LIGHT })
-    local dw = ui.text_width(' - ', { font = FONT, font_advance = ADV })
-    ui.text(rx - rw - dw, y + 10, left, { font = FONT, font_advance = ADV, align = 'right',
-      color = a and team_hex(a.freq) or MINE })
-  end
+  draw_score(ui, x + w - 14, y + 10, 1)
   if STATE.objective ~= '' then
     ui.text(x + w / 2, y + 46, STATE.objective, { align = 'center', color = 'white' })
   end
@@ -552,7 +593,7 @@ local function draw_flags(ui, top)
   local w, h, gap = 196, 26, 8
   local total = #list * w + (#list - 1) * gap
   local x = math.floor((ui.width - total) / 2)
-  local y = top + 6
+  local y = top < 0 and (ui.height + top - h) or top + 6
   for i, e in ipairs(list) do
     local m = e.m
     local cx = x + (i - 1) * (w + gap)
@@ -599,12 +640,68 @@ local function draw_banner(ui)
   ui.text(ui.width / 2, 162, b.text, { align = 'center', color = colour })
 end
 
-function on_draw_hud(ui)
-  local below = 8
-  if STATE and STATE.phase ~= 'none' then
-    below = draw_top(ui)
+-- What a flag away from home says in the minimal layout.
+local SHORT = { moving = 'TAKEN', returning = 'DROPPED', contested = 'CONTESTED' }
+
+-- minimal: one line in the top right corner, right to left: a small flag for
+-- each (a word beside it only while it is away), the captures, the clock.
+local function draw_minimal(ui)
+  local rx, y = ui.width - 12, 10
+  local list = sorted_flags()
+  for i = #list, 1, -1 do
+    local e = list[i]
+    local m, team = e.m, team_hex(e.m.freq)
+    local word = SHORT[m.state]
+    if word then
+      local colour = m.freq == my_freq() and RED or AMBER
+      ui.text(rx, y + 2, word, { align = 'right', color = colour,
+        key = 'mstate' .. e.id, pulse = { rate = 2, alpha = 0.35 } })
+      rx = rx - ui.text_width(word) - 4
+    end
+    ui.image(IMG .. 'flag.png', rx - 16, y - 2, 16, 16, { tint = team })
+    rx = rx - 26
   end
-  draw_flags(ui, below)
+  if STATE and STATE.phase ~= 'none' then
+    rx = rx - 6 - draw_score(ui, rx - 6, y, 1)
+    local clock, secs = clock_text()
+    if clock then
+      ui.text(rx - 12, y, clock, { font = FONT, font_advance = ADV, align = 'right',
+        color = secs <= 10 and STATE.running and RED or LIGHT })
+    end
+  end
+end
+
+-- big-score: the captures large at the top middle, the clock and the phase
+-- under them, the objective under those, and the flags at the bottom.
+local function draw_big_score(ui)
+  if STATE and STATE.phase ~= 'none' then
+    local w = score_width(ui, 3)
+    draw_score(ui, math.floor((ui.width + w) / 2), 10, 3)
+    local clock, secs = clock_text()
+    local line = phase_text()
+    if clock then line = line ~= '' and (line .. '  ' .. clock) or clock end
+    ui.text(ui.width / 2, 64, line, { font = FONT, font_advance = ADV, align = 'center',
+      color = clock and secs <= 10 and STATE.running and RED or LIGHT })
+    if STATE.objective ~= '' then
+      ui.text(ui.width / 2, 84, STATE.objective, { align = 'center', color = 'white' })
+    end
+  end
+  draw_flags(ui, -12)
+end
+
+function on_draw_hud(ui)
+  local which = layout()
+  if which == 'minimal' then
+    draw_minimal(ui)
+  elseif which == 'big-score' then
+    draw_big_score(ui)
+  else
+    local below = 8
+    if STATE and STATE.phase ~= 'none' then
+      below = draw_top(ui)
+    end
+    draw_flags(ui, below)
+  end
   draw_arrows(ui)
   if BANNER then draw_banner(ui) end
 end

@@ -24,7 +24,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.1 | `65e036cb870d3c0cc9747dd81af2f4bd5dc9f4c1d3a34f04969c89a66e9adbe5` |
-| [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.0.0 | `5fbeea9fede19cc982d26115834c5481c2670998b5c2311c1cc5024c00bae87a` |
+| [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.0 | `c36e5f730494b4b31748d061c601fdc9374e27cad9bf7f0b7c6e7239f84840fb` |
 | [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.0.0 | `76091cb33015f5a4b61ffe80ea7a30e5759fdfbf472cd3c5f5fec32ebe182b3a` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.2 | `f3c80fc845752d5a5b29e9bfbd19ce07140ff9b96372045c22b5b3a4bbbbceb7` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
@@ -198,7 +198,12 @@ nothing is copied. They need a client that supports API 2.
   flag away from home and off screen. Sounds play when your team takes the other flag,
   when yours is taken, when a flag goes home, at a capture, and for a win or a loss. A
   player on neither team sees both by frequency. The key (the first free of F9, F10 and
-  F11) plays a preview round without a zone. Needs a zone running oss-server's `ctf` module
+  F11) plays a preview round without a zone. It offers three layouts (pack-format 0.4.0
+  `[[layout]]`), picked with the pack setting `layout`: `classic` (the default, as above),
+  `minimal` (one small line in the top right corner: the clock, the captures and a small
+  flag each, with a word only while it is away) and `big-score` (the captures large at the
+  top middle, the clock under them, the flags' rows at the bottom); any other value draws
+  `classic`. Needs a zone running oss-server's `ctf` module
   with the pack set as its HUD pack. See [CTF HUD's art and sounds](#ctf-huds-art-and-sounds).
 - **Hold Base HUD**: the HUD for oss-server's `hold-base` module, drawn from the game-hud
   messages it sends. At the top are the round, the clock and the objective; under them who
