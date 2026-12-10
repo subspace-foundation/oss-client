@@ -5226,6 +5226,281 @@ end";
         assert!(!packs.capture_held());
     }
 
+    use oss_proto::ext::bots::{Behaviour as BotDoes, BotEntry, BotsMessage, MatchSize, State};
+
+    /// The Bots window with a `LIST` from the zone (manage, room for 8).
+    fn bots_listing(bots: Vec<BotEntry>, matches: Vec<MatchSize>) -> Packs {
+        let mut packs = started_bots();
+        let (_, out) = packs.menu_key("B");
+        assert_eq!(
+            bots_sent(&out),
+            vec![BotsMessage::ListReq],
+            "opening asks for the list"
+        );
+        let list = BotsMessage::List {
+            manage: true,
+            max: 8,
+            bots,
+            matches,
+        };
+        packs.ext(3, &list.encode().expect("a LIST"));
+        packs
+    }
+
+    fn bots_sent(out: &[Request]) -> Vec<BotsMessage> {
+        sent(out)
+            .iter()
+            .map(|p| BotsMessage::decode(p).expect("the pack sends 0.2.0 messages"))
+            .collect()
+    }
+
+    /// Keys, one after another, while the window holds them; what was sent.
+    fn bots_keys(packs: &mut Packs, keys: &str) -> Vec<BotsMessage> {
+        let mut out = Vec::new();
+        for k in keys.split(' ') {
+            let (taken, o) = packs.captured_key(k);
+            assert!(taken, "{k} reached the window");
+            out.extend(o);
+        }
+        bots_sent(&out)
+    }
+
+    /// A click on the window's button `id`.
+    fn bots_click(packs: &mut Packs, id: &str) -> Vec<BotsMessage> {
+        let r = super::Rect::new(0.0, 0.0, 10.0, 10.0);
+        packs.list[0].buttons = vec![(r, id.to_string())];
+        let (taken, out) = packs.click(1.0, 1.0);
+        assert!(taken, "{id}");
+        bots_sent(&out)
+    }
+
+    fn bot(state: State, does: BotDoes, team: u16, priority: u8, name: &str) -> BotEntry {
+        BotEntry {
+            state,
+            ship: 3,
+            behaviour: does,
+            team,
+            priority,
+            name: name.into(),
+        }
+    }
+
+    /// A patrol: R twice from roam, a priority, and a route typed as numbers
+    /// with N between them, sent as `ADD_REQ` with its waypoints.
+    #[test]
+    fn the_bots_window_adds_a_patrol_with_its_route_and_priority() {
+        let mut packs = bots_listing(Vec::new(), Vec::new());
+        assert!(bots_keys(&mut packs, "A 2 R R T 2 T P 8").is_empty());
+        let shown = hud_text(&mut packs).join("\n");
+        assert!(shown.contains("patrol flies its route"), "{shown}");
+        // Without a waypoint the zone is not asked.
+        assert!(bots_keys(&mut packs, "D").is_empty());
+        assert!(
+            hud_text(&mut packs)
+                .join("\n")
+                .contains("A patrol needs a waypoint")
+        );
+        let typed = bots_keys(&mut packs, "W 1 0 N 2 0 N 2 0 0 N 2 0 W D");
+        assert_eq!(
+            typed,
+            vec![BotsMessage::AddReq {
+                ship: 2,
+                behaviour: BotDoes::Patrol,
+                team: 2,
+                priority: 8,
+                name: String::new(),
+                route: Some(vec![(10, 20), (200, 20)]),
+                region: None,
+            }]
+        );
+    }
+
+    /// A tile is at most 1023: a digit that would pass it is not taken, and
+    /// an x without its y is left out of the route.
+    #[test]
+    fn the_bots_window_keeps_a_route_to_whole_tiles() {
+        let mut packs = bots_listing(Vec::new(), Vec::new());
+        bots_keys(&mut packs, "A R R W 1 0 2 4 N 5 0 0 N 7 W");
+        let shown = hud_text(&mut packs).join("\n");
+        assert!(shown.contains("102,500 7,"), "{shown}");
+        let sent = bots_keys(&mut packs, "D");
+        let [BotsMessage::AddReq { route, .. }] = &sent[..] else {
+            panic!("{sent:?}")
+        };
+        assert_eq!(route.as_deref(), Some(&[(102, 500)][..]));
+    }
+
+    /// A guard names its region; letters are lower case unless Caps is on.
+    #[test]
+    fn the_bots_window_adds_a_guard_for_a_region() {
+        let mut packs = bots_listing(Vec::new(), Vec::new());
+        bots_keys(&mut packs, "A 5 R R R D");
+        assert!(
+            hud_text(&mut packs)
+                .join("\n")
+                .contains("A guard needs a region")
+        );
+        bots_keys(&mut packs, "G");
+        bots_click(&mut packs, "caps");
+        bots_keys(&mut packs, "B");
+        bots_click(&mut packs, "caps");
+        bots_keys(&mut packs, "A S E 2");
+        bots_click(&mut packs, "back");
+        assert_eq!(
+            bots_keys(&mut packs, "D"),
+            vec![BotsMessage::AddReq {
+                ship: 5,
+                behaviour: BotDoes::Guard,
+                team: 0,
+                priority: 5,
+                name: String::new(),
+                route: None,
+                region: Some("Base2".into()),
+            }]
+        );
+    }
+
+    /// R goes round all five behaviours; chase sends no route or region.
+    #[test]
+    fn the_bots_window_offers_every_behaviour() {
+        let mut packs = bots_listing(Vec::new(), Vec::new());
+        bots_keys(&mut packs, "A");
+        for does in ["chase", "patrol", "guard", "idle", "roam", "chase"] {
+            bots_keys(&mut packs, "R");
+            let shown = hud_text(&mut packs);
+            assert!(
+                shown
+                    .iter()
+                    .any(|t| t.contains("Behaviour") && t.ends_with(does)),
+                "{does}: {shown:?}"
+            );
+        }
+        let sent = bots_keys(&mut packs, "D");
+        let [
+            BotsMessage::AddReq {
+                behaviour,
+                route,
+                region,
+                ..
+            },
+        ] = &sent[..]
+        else {
+            panic!("{sent:?}")
+        };
+        assert_eq!((*behaviour, route, region), (BotDoes::Chase, &None, &None));
+    }
+
+    /// The list shows each bot's priority, says in words what a waiting or
+    /// stepping-aside bot is doing, and lists the match sizes.
+    #[test]
+    fn the_bots_window_lists_priorities_waiting_bots_and_match_sizes() {
+        let mut packs = bots_listing(
+            vec![
+                bot(State::Playing, BotDoes::Roam, 1, 5, "Vega"),
+                bot(State::Waiting, BotDoes::Guard, 2, 2, "Lyra"),
+            ],
+            vec![
+                MatchSize { team: 1, size: 4 },
+                MatchSize { team: 2, size: 3 },
+            ],
+        );
+        let shown = hud_text(&mut packs).join("\n");
+        assert!(shown.contains("Vega"), "{shown}");
+        assert!(shown.contains("guard"), "{shown}");
+        assert!(
+            shown.contains("waiting: out of the arena until its team has room"),
+            "{shown}"
+        );
+        assert!(
+            !shown.contains("stepping aside"),
+            "only states shown: {shown}"
+        );
+        assert!(shown.contains("Match sizes: t1 4, t2 3"), "{shown}");
+        assert!(shown.contains("2 of 8 bots"), "{shown}");
+    }
+
+    /// A bot's Set button changes its team and priority with `SET_REQ`.
+    #[test]
+    fn the_bots_window_sets_a_bot_s_team_and_priority() {
+        let mut packs = bots_listing(
+            vec![bot(State::Playing, BotDoes::Roam, 1, 5, "Vega")],
+            Vec::new(),
+        );
+        assert!(bots_click(&mut packs, "set:Vega").is_empty());
+        let shown = hud_text(&mut packs).join("\n");
+        assert!(shown.contains("-= Vega =-"), "{shown}");
+        assert_eq!(
+            bots_keys(&mut packs, "P 9 T 3 T D"),
+            vec![BotsMessage::SetReq {
+                name: "Vega".into(),
+                team: 3,
+                priority: 9,
+            }]
+        );
+        // The zone's answer is said on the status line.
+        packs.ext(3, &[0x11, 0x05, 0x00]);
+        assert!(hud_text(&mut packs).iter().any(|t| t == "Changed."));
+    }
+
+    /// M sets a team's match size with `MATCH_REQ`; 0 removes it.
+    #[test]
+    fn the_bots_window_sets_and_removes_match_sizes() {
+        let mut packs = bots_listing(Vec::new(), Vec::new());
+        assert_eq!(
+            bots_keys(&mut packs, "M T 2 T S 4 S D"),
+            vec![BotsMessage::MatchReq { team: 2, size: 4 }]
+        );
+        assert_eq!(
+            bots_keys(&mut packs, "M T 2 T S 0 S D"),
+            vec![BotsMessage::MatchReq { team: 2, size: 0 }]
+        );
+        // More than 16 is not typed.
+        assert_eq!(
+            bots_keys(&mut packs, "M S 1 7 S D"),
+            vec![BotsMessage::MatchReq { team: 2, size: 1 }]
+        );
+        assert!(
+            bots_keys(&mut packs, "M D").is_empty(),
+            "no size, no request"
+        );
+    }
+
+    /// The new answers are said in words.
+    #[test]
+    fn the_bots_window_says_the_new_answers() {
+        let mut packs = bots_listing(Vec::new(), Vec::new());
+        for (code, says) in [
+            (8, "This map has no region of that name."),
+            (9, "This arena has match sizes for 8 teams already."),
+            (10, "That team is the spectators."),
+            (11, "You have added as many bots as one player may."),
+        ] {
+            packs.ext(3, &[0x11, 0x02, code]);
+            assert!(hud_text(&mut packs).iter().any(|t| t == says), "{code}");
+        }
+    }
+
+    /// A `LIST` that breaks the page's rules is dropped: the window keeps the
+    /// last good one.
+    #[test]
+    fn the_bots_window_drops_a_bad_list() {
+        let mut packs = bots_listing(
+            vec![bot(State::Playing, BotDoes::Roam, 1, 5, "Vega")],
+            Vec::new(),
+        );
+        // Priority 0, then a match size out of order.
+        packs.ext(
+            3,
+            &[
+                0x10, 0x01, 0x08, 0x01, 2, 3, 2, 1, 0, 0, 4, b'R', b'h', b'e', b'a', 0,
+            ],
+        );
+        packs.ext(3, &[0x10, 0x01, 0x08, 0x00, 2, 2, 0, 4, 1, 0, 4]);
+        let shown = hud_text(&mut packs).join("\n");
+        assert!(shown.contains("Vega") && !shown.contains("Rhea"), "{shown}");
+        assert!(!shown.contains("Match sizes"), "{shown}");
+    }
+
     /// V opens the menu with the chat line empty; G then H says "Hi!" as
     /// `SAY_REQ` voice 1, code "gh", and gives the keys back.
     #[test]
