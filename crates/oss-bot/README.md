@@ -55,6 +55,12 @@ settings: the bot only chooses the keys. Space has no drag, so it steers on its 
 than straight at its target, and slows to arrive. oss-server's `bots` module starts bots with
 these options.
 
+A flying bot sees the other players' ships and shots as a client does: each position is carried
+forward by its age, and each weapon fired is recreated in the bot's simulation. So its ship is hit
+by the shots that would hit a player there, loses energy, and dies; it then tells the zone who
+killed it, as a client does, and comes back after the arena's `EnterDelay`. As for a player, a safe
+zone takes no damage.
+
 A swarm of three ships flying around a local zone:
 
 ```sh

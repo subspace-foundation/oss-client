@@ -16,6 +16,7 @@ use oss_session::security::{
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use oss_bot::arena;
 use oss_bot::behave::{self, Behaviour, Brain};
 use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
 use oss_bot::probe::{self, Manoeuvre, PHASE_TICKS, Trace};
@@ -614,6 +615,10 @@ impl Bot {
                     }
                 }
                 SessionEvent::PlayerEntered(pid) => {
+                    let me = self.me_id();
+                    if let (Some(w), Some(p)) = (self.world.as_mut(), self.session.player(pid)) {
+                        arena::set_player_ship(w, me, pid, p.ship, p.freq);
+                    }
                     if let Some(p) = self.session.player(pid) {
                         self.log(format_args!(
                             "{} entered (ship {}, freq {})",
@@ -625,6 +630,10 @@ impl Bot {
                 }
                 SessionEvent::PlayerLeft(pid) => {
                     self.dead.remove(&pid);
+                    let me = self.me_id();
+                    if let Some(w) = self.world.as_mut() {
+                        arena::remove_player(w, me, pid);
+                    }
                     self.log(format_args!("pid {pid} left"))
                 }
                 SessionEvent::ShipChanged { pid, ship, freq }
@@ -635,6 +644,17 @@ impl Bot {
                         self.start_flying(ship, opts.start, opts.behaviour.as_ref());
                     }
                 }
+                SessionEvent::ShipChanged { pid, ship, freq } => {
+                    let me = self.me_id();
+                    if let Some(w) = self.world.as_mut() {
+                        arena::set_player_ship(w, me, pid, ship, freq);
+                    }
+                }
+                SessionEvent::FreqChanged { pid, freq } => {
+                    if let Some(w) = self.world.as_mut() {
+                        arena::set_player_freq(w, pid, freq);
+                    }
+                }
                 SessionEvent::Chat {
                     kind, name, text, ..
                 } => {
@@ -643,13 +663,27 @@ impl Bot {
                 }
                 SessionEvent::Kill { killer, killed, .. } => {
                     self.dead.insert(killed);
+                    let me = self.me_id();
+                    if let Some(w) = self.world.as_mut() {
+                        arena::player_killed(w, me, killed, killer);
+                    }
                     self.probe
                         .line(format_args!("kill,{},{killer},{killed}", probe::wall_us()));
                     self.log(format_args!("{killer} killed {killed}"))
                 }
                 // A dead player's next position means they are back.
-                SessionEvent::PlayerMoved { pid, .. } => {
+                SessionEvent::PlayerMoved { pid, pos } => {
                     self.dead.remove(&pid);
+                    let (me, age) = (self.me_id(), self.report_age(&pos));
+                    if let Some(w) = self.world.as_mut() {
+                        arena::apply_report(w, me, pid, &pos, age, &mut Vec::new());
+                    }
+                }
+                SessionEvent::LateWeapon { pid, pos } => {
+                    let (me, age) = (self.me_id(), self.report_age(&pos));
+                    if let Some(w) = self.world.as_mut() {
+                        arena::fire_late(w, me, pid, &pos, age, &mut Vec::new());
+                    }
                 }
                 SessionEvent::Commands => {
                     let list = self.session.commands().iter().map(pack_command).collect();
@@ -879,6 +913,10 @@ impl Bot {
             world.ships[0].pos = Pos::from_pixels(x, y);
             world.ships[0].vel = Vel::default();
         }
+        // Everyone else in a ship, placed by their next report.
+        for p in self.session.players() {
+            arena::set_player_ship(&mut world, pid, p.pid, p.ship, p.freq);
+        }
         self.world = Some(world);
         self.brain = b.map(|b| {
             Brain::new(b.clone(), self.map.as_deref()).map_err(|e| {
@@ -886,6 +924,16 @@ impl Bot {
                 log::error!("{}: {e}; holding still", self.label);
             })
         });
+    }
+
+    /// The bot's player id, as its world knows it.
+    fn me_id(&self) -> u16 {
+        self.session.pid().unwrap_or(0) as u16
+    }
+
+    /// How old a report is at the world's current time.
+    fn report_age(&self, pos: &oss_session::RemotePosition) -> u32 {
+        arena::report_age(self.session.server_ticks(self.last_step_ms), pos)
     }
 
     /// Advances the simulated ship to `now` and sends positions/weapons.
@@ -959,10 +1007,19 @@ impl Bot {
                 self.probe.line(format_args!("in,{at},{bits}"));
             }
             self.session.set_steering(&input);
-            for ev in world.step(&[input]) {
+            let events = world.step(&[input]);
+            for ev in &events {
                 if fired.is_none() {
-                    fired = weapon_for(&ev, &world.ships[0]);
+                    fired = weapon_for(ev, &world.ships[0]);
                 }
+            }
+            let me = world.ships[0].id;
+            if let Some((killer, bounty)) = arena::own_death(world, me, &events) {
+                // As a client does: the zone hears of the death from the one who died.
+                self.session.send_death(killer, bounty);
+                self.probe
+                    .line(format_args!("death,{},{killer}", probe::wall_us()));
+                log::info!("[{}] killed by pid {killer}", self.label);
             }
             if self.probe.trace.is_some() {
                 let s = &world.ships[0];
