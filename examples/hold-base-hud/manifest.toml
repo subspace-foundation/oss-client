@@ -1,0 +1,24 @@
+pack_id = "foundation.hold-base-hud"
+version = "1.0.0"
+api_version = 2
+name = "Hold Base HUD"
+description = "The HUD for hold the base: each team's seconds held against the seconds to win, who holds the base, the clock, the round, banners, and sounds for taking and losing the base, the last seconds and the result. Draws what the zone's game-hud messages say (API 2)."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[files]
+"assets/fonts/display.png" = "e1238fbcc4e35c65274cf6a4d1e6c780eaf00a73f72f0d2a8fcad69dbb7eb890"
+"assets/img/arrow.png" = "d0f7e5df9f57aa60b45f181f04a3acbec51fb0aee37a7aa41730e8e1092a49cb"
+"assets/img/banner.png" = "1ff70cdac8bf160fb040be7b47dfe25a8563b90bd80f4fa248cfc815277c58b3"
+"assets/img/bar.png" = "bc251073f48ce686d3129eb6d279319a169042921ba8a5528609556128bb72cf"
+"assets/img/base.png" = "3d79898cb2c76ec3831740d4291d2b0329c8a9fbefa5e34f5a59b4d74db1dade"
+"assets/img/fill.png" = "f92c3ff5225624207af8b1b6b62ce3e7c23bd4fa7f7fdfd812f7d5b0f79e865b"
+"assets/img/glow.png" = "c2d10bc53e8acdc16505aac018fbe24d07857891d1cb35a9e75350cbfa50da81"
+"assets/img/panel.png" = "58aeb20b67d65f67fac08f9437dcb0cbc341e980d806f153c3b0b80c85b08178"
+"assets/img/ring.png" = "f1eaa8229d0734ff37e18c600148754ec263ac67e24f3ce040e4b7b94780a587"
+"scripts/main.lua" = "29159b5f4cc6c892b83cd1e04b3039402cd2da3c184b12f8a85b3a219d5e9fb8"
+"sounds/hold.wav" = "faa5f33045980aa9f19c06d7b611acaee76dcd3e1ccd1fa73844f766cc458372"
+"sounds/lose.wav" = "66a6c9edf9bd315dbba0a22909a7cdeada6e7d0dfcdbccb869baabffa11bf047"
+"sounds/lost.wav" = "b83d87a659f76abc5b62e5daca37fcae750f4e9286422f0405a8790b385b7695"
+"sounds/tick.wav" = "f01bdb33bbed8a0721f4fcbaceca767230a61a29a66b78aa2178126eba1273e8"
+"sounds/win.wav" = "7ce7aefe05dcee540d92741c3fe62153a1bda8d484f6abb3c9978d8ee28b0824"
