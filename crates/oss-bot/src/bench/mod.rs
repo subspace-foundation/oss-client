@@ -25,6 +25,7 @@ use oss_sim::fixed::Rng;
 use oss_sim::{ArenaSettings, Event, Fired, ShipInput, TileMap, World, fire_cost};
 
 use crate::behave::{self, Brain, Me};
+use crate::dodge::Dodger;
 use crate::perception::Perception;
 pub use pilot::{PilotKind, PilotSpec, Script};
 pub use report::{Metrics, Report};
@@ -124,7 +125,9 @@ The same seed gives the same fights.
                       Options: ship=1..8 (default 1), freq=<team> (default
                       the pilot's number: everyone fights everyone), and for
                       a brain senses=human|machine, perceive_ms, react_ms,
-                      react_spread_ms and aware_px.
+                      react_spread_ms, aware_px, aim=lead|plain, the aim
+                      settings (aim_error, lead, accel, reserve, weapons)
+                      and dodge_ms, dodge_candidates.
   --map <map>         open (default), pillars, corridors, bounce, or a .lvl
   --conf <file>       Arena settings from a zone's .conf (default: the
                       simulation's own)
@@ -236,6 +239,11 @@ pub fn cli(args: impl IntoIterator<Item = String>) -> Result<Option<ladder::Outc
 /// What a pilot needs between ticks.
 struct Driver {
     brain: Option<(Brain, Perception)>,
+    /// A brain's look-ahead, when it dodges.
+    dodge: Option<Dodger>,
+    /// A brain's own controls this tick, before any dodge: what reaction is
+    /// measured on.
+    chosen: Option<ShipInput>,
     rng: Rng,
     /// [`Script::Jink`]: the turn held, and until when.
     jink: (i8, u32),
@@ -298,6 +306,7 @@ pub fn fight(
                     behaviour,
                     knobs,
                     aim,
+                    ..
                 } => Some((
                     {
                         let b = Brain::new(behaviour.clone(), None).expect("chase needs no map");
@@ -318,6 +327,14 @@ pub fn fight(
             jink: (0, 0),
             next_point: 0,
             respawn_at: None,
+            dodge: match &p.kind {
+                PilotKind::Brain { knobs, dodge, .. } if dodge.is_on() => Some(Dodger::new(
+                    *dodge,
+                    f64::from(knobs.perceive_ms + knobs.react_ms),
+                )),
+                _ => None,
+            },
+            chosen: None,
             blind: None,
             was_blind: false,
             seen_since: None,
@@ -403,7 +420,11 @@ pub fn fight(
         // Everyone's controls.
         let mut inputs = Vec::with_capacity(pilots.len());
         for (i, p) in pilots.iter().enumerate() {
+            let started = std::time::Instant::now();
             let input = pilot_input(&world, i, p, &mut drivers[i], t, now_ms);
+            if drivers[i].brain.is_some() {
+                metrics[i].think.0 += started.elapsed();
+            }
             inputs.push(input);
         }
         events.extend(world.step(&inputs));
@@ -435,6 +456,9 @@ pub fn fight(
                 } => {
                     let (s, o) = (ship as usize, shooter as usize);
                     metrics[s].damage_taken += u64::from(damage);
+                    if s == o {
+                        metrics[s].self_damage += u64::from(damage);
+                    }
                     hit_by.insert((s, o));
                     if s != o && o < metrics.len() {
                         metrics[s].near_hits += 1;
@@ -528,14 +552,15 @@ pub fn fight(
                 d.seen_since = None;
             }
             d.enemies_in_view = in_view;
+            let chosen = d.chosen.unwrap_or(inputs[i]);
             if let Some(since) = d.seen_since
-                && d.blind.is_some_and(|b| b != inputs[i])
+                && d.blind.is_some_and(|b| b != chosen)
             {
                 metrics[i].reaction_ticks += u64::from(t - since);
                 metrics[i].reactions += 1;
                 d.seen_since = None;
             }
-            d.was_blind = d.blind.is_some_and(|b| b == inputs[i]);
+            d.was_blind = d.blind.is_some_and(|b| b == chosen);
             if d.brain.is_none() {
                 d.seen_since = None;
             }
@@ -575,6 +600,9 @@ pub fn fight(
                 );
             }
         }
+    }
+    for (m, d) in metrics.iter_mut().zip(&drivers) {
+        m.dodges = d.dodge.as_ref().map_or(0, |dg| dg.dodges);
     }
     metrics
 }
@@ -650,7 +678,12 @@ fn pilot_input(
                 .input(&me, &[])
                 .unwrap_or_else(|| behave::roam(t, r));
             d.blind = Some(blind);
-            brain.input(&me, &others).unwrap_or(blind)
+            let chosen = brain.input(&me, &others).unwrap_or(blind);
+            d.chosen = Some(chosen);
+            match &mut d.dodge {
+                Some(dodger) => dodger.adjust(world, i, chosen),
+                None => chosen,
+            }
         }
         PilotKind::Script(s) => {
             if *s == Script::Jink && t >= d.jink.1 {

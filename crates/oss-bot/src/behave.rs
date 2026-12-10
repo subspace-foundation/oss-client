@@ -207,14 +207,16 @@ impl Brain {
         let f = fire(me, e, arms, &aim.knobs, aim.error());
         let (wx, wy) = towards(me, e.x, e.y, CHASE_CLOSE);
         let mut input = match f.heading {
-            // A shot can reach it: aim first, and thrust only when facing the
-            // way it needs to change course anyway.
+            // A shot can reach it: aim first, and thrust (forward or back)
+            // only when facing along the way it needs to change course anyway:
+            // backing off brakes while it keeps its aim.
             Some(heading) => {
                 let (cx, cy) = (wx - me.vx, wy - me.vy);
                 let along = (cx.atan2(-cy) / std::f64::consts::TAU).rem_euclid(1.0);
-                let thrust = cx.hypot(cy) >= MATCHED && turn(heading, along).abs() < THRUST_ARC;
+                let needed = cx.hypot(cy) >= MATCHED;
                 let mut i = face(me, heading, false);
-                i.forward = thrust;
+                i.forward = needed && turn(heading, along).abs() < THRUST_ARC;
+                i.backward = needed && turn(heading, along + 0.5).abs() < THRUST_ARC;
                 i
             }
             None => fly_at(me, wx, wy, Some(bearing(me, e.x, e.y))),
