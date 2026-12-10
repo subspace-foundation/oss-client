@@ -155,9 +155,29 @@ pub struct Feature {
     pub migrate: BTreeMap<String, MigrateEntry>,
     /// `None` without `[owner]`: for a zone's staff only.
     pub owner: Option<Owner>,
+    /// `[pack_settings]` (feature-bundle 0.5.0): choices the zone passes to
+    /// the pack, by key as written. Empty when absent.
+    pub pack_settings: BTreeMap<String, PackChoice>,
+}
+
+/// One `[pack_settings]` entry. This version defines one kind: `layout`, a
+/// `choice` whose choices are the embedded pack's `[[layout]]` ids.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackChoice {
+    /// Always `choice` in this version.
+    pub ty: String,
+    /// Always `layouts` in this version.
+    pub from: String,
 }
 
 impl Feature {
+    /// The pack choice an `[owner]` key names, compared without regard to case.
+    fn pack_choice(&self, k: &str) -> Option<&String> {
+        self.pack_settings
+            .keys()
+            .find(|p| p.eq_ignore_ascii_case(k))
+    }
+
     /// The name a bundle file has: `<id>-<version>.feature.zip`.
     pub fn file_name(&self) -> String {
         format!("{}-{}.feature.zip", self.id, self.version)
@@ -386,6 +406,14 @@ fn bad_owner(f: &str, v: impl fmt::Display) -> Bad {
     )
 }
 
+fn bad_pack_settings(f: &str, v: impl fmt::Display) -> Bad {
+    Bad::new(
+        "bad_pack_settings",
+        Some("pack_settings"),
+        format!("{f} \"{v}\" is not allowed in [pack_settings]."),
+    )
+}
+
 fn owner_mismatch(k: &str, d: impl fmt::Display) -> Bad {
     Bad::new(
         "owner_mismatch",
@@ -474,6 +502,7 @@ pub fn parse_feature(text_in: &str) -> R<Feature> {
     let uses = uses(d.get("uses"), &requires)?;
     let migrate = migrate_table(d.get("migrate"), &top["version"])?;
     let owner = owner_table(d.get("owner"))?;
+    let pack_settings = pack_settings_table(d.get("pack_settings"), pack.is_some())?;
     let mut take = |k: &str| top.remove(k).expect("read above");
     Ok(Feature {
         id: take("id"),
@@ -489,7 +518,85 @@ pub fn parse_feature(text_in: &str) -> R<Feature> {
         uses,
         migrate,
         owner,
+        pack_settings,
     })
+}
+
+/// A TOML value written out, for a message that quotes one: text in quotes,
+/// a list in brackets, a table inline.
+fn written(v: &Value) -> String {
+    match v {
+        Value::String(t) => format!("{t:?}"),
+        Value::Integer(i) => i.to_string(),
+        Value::Float(x) => x.to_string(),
+        Value::Boolean(b) => b.to_string(),
+        Value::Datetime(d) => d.to_string(),
+        Value::Array(a) => format!("[{}]", a.iter().map(written).collect::<Vec<_>>().join(", ")),
+        Value::Table(t) => format!(
+            "{{ {} }}",
+            t.iter()
+                .map(|(k, v)| format!("{k} = {}", written(v)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// `[pack_settings]` (feature-bundle 0.5.0), as the page's messages order it:
+/// the table, then `bad_requires` without a pack, then each entry in byte
+/// order of its key, `type` before `from` and an unknown member last.
+fn pack_settings_table(v: Option<&Value>, pack: bool) -> R<BTreeMap<String, PackChoice>> {
+    let mut out = BTreeMap::new();
+    let Some(v) = v else {
+        return Ok(out);
+    };
+    let t = v
+        .as_table()
+        .ok_or_else(|| bad_pack_settings("pack_settings", "pack_settings"))?;
+    if !pack {
+        return Err(Bad::new(
+            "bad_requires",
+            Some("pack_settings"),
+            "pack_settings is only for a bundle with a pack.",
+        ));
+    }
+    // a value as written: text without its quotes
+    let shown = |v: &Value| match v {
+        Value::String(t) => t.clone(),
+        other => written(other),
+    };
+    for k in sorted_keys(t) {
+        if k != "layout" {
+            return Err(bad_pack_settings("pack_settings", k));
+        }
+        let e = t[k]
+            .as_table()
+            .ok_or_else(|| bad_pack_settings("pack_settings", k))?;
+        let f = format!("pack_settings.{k}");
+        for (m, want) in [("type", "choice"), ("from", "layouts")] {
+            match e.get(m) {
+                None => return Err(bad_pack_settings(&f, m)),
+                Some(v) if v.as_str() != Some(want) => {
+                    return Err(bad_pack_settings(&f, shown(v)));
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(m) = sorted_keys(e)
+            .into_iter()
+            .find(|m| !matches!(m.as_str(), "type" | "from"))
+        {
+            return Err(bad_pack_settings(&f, m));
+        }
+        out.insert(
+            k.clone(),
+            PackChoice {
+                ty: "choice".into(),
+                from: "layouts".into(),
+            },
+        );
+    }
+    Ok(out)
 }
 
 /// `[owner]`'s shape, as the page's Owner section orders it: the table's
@@ -567,11 +674,16 @@ fn member_allowed(m: &str, ty: &str) -> bool {
 
 /// `[owner] settings` against the module's settings (step 11.6), or, for a
 /// bundle without a module (step 12), against none.
-fn check_owner(owner: Option<&Owner>, settings: &[module_toml::Setting]) -> R<()> {
-    let Some(owner) = owner else {
+fn check_owner(f: &Feature, settings: &[module_toml::Setting]) -> R<()> {
+    let Some(owner) = &f.owner else {
         return Ok(());
     };
-    for (k, lim) in &owner.settings {
+    // entries that name a pack choice are checked against the pack (step 13.5)
+    for (k, lim) in owner
+        .settings
+        .iter()
+        .filter(|(k, _)| f.pack_choice(k).is_none())
+    {
         let Some(s) = settings.iter().find(|s| s.key.eq_ignore_ascii_case(k)) else {
             return Err(owner_mismatch(k, "the module has no such setting."));
         };
@@ -973,6 +1085,9 @@ pub struct PackInfo {
     pub archive_sha256: [u8; 32],
     /// The pack's content hash.
     pub content_hash: [u8; 32],
+    /// The ids of the layouts it offers, in order (pack-format 0.4.0); empty
+    /// for none, as for a `[[layout]]` that breaks a rule.
+    pub layouts: Vec<String>,
 }
 
 /// A bundle that passed every check.
@@ -1263,13 +1378,17 @@ pub fn check(data: &[u8]) -> R<Bundle> {
     let module = match f.module {
         None => {
             // step 12: no module, so no settings an owner could set
-            check_owner(f.owner.as_ref(), &[])?;
+            check_owner(&f, &[])?;
             None
         }
         Some(_) => Some(check_module(&f, &content)?),
     };
     let pack = match (&f.pack, &want) {
-        (Some(p), Some(w)) => Some(check_pack(p, w, &content[w])?),
+        (Some(p), Some(w)) => {
+            let info = check_pack(p, w, &content[w])?;
+            check_pack_choices(&f, &info)?;
+            Some(info)
+        }
         _ => None,
     };
     Ok(Bundle {
@@ -1344,7 +1463,20 @@ fn check_module(f: &Feature, content: &BTreeMap<String, Vec<u8>>) -> R<ModuleInf
             ),
         ));
     }
-    check_owner(f.owner.as_ref(), &mm.settings)?;
+    check_owner(f, &mm.settings)?;
+    // step 11.7: a pack choice's key is not a module setting's
+    for k in f.pack_settings.keys() {
+        if let Some(s) = mm.settings.iter().find(|s| s.key.eq_ignore_ascii_case(k)) {
+            return Err(Bad::new(
+                "pack_setting_clash",
+                Some("pack_settings"),
+                format!(
+                    "pack_settings \"{k}\" has the name of the module setting \"{}\".",
+                    s.key
+                ),
+            ));
+        }
+    }
     Ok(ModuleInfo {
         id: mm.id,
         version: mm.version,
@@ -1387,7 +1519,54 @@ fn check_pack(p: &PackRef, at: &str, zip_bytes: &[u8]) -> R<PackInfo> {
         path: at.to_string(),
         archive_sha256: sha,
         content_hash: inner.content_hash,
+        layouts: m.layouts.iter().map(|l| l.id.clone()).collect(),
     })
+}
+
+/// Steps 13.4 and 13.5: each pack choice that takes the pack's layouts finds
+/// some, and the `[owner]` entries that name a pack choice fit it.
+fn check_pack_choices(f: &Feature, p: &PackInfo) -> R<()> {
+    for (k, c) in &f.pack_settings {
+        if c.from == "layouts" && p.layouts.is_empty() {
+            return Err(Bad::new(
+                "no_layouts",
+                Some("pack_settings"),
+                format!(
+                    "pack_settings \"{k}\" takes its choices from the pack's layouts, but {} offers none.",
+                    p.path
+                ),
+            ));
+        }
+    }
+    let Some(owner) = &f.owner else {
+        return Ok(());
+    };
+    for (k, lim) in owner
+        .settings
+        .iter()
+        .filter(|(k, _)| f.pack_choice(k).is_some())
+    {
+        for (m, given) in [("min", lim.min.is_some()), ("max", lim.max.is_some())] {
+            if given {
+                return Err(owner_mismatch(
+                    k,
+                    format!("{m} is not allowed for a choice setting."),
+                ));
+            }
+        }
+        if let Some(c) = lim
+            .choices
+            .iter()
+            .flatten()
+            .find(|c| !p.layouts.contains(c))
+        {
+            return Err(owner_mismatch(
+                k,
+                format!("\"{c}\" is not one of the pack's layouts."),
+            ));
+        }
+    }
+    Ok(())
 }
 
 // ---- resolve --------------------------------------------------------------
