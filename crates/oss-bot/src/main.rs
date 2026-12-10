@@ -1188,7 +1188,11 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     if std::env::args().nth(1).as_deref() == Some("bench") {
         match oss_bot::bench::cli(std::env::args().skip(2)) {
-            Ok(Some(report)) => print!("{report}"),
+            Ok(Some(oss_bot::bench::ladder::Outcome::Report(report))) => print!("{report}"),
+            Ok(Some(oss_bot::bench::ladder::Outcome::Failed(report))) => {
+                print!("{report}");
+                std::process::exit(1);
+            }
             Ok(None) => println!("{}", oss_bot::bench::USAGE),
             Err(e) => {
                 eprintln!("error: {e}\n\n{}", oss_bot::bench::USAGE);

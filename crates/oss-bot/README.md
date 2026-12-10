@@ -111,6 +111,27 @@ For each pilot the report shows:
 
 `oss-bot bench --help` lists every option.
 
+### The ladder and the CI suite
+
+`oss-bot bench ladder` has every entrant fight every other one on one, many times. It prints each
+entrant's rating (Elo scale, centred on 1000), a win-rate table, and how each entrant does against
+the one rated just below it. The target between skill levels is 70–80%.
+
+With no options it runs the CI suite: five entrants, 48 fights a pair of 30 s, on every built-in
+map. The entrants are the brain with machine senses, the brain with human senses, and three
+scripted pilots as fixed marks. The suite also runs as a test, `the_suite_holds_the_baseline`, which
+fails when an entrant is rated more than 75 below its rating in `src/bench/baseline.txt`. Between
+seeds the suite's ratings vary by about 20, so a change that only reshuffles the fights passes.
+
+When a change is meant to move the ratings, take a new baseline from a long ladder and commit it
+with the change, with the report in the PR:
+
+```bash
+cargo run --release -p oss-bot -- bench ladder --games 400 --baseline-out crates/oss-bot/src/bench/baseline.txt
+```
+
+`--check` runs the same test from the command line, and `--entrant name=pilot` sets other entrants.
+
 ## Building it from source
 
 From a checkout of [oss-client](https://github.com/osubspace/oss-client), with

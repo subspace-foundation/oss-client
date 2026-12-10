@@ -143,8 +143,10 @@ fn the_command_line_runs_a_bench() {
     let out = cli(args(
         "--pilot brain --pilot probe:stationary,ship=2 --map bounce --seconds 5 --fights 2 --seed 4 --delay-ms 20 --jitter-ms 0 --loss 0.1",
     ))
-    .unwrap()
     .unwrap();
+    let Some(ladder::Outcome::Report(out)) = out else {
+        panic!("not a report: {out:?}");
+    };
     assert!(
         out.starts_with("map bounce, seed 4, network 20 ms ± 0 ms, 10% lost\n2 fight(s) of 5 s"),
         "{out}"
