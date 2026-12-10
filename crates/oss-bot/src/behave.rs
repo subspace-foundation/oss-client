@@ -80,6 +80,36 @@ pub struct Me {
     pub freq: i16,
 }
 
+impl Me {
+    /// What a brain sees of its own ship, on team `freq`.
+    pub fn from_ship(ship: &oss_sim::Ship, freq: i16) -> Self {
+        let (p, v) = (ship.pos.pixels(), ship.vel.to_wire());
+        Self {
+            x: f64::from(p.x),
+            y: f64::from(p.y),
+            // The wire's speeds are in pixels per 10 seconds.
+            vx: f64::from(v.x) / 10.0,
+            vy: f64::from(v.y) / 10.0,
+            heading: f64::from(ship.rotation % 40_000) / 40_000.0,
+            freq,
+        }
+    }
+}
+
+/// The random walk, which is how a bot roams (`--fly`, and `--chase` with no enemy): mostly
+/// thrust, turn in bursts, shoot now and then (`t` is the tick, `r` this tick's random number).
+pub fn roam(t: u32, r: u32) -> ShipInput {
+    ShipInput {
+        forward: t % 400 < 300,
+        left: (t / 150).is_multiple_of(3),
+        right: (t / 150) % 3 == 1,
+        gun: r.is_multiple_of(40),
+        bomb: r % 600 == 1,
+        afterburner: t % 1000 < 100,
+        ..Default::default()
+    }
+}
+
 /// Another player as the bot perceives them ([`crate::perception`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Other {
