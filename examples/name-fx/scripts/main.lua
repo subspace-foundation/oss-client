@@ -42,7 +42,7 @@ local BURSTS_PER_SEC = 7           -- under the client's 8, for the whole pack
 
 local IMG = {
   glow = 'assets/img/glow.png', spark = 'assets/img/spark.png',
-  halo = 'assets/img/halo.png', flame = 'assets/img/flame.png',
+  halo = 'assets/img/halo.png', flames = 'assets/img/flames.png',
   star = 'assets/img/star.png', puff = 'assets/img/puff.png',
   flake = 'assets/img/flake.png', arc = 'assets/img/arc.png',
 }
@@ -280,7 +280,7 @@ local BURSTS = {
   [1] = function(b, k) -- embers rising from the flames
     return { x = b.x + b.w * hash(k, CLOCK, 1), y = b.y + b.h * 0.3, image = IMG.spark,
       count = 6, speed = { 25, 60 }, angle = { -2.1, -1.0 }, life = { 0.5, 1.0 },
-      scale = { 1.3, 0.3 }, color = '#ffb347', blend = 'add', gravity = -40 }
+      scale = { 0.8, 0.2 }, color = '#ffb347', blend = 'add', gravity = -40 }
   end,
   [2] = function(b, k) -- glints
     return { x = b.x + b.w * hash(k, CLOCK, 2), y = b.y + b.h * hash(k, CLOCK, 3),
@@ -333,15 +333,38 @@ end
 
 SHAPES = {}
 
-SHAPES[1] = function(ops, key, b, a) -- flames
-  halo(ops, key, b, '#ff6a20', a * 0.6, 10, 3.3)
-  local n = math.max(2, math.min(3, math.floor(b.w / 16)))
-  local base = b.h * 0.7
-  for i = 0, n - 1 do
-    local x = (i + 0.5) * b.w / n
-    img(ops, key .. 'f' .. i, IMG.flame, x - 6, base - 22, 12, 22, {
-      tint = i % 2 == 0 and '#ff6a24' or '#ffa040', blend = 'add', alpha = a * 0.95,
-      pivot = { 0.5, 1 }, pulse = { rate = 2.7 + i * 0.9, scale = 0.55 },
+-- Flames: separate tongues of fire that roll along the top of the name and
+-- back, rising from the letters' tops. Each tongue has its own pace and
+-- starting place, so they pass one another; it slows and turns at the
+-- name's ends, leans back from the way it is going, stands taller over the
+-- middle of the name than at its ends, and flicks through the frames of
+-- `flames.png` (a tongue that sways and licks) at its own rate. The client
+-- eases each tongue from one step's place to the next, so it glides.
+local FLAME_W, FLAME_H, FLAME_FRAMES = 24, 48, 8 -- one frame of flames.png
+local TONGUE_W, TONGUE_H = 15, 25                -- a tongue, in world pixels
+
+SHAPES[1] = function(ops, key, b, a, k)
+  halo(ops, key, b, '#ff5a18', a * 0.4, 9, 1.3)
+  -- About one tongue for each 15 pixels of name, 3 to 7 of them.
+  local n = math.max(3, math.min(7, math.floor(b.w / 15 + 0.5)))
+  local base = b.h * 0.45 -- the tongue's faded base sits behind the letters
+  local lo, hi = 1, b.w - 1
+  local step = math.floor(CLOCK / STEP + 0.5)
+  for i = 1, n do
+    -- 0 to 2 over one trip along the name and back.
+    local trip = 1.7 + 1.5 * hash(k, i, 7)
+    local p = (CLOCK / trip + 2 * hash(i, k, 8)) % 2
+    local u = p < 1 and p or 2 - p
+    -- Steady along the name, slowing a little to turn at its ends.
+    local s = 0.7 * u + 0.3 * (1 - math.cos(math.pi * u)) / 2
+    local v = (0.7 + 0.3 * math.pi / 2 * math.sin(math.pi * u)) / 1.17 * (p < 1 and 1 or -1)
+    local x = lo + (hi - lo) * s
+    local tall = (0.62 + 0.38 * math.sin(math.pi * s)) * (0.85 + 0.3 * hash(k, i, step))
+    local frame = math.floor(CLOCK * (8 + 6 * hash(i, k, 9)) + i * 3) % FLAME_FRAMES
+    img(ops, key .. 'f' .. i, IMG.flames, x - TONGUE_W / 2, base - TONGUE_H, TONGUE_W, TONGUE_H, {
+      src = { frame * FLAME_W, 0, FLAME_W, FLAME_H }, blend = 'add',
+      alpha = a * (0.75 + 0.25 * hash(i, step, k)), pivot = { 0.5, 1 },
+      scale = tall, rotate = -0.32 * v,
     })
   end
 end

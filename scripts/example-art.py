@@ -223,6 +223,79 @@ def flame(path, w, h):
     png(path, w, h, rows)
 
 
+def _lattice(ix, iy, seed):
+    """A number in [0, 1) for a lattice point: integer hashing, the same on
+    every machine."""
+    h = (ix * 374761393 + iy * 668265263 + seed * 2147483647) & 0xFFFFFFFF
+    h = ((h ^ (h >> 13)) * 1274126177) & 0xFFFFFFFF
+    return ((h ^ (h >> 16)) & 0xFFFF) / 65536
+
+
+def _noise(x, y, period_y, seed):
+    """Smooth value noise, repeating every `period_y` lattice cells in y, so
+    a pattern scrolled up by one period comes back to where it began."""
+    x0, y0 = math.floor(x), math.floor(y)
+    fx, fy = x - x0, y - y0
+    sx, sy = fx * fx * (3 - 2 * fx), fy * fy * (3 - 2 * fy)
+
+    def at(i, j):
+        return _lattice(x0 + i, (y0 + j) % period_y, seed)
+
+    top = at(0, 0) + (at(1, 0) - at(0, 0)) * sx
+    bottom = at(0, 1) + (at(1, 1) - at(0, 1)) * sx
+    return top + (bottom - top) * sy
+
+
+# The fire's colour ramp, by heat: dark smoke, deep red, orange, yellow, a
+# white-yellow core. Each entry is (heat, r, g, b).
+FIRE = [(0.0, 40, 12, 8), (0.25, 150, 28, 8), (0.5, 240, 92, 16),
+        (0.75, 255, 186, 52), (1.0, 255, 246, 210)]
+
+
+def _fire(heat):
+    for (h0, *c0), (h1, *c1) in zip(FIRE, FIRE[1:]):
+        if heat <= h1:
+            t = (heat - h0) / (h1 - h0)
+            return tuple(round(a + (b - a) * t) for a, b in zip(c0, c1))
+    return tuple(FIRE[-1][1:])
+
+
+def flame_sheet(path, w, h, frames):
+    """`frames` frames of one flame tongue, side by side, that loop: a
+    tongue that sways and licks, its edge torn by turbulence that rises
+    through it, hottest low in the middle and cooling to red and dark tips.
+    Unlike the other images this one is coloured, by the ramp in FIRE; its
+    base fades out, so it can stand behind a name's letters. Drawn with
+    `blend = "add"`."""
+    rows = [[(0, 0, 0, 0)] * (w * frames) for _ in range(h)]
+    cells = 8                                 # turbulence cells up the frame
+    for f in range(frames):
+        th = 2 * math.pi * f / frames
+        rise = cells * f / frames             # the turbulence rises one period a loop
+        for y in range(h):
+            v = 1 - (y + 0.5) / h             # 0 at the base, 1 at the top
+            # The tongue's middle sways, more towards the tip.
+            cx = w / 2 + (w * 0.16) * v ** 1.4 * math.sin(th + v * 4.2) \
+                + (w * 0.06) * v * math.sin(2 * th + v * 9.0 + 1.3)
+            # Its half width: round at the base, widest a fifth of the way up,
+            # drawn to a point at the top.
+            half = (w * 0.47) * min(1.0, (v / 0.2) ** 0.5) * (1 - v) ** 0.75
+            ny = (y / h) * cells + rise
+            for x in range(w):
+                turb = sum(_noise(x / w * 3 * o + o * 7.1, ny * o, cells * o, 11 + o) / o
+                           for o in (1, 2, 4)) / 1.75
+                d = abs(x + 0.5 - cx) / max(half, 0.3)
+                heat = 0.95 * (1 - d) + 0.8 * (turb - 0.5) - 0.5 * v
+                heat *= min(1.0, v / 0.12) * (1 - v ** 3)   # fades in at the base, cools at the tip
+                if heat <= 0:
+                    continue
+                heat = min(1.0, heat)
+                r, g, b = _fire(heat)
+                a = min(1.0, heat * 2.2) ** 0.8
+                rows[y][f * w + x] = (r, g, b, round(a * 255))
+    png(path, w * frames, h, rows)
+
+
 def star(path, size, points):
     """A twinkle: `points` thin soft rays from a bright core."""
     c = (size - 1) / 2
@@ -321,7 +394,7 @@ def name_fx(root):
     glow(os.path.join(img, "glow.png"), 64)
     glow(os.path.join(img, "spark.png"), 8)
     bar_glow(os.path.join(img, "halo.png"), 128, 32)
-    flame(os.path.join(img, "flame.png"), 16, 32)
+    flame_sheet(os.path.join(img, "flames.png"), 24, 48, 8)
     star(os.path.join(img, "star.png"), 24, 4)
     puff(os.path.join(img, "puff.png"), 32, 1)
     flake(os.path.join(img, "flake.png"), 32)
