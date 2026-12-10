@@ -2525,6 +2525,12 @@ impl Sandbox {
                     // A list saved from the last visit, for packs that start.
                     self.pack_commands();
                 }
+                // Packs the zone added while the player is online: listed like
+                // the rest, and fetched by the session.
+                SessionEvent::PacksAdded { packs } => {
+                    log::info!("zone extensions: {} pack(s) added", packs.len());
+                    self.pack_list.listed(&packs);
+                }
                 SessionEvent::Commands => self.pack_commands(),
                 SessionEvent::PackSettings { pack_idx } => self.pack_settings(pack_idx),
                 SessionEvent::PackConfigured { pack_idx, status } => {

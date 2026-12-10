@@ -733,6 +733,14 @@ pub enum SessionEvent {
         /// The packs, required and optional, with their session indexes.
         packs: Vec<ext::AckPack>,
     },
+    /// The zone added packs to its list during the session (`PACK_LIST_ADD`,
+    /// after a `pack_list` grant). They are fetched like the packs in
+    /// [`SessionEvent::ExtGranted`], each arriving as
+    /// [`SessionEvent::PackReady`] or [`SessionEvent::PackFailed`].
+    PacksAdded {
+        /// The new packs, each with its session index.
+        packs: Vec<ext::AckPack>,
+    },
     /// A pack the zone listed is ready: from the cache (`cached`), or
     /// downloaded, its hash checked and every archive check passed
     /// ([`pack::validate_archive`]), then stored in the cache.
@@ -2120,6 +2128,10 @@ impl Session {
             self.on_pack_list(&list);
             return;
         }
+        if let ext::Message::PackListAdd(add) = frame.message {
+            self.on_pack_list_add(&add);
+            return;
+        }
         let Some(granted) = self.ext_grant.as_ref() else {
             log::debug!(
                 "dropped extension msg {:#04x}: no handshake on this connection",
@@ -2317,6 +2329,32 @@ impl Session {
         } else if complete {
             self.announce_grant();
         }
+    }
+
+    /// `PACK_LIST_ADD`, a catalogue update: packs the zone added to its list
+    /// during the session. Dropped whole unless `pack_list` was granted and
+    /// the list is complete, or when it reuses a `pack_idx`; otherwise the
+    /// packs join the list, [`SessionEvent::PacksAdded`] reports them, and
+    /// they are fetched like the rest, so a required one is here before the
+    /// player enters an arena that needs it.
+    fn on_pack_list_add(&mut self, frame: &ext::PackListAdd) {
+        let Some(list) = self.ext_grant.as_mut().and_then(|g| g.list.as_mut()) else {
+            log::debug!("dropped PACK_LIST_ADD: pack_list not granted");
+            return;
+        };
+        if let Err(e) = list.frames.add_more(frame) {
+            log::debug!("dropped PACK_LIST_ADD: {e}");
+            return;
+        }
+        // a complete list has been announced, so this follows the grant
+        let packs = list.frames.packs().to_vec();
+        let granted = self.ext_grant.as_mut().expect("checked above");
+        granted.packs = packs;
+        log::info!("the zone added {} pack(s)", frame.packs.len());
+        self.events.push_back(SessionEvent::PacksAdded {
+            packs: frame.packs.clone(),
+        });
+        self.fetch_listed(frame.packs.clone());
     }
 
     /// Announces a `pack_list` grant with the packs listed so far once
@@ -5642,6 +5680,109 @@ mod tests {
         sent(&mut s); // the PACK_WANT for the CAPS_ACK's own pack
         let frame = &pack_list_frames(&listed_packs(2), 480)[0];
         s.handle_packet(0, frame);
+        assert!(drained(&mut s).is_empty());
+        assert!(wanted(&sent(&mut s)).is_empty());
+    }
+
+    fn pack_list_add_frames(packs: &[ext::AckPack]) -> Vec<Vec<u8>> {
+        ext::split_pack_list_add(packs, 480)
+            .unwrap()
+            .iter()
+            .map(|f| f.encode(ext::Via::DATAGRAM).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn packs_added_after_the_list_are_reported_and_fetched() {
+        let mut s = granted_pack_list();
+        let packs = listed_packs(5);
+        for f in pack_list_frames(&packs[..2], 480) {
+            s.handle_packet(0, &f);
+        }
+        assert!(matches!(
+            &drained(&mut s)[..],
+            [SessionEvent::ExtGranted { packs: got, .. }] if got == &packs[..2]
+        ));
+        assert_eq!(wanted(&sent(&mut s)).len(), 2);
+        for f in pack_list_add_frames(&packs[2..]) {
+            s.handle_packet(0, &f);
+        }
+        let events = drained(&mut s);
+        let [SessionEvent::PacksAdded { packs: added }] = &events[..] else {
+            panic!("expected PacksAdded, got {events:?}");
+        };
+        assert_eq!(added, &packs[2..]);
+        // only the new packs are asked for
+        let want = wanted(&sent(&mut s));
+        assert_eq!(
+            want,
+            packs[2..].iter().map(|p| p.pack.sha256).collect::<Vec<_>>()
+        );
+        // DATA on a new pack's index is the pack's
+        let data = ext::Frame::data(4, vec![5])
+            .encode(ext::Via::DATAGRAM)
+            .unwrap();
+        s.handle_packet(0, &data);
+        assert!(matches!(
+            drained(&mut s)[..],
+            [SessionEvent::ExtData { pack_idx: 4, .. }]
+        ));
+    }
+
+    #[test]
+    fn a_bad_pack_list_add_is_dropped_whole() {
+        let mut s = granted_pack_list();
+        let packs = listed_packs(4);
+        let add = |r: std::ops::Range<usize>| {
+            ext::Frame::control(ext::Message::PackListAdd(ext::PackListAdd {
+                packs: packs[r].to_vec(),
+            }))
+            .encode(ext::Via::DATAGRAM)
+            .unwrap()
+        };
+        let list = |r: std::ops::Range<usize>| {
+            ext::Frame::control(ext::Message::PackList(ext::PackList {
+                total: 2,
+                packs: packs[r].to_vec(),
+            }))
+            .encode(ext::Via::DATAGRAM)
+            .unwrap()
+        };
+        // before the list is complete
+        s.handle_packet(0, &list(0..1));
+        s.handle_packet(0, &add(2..3));
+        assert!(drained(&mut s).is_empty());
+        assert!(wanted(&sent(&mut s)).is_empty());
+        s.handle_packet(0, &list(1..2));
+        assert!(matches!(
+            &drained(&mut s)[..],
+            [SessionEvent::ExtGranted { packs: got, .. }] if got == &packs[..2]
+        ));
+        sent(&mut s);
+        // a pack_idx already in the list, next to a fresh one
+        s.handle_packet(0, &add(1..3));
+        assert!(drained(&mut s).is_empty());
+        assert!(wanted(&sent(&mut s)).is_empty());
+        // the list still takes a good one
+        s.handle_packet(0, &add(2..4));
+        assert!(matches!(
+            &drained(&mut s)[..],
+            [SessionEvent::PacksAdded { packs: got }] if got == &packs[2..]
+        ));
+        assert_eq!(wanted(&sent(&mut s)).len(), 2);
+    }
+
+    #[test]
+    fn pack_list_add_without_the_grant_is_ignored() {
+        let mut s = granted(ext::Capabilities {
+            positions_ext: true,
+            ..ext::Capabilities::default()
+        });
+        sent(&mut s); // the PACK_WANT for the CAPS_ACK's own pack
+        drained(&mut s);
+        for f in pack_list_add_frames(&listed_packs(2)) {
+            s.handle_packet(0, &f);
+        }
         assert!(drained(&mut s).is_empty());
         assert!(wanted(&sent(&mut s)).is_empty());
     }

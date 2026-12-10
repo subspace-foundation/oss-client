@@ -98,6 +98,8 @@ struct Zone {
     ext: Vec<oss_proto::ext::Frame>,
     /// Answer a `CAPS` with this `CAPS_ACK` frame.
     caps_ack: Option<Vec<u8>>,
+    /// Extension frames sent right after the `CAPS_ACK` (a `PACK_LIST`).
+    after_ack: Vec<Vec<u8>>,
     /// Archives this zone serves to a `PACK_WANT`, by the hash asked for.
     pack_archives: Vec<([u8; 32], Vec<u8>)>,
     /// Hashes asked for with `PACK_WANT`, in order.
@@ -130,6 +132,9 @@ impl Zone {
             if let (oss_proto::ext::Message::Caps(_), Some(ack)) = (&frame.message, &self.caps_ack)
             {
                 server.send(&ADDR, ack, true);
+                for f in &self.after_ack {
+                    server.send(&ADDR, f, true);
+                }
             }
             if let oss_proto::ext::Message::PackWant { sha256 } = frame.message {
                 use oss_proto::ext::{CONTROL, Frame, Message, Via};
@@ -1703,4 +1708,161 @@ fn a_death_report_or_weapon_is_repeated_when_unacknowledged_and_a_chat_is_not() 
         plain + 1,
         "weapon {weapon} datagrams, plain {plain}"
     );
+}
+
+/// A `CAPS_ACK` granting `pack_list`, and the empty `PACK_LIST` after it.
+fn pack_list_grant() -> (Vec<u8>, Vec<u8>) {
+    use oss_proto::ext::{Capabilities, CapsAck, Frame, Message, PackList, Via};
+    let ack = Frame::control(Message::CapsAck(CapsAck {
+        ext_protocol: 1,
+        caps: Capabilities {
+            pack_list: true,
+            ..Capabilities::default()
+        },
+        packs: vec![],
+    }))
+    .encode(Via::DATAGRAM)
+    .unwrap();
+    let list = Frame::control(Message::PackList(PackList {
+        total: 0,
+        packs: vec![],
+    }))
+    .encode(Via::DATAGRAM)
+    .unwrap();
+    (ack, list)
+}
+
+/// A `PACK_LIST_ADD` listing one required pack with this archive hash.
+fn pack_list_add(sha256: [u8; 32]) -> Vec<u8> {
+    use oss_proto::ext::{AckPack, Frame, Message, PackEntry, PackListAdd, Via};
+    Frame::control(Message::PackListAdd(PackListAdd {
+        packs: vec![AckPack {
+            pack: PackEntry {
+                id: "example.voice-menu".into(),
+                version: [1, 0, 0],
+                sha256,
+            },
+            required: true,
+            pack_idx: 0,
+        }],
+    }))
+    .encode(Via::DATAGRAM)
+    .unwrap()
+}
+
+/// Logs in and plays until in the arena; returns the session and the time.
+fn play(zone: &mut Zone, server: &mut Server<u32>, cache: &std::path::Path) -> (Session, u64) {
+    let mut now = 1_000u64;
+    let cfg = SessionConfig {
+        name: "online".into(),
+        want_lvz: true,
+        ..Default::default()
+    };
+    let mut client = Session::new(cfg, now, 0x9AD);
+    client.set_pack_cache(Some(oss_session::pack::PackCache::new(cache)));
+    for _ in 0..600 {
+        let mut playing = false;
+        for ev in step(&mut client, server, zone, &mut now) {
+            match ev {
+                SessionEvent::MapNeeded { .. } => client.download_map(),
+                SessionEvent::Playing => playing = true,
+                _ => {}
+            }
+        }
+        if playing {
+            return (client, now);
+        }
+    }
+    panic!("never played");
+}
+
+/// A pack the zone installs while the player is online reaches them in the
+/// same session: the catalogue update lists it, the client fetches it, and
+/// their next arena change needs no reconnect. Without `pack_list` granted
+/// the update is ignored and the session is classic.
+#[test]
+fn a_pack_added_mid_session_arrives_with_no_reconnect() {
+    let cache = std::env::temp_dir().join(format!("oss-pack-add-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let zip = pack_fixture("voice-menu.zip");
+    let sha = oss_session::pack::sha256(&zip);
+    let (ack, list) = pack_list_grant();
+    let mut zone = Zone {
+        caps_ack: Some(ack),
+        after_ack: vec![list],
+        pack_archives: vec![(sha, zip.clone())],
+        ..Default::default()
+    };
+    let mut server = vie_server();
+    let (mut client, mut now) = play(&mut zone, &mut server, &cache);
+    assert!(zone.pack_wants.is_empty(), "nothing listed at login");
+    assert_eq!(zone.logins.len(), 1);
+    // the zone installs a feature with this pack
+    server.send(&ADDR, &pack_list_add(sha), true);
+    let mut added = false;
+    let mut ready = false;
+    for _ in 0..600 {
+        for ev in step(&mut client, &mut server, &mut zone, &mut now) {
+            match ev {
+                SessionEvent::PacksAdded { packs } => {
+                    assert_eq!(packs.len(), 1);
+                    added = true;
+                }
+                SessionEvent::PackReady {
+                    listing, cached, ..
+                } => {
+                    assert_eq!(listing.pack.sha256, sha);
+                    assert!(!cached);
+                    ready = true;
+                }
+                _ => {}
+            }
+        }
+        if ready {
+            break;
+        }
+    }
+    assert!(added && ready, "added {added}, ready {ready}");
+    assert_eq!(zone.pack_wants, [sha], "asked for once");
+    // the next arena change, in the same connection
+    client.change_arena("second");
+    let mut again = false;
+    for _ in 0..600 {
+        for ev in step(&mut client, &mut server, &mut zone, &mut now) {
+            match ev {
+                SessionEvent::MapNeeded { .. } => client.download_map(),
+                SessionEvent::Playing => again = true,
+                _ => {}
+            }
+        }
+        if again {
+            break;
+        }
+    }
+    assert!(again, "in the next arena");
+    assert_eq!(zone.go_arenas, 2);
+    assert_eq!(zone.logins.len(), 1, "no reconnect");
+    assert!(!zone.disconnected);
+
+    // a classic grant: the same update changes nothing
+    let mut zone = Zone {
+        caps_ack: Some(ack_listing([0x11; 32])),
+        ..Default::default()
+    };
+    let mut server = vie_server();
+    let (mut client, mut now) = play(&mut zone, &mut server, &cache);
+    let before = zone.pack_wants.clone();
+    server.send(&ADDR, &pack_list_add(sha), true);
+    for _ in 0..100 {
+        let events = step(&mut client, &mut server, &mut zone, &mut now);
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PacksAdded { .. })),
+            "{events:?}"
+        );
+    }
+    assert_eq!(zone.pack_wants, before, "no PACK_WANT for it");
+    assert_eq!(client.state(), State::Playing);
+    let _ = std::fs::remove_dir_all(&cache);
 }
