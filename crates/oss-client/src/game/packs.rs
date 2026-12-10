@@ -5300,7 +5300,9 @@ end";
         assert!(!packs.capture_held());
     }
 
-    use oss_proto::ext::bots::{Behaviour as BotDoes, BotEntry, BotsMessage, MatchSize, State};
+    use oss_proto::ext::bots::{
+        ArenaSenses, Behaviour as BotDoes, BotEntry, BotsMessage, MatchSize, Skill, State,
+    };
 
     /// The Bots window with a `LIST` from the zone (manage, room for 8).
     fn bots_listing(bots: Vec<BotEntry>, matches: Vec<MatchSize>) -> Packs {
@@ -5316,6 +5318,7 @@ end";
             max: 8,
             bots,
             matches,
+            senses: ArenaSenses::default(),
         };
         packs.ext(3, &list.encode().expect("a LIST"));
         packs
@@ -5356,6 +5359,8 @@ end";
             team,
             priority,
             name: name.into(),
+            skill: None,
+            senses: None,
         }
     }
 
@@ -5385,6 +5390,8 @@ end";
                 name: String::new(),
                 route: Some(vec![(10, 20), (200, 20)]),
                 region: None,
+                skill: Some(Skill::Default),
+                senses: None,
             }]
         );
     }
@@ -5430,6 +5437,8 @@ end";
                 name: String::new(),
                 route: None,
                 region: Some("Base2".into()),
+                skill: Some(Skill::Default),
+                senses: None,
             }]
         );
     }
@@ -5509,6 +5518,8 @@ end";
                 name: "Vega".into(),
                 team: 3,
                 priority: 9,
+                skill: Some(Skill::Default),
+                senses: None,
             }]
         );
         // The zone's answer is said on the status line.
