@@ -766,7 +766,8 @@ fn the_classic_layout() {
         "ROUND 2",
         "4:00",
         "Capture the flag: first to 3",
-        "YOUR FLAG",
+        "YOURS",
+        "THEIR FLAG",
         "HOME",
     ] {
         assert!(has(&r.hud, want), "{want} in {:?}", texts(&r.hud));
@@ -874,4 +875,79 @@ fn every_layout_keeps_the_world_flags_arrows_and_banners() {
         );
         assert!(has(&r.hud, "Your flag is taken"), "{id}");
     }
+}
+
+/// The row of a carried flag: its label's right edge and the state text's
+/// left edge, by the fonts' advances (the display font at 0.75, the
+/// client's 8 units a character), and the state text.
+fn row_edges(draws: &[Effect], label: &str) -> (f64, f64, String) {
+    let t = placed(draws);
+    let (_, lx, ly, _) = text_at(&t, label);
+    // the row's state text: the nearest TAKEN text to the right of the label
+    let (state, sx, _, _) = t
+        .iter()
+        .filter(|e| e.0.starts_with("TAKEN") && (e.2 - ly).abs() < 1.0 && e.1 > *lx)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .unwrap_or_else(|| panic!("a TAKEN text right of {label} in {t:?}"));
+    let label_right = lx + label.chars().count() as f64 * 11.0 * 0.75;
+    let state_left = sx - state.chars().count() as f64 * 8.0;
+    (label_right, state_left, state.clone())
+}
+
+/// A carrier's name too long for the flag's row is cut with '..', so the
+/// row's words never run into the flag's label; a short one is whole. The
+/// flag's label is short (YOURS, THEIRS) while it is carried.
+#[test]
+fn a_long_carrier_name_is_cut_to_its_row() {
+    for (name, whole) in [
+        ("Raider", true),
+        ("Commander Starling Nightfall", false),
+        ("Ünïcödé Wïngmän Ëxträ Löng", false),
+    ] {
+        let mut r = Run::new();
+        r.start();
+        r.visible(&[pilot(7, name, 1, 7905.0, 8190.0)]);
+        r.ext(&marker(0, 0, 7906, 8192, MOVING));
+        r.run(100);
+        assert!(!has(&r.hud, "YOUR FLAG"), "short while carried");
+        let (label_right, state_left, state) = row_edges(&r.hud, "YOURS");
+        assert!(
+            state_left >= label_right + 8.0,
+            "{state:?} from {state_left} runs into YOURS, which ends at {label_right}"
+        );
+        if whole {
+            assert_eq!(state, format!("TAKEN BY {name}"));
+        } else {
+            let cut = state.strip_prefix("TAKEN BY ").expect("the words stay");
+            let kept = cut.strip_suffix("..").expect("cut with ..");
+            assert!(
+                !kept.is_empty() && name.starts_with(kept),
+                "{cut:?} of {name:?}"
+            );
+        }
+        // home again, the label is whole
+        r.ext(&marker(0, 0, MY_HOME.0, MY_HOME.1, IDLE));
+        r.run(100);
+        assert!(has(&r.hud, "YOUR FLAG"), "{:?}", texts(&r.hud));
+    }
+}
+
+/// Both rows side by side, each carried by a long name, stay apart: the
+/// classic rows are wide enough for "THEIRS" and "TAKEN BY YOU".
+#[test]
+fn both_flags_carried_by_long_names() {
+    let mut r = Run::new();
+    r.start();
+    r.visible(&[pilot(7, "Commander Starling Nightfall", 1, 7905.0, 8190.0)]);
+    r.ext(&marker(0, 0, 7906, 8192, MOVING));
+    r.ext(&marker(1, 1, 8192, 8192, MOVING));
+    r.run(100);
+    assert!(has(&r.hud, "TAKEN BY YOU"), "{:?}", texts(&r.hud));
+    for label in ["YOURS", "THEIRS"] {
+        let (label_right, state_left, state) = row_edges(&r.hud, label);
+        assert!(state_left >= label_right + 8.0, "{label}: {state:?}");
+    }
+    let chips = find(&r.hud, "chip.png");
+    assert_eq!(chips.len(), 2);
+    assert!(chips[1].x - chips[0].x >= 240.0, "rows apart");
 }

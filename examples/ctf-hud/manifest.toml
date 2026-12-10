@@ -1,5 +1,5 @@
 pack_id = "foundation.ctf-hud"
-version = "1.1.0"
+version = "1.1.1"
 api_version = 2
 name = "CTF HUD"
 description = "The HUD for capture the flag: each flag at home, taken (and by whom) or dropped, the captures, the clock, the round, banners, and sounds for grabs, captures and the result. Draws what the zone's game-hud messages say (API 2)."
@@ -30,7 +30,7 @@ description = "The captures large at the top middle, the clock under them, and t
 "assets/img/glow.png" = "c2d10bc53e8acdc16505aac018fbe24d07857891d1cb35a9e75350cbfa50da81"
 "assets/img/panel.png" = "58aeb20b67d65f67fac08f9437dcb0cbc341e980d806f153c3b0b80c85b08178"
 "assets/img/ring.png" = "6920be91ed250ac84ab73b9541f74d1942ac195e8a25d8caec83ead228eddc94"
-"scripts/main.lua" = "ddca0d9a703ba8b98ed9e0e3aee8f4b8fa8b41297d133b8d8b15e57922d6e123"
+"scripts/main.lua" = "1adaf167f3e30afbf9212214f88e3721749b03b44ccc1be427245a1c65ec2917"
 "sounds/capture.wav" = "e52c90d8c43c96ea2b652423748d221aee41a275cd956b3a185b41eb5dd16130"
 "sounds/grab.wav" = "f0760feab6c758b9e12b5191bb7d1a6f9489a0eff5c9d02104a0cd0a6ac00e9b"
 "sounds/lose.wav" = "66a6c9edf9bd315dbba0a22909a7cdeada6e7d0dfcdbccb869baabffa11bf047"

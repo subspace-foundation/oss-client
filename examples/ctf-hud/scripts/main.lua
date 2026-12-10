@@ -553,10 +553,29 @@ local function draw_top(ui)
   return y + h
 end
 
--- What a flag's row says.
-local function flag_text(m)
+-- `text` cut, with '..' at its end, to at most `room` wide in the client's
+-- font (characters, not bytes, so a name in UTF-8 is cut between them).
+-- A global, so the tests can check it.
+function fit(ui, text, room)
+  if ui.text_width(text) <= room then return text end
+  local chars = {}
+  for ch in text:gmatch('[^\128-\191][\128-\191]*') do chars[#chars + 1] = ch end
+  while #chars > 0 do
+    chars[#chars] = nil
+    local t = table.concat(chars) .. '..'
+    if ui.text_width(t) <= room then return t end
+  end
+  return ''
+end
+
+-- What a flag's row says, in at most `room` of width: a carrier's name too
+-- long for it is cut, never the words.
+local function flag_text(ui, m, room)
   if m.state == 'moving' then
-    return m.carrier and ('TAKEN BY ' .. m.carrier) or 'TAKEN'
+    if not m.carrier then return 'TAKEN' end
+    local head = 'TAKEN BY '
+    local name = fit(ui, m.carrier, room - ui.text_width(head))
+    return name ~= '' and (head .. name) or 'TAKEN'
   elseif m.state == 'returning' then
     return 'DROPPED'
   elseif m.state == 'contested' then
@@ -565,10 +584,13 @@ local function flag_text(m)
   return 'HOME'
 end
 
-local function flag_name(m)
+-- The flag's own label; `short` while it is carried, to leave the row's
+-- room to the carrier's name.
+local function flag_name(m, short)
   if m.freq == nil then return 'FLAG' end
   local f = my_freq()
   if playing_side() then
+    if short then return m.freq == f and 'YOURS' or 'THEIRS' end
     return m.freq == f and 'YOUR FLAG' or 'THEIR FLAG'
   end
   return 'FREQ ' .. m.freq
@@ -590,7 +612,7 @@ end
 local function draw_flags(ui, top)
   local list = sorted_flags()
   if #list == 0 then return end
-  local w, h, gap = 196, 26, 8
+  local w, h, gap = 240, 26, 8
   local total = #list * w + (#list - 1) * gap
   local x = math.floor((ui.width - total) / 2)
   local y = top < 0 and (ui.height + top - h) or top + 6
@@ -601,9 +623,13 @@ local function draw_flags(ui, top)
     local away = m.state ~= 'idle'
     ui.image(IMG .. 'chip.png', cx, y, w, h, { tint = team })
     ui.image(IMG .. 'flag.png', cx + 12, y + 3, 20, 20, { tint = team })
-    ui.text(cx + 36, y + 7, flag_name(m), { font = FONT, font_advance = ADV, color = team, scale = 0.75 })
+    local label = flag_name(m, m.state == 'moving')
+    ui.text(cx + 36, y + 7, label, { font = FONT, font_advance = ADV, color = team, scale = 0.75 })
     local colour = m.state == 'idle' and LIGHT or (m.freq == my_freq() and RED or AMBER)
-    ui.text(cx + w - 10, y + 7, flag_text(m), {
+    -- the room between the flag's name and the row's right edge, with a gap
+    local named = ui.text_width(label, { font = FONT, font_advance = ADV }) * 0.75
+    local room = (w - 10) - (36 + named) - 10
+    ui.text(cx + w - 10, y + 7, flag_text(ui, m, room), {
       align = 'right', color = colour,
       key = 'state' .. e.id, pulse = away and { rate = 2, alpha = 0.35 } or nil,
     })
