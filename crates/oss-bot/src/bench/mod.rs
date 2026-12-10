@@ -12,6 +12,7 @@
 //! from the fight's seed, so the same seed gives the same fight.
 
 pub mod conf;
+pub mod ladder;
 pub mod maps;
 pub mod pilot;
 pub mod report;
@@ -133,12 +134,18 @@ The same seed gives the same fights.
   --delay-ms <ms>     The network's one-way delay between pilots (default 50)
   --jitter-ms <ms>    How much it varies either way (default 10)
   --loss <share>      The share of position reports lost, 0 to 1 (default 0)
-  -h, --help          Show this help";
+  -h, --help          Show this help
 
-/// Runs `oss-bot bench` with its arguments (after `bench`): the report, or
-/// what was wrong. `Ok(None)` is `--help`.
-pub fn cli(args: impl IntoIterator<Item = String>) -> Result<Option<String>, String> {
-    let mut args = args.into_iter();
+oss-bot bench ladder rates pilots against each other: oss-bot bench ladder --help";
+
+/// Runs `oss-bot bench` with its arguments (after `bench`): what it printed,
+/// or what was wrong with them. `Ok(None)` is `--help`.
+pub fn cli(args: impl IntoIterator<Item = String>) -> Result<Option<ladder::Outcome>, String> {
+    let mut args = args.into_iter().peekable();
+    if args.peek().map(String::as_str) == Some("ladder") {
+        args.next();
+        return ladder::cli(args);
+    }
     let mut pilots = Vec::new();
     let (mut map, mut conf) = ("open".to_string(), None::<String>);
     let (mut seconds, mut fights, mut seed) = (60u32, 10u32, 1u32);
@@ -217,13 +224,13 @@ pub fn cli(args: impl IntoIterator<Item = String>) -> Result<Option<String>, Str
         }
     };
     let report = run(&arena, &pilots, net, seconds, seed, fights);
-    Ok(Some(format!(
+    Ok(Some(ladder::Outcome::Report(format!(
         "{notes}map {map}, seed {seed}, network {} ms ± {} ms, {:.0}% lost\n{}",
         net.delay_ms,
         net.jitter_ms,
         net.loss * 100.0,
         report.table()
-    )))
+    ))))
 }
 
 /// What a pilot needs between ticks.
