@@ -4198,6 +4198,80 @@ end",
         assert!(hud_text(&mut packs).contains(&"Spine Loop".to_owned()));
     }
 
+    /// Time Trial 1.4.0 races the course the arena's owner placed on its map,
+    /// from the feature's pack choices in its settings (pack-settings 0.3.0):
+    /// a start line of two tiles becomes a gate between them, wide enough to
+    /// span both, and each checkpoint tile a gate around it. A value not in
+    /// the store's form is skipped: courses.lua's course again.
+    #[test]
+    fn time_trial_races_the_course_placed_on_the_arenas_map() {
+        use oss_sandbox::client::PackSettings;
+        let placed = |revision: u32, entries: &[(&str, &str)]| PackSettings {
+            revision,
+            entries: entries
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
+                .collect(),
+            can_configure: false,
+        };
+        let free = always_reserved();
+        let mut packs = on_test_clock();
+        packs.start(&load_example("time-trial"), 4, free.clone());
+        packs.arena(Some("scf"));
+        // Start line from tile 495 to 501 on row 470: centres 7928 and 8024,
+        // so a gate at 7976, 7528 of radius 48 + 8. Two checkpoints.
+        packs.settings(
+            Some(4),
+            Some(placed(
+                1,
+                &[
+                    ("feature.start", "495,470;501,470"),
+                    ("feature.gates", "536,425;461,425"),
+                ],
+            )),
+        );
+        let mut last = None;
+        let mut go = |packs: &mut Packs, dt: f64, me: oss_sandbox::client::Player| {
+            fly(packs, &mut last, dt, me, "scf", &free)
+        };
+        go(&mut packs, 0.5, at(7976.0, 7800.0));
+        go(&mut packs, 0.5, at(7976.0, 7800.0));
+        let text = hud_text(&mut packs);
+        assert!(text.contains(&"Arena course".to_owned()), "{text:?}");
+        assert_eq!(
+            go(&mut packs, 0.5, at(8020.0, 7528.0)),
+            ["sounds/start.wav"],
+            "the start gate spans the line, near its end too"
+        );
+        assert_eq!(go(&mut packs, 2.0, at(8584.0, 6808.0)), ["sounds/gate.wav"]);
+        assert_eq!(go(&mut packs, 2.0, at(7384.0, 6808.0)), ["sounds/gate.wav"]);
+        assert_eq!(go(&mut packs, 2.0, at(7976.0, 7528.0)), ["sounds/best.wav"]);
+
+        // Not the store's form (a leading zero, a space, off the map, one tile
+        // for a line): skipped, and courses.lua's course is raced.
+        for (n, start) in [
+            "0495,470;501,470",
+            "495, 470;501,470",
+            "495,470;501,1024",
+            "495,470",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            packs.settings(
+                Some(4),
+                Some(placed(2 + n as u32, &[("feature.start", start)])),
+            );
+            packs.arena(Some("scf"));
+            let text = hud_text(&mut packs);
+            assert!(text.contains(&"Spine Loop".to_owned()), "{start}: {text:?}");
+            assert!(
+                !text.contains(&"Arena course".to_owned()),
+                "{start}: {text:?}"
+            );
+        }
+    }
+
     /// Time Trial binds its Setup key only once the zone lets the player
     /// configure, so everyone else keeps PgUp and F8; and Setup edits the
     /// zone's course even while the player races a course of their own.
@@ -5226,7 +5300,9 @@ end";
         assert!(!packs.capture_held());
     }
 
-    use oss_proto::ext::bots::{Behaviour as BotDoes, BotEntry, BotsMessage, MatchSize, State};
+    use oss_proto::ext::bots::{
+        ArenaSenses, Behaviour as BotDoes, BotEntry, BotsMessage, MatchSize, Skill, State,
+    };
 
     /// The Bots window with a `LIST` from the zone (manage, room for 8).
     fn bots_listing(bots: Vec<BotEntry>, matches: Vec<MatchSize>) -> Packs {
@@ -5242,6 +5318,7 @@ end";
             max: 8,
             bots,
             matches,
+            senses: ArenaSenses::default(),
         };
         packs.ext(3, &list.encode().expect("a LIST"));
         packs
@@ -5282,6 +5359,8 @@ end";
             team,
             priority,
             name: name.into(),
+            skill: None,
+            senses: None,
         }
     }
 
@@ -5311,6 +5390,8 @@ end";
                 name: String::new(),
                 route: Some(vec![(10, 20), (200, 20)]),
                 region: None,
+                skill: Some(Skill::Default),
+                senses: None,
             }]
         );
     }
@@ -5356,6 +5437,8 @@ end";
                 name: String::new(),
                 route: None,
                 region: Some("Base2".into()),
+                skill: Some(Skill::Default),
+                senses: None,
             }]
         );
     }
@@ -5435,6 +5518,8 @@ end";
                 name: "Vega".into(),
                 team: 3,
                 priority: 9,
+                skill: Some(Skill::Default),
+                senses: None,
             }]
         );
         // The zone's answer is said on the status line.

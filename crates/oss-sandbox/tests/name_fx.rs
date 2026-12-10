@@ -61,16 +61,31 @@ fn pilot(pid: i64, dx: f64, dy: f64) -> Player {
     }
 }
 
+/// An image the under hook drew: its key, box and the part of the image.
+#[derive(Debug)]
+struct Shape {
+    key: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    src: Option<[f64; 4]>,
+}
+
 struct Run {
     script: Script<ClientApi>,
     now: u64,
     sends: Vec<Vec<u8>>,
     bursts: Vec<Layer>,
+    /// Each burst's particle count, in the order of `bursts`.
+    burst_counts: Vec<u32>,
     hud_draws: usize,
     /// What the last run of the under hook drew: each shape's key.
     under: Vec<String>,
-    /// Each shape's `follow` and x, in the order of `under`.
-    under_at: Vec<(Option<u16>, f64)>,
+    /// Each shape's `follow`, x and y, in the order of `under`.
+    under_at: Vec<(Option<u16>, f64, f64)>,
+    /// The images among them.
+    under_shapes: Vec<Shape>,
 }
 
 impl Run {
@@ -105,9 +120,11 @@ impl Run {
             now: 0,
             sends: Vec::new(),
             bursts: Vec::new(),
+            burst_counts: Vec::new(),
             hud_draws: 0,
             under: Vec::new(),
             under_at: Vec::new(),
+            under_shapes: Vec::new(),
         };
         run.take(&load);
         run
@@ -121,7 +138,10 @@ impl Run {
                     assert_eq!(*pack_idx, IDX);
                     self.sends.push(payload.clone());
                 }
-                Effect::Burst(b) => self.bursts.push(b.layer),
+                Effect::Burst(b) => {
+                    self.bursts.push(b.layer);
+                    self.burst_counts.push(b.count);
+                }
                 Effect::Draw { layer, .. } => assert_ne!(*layer, Layer::World),
                 _ => {}
             }
@@ -147,6 +167,28 @@ impl Run {
                 .count();
             let o = self.script.draw(Layer::Under, screen(), self.now);
             self.take(&o);
+            self.under_shapes = o
+                .effects
+                .iter()
+                .filter_map(|e| match e {
+                    Effect::Draw {
+                        style,
+                        op: DrawOp::Image { x, y, w, h, .. },
+                        ..
+                    } => Some(Shape {
+                        key: style
+                            .as_ref()
+                            .and_then(|s| s.key.clone())
+                            .unwrap_or_default(),
+                        x: *x,
+                        y: *y,
+                        w: w.unwrap_or(f64::NAN),
+                        h: h.unwrap_or(f64::NAN),
+                        src: style.as_ref().and_then(|s| s.src),
+                    }),
+                    _ => None,
+                })
+                .collect();
             (self.under, self.under_at) = o
                 .effects
                 .iter()
@@ -154,12 +196,12 @@ impl Run {
                     Effect::Draw { layer, style, op } => {
                         assert_eq!(*layer, Layer::Under);
                         let key = style.as_ref().and_then(|s| s.key.clone());
-                        let x = match op {
-                            DrawOp::Image { x, .. } => *x,
-                            _ => f64::NAN,
+                        let (x, y) = match op {
+                            DrawOp::Image { x, y, .. } => (*x, *y),
+                            _ => (f64::NAN, f64::NAN),
                         };
                         let follow = style.as_ref().and_then(|s| s.follow);
-                        Some((key.expect("every shape is keyed"), (follow, x)))
+                        Some((key.expect("every shape is keyed"), (follow, x, y)))
                     }
                     _ => None,
                 })
@@ -290,9 +332,15 @@ fn it_keeps_to_its_budget() {
     };
     assert!((10..18).all(|p| !halo_only(p)), "{:?}", r.under);
     assert!((18..34).all(halo_only), "{:?}", r.under);
-    assert!(r.under.len() <= 8 * 5 + 16, "{} shapes", r.under.len());
+    // Flames draw the most: a halo and the band's narrow bands.
+    let bands = flame_spans(&mut r, "flame_bands", 64.0 + 6.0).len();
+    assert!(
+        r.under.len() <= 8 * (1 + bands) + 16,
+        "{} shapes",
+        r.under.len()
+    );
     // Every shape follows its own name's ship, placed relative to it.
-    for (key, (follow, x)) in r.under.iter().zip(&r.under_at) {
+    for (key, (follow, x, _)) in r.under.iter().zip(&r.under_at) {
         let pid: u16 = key.split(':').next().unwrap().parse().unwrap();
         assert_eq!(*follow, Some(pid), "{key}");
         assert!(x.abs() < 200.0, "{key} at {x}: relative to its ship");
@@ -331,6 +379,199 @@ fn a_label_leaving_the_nearest_24_fades_at_its_ship() {
     r.run(600);
     assert!(!r.drawn().contains(&33), "faded out");
     assert!(r.drawn().contains(&99));
+}
+
+/// A pilot whose label is `w` world pixels wide, at (12, 12) from its ship.
+fn pilot_w(pid: i64, dx: f64, dy: f64, w: f64) -> Player {
+    Player {
+        label: Some([320.0 + dx + 12.0, 240.0 + dy + 12.0, w, 12.0]),
+        ..pilot(pid, dx, dy)
+    }
+}
+
+/// The pack's `flame_pieces(w)` or `flame_bands(w)`: { x in the strip, width }.
+fn flame_spans(r: &mut Run, f: &str, w: f64) -> Vec<(f64, f64)> {
+    let o = r.script.call(f, &[Value::Number(w)], r.now);
+    let got = o.result.unwrap_or_else(|e| panic!("{f}({w}): {e:?}"));
+    let Some(Value::Array(list)) = got.first() else {
+        panic!("{f}({w}): {got:?}");
+    };
+    list.iter()
+        .map(|p| match p {
+            Value::Array(p) => match (&p[0], &p[1]) {
+                (Value::Number(x), Value::Number(n)) => (*x, *n),
+                _ => panic!("{p:?}"),
+            },
+            _ => panic!("{p:?}"),
+        })
+        .collect()
+}
+
+/// Flames are a band of fire standing on the name, drawn pixel for pixel:
+/// pieces of the strip side by side from just before the name to just after
+/// it, its base on the letters' tops and rising about a letter's height above
+/// them. Each piece is drawn as narrow bands of 8 to 16 pixels, each at
+/// exactly its own size, each on its own frame, and some away from the
+/// name's ends from the strip's mirrored copy, so the fire never flickers in
+/// step.
+#[test]
+fn flames_are_the_strip_tiled_pixel_for_pixel_along_the_name() {
+    for (w, pieces) in [
+        (40.0, 2usize),
+        (112.0, 2),
+        (230.0, 2),
+        (250.0, 3),
+        (300.0, 3),
+        (520.0, 5),
+    ] {
+        let mut r = Run::new(vec![pilot_w(2, 0.0, 0.0, w)]);
+        r.ext(&entries(ALL, &[(2, 1)]));
+        r.run(1000);
+        let strip = flame_spans(&mut r, "flame_pieces", w + 6.0);
+        assert_eq!(strip.len(), pieces, "a {w}-pixel name: {strip:?}");
+        // The strip's own ends at the name's ends.
+        assert_eq!(strip[0].0, 0.0);
+        assert_eq!(strip[pieces - 1].0 + strip[pieces - 1].1, 256.0);
+        assert_eq!(strip.iter().map(|p| p.1).sum::<f64>(), w + 6.0);
+        if pieces == 2 {
+            // Each end of the strip keeps at least a third of the band.
+            let third = ((w + 6.0) / 3.0).floor();
+            assert!(strip.iter().all(|p| p.1 >= third), "{strip:?}");
+        }
+        // The narrow bands split the pieces, 8 to 16 pixels each.
+        let bands = flame_spans(&mut r, "flame_bands", w + 6.0);
+        let mut at = 0;
+        for (sx, n) in &strip {
+            let mut x = *sx;
+            while x < sx + n {
+                let (bx, bn) = bands[at];
+                assert_eq!(bx, x, "{bands:?}");
+                assert!(bn <= 16.0 && x + bn <= sx + n, "{bands:?}");
+                assert!(bn >= 8.0 || bn == *n, "{bands:?}");
+                x += bn;
+                at += 1;
+            }
+        }
+        assert_eq!(at, bands.len());
+        let mut frames = std::collections::BTreeSet::new();
+        let (mut mixed, mut mirrored) = (false, false);
+        for _ in 0..20 {
+            r.run(80);
+            let band: Vec<&Shape> = r
+                .under_shapes
+                .iter()
+                .filter(|s| s.key.starts_with("2:f"))
+                .collect();
+            assert_eq!(band.len(), bands.len(), "a {w}-pixel name: {band:?}");
+            // The label is at (12, 12) from the ship, w by 12.
+            let mut x = 12.0 - 3.0;
+            for (i, s) in band.iter().enumerate() {
+                let [sx, sy, sw, sh] = s.src.expect("a piece of the strip");
+                assert_eq!((s.w, s.h), (sw, sh), "drawn at its own size: {s:?}");
+                assert_eq!(sh, 16.0);
+                assert_eq!(sy % 16.0, 0.0, "a whole frame: {s:?}");
+                assert_eq!(s.x, x, "side by side: {s:?}");
+                // The label's top is at 12: the band's base 3 below it, on the
+                // capitals' tops, and its top 13 above it.
+                assert_eq!(s.y + s.h, 12.0 + 3.0, "its base on the letters: {s:?}");
+                assert_eq!(s.y, 12.0 - 13.0, "rising above the name: {s:?}");
+                // Its own columns of the strip, or the same mirrored.
+                let (bx, bn) = bands[i];
+                assert_eq!(sw, bn, "{s:?}");
+                if sx != bx {
+                    assert_eq!(sx, 512.0 - bx - bn, "mirrored: {s:?}");
+                    assert!(i > 0 && i + 1 < band.len(), "not at an end: {s:?}");
+                    mirrored = true;
+                }
+                x += sw;
+                frames.insert(sy as i64 / 16);
+            }
+            assert_eq!(
+                x,
+                12.0 + w + 3.0,
+                "from just before the name to just after it"
+            );
+            let first = band[0].src.unwrap()[1];
+            mixed |= band.iter().any(|s| s.src.unwrap()[1] != first);
+        }
+        assert!(frames.len() >= 6, "the frames turn over: {frames:?}");
+        if bands.len() >= 3 {
+            assert!(mixed, "a {w}-pixel name's bands flicker out of step");
+            assert!(mirrored, "a {w}-pixel name has mirrored bands");
+        }
+    }
+}
+
+/// A band's frame changes only when the pack draws, every 80 ms step. Each
+/// band holds a frame mostly one step, now and then two, so the fire has no
+/// steady beat: about 11 frames a second, and the bands on different frames.
+#[test]
+fn a_flame_bands_frames_turn_over_unevenly() {
+    let mut r = Run::new(vec![pilot_w(2, 0.0, 0.0, 200.0)]);
+    r.ext(&entries(ALL, &[(2, 1)]));
+    r.run(1000);
+    let n = flame_spans(&mut r, "flame_bands", 206.0).len();
+    let mut last: Vec<Option<f64>> = vec![None; n];
+    let mut since = vec![0u32; n];
+    let mut holds: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for _ in 0..100 {
+        r.run(80);
+        let band: Vec<&Shape> = r
+            .under_shapes
+            .iter()
+            .filter(|s| s.key.starts_with("2:f"))
+            .collect();
+        assert_eq!(band.len(), n);
+        for (i, s) in band.iter().enumerate() {
+            let y = s.src.unwrap()[1];
+            since[i] += 1;
+            if last[i] != Some(y) {
+                if last[i].is_some() {
+                    holds[i].push(since[i]);
+                }
+                since[i] = 0;
+                last[i] = Some(y);
+            }
+        }
+    }
+    for (i, h) in holds.iter().enumerate() {
+        // The first hold began before the samples did.
+        let whole = &h[1..];
+        assert!(whole.iter().all(|s| (1..=2).contains(s)), "band {i}: {h:?}");
+        assert!(
+            whole.contains(&1) && whole.contains(&2),
+            "band {i}: uneven holds: {h:?}"
+        );
+        let fps = whole.len() as f64 / (whole.iter().sum::<u32>() as f64 * 0.08);
+        assert!(
+            (10.0..=12.5).contains(&fps),
+            "band {i}: {fps} frames a second"
+        );
+    }
+}
+
+/// The client allows 256 keyed shapes in one hook call: eight names of the
+/// longest label, all in flames, and sixteen glows stay well within it.
+#[test]
+fn the_longest_flaming_names_stay_within_the_client_caps() {
+    let mut visible = Vec::new();
+    let mut worn = Vec::new();
+    for i in 0..24u16 {
+        // 24 characters of 8 pixels: longer than any name.
+        visible.push(pilot_w(i64::from(10 + i), f64::from(i) * 8.0, 0.0, 192.0));
+        worn.push((10 + i, 1));
+    }
+    let mut r = Run::new(visible);
+    r.ext(&entries(ALL, &worn));
+    r.run(1000);
+    assert_eq!(r.drawn().len(), 24);
+    let bands = flame_spans(&mut r, "flame_bands", 198.0).len();
+    assert_eq!(
+        r.under.len(),
+        8 * (1 + bands) + 16,
+        "8 halos, 8 flames of {bands} bands, 16 glows"
+    );
+    assert!(r.under.len() <= 256);
 }
 
 /// The spec's decode vectors through the pack's own decoder (`decode`, a
@@ -395,4 +636,26 @@ fn the_decoder_passes_the_spec_vectors() {
         assert_eq!(entries, want_entries, "{id}");
     }
     assert_eq!(n, 19, "decode cases");
+}
+
+/// A short name's flames send up fewer embers, so its few pixels of fire
+/// aren't lost among sparks; a long name's send the most, 6 a burst.
+#[test]
+fn a_short_names_flames_send_fewer_embers() {
+    for (w, most) in [(24.0, 1u32), (60.0, 3), (200.0, 6)] {
+        let mut r = Run::new(vec![pilot_w(2, 0.0, 0.0, w)]);
+        r.ext(&entries(ALL, &[(2, 1)]));
+        r.run(3000);
+        assert!(!r.burst_counts.is_empty(), "embers for a {w}-wide name");
+        assert!(
+            r.burst_counts.iter().all(|&n| n >= 1 && n <= most),
+            "a {w}-wide name: {:?}",
+            r.burst_counts
+        );
+        assert!(
+            r.burst_counts.contains(&most),
+            "a {w}-wide name: {:?}",
+            r.burst_counts
+        );
+    }
 }
