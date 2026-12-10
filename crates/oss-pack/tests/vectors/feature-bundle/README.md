@@ -1,8 +1,8 @@
 # Feature-bundle conformance vectors (vendored)
 
 Copied unchanged from the Open SubSpace extension spec repository,
-`subspace-foundation/subspace-extensions`, at commit `5c65d94` (the
-feature-bundle page at 0.2.0, with signatures):
+`subspace-foundation/subspace-extensions`, at commit `a8bc54f` (the
+feature-bundle page at 0.3.0, with pack-only bundles):
 
 - `manifest.json`, `archive.json`, `resolve.json`, `migrate.json` and
   `signature.json` from `conformance/vectors/feature-bundle/`

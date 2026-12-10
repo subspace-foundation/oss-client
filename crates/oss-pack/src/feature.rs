@@ -1056,11 +1056,13 @@ pub fn check(data: &[u8]) -> R<Bundle> {
             ));
         }
     }
-    if f.module.is_none() && f.requires.server.is_empty() {
+    // Since feature-bundle 0.3.0 a pack with no module and no native capability is a
+    // pack-only bundle; only a bundle with nothing at all to install is refused.
+    if f.module.is_none() && f.pack.is_none() && f.requires.server.is_empty() {
         return Err(Bad::new(
             "no_server_half",
             Some("requires.server"),
-            "The bundle has no module, so [requires] server must name the capability that is its server half.",
+            "The bundle has no module and no pack, so [requires] server must name the capability that is its server half.",
         ));
     }
     let module = match f.module {
