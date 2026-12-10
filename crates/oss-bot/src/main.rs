@@ -50,6 +50,8 @@ fn startup_lines(mechanisms: &MechanismRegistry) -> [String; 2] {
 /// The `--help` text, with `{security}` for the part read from the mechanisms.
 const USAGE: &str = "\
 Usage: oss-bot --server <host:port> [options]
+       oss-bot bench --pilot <pilot> --pilot <pilot> [options]
+                         (offline bot fights; oss-bot bench --help)
 
 Options:
   --server <host:port>   Zone to connect to (required)
@@ -1031,9 +1033,11 @@ impl Bot {
             let r = self.rng.next_u32();
             let input = match (&mut self.brain, opts.manoeuvre) {
                 (Some(Ok(brain)), _) => {
-                    let me = brain_me(&world.ships[0], freq);
+                    let me = behave::Me::from_ship(&world.ships[0], freq);
                     // A chasing bot with no enemy roams.
-                    brain.input(&me, &others).unwrap_or_else(|| roam(t, r))
+                    brain
+                        .input(&me, &others)
+                        .unwrap_or_else(|| behave::roam(t, r))
                 }
                 (Some(Err(())), _) => {
                     world.ships[0].vel = Vel::default();
@@ -1052,7 +1056,7 @@ impl Bot {
                     }
                     m.input(t, opts.fire_every)
                 }
-                (None, None) => roam(t, r),
+                (None, None) => behave::roam(t, r),
             };
             if opts
                 .manoeuvre
@@ -1149,34 +1153,6 @@ impl Bot {
     }
 }
 
-/// What a brain sees of the bot's own ship.
-fn brain_me(ship: &oss_sim::Ship, freq: i16) -> behave::Me {
-    let (p, v) = (ship.pos.pixels(), ship.vel.to_wire());
-    behave::Me {
-        x: f64::from(p.x),
-        y: f64::from(p.y),
-        // The wire's speeds are in pixels per 10 seconds.
-        vx: f64::from(v.x) / 10.0,
-        vy: f64::from(v.y) / 10.0,
-        heading: f64::from(ship.rotation % 40_000) / 40_000.0,
-        freq,
-    }
-}
-
-/// The random walk, which is how a bot roams (`--fly`, and `--chase` with no enemy): mostly
-/// thrust, turn in bursts, shoot now and then (`r` is this tick's random number).
-fn roam(t: u32, r: u32) -> ShipInput {
-    ShipInput {
-        forward: t % 400 < 300,
-        left: (t / 150).is_multiple_of(3),
-        right: (t / 150) % 3 == 1,
-        gun: r.is_multiple_of(40),
-        bomb: r % 600 == 1,
-        afterburner: t % 1000 < 100,
-        ..Default::default()
-    }
-}
-
 /// At the start of a `--manoeuvre` phase: a ship that has wandered more than
 /// 600 pixels from `--start` is put back there, and the straight phase starts
 /// at a steady speed, the other way each cycle so it comes back.
@@ -1210,6 +1186,17 @@ fn steer(
 
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    if std::env::args().nth(1).as_deref() == Some("bench") {
+        match oss_bot::bench::cli(std::env::args().skip(2)) {
+            Ok(Some(report)) => print!("{report}"),
+            Ok(None) => println!("{}", oss_bot::bench::USAGE),
+            Err(e) => {
+                eprintln!("error: {e}\n\n{}", oss_bot::bench::USAGE);
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     let mechanisms = MechanismRegistry::builtin();
     let mut opts = match parse_args(std::env::args().skip(1), &mechanisms) {
         Ok(Parsed::Run(o)) => *o,
@@ -1840,7 +1827,7 @@ mod tests {
         ship.pos = Pos::from_pixels(512, 640);
         ship.vel = Vel::from_wire(1500, -300);
         ship.rotation = 10_000;
-        let me = brain_me(ship, 3);
+        let me = behave::Me::from_ship(ship, 3);
         assert_eq!((me.x, me.y, me.freq), (512.0, 640.0, 3));
         assert_eq!((me.vx, me.vy), (150.0, -30.0));
         assert!((me.heading - 0.25).abs() < 1e-9, "a quarter turn: right");
@@ -1858,7 +1845,7 @@ mod tests {
         world.ships[0].vel = Vel::default();
         for _ in 0..ticks {
             let input = brain
-                .input(&brain_me(&world.ships[0], 0), others)
+                .input(&behave::Me::from_ship(&world.ships[0], 0), others)
                 .unwrap_or_default();
             world.step(&[input]);
         }
@@ -1881,7 +1868,7 @@ mod tests {
         world.ships[0].vel = Vel::default();
         for _ in 0..12_000 {
             let input = brain
-                .input(&brain_me(&world.ships[0], 0), &[])
+                .input(&behave::Me::from_ship(&world.ships[0], 0), &[])
                 .unwrap_or_default();
             world.step(&[input]);
             if brain.waypoint() != last {
