@@ -125,6 +125,16 @@ impl Overrides {
     }
 }
 
+/// A reaction time: `react` milliseconds, give or take up to `spread`.
+fn reaction(rng: &mut Rng, react: u32, spread: u32) -> f64 {
+    let jitter = if spread == 0 {
+        0
+    } else {
+        i64::from(rng.below(2 * spread + 1)) - i64::from(spread)
+    };
+    (i64::from(react) + jitter).max(0) as f64
+}
+
 /// One report as the brain may know it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Seen {
@@ -175,6 +185,10 @@ struct Track {
     pending: Option<(f64, Seen)>,
     /// Dead since the zone said so, until a report after the death is perceived.
     dead_after_ms: Option<f64>,
+    /// In view (within awareness and not hidden) since the brain last
+    /// looked: when it may be shown, after the reaction time. `None` while out
+    /// of view.
+    in_view_at: Option<f64>,
 }
 
 /// The brain's view of the other players.
@@ -250,20 +264,13 @@ impl Perception {
                     t.pending = None;
                     continue;
                 }
-                let event = match &t.shown {
-                    None => true,
-                    Some(s) => s.is_event(&seen),
-                };
+                // A ship seen for the first time is shown at once here: coming
+                // into view, which [`Perception::others`] times, is its event.
+                let event = t.shown.is_some_and(|s| s.is_event(&seen));
                 match (&mut t.pending, event) {
                     (Some((_, p)), _) => *p = seen,
                     (None, true) => {
-                        let jitter = if spread == 0 {
-                            0
-                        } else {
-                            i64::from(self.rng.below(2 * spread + 1)) - i64::from(spread)
-                        };
-                        let delay = (i64::from(react) + jitter).max(0) as f64;
-                        t.pending = Some((due + delay, seen));
+                        t.pending = Some((due + reaction(&mut self.rng, react, spread), seen))
                     }
                     (None, false) => t.shown = Some(seen),
                 }
@@ -278,14 +285,22 @@ impl Perception {
                 t.shown = None;
                 t.pending = None;
             }
+            if t.shown.is_none() {
+                t.in_view_at = None;
+            }
         }
     }
 
     /// The other players the brain sees at `now_ms`, from where the bot is
-    /// and on its `freq`, nearest first by pid order otherwise.
-    pub fn others(&self, me_x: f64, me_y: f64, freq: i16, now_ms: f64) -> Vec<Other> {
+    /// and on its `freq`, in pid order. A ship that comes into view (within
+    /// awareness and not hidden) since the last call shows only after the
+    /// reaction time, so the brain asks every tick, as the bot does.
+    pub fn others(&mut self, me_x: f64, me_y: f64, freq: i16, now_ms: f64) -> Vec<Other> {
+        let (react, spread) = (self.knobs.react_ms, self.knobs.react_spread_ms);
+        let aware = self.knobs.aware_px;
+        let rng = &mut self.rng;
         self.tracks
-            .iter()
+            .iter_mut()
             .filter_map(|(&pid, t)| {
                 let s = t.shown?;
                 let (x, y) = s.at(now_ms);
@@ -294,7 +309,16 @@ impl Perception {
                 let hidden = enemy
                     && (s.status & status::CLOAK != 0
                         || (s.status & status::STEALTH != 0 && d > SCREEN_PX));
-                (d <= self.knobs.aware_px && !hidden).then_some(Other {
+                if d > aware || hidden {
+                    t.in_view_at = None;
+                    return None;
+                }
+                // Coming into view is an event: the brain acts on the ship
+                // only after its reaction time.
+                let at = *t
+                    .in_view_at
+                    .get_or_insert_with(|| now_ms + reaction(rng, react, spread));
+                (at <= now_ms).then_some(Other {
                     pid,
                     freq: s.freq,
                     x,
@@ -347,12 +371,34 @@ mod tests {
     fn a_new_ship_shows_after_the_delay_and_the_reaction_time() {
         let mut p = Perception::new(knobs(100, 300), 1);
         p.report(3, 1, &pos(8100, 8000, 0, 0), 0, 0.0);
-        assert!(view(&mut p, 99.0).is_empty(), "not yet perceived");
+        // The brain looks every 10 ms.
+        let first = (0..=50)
+            .map(|k| f64::from(k) * 10.0)
+            .find(|&t| !view(&mut p, t).is_empty());
+        assert_eq!(first, Some(400.0), "perceived at 100, reacted to at 400");
+    }
+
+    #[test]
+    fn a_ship_coming_back_into_view_waits_for_the_reaction_time_again() {
+        let mut p = Perception::new(knobs(0, 300), 1);
+        let near = |p: &mut Perception, t: f64| {
+            p.advance(t);
+            p.others(8000.0, 8000.0, 0, t)
+        };
+        p.report(3, 1, &pos(8100, 8000, 0, 0), 0, 0.0);
+        for t in (0..300).step_by(10) {
+            assert!(near(&mut p, f64::from(t)).is_empty());
+        }
+        assert_eq!(near(&mut p, 300.0).len(), 1);
+        // It goes out of view (the bot looks from far away), then back.
+        p.advance(400.0);
+        assert!(p.others(0.0, 0.0, 0, 400.0).is_empty());
         assert!(
-            view(&mut p, 399.0).is_empty(),
-            "perceived, not yet reacted to"
+            near(&mut p, 410.0).is_empty(),
+            "back in view: an event again"
         );
-        assert_eq!(view(&mut p, 400.0).len(), 1);
+        assert!(near(&mut p, 700.0).is_empty());
+        assert_eq!(near(&mut p, 710.0).len(), 1);
     }
 
     #[test]
@@ -373,7 +419,9 @@ mod tests {
     fn small_corrections_show_after_the_delay_only() {
         let mut p = Perception::new(knobs(100, 300), 1);
         p.report(3, 1, &pos(8100, 8000, 2000, 0), 0, 0.0);
-        view(&mut p, 400.0);
+        for k in 0..=40 {
+            view(&mut p, f64::from(k) * 10.0);
+        }
         p.report(3, 1, &pos(8190, 8000, 2100, 0), 0, 450.0);
         let v = view(&mut p, 550.0);
         assert_eq!(v[0].vx, 210.0, "no reaction time for a small change");
@@ -383,7 +431,9 @@ mod tests {
     fn a_change_of_course_shows_after_the_reaction_time() {
         let mut p = Perception::new(knobs(100, 300), 1);
         p.report(3, 1, &pos(8100, 8000, 2000, 0), 0, 0.0);
-        view(&mut p, 400.0);
+        for k in 0..=40 {
+            view(&mut p, f64::from(k) * 10.0);
+        }
         // Reverses at 500 ms.
         p.report(3, 1, &pos(8200, 8000, -2000, 0), 0, 500.0);
         let v = view(&mut p, 800.0);

@@ -76,6 +76,41 @@ A swarm of three ships flying around a local zone:
 oss-bot --server 127.0.0.1:5000 --ship 1 --count 3 --fly --new-user
 ```
 
+## Bench: offline bot fights
+
+`oss-bot bench` runs fights in one process, with no server and no network, and prints what each
+pilot did. A change to how bots fly and fight counts only if it does better on the same fights, and
+the same seed always gives the same fights:
+
+```bash
+oss-bot bench --pilot brain --pilot brain,senses=machine --pilot jink --pilot stand --map pillars --fights 20
+```
+
+Each `--pilot` is a ship and who flies it:
+
+- `brain`: the bot's brain, seeing the others through its perception;
+- `straight`, `circle` or `jink`: scripted pilots;
+- `stand`: a turret;
+- `probe:<manoeuvre>`: a `--manoeuvre`;
+- `replay:<file>`: a recorded player, played back from a replay's own position packets.
+
+The maps are built in: `open`, `pillars`, `corridors` and `bounce`, each a closed room. A `.lvl`
+file works too, and `--conf` takes a zone's arena settings. Position reports cross a simulated
+network (`--delay-ms`, `--jitter-ms`, `--loss`).
+
+For each pilot the report shows:
+
+- kills, deaths and K/D;
+- damage dealt and taken;
+- shots, accuracy and damage per energy spent;
+- mean life and time to first hit;
+- dodge rate: enemy shots that came within 48 pixels and missed;
+- for brains, measured reaction: from an enemy coming into view, while the brain acts on no one,
+  to its first controls that differ from what it would do seeing no one;
+- wall hits.
+
+`oss-bot bench --help` lists every option.
+
 ## Building it from source
 
 From a checkout of [oss-client](https://github.com/osubspace/oss-client), with
