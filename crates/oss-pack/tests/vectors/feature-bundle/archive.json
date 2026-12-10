@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "feature-bundle",
-  "spec_version": "0.3.0",
+  "spec_version": "0.4.0",
   "description": "Checking bundle archives (check_feature).",
   "cases": [
     {
@@ -46,7 +46,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           },
           "module": {
             "id": "beacon_run",
@@ -103,7 +104,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           },
           "module": {
             "id": "beacon_run",
@@ -156,7 +158,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           },
           "module": {
             "id": "beacon_run",
@@ -212,7 +215,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           },
           "module": null,
           "pack": {
@@ -266,7 +270,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           },
           "module": null,
           "pack": {

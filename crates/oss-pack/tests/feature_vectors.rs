@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use oss_pack::feature::{self, Bad, Feature, Zone};
+use oss_pack::feature::{self, Bad, Feature, Limit, Zone};
 use oss_pack::sign;
 use oss_session::pack;
 use serde_json::{Value, json};
@@ -72,42 +72,88 @@ fn feature_json(f: &Feature) -> Value {
         "migrate": f.migrate.iter().map(|(v, e)| (v.clone(), json!({
             "rename": e.rename, "drop": e.drop,
         }))).collect::<serde_json::Map<_, _>>(),
+        "owner": f.owner.as_ref().map(|o| json!({
+            "settings": o.settings.iter().map(|(k, s)| {
+                let mut e = serde_json::Map::new();
+                for (m, v) in [("min", s.min), ("max", s.max)] {
+                    if let Some(v) = v {
+                        e.insert(m.into(), limit_json(v));
+                    }
+                }
+                if let Some(c) = &s.choices {
+                    e.insert("choices".into(), json!(c));
+                }
+                (k.clone(), Value::Object(e))
+            }).collect::<serde_json::Map<_, _>>(),
+        })),
     })
+}
+
+/// A limit as the vectors write it: a whole number stays whole.
+fn limit_json(l: Limit) -> Value {
+    match l {
+        Limit::Int(i) => json!(i),
+        Limit::Float(x) => json!(x),
+    }
+}
+
+/// `parse_feature`: the manifest's text alone.
+fn parse_json(c: &Value) -> Value {
+    match feature::parse_feature(c["input"]["feature_toml"].as_str().unwrap()) {
+        Ok(f) => json!({ "valid": true, "feature": feature_json(&f) }),
+        Err(b) => invalid(&b),
+    }
+}
+
+/// `check_feature`: a whole bundle archive.
+fn check_json(c: &Value) -> Value {
+    let input = &c["input"];
+    let mut data = fixture(input);
+    let zeros = input["append_zeros"].as_u64().unwrap_or(0) as usize;
+    data.resize(data.len() + zeros, 0);
+    match feature::check(&data) {
+        Ok(b) => json!({
+            "valid": true,
+            "archive_sha256_hex": pack::hex(&b.archive_sha256),
+            "feature": feature_json(&b.feature),
+            "module": b.module.as_ref().map(|m| json!({
+                "id": m.id, "version": m.version, "api": m.api,
+            })),
+            "pack": b.pack.as_ref().map(|p| json!({
+                "path": p.path,
+                "archive_sha256_hex": pack::hex(&p.archive_sha256),
+                "content_hash_hex": pack::hex(&p.content_hash),
+            })),
+        }),
+        Err(b) => invalid(&b),
+    }
 }
 
 #[test]
 fn manifest_vectors() {
     for c in cases("manifest.json") {
-        let got = match feature::parse_feature(c["input"]["feature_toml"].as_str().unwrap()) {
-            Ok(f) => json!({ "valid": true, "feature": feature_json(&f) }),
-            Err(b) => invalid(&b),
-        };
-        assert_eq!(got, c["expect"]["ok"], "{}", c["id"]);
+        assert_eq!(parse_json(&c), c["expect"]["ok"], "{}", c["id"]);
     }
 }
 
 #[test]
 fn archive_vectors() {
     for c in cases("archive.json") {
-        let input = &c["input"];
-        let mut data = fixture(input);
-        let zeros = input["append_zeros"].as_u64().unwrap_or(0) as usize;
-        data.resize(data.len() + zeros, 0);
-        let got = match feature::check(&data) {
-            Ok(b) => json!({
-                "valid": true,
-                "archive_sha256_hex": pack::hex(&b.archive_sha256),
-                "feature": feature_json(&b.feature),
-                "module": b.module.as_ref().map(|m| json!({
-                    "id": m.id, "version": m.version, "api": m.api,
-                })),
-                "pack": b.pack.as_ref().map(|p| json!({
-                    "path": p.path,
-                    "archive_sha256_hex": pack::hex(&p.archive_sha256),
-                    "content_hash_hex": pack::hex(&p.content_hash),
-                })),
-            }),
-            Err(b) => invalid(&b),
+        assert_eq!(check_json(&c), c["expect"]["ok"], "{}", c["id"]);
+    }
+}
+
+/// feature-bundle 0.4.0's `[owner]`: its shape in the manifest, and its fit
+/// with the module in a bundle.
+#[test]
+fn owner_vectors() {
+    let all = cases("owner.json");
+    assert!(all.len() >= 24, "{} cases", all.len());
+    for c in all {
+        let got = match c["op"].as_str().unwrap() {
+            "parse_feature" => parse_json(&c),
+            "check_feature" => check_json(&c),
+            op => panic!("{}: unknown op {op}", c["id"]),
         };
         assert_eq!(got, c["expect"]["ok"], "{}", c["id"]);
     }

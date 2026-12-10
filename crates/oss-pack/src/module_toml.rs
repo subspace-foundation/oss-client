@@ -12,7 +12,7 @@ use toml::Value;
 const MAX_SETTINGS: usize = 64;
 
 /// What a bundle's checks need from a valid `module.toml`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ModuleManifest {
     /// The module's name: where a zone keeps its settings and saved data.
     pub id: String,
@@ -22,6 +22,26 @@ pub struct ModuleManifest {
     pub api: String,
     /// The pack id its `DATA` traffic uses, if set.
     pub pack: Option<String>,
+    /// Its settings, in manifest order.
+    pub settings: Vec<Setting>,
+}
+
+/// A declared setting, as a feature bundle's `[owner]` check needs it: its
+/// type and its range keys, with the type's defaults where the manifest
+/// gives none.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Setting {
+    /// The key as the manifest spells it.
+    pub key: String,
+    /// The type's name, as the manifest writes it (`int`, `staged_regions`).
+    pub ty: &'static str,
+    /// The lowest value (`int`, `number`) or count (`regions`,
+    /// `staged_regions`, `path`, `stops`) it takes; for `text`, 1.
+    pub min: Option<f64>,
+    /// The highest value or count it takes; for `text`, its most characters.
+    pub max: Option<f64>,
+    /// A `choice` setting's choices, as it spells them; otherwise empty.
+    pub choices: Vec<String>,
 }
 
 /// Why a manifest is not valid: one short phrase for the author. The spec's
@@ -71,6 +91,35 @@ enum Kind {
 }
 
 impl Kind {
+    /// The setting as `[owner]` sees it.
+    fn describe(&self, key: &str) -> Setting {
+        let span = |ty, min: usize, max: usize| (ty, Some(min as f64), Some(max as f64));
+        let (ty, min, max) = match self {
+            Self::Int { min, max } => ("int", Some(*min as f64), Some(*max as f64)),
+            Self::Number { min, max } => ("number", Some(*min), Some(*max)),
+            Self::Bool => ("bool", None, None),
+            Self::Choice(_) => ("choice", None, None),
+            Self::Text { max } => span("text", 1, *max),
+            Self::Freq => ("freq", None, None),
+            Self::Region => ("region", None, None),
+            Self::Regions { min, max } => span("regions", *min, *max),
+            Self::Staged { min, max } => span("staged_regions", *min, *max),
+            Self::Point => ("point", None, None),
+            Self::Path { min, max } => span("path", *min, *max),
+            Self::Stops { min, max, .. } => span("stops", *min, *max),
+        };
+        Setting {
+            key: key.to_string(),
+            ty,
+            min,
+            max,
+            choices: match self {
+                Self::Choice(c) => c.clone(),
+                _ => Vec::new(),
+            },
+        }
+    }
+
     fn map_bound(&self) -> bool {
         matches!(
             self,
@@ -422,5 +471,9 @@ pub fn check(text: &str) -> Result<ModuleManifest, Why> {
         version,
         api,
         pack,
+        settings: settings
+            .iter()
+            .map(|(k, kind, _)| kind.describe(k))
+            .collect(),
     })
 }
