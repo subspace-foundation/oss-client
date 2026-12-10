@@ -341,10 +341,25 @@ SHAPES = {}
 -- pixel for pixel, never scaled: a name is filled with pieces of the strip,
 -- its own two ends at the name's ends and, for a name longer than those, a
 -- stretch of its middle repeated between them. Pieces meet where the flames
--- are low (FLAME_TALL), so the joins hide among the tongues. The 8 frames
--- loop at FLAME_FPS, each name from its own frame.
+-- are low (FLAME_TALL), so the joins hide among the tongues.
+--
+-- So the fire never flickers in step, the band is drawn as narrow bands of
+-- 8 to 16 pixels, also cut where the flames are low. Each band runs the 8
+-- frames from its own frame and its own place in FLAME_HOLD; and a band away
+-- from the name's ends may be drawn from the sheet's mirrored copy.
+--
+-- A shape's frame changes only when the pack draws, once a step, so a frame
+-- is held a whole number of steps: mostly one, now and then two. FLAME_HOLD
+-- is 13 holds long, not 8, so its longer holds fall on different frames each
+-- time round: about 11 frames a second, with no steady beat.
 local FLAME_W, FLAME_H, FLAME_FRAMES = 256, 16, 8 -- one frame; frames one under another
-local FLAME_FPS = 10
+-- The sheet is 512 wide: the strip at x 0 to 255, and mirrored at 256 to 511.
+local FLAME_HOLD = { 1, 1, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1 } -- steps each frame is held
+local FLAME_CYCLE = 0 -- steps for all of FLAME_HOLD
+for _, h in ipairs(FLAME_HOLD) do
+  FLAME_CYCLE = FLAME_CYCLE + h
+end
+local FLAME_BAND = { 8, 16 } -- a narrow band's width
 local FLAME_BASE = 3   -- the band's bottom row, down from the label's top: on the capitals' tops
 FLAME_RISE = FLAME_H - FLAME_BASE -- how far it reaches above the label (a global, for the embers)
 -- How tall the flames stand at each column of the strip, 0 to 9, over all
@@ -389,17 +404,59 @@ function flame_pieces(w)
   return out
 end
 
+-- The narrow bands that fill `w` pixels, left to right: { x in the strip,
+-- width }, each within one of flame_pieces(w). A global, for the tests.
+function flame_bands(w)
+  local out = {}
+  for _, piece in ipairs(flame_pieces(w)) do
+    local sx, n, p = piece[1], piece[2], 0
+    while n - p > FLAME_BAND[2] do
+      -- The lowest cut 8 to 16 along that leaves at least 8.
+      local best, cost
+      for c = p + FLAME_BAND[1], math.min(p + FLAME_BAND[2], n - FLAME_BAND[1]) do
+        local cc = cut_cost(sx + c)
+        if not best or cc < cost then
+          best, cost = c, cc
+        end
+      end
+      out[#out + 1] = { sx + p, best - p }
+      p = best
+    end
+    out[#out + 1] = { sx + p, n - p }
+  end
+  return out
+end
+
+-- The frame `t` steps in, each frame held as FLAME_HOLD says.
+local function flame_frame(t)
+  local held = math.floor(t / FLAME_CYCLE) * #FLAME_HOLD
+  t = t % FLAME_CYCLE
+  for _, h in ipairs(FLAME_HOLD) do
+    t = t - h
+    if t < 0 then
+      break
+    end
+    held = held + 1
+  end
+  return held % FLAME_FRAMES
+end
+
 SHAPES[1] = function(ops, key, b, a, k)
   halo(ops, key, b, '#ff5a18', a * 0.3, 9, 1.3)
   local w = math.floor(b.w + 0.5) + 2 * FLAME_OVER
-  local frame = math.floor(CLOCK * FLAME_FPS + k * FLAME_FRAMES) % FLAME_FRAMES
   local top = FLAME_BASE - FLAME_H
   local x = -FLAME_OVER
-  for i, piece in ipairs(flame_pieces(w)) do
-    img(ops, key .. 'f' .. i, IMG.flames, x, top, piece[2], FLAME_H, {
-      src = { piece[1], frame * FLAME_H, piece[2], FLAME_H }, alpha = a,
+  local bands = flame_bands(w)
+  for i, band in ipairs(bands) do
+    local frame = flame_frame(STEPS + math.floor(FLAME_CYCLE * FLAME_FRAMES * hash(k, i, 2)))
+    local sx = band[1]
+    if i > 1 and i < #bands and hash(k, i, 3) < 0.5 then
+      sx = 2 * FLAME_W - band[1] - band[2] -- the same columns, mirrored
+    end
+    img(ops, key .. 'f' .. i, IMG.flames, x, top, band[2], FLAME_H, {
+      src = { sx, frame * FLAME_H, band[2], FLAME_H }, alpha = a,
     })
-    x = x + piece[2]
+    x = x + band[2]
   end
 end
 
