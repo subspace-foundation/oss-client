@@ -268,3 +268,64 @@ fn module_manifest_rules() {
               [[setting]]\nkey = \"Route\"\ntype = \"path\"\nlabel = \"Route\"\n";
     assert!(module_toml::check(ok).is_ok());
 }
+
+/// A pack-only feature folder (feature-bundle 0.3.0): feature.toml and nothing for the server.
+const PACK_ONLY: &str = r#"id = "example.round-skin"
+version = "1.0.0"
+name = "Round skin"
+summary = "A HUD for rounds, with no server part."
+license = "MIT"
+
+[requires]
+client_api = ">=0.14"
+"#;
+
+#[test]
+fn a_pack_only_bundle_builds_signs_and_checks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_, hud) = folders(tmp.path());
+    let feat = tmp.path().join("skin");
+    write(&feat, "feature.toml", PACK_ONLY);
+    write(&feat, "README.md", "# Round skin\n");
+    let b = feature_dir::build(&feat, Some(&hud)).unwrap();
+    assert!(b.bundle.module.is_none());
+    assert_eq!(
+        b.bundle.pack.as_ref().unwrap().path,
+        "pack/example.round-hud-0.1.0.zip"
+    );
+    let files: Vec<&str> = b.bundle.files.keys().map(String::as_str).collect();
+    assert_eq!(
+        files,
+        [
+            "README.md",
+            "feature.toml",
+            "pack/example.round-hud-0.1.0.zip"
+        ]
+    );
+    let checked = oss_pack::feature::check(&b.zip).unwrap();
+    assert!(checked.module.is_none());
+    // Signed and verified like any bundle: the signature covers the archive's hash only.
+    let secret = [7u8; 32];
+    let sha = pack::sha256(&b.zip);
+    let file = sign::sign(&sha, &secret);
+    assert_eq!(
+        sign::verify(&sha, file.as_bytes(), &[sign::public_key(&secret)]),
+        Ok(sign::public_key(&secret))
+    );
+}
+
+#[test]
+fn a_bundle_with_nothing_to_install_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let feat = tmp.path().join("empty");
+    // No client_api either: that alone would be bad_requires without a pack.
+    write(
+        &feat,
+        "feature.toml",
+        &PACK_ONLY.replace("client_api = \">=0.14\"\n", ""),
+    );
+    let p = feature_dir::build(&feat, None).unwrap_err();
+    assert!(p.message.ends_with("[no_server_half]"), "{p}");
+    assert!(p.message.contains("no module and no pack"), "{p}");
+    assert!(p.file.ends_with("feature.toml"), "{p}");
+}
