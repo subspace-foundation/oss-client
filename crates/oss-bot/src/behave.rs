@@ -8,6 +8,7 @@
 //! floating point, which is fine here, since nothing has to match the server: the zone sees
 //! only the positions that come of it.
 
+use crate::aim::{Aim, AimKnobs, Arms, fire};
 use oss_formats::RegionBitmap;
 use oss_sim::ShipInput;
 
@@ -78,9 +79,44 @@ pub struct Me {
     /// Heading in turns, 0 = up, clockwise, in `[0, 1)`.
     pub heading: f64,
     pub freq: i16,
+    /// Energy now and at most, in points.
+    pub energy: f64,
+    pub max_energy: f64,
 }
 
-/// Another player the bot has a position for.
+impl Me {
+    /// What a brain sees of its own ship, on team `freq`.
+    pub fn from_ship(ship: &oss_sim::Ship, freq: i16) -> Self {
+        let (p, v) = (ship.pos.pixels(), ship.vel.to_wire());
+        Self {
+            x: f64::from(p.x),
+            y: f64::from(p.y),
+            // The wire's speeds are in pixels per 10 seconds.
+            vx: f64::from(v.x) / 10.0,
+            vy: f64::from(v.y) / 10.0,
+            heading: f64::from(ship.rotation % 40_000) / 40_000.0,
+            freq,
+            energy: f64::from(ship.energy.max(0)) / 1000.0,
+            max_energy: f64::from(ship.stats.max_energy),
+        }
+    }
+}
+
+/// The random walk, which is how a bot roams (`--fly`, and `--chase` with no enemy): mostly
+/// thrust, turn in bursts, shoot now and then (`t` is the tick, `r` this tick's random number).
+pub fn roam(t: u32, r: u32) -> ShipInput {
+    ShipInput {
+        forward: t % 400 < 300,
+        left: (t / 150).is_multiple_of(3),
+        right: (t / 150) % 3 == 1,
+        gun: r.is_multiple_of(40),
+        bomb: r % 600 == 1,
+        afterburner: t % 1000 < 100,
+        ..Default::default()
+    }
+}
+
+/// Another player as the bot perceives them ([`crate::perception`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Other {
     pub pid: i16,
@@ -88,6 +124,13 @@ pub struct Other {
     /// Position in pixels.
     pub x: f64,
     pub y: f64,
+    /// Velocity in pixels per second.
+    pub vx: f64,
+    pub vy: f64,
+    /// How fast its velocity turns, in radians per second, estimated from
+    /// its reports: positive turns `(vx, vy)` towards `(-vy, vx)` (clockwise
+    /// on screen, where y grows down).
+    pub turn: f64,
 }
 
 /// A `--guard` region, read from the map.
@@ -116,6 +159,11 @@ pub struct Brain {
     /// `--patrol`: the waypoint it is flying to.
     next: usize,
     region: Option<Region>,
+    /// Its ship's weapons and how it aims them. Without them it fires
+    /// straight at an enemy in front of it.
+    arms: Option<(Arms, Aim)>,
+    /// Ticks since its aim error was last drawn.
+    since_draw: u32,
 }
 
 impl Brain {
@@ -132,7 +180,79 @@ impl Brain {
             behaviour,
             next: 0,
             region,
+            arms: None,
+            since_draw: 0,
         })
+    }
+
+    /// Aims with lead and fires with discipline ([`crate::aim`]), with its
+    /// ship's `arms`; `seed` draws its aim errors.
+    pub fn with_arms(mut self, arms: Arms, knobs: AimKnobs, seed: u32) -> Self {
+        self.arms = Some((arms, Aim::new(knobs, seed)));
+        self
+    }
+
+    /// Updates its ship's weapons (after a ship change or a prize).
+    pub fn set_arms(&mut self, arms: Arms) {
+        if let Some((a, _)) = &mut self.arms {
+            *a = arms;
+        }
+    }
+
+    /// Fight `e`: with arms, lead aim and discipline; without, today's aim.
+    fn attack(&mut self, me: &Me, e: &Other) -> ShipInput {
+        let Some((arms, aim)) = &mut self.arms else {
+            return attack(me, e);
+        };
+        let f = fire(me, e, arms, &aim.knobs, aim.error());
+        let (wx, wy) = towards(me, e.x, e.y, CHASE_CLOSE);
+        let mut input = match f.heading {
+            // A shot can reach it: aim first, and thrust only when facing the
+            // way it needs to change course anyway.
+            Some(heading) => {
+                let (cx, cy) = (wx - me.vx, wy - me.vy);
+                let along = (cx.atan2(-cy) / std::f64::consts::TAU).rem_euclid(1.0);
+                let thrust = cx.hypot(cy) >= MATCHED && turn(heading, along).abs() < THRUST_ARC;
+                let mut i = face(me, heading, false);
+                i.forward = thrust;
+                i
+            }
+            None => fly_at(me, wx, wy, Some(bearing(me, e.x, e.y))),
+        };
+        input.gun = f.gun;
+        input.bomb = f.bomb;
+        self.fired(f.gun || f.bomb);
+        input
+    }
+
+    /// Fire at an enemy in its sights without turning (`--patrol` keeps its course).
+    fn fire_in_passing<'a>(
+        &mut self,
+        me: &Me,
+        enemies: impl Iterator<Item = &'a Other>,
+    ) -> (bool, bool) {
+        let Some((arms, aim)) = &mut self.arms else {
+            let mut enemies = enemies;
+            return (enemies.any(|e| in_sights(me, e)), false);
+        };
+        let f = enemies
+            .map(|e| fire(me, e, arms, &aim.knobs, aim.error()))
+            .find(|f| f.gun || f.bomb)
+            .unwrap_or_default();
+        self.fired(f.gun || f.bomb);
+        (f.gun, f.bomb)
+    }
+
+    /// Draws a new aim error after each shot (at most every quarter second,
+    /// as a held trigger keeps firing).
+    fn fired(&mut self, firing: bool) {
+        self.since_draw = self.since_draw.saturating_add(1);
+        if firing && self.since_draw >= 25 {
+            if let Some((_, aim)) = &mut self.arms {
+                aim.redraw();
+            }
+            self.since_draw = 0;
+        }
     }
 
     /// `--patrol`: the index of the waypoint being flown to.
@@ -143,9 +263,12 @@ impl Brain {
     /// The inputs for this tick; `None` when the bot is to roam (a chasing bot with no enemy
     /// in the arena), which the caller flies as its random walk.
     pub fn input(&mut self, me: &Me, others: &[Other]) -> Option<ShipInput> {
-        let mut enemies = others.iter().filter(|o| o.freq != me.freq);
+        let enemies = others.iter().filter(|o| o.freq != me.freq);
         Some(match &self.behaviour {
-            Behaviour::Chase => attack(me, nearest(me, enemies)?),
+            Behaviour::Chase => {
+                let e = *nearest(me, enemies)?;
+                self.attack(me, &e)
+            }
             Behaviour::Patrol(points) => {
                 let (x, y) = points[self.next % points.len()];
                 let (x, y) = (f64::from(x), f64::from(y));
@@ -156,7 +279,7 @@ impl Brain {
                 let mut input = go_to(me, f64::from(x), f64::from(y), 0.0);
                 // It fires at an enemy it meets, but keeps its course: only one in range and
                 // already in its sights.
-                input.gun = enemies.any(|e| in_sights(me, e));
+                (input.gun, input.bomb) = self.fire_in_passing(me, enemies);
                 input
             }
             Behaviour::Guard(_) => {
@@ -164,8 +287,8 @@ impl Brain {
                     return Some(ShipInput::default());
                 };
                 let inside = enemies.filter(|e| region.contains(e.x, e.y));
-                if let Some(e) = nearest(me, inside) {
-                    return Some(attack(me, e));
+                if let Some(e) = nearest(me, inside).copied() {
+                    return Some(self.attack(me, &e));
                 }
                 if region.contains(me.x, me.y) {
                     brake(me)
@@ -324,11 +447,21 @@ mod tests {
             vy: 0.0,
             heading,
             freq: 0,
+            energy: 1000.0,
+            max_energy: 1000.0,
         }
     }
 
     fn enemy(pid: i16, x: f64, y: f64) -> Other {
-        Other { pid, freq: 1, x, y }
+        Other {
+            pid,
+            freq: 1,
+            x,
+            y,
+            vx: 0.0,
+            vy: 0.0,
+            turn: 0.0,
+        }
     }
 
     #[test]
@@ -352,6 +485,9 @@ mod tests {
             freq: 0,
             x: 100.0,
             y: 120.0,
+            vx: 0.0,
+            vy: 0.0,
+            turn: 0.0,
         };
         let i = b
             .input(&me(100.0, 100.0, 0.0), &[far, near, friend])

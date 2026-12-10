@@ -55,11 +55,82 @@ settings: the bot only chooses the keys. Space has no drag, so it steers on its 
 than straight at its target, and slows to arrive. oss-server's `bots` module starts bots with
 these options.
 
+A flying bot sees the other players' ships and shots as a client does: each position is carried
+forward by its age, and each weapon fired is recreated in the bot's simulation. So its ship is hit
+by the shots that would hit a player there, loses energy, and dies; it then tells the zone who
+killed it, as a client does, and comes back after the arena's `EnterDelay`. As for a player, a safe
+zone takes no damage.
+
+The brain sees the other ships only through a perception layer, and by default (`--senses human`)
+it knows no more than a player would, and no sooner: what comes from the network reaches it
+`--perceive-ms` late (100), since a bot on the zone's own host would otherwise see everything
+first; a ship coming into view or changing course changes its plan only after `--react-ms` (300,
+varying by `--react-spread-ms`, 80); and it sees ships only within `--aware-px` (900). To fight the
+bot at its fastest instead, `--senses machine` adds no delay or reaction time and sees every ship
+the zone sends. Either way it never sees a cloaked enemy, nor a stealthed one off screen, as no
+client shows them, and each of the four settings can be given on its own over either profile.
+
 A swarm of three ships flying around a local zone:
 
 ```sh
 oss-bot --server 127.0.0.1:5000 --ship 1 --count 3 --fly --new-user
 ```
+
+## Bench: offline bot fights
+
+`oss-bot bench` runs fights in one process, with no server and no network, and prints what each
+pilot did. A change to how bots fly and fight counts only if it does better on the same fights, and
+the same seed always gives the same fights:
+
+```bash
+oss-bot bench --pilot brain --pilot brain,senses=machine --pilot jink --pilot stand --map pillars --fights 20
+```
+
+Each `--pilot` is a ship and who flies it:
+
+- `brain`: the bot's brain, seeing the others through its perception. Its options set the senses and the aim (`aim_error`, `lead`, `accel`, `reserve`, `weapons`, as the bot's own `--aim-error` and so on), and `aim=plain` gives the plain aim from before lead aim, to compare against;
+- `straight`, `circle` or `jink`: scripted pilots;
+- `stand`: a turret;
+- `probe:<manoeuvre>`: a `--manoeuvre`;
+- `replay:<file>`: a recorded player, played back from a replay's own position packets.
+
+The maps are built in: `open`, `pillars`, `corridors` and `bounce`, each a closed room. A `.lvl`
+file works too, and `--conf` takes a zone's arena settings. Position reports cross a simulated
+network (`--delay-ms`, `--jitter-ms`, `--loss`).
+
+For each pilot the report shows:
+
+- kills, deaths and K/D;
+- damage dealt and taken;
+- shots, accuracy and damage per energy spent;
+- mean life and time to first hit;
+- dodge rate: enemy shots that came within 48 pixels and missed;
+- for brains, measured reaction: from an enemy coming into view, while the brain acts on no one,
+  to its first controls that differ from what it would do seeing no one;
+- wall hits.
+
+`oss-bot bench --help` lists every option.
+
+### The ladder and the CI suite
+
+`oss-bot bench ladder` has every entrant fight every other one on one, many times. It prints each
+entrant's rating (Elo scale, centred on 1000), a win-rate table, and how each entrant does against
+the one rated just below it. The target between skill levels is 70–80%.
+
+With no options it runs the CI suite: five entrants, 48 fights a pair of 30 s, on every built-in
+map. The entrants are the brain with machine senses, the brain with human senses, and three
+scripted pilots as fixed marks. The suite also runs as a test, `the_suite_holds_the_baseline`, which
+fails when an entrant is rated more than 75 below its rating in `src/bench/baseline.txt`. Between
+seeds the suite's ratings vary by about 20, so a change that only reshuffles the fights passes.
+
+When a change is meant to move the ratings, take a new baseline from a long ladder and commit it
+with the change, with the report in the PR:
+
+```bash
+cargo run --release -p oss-bot -- bench ladder --games 400 --baseline-out crates/oss-bot/src/bench/baseline.txt
+```
+
+`--check` runs the same test from the command line, and `--entrant name=pilot` sets other entrants.
 
 ## Building it from source
 

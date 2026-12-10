@@ -1,0 +1,6 @@
+# The bench ladder's ratings, from oss-bot bench ladder --games 400 --baseline-out <file>.
+brain-machine 1166
+brain-human 1123
+stand 973
+jink 891
+circle 847

@@ -9,9 +9,10 @@ what `oss-pack pack <folder>` writes, which a zone copies into its `packs/` fold
   client reads it, and players holding the pack hear the clip. Needs a zone running the
   `voice` module. Voice generated with ElevenLabs.
 - **Bots**: a window for the arena's bots. B opens it: everyone sees the bots with each one's
-  behaviour, ship, team and priority, and players the zone lets manage bots can add one (ship,
-  behaviour, team, priority, name, and a route or region), change a bot's team and priority, set
-  team match sizes, or remove them. Needs a zone running the `bots` module for bots 0.2.0.
+  behaviour, ship, team, priority and skill, and players the zone lets manage bots can add one
+  (ship, behaviour, team, priority, skill, name, and a route or region), change a bot's team,
+  priority and skill, set team match sizes, or remove them. Needs a zone running the `bots`
+  module for bots 0.2.0; skills need bots 0.3.0.
 
 ## voice-menu (`foundation.voice-menu`)
 
@@ -63,12 +64,12 @@ folder of `<code>.mp3` or `<code>.wav` takes the same way.
 
 ## bots (`foundation.bots`)
 
-A window for the arena's bots (spec page `bots`, 0.2.0): B opens it when the chat line is empty
+A window for the arena's bots (spec page `bots`, 0.3.0): B opens it when the chat line is empty
 (F7 or F6 for a pack the zone requires, which may not have a letter), and B closes it. Esc
 closes it too while the window holds the keys; after four idle seconds they go back to the chat
 line, Esc is the client's menu again, and the window's close button names B instead.
-Everyone sees the list of bots with each one's behaviour, ship, team and priority, and the
-arena's match sizes. A bot not playing is marked, and a line under the list says what that means
+Everyone sees the list of bots with each one's behaviour, ship, team, priority and skill, and
+the arena's match sizes. A bot not playing is marked, and a line under the list says what that means
 in words: joining, stepping aside for a pilot, or waiting out of the arena until its team has
 room. Players the zone lets
 manage bots (the `managebots` capability, in oss-server's `smod` group) also get the keys on the
@@ -77,14 +78,20 @@ foot line, each one a button too:
 | View | Keys |
 | --- | --- |
 | The list | A add a bot, M match sizes, X remove them all (Y to confirm), a bot's Set and Remove buttons |
-| A new bot | 1-8 ship, R behaviour (`idle`, `roam`, `chase`, `patrol`, `guard`), T team (then digits, T again), P priority (then one digit, 1-9), N name (then letters and digits; Esc ends the name), W route for a patrol, G region for a guard, D deploy, Esc back |
-| Set (a bot) | T team, P priority, D apply, Esc back |
+| A new bot | 1-8 ship, R behaviour (`idle`, `roam`, `chase`, `patrol`, `guard`), T team (then digits, T again), P priority (then one digit, 1-9), S skill, N name (then letters and digits; Esc ends the name), W route for a patrol, G region for a guard, D deploy, Esc back |
+| Set (a bot) | T team, P priority, S skill, D apply, Esc back |
 | Match sizes | T team, S size (1-16; 0 removes the team's), D apply, Esc back |
 
 A pack gets only letters, digits, Backspace and Esc, so a route is typed as tile numbers (0-1023)
 with N between them, `x N y N x N y ...`, up to 16 waypoints, and W again ends it. A region's
 letters are lower case unless the Caps button is on, since the map's region names are matched
 exactly; Esc or Done ends it. A team short of room keeps its highest priorities playing.
+
+A bot's skill is how well it plays: `arena` (the arena's own level, which the zone sets), `easy`,
+`normal`, `hard` or `expert`, and S steps through them. The zone may hold an arena to a highest
+level, and the list shows the skill each bot has. A new skill takes effect when the bot next
+starts. With a zone that speaks bots 0.2.0, which has no skills, every bot shows `arena` and the
+skill asked for is ignored.
 
 The zone decides everything: who may, how many bots an arena and the zone take, and the names
 (an empty name lets the zone pick one). It starts each bot as a headless `oss-bot` that logs in on
@@ -97,9 +104,9 @@ click on any key takes them again.
 Offer it in a zone that loads the `bots` module:
 
 ```
-cp packs/bots.zip <zone>/packs/foundation.bots-2.0.0.zip
+cp packs/bots.zip <zone>/packs/foundation.bots-2.1.0.zip
 ```
 
-and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.0.0`. The `[Bots]`
+and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.1.0`. The `[Bots]`
 section there sets the bot program, the caps and the burst limit.
 `scripts/bots-e2e.sh` runs it end to end against a local oss-server with real bots.
