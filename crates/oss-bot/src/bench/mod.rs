@@ -3,7 +3,7 @@
 //! fights before and after (oss-server `docs/design/bots-skill.md`, "Measuring
 //! good").
 //!
-//! One `oss-sim` world holds every ship, each driven by a [pilot](pilot): the
+//! One `oss-sim` world holds every ship, each driven by a [`pilot`]: the
 //! bot's brain, a scripted manoeuvre or a recorded player. Every ship takes
 //! damage, dies and respawns in that world, as it would in the zone. A brain
 //! sees the others only through its [`Perception`], as it does live, fed by
