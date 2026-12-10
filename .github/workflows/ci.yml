@@ -79,7 +79,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # The Linux entry keeps the name ubuntu-latest, since "test (ubuntu-latest)"
+    # is a required check, but runs on ubuntu-24.04: some ubuntu-latest (26.04)
+    # images have no Ubuntu archive in their apt sources (#317).
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     defaults:
       run:
         working-directory: oss-client
@@ -105,7 +108,7 @@ jobs:
           path: oss-core
       - name: Linux system libraries (windowing, audio, gamepad)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+        run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_PINNED }}
@@ -219,7 +222,7 @@ jobs:
   # Why the frame is checked structurally rather than against a stored image
   # is written at the top of crates/oss-client/tests/render_smoke.rs.
   render-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: oss-client
@@ -245,7 +248,7 @@ jobs:
           path: oss-core
       - name: Linux system libraries, a virtual display and software drivers
         run: >-
-          sudo apt-get update && sudo apt-get install -y
+          bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh"
           libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
           xvfb mesa-vulkan-drivers libgl1-mesa-dri libegl1 libxkbcommon-x11-0
       - uses: dtolnay/rust-toolchain@stable
@@ -264,7 +267,7 @@ jobs:
   # Voice Menu pack, so the launcher a person runs by hand does not rot. Then
   # scripts/pack-list-e2e.sh against the same oss-server build.
   playtest-smoke:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -302,7 +305,7 @@ jobs:
           ref: ${{ steps.server.outputs.rev }}
           path: oss-server
       - name: Linux system libraries (windowing, audio, gamepad)
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+        run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_PINNED }}
@@ -322,7 +325,7 @@ jobs:
         run: tail -n 40 "$RUNNER_TEMP"/playtest/*.log "$RUNNER_TEMP"/pack-list/*.log || true
 
   docs:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: oss-client
@@ -349,7 +352,7 @@ jobs:
       # cargo doc runs build scripts, so this needs the same system libraries
       # the test job installs.
       - name: Linux system libraries (windowing, audio, gamepad)
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+        run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_PINNED }}
