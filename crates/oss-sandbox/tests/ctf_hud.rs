@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use oss_sandbox::client::{ClientApi, ClientState, Player, Screen, UiEvent};
+use oss_sandbox::client::{ClientApi, ClientState, PackSettings, Player, Screen, UiEvent};
 use oss_sandbox::graphics::Style;
 use oss_sandbox::{DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
 
@@ -191,6 +191,24 @@ impl Run {
             all.extend(others.iter().cloned());
             s.visible_players = all;
         });
+    }
+
+    /// The zone's pack settings arrive: `layout` set to `id`, or no
+    /// `layout` key (`None`).
+    fn layout(&mut self, id: Option<&str>) {
+        let mut entries = BTreeMap::new();
+        if let Some(id) = id {
+            entries.insert("layout".to_string(), id.as_bytes().to_vec());
+        }
+        let o = self.script.settings_arrived(
+            Some(PackSettings {
+                revision: 1,
+                entries,
+                can_configure: false,
+            }),
+            self.now,
+        );
+        self.keep(o);
     }
 
     fn take(&mut self) -> Vec<Effect> {
@@ -663,4 +681,197 @@ fn the_preview() {
     assert!(find(&r.world, "flag.png").is_empty());
     assert!(find(&r.hud, "panel.png").is_empty());
     assert!(find(&r.hud, "chip.png").is_empty());
+}
+
+// ---- layouts ----
+
+/// Each text drawn with where it is and its scale.
+fn placed(draws: &[Effect]) -> Vec<(String, f64, f64, f64)> {
+    draws
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Draw {
+                op: DrawOp::Text { text, x, y, .. },
+                style,
+                ..
+            } => Some((
+                text.clone(),
+                *x,
+                *y,
+                style.as_deref().and_then(|s| s.scale).unwrap_or(1.0),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn text_at<'a>(all: &'a [(String, f64, f64, f64)], want: &str) -> &'a (String, f64, f64, f64) {
+    all.iter()
+        .find(|t| t.0 == want)
+        .unwrap_or_else(|| panic!("{want} in {all:?}"))
+}
+
+/// The layouts manifest.toml names, in its order.
+fn manifest_layouts() -> Vec<String> {
+    // Each `id = "..."` line after a `[[layout]]` line (the manifest keeps
+    // `id` first in each).
+    let text = std::fs::read_to_string(pack_dir().join("manifest.toml")).unwrap();
+    let mut out = Vec::new();
+    let mut in_layout = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_layout = line == "[[layout]]";
+        } else if in_layout && let Some(id) = line.strip_prefix("id = \"") {
+            out.push(id.trim_end_matches('"').to_string());
+            in_layout = false;
+        }
+    }
+    out
+}
+
+/// A game in play with your flag carried away: 1 - 2, 4:00 left.
+fn game(r: &mut Run) {
+    r.ext(&state(
+        2,
+        2,
+        240_000,
+        3,
+        "Capture the flag: first to 3",
+        &[(1, 2), (0, 1)],
+    ));
+    r.ext(&marker(0, 0, MY_HOME.0 + 200, MY_HOME.1, MOVING));
+    r.ext(&marker(1, 1, THEIR_HOME.0, THEIR_HOME.1, IDLE));
+    r.run(100);
+}
+
+/// The pack offers classic, minimal and big-score, classic first.
+#[test]
+fn the_manifest_names_three_layouts_classic_first() {
+    assert_eq!(manifest_layouts(), ["classic", "minimal", "big-score"]);
+}
+
+/// Classic: the panel at the top with the round, the clock, the captures and
+/// the objective, and a chip for each flag under it.
+#[test]
+fn the_classic_layout() {
+    let mut r = Run::new();
+    r.layout(Some("classic"));
+    game(&mut r);
+    assert_eq!(find(&r.hud, "panel.png").len(), 1);
+    let chips = find(&r.hud, "chip.png");
+    assert_eq!(chips.len(), 2);
+    assert!(chips.iter().all(|c| c.y < 120.0), "under the panel");
+    for want in [
+        "ROUND 2",
+        "4:00",
+        "Capture the flag: first to 3",
+        "YOUR FLAG",
+        "HOME",
+    ] {
+        assert!(has(&r.hud, want), "{want} in {:?}", texts(&r.hud));
+    }
+}
+
+/// Minimal: no panel and no rows; one line in the top right corner with the
+/// clock, the captures and a small flag each, a word only beside a flag that
+/// is away.
+#[test]
+fn the_minimal_layout() {
+    let mut r = Run::new();
+    r.layout(Some("minimal"));
+    game(&mut r);
+    assert!(find(&r.hud, "panel.png").is_empty());
+    assert!(find(&r.hud, "chip.png").is_empty());
+    let flags = find(&r.hud, "flag.png");
+    assert_eq!(flags.len(), 2);
+    assert!(
+        flags.iter().all(|f| f.y < 30.0 && f.x > 1000.0),
+        "top right"
+    );
+    let t = placed(&r.hud);
+    for want in ["4:00", "1", " - ", "2", "TAKEN"] {
+        let (_, x, y, _) = text_at(&t, want);
+        assert!(*y < 30.0 && *x > 900.0, "{want} in the top right: {t:?}");
+    }
+    for gone in [
+        "HOME",
+        "ROUND 2",
+        "YOUR FLAG",
+        "Capture the flag: first to 3",
+    ] {
+        assert!(!has(&r.hud, gone), "no {gone}: {t:?}");
+    }
+    // the clock left of the captures, the captures left of the flags
+    assert!(text_at(&t, "4:00").1 < text_at(&t, "1").1);
+    assert!(text_at(&t, "2").1 <= flags.iter().map(|f| f.x).fold(f64::MAX, f64::min));
+}
+
+/// Big score: the captures three times as large at the top middle, the
+/// round and the clock under them, and the flags' rows at the bottom.
+#[test]
+fn the_big_score_layout() {
+    let mut r = Run::new();
+    r.layout(Some("big-score"));
+    game(&mut r);
+    assert!(find(&r.hud, "panel.png").is_empty());
+    let t = placed(&r.hud);
+    for s in ["1", " - ", "2"] {
+        let (_, x, y, scale) = text_at(&t, s);
+        assert_eq!(*scale, 3.0, "{s} large");
+        assert!(
+            *y < 20.0 && (*x - 640.0).abs() < 120.0,
+            "{s} at the top middle: {t:?}"
+        );
+    }
+    assert!(has(&r.hud, "ROUND 2  4:00"), "{:?}", texts(&r.hud));
+    let chips = find(&r.hud, "chip.png");
+    assert_eq!(chips.len(), 2);
+    assert!(
+        chips.iter().all(|c| c.y > 700.0),
+        "at the bottom: {}",
+        chips[0].y
+    );
+}
+
+/// Any other `layout`, none, or no settings at all, draws the first:
+/// classic. A layout picked later is drawn from then on.
+#[test]
+fn an_unknown_or_missing_layout_draws_classic() {
+    let classic =
+        |r: &Run| find(&r.hud, "panel.png").len() == 1 && find(&r.hud, "chip.png").len() == 2;
+    let mut r = Run::new();
+    game(&mut r);
+    assert!(classic(&r), "no settings");
+    for id in [None, Some("neon"), Some(""), Some("Minimal")] {
+        r.layout(id);
+        r.run(100);
+        assert!(classic(&r), "{id:?}");
+    }
+    r.layout(Some("minimal"));
+    r.run(100);
+    assert!(find(&r.hud, "panel.png").is_empty(), "minimal now");
+    r.layout(Some("unknown"));
+    r.run(100);
+    assert!(classic(&r), "back to classic");
+}
+
+/// Every layout draws the flags in the world, the edge arrows and banners.
+#[test]
+fn every_layout_keeps_the_world_flags_arrows_and_banners() {
+    for id in manifest_layouts() {
+        let mut r = Run::new();
+        r.layout(Some(&id));
+        game(&mut r);
+        r.ext(&marker(1, 1, 12000, 8192, MOVING));
+        r.ext(&banner(0, NONE, 2000, "Your flag is taken"));
+        r.run(100);
+        assert_eq!(find(&r.world, "flag.png").len(), 2, "{id}");
+        assert_eq!(
+            find(&r.hud, "arrow.png").len(),
+            1,
+            "{id}: an arrow to the flag off screen"
+        );
+        assert!(has(&r.hud, "Your flag is taken"), "{id}");
+    }
 }
