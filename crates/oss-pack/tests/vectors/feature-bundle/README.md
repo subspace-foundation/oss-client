@@ -13,6 +13,11 @@ The files written before 0.5.0 have no `pack_settings` or pack `layouts` in
 their results; as the page says, `tests/feature_vectors.rs` compares a
 missing `pack_settings` as `{}` and a missing `layouts` as `[]`.
 
+`owner.json`, `fixtures/owner-staged.feature.zip` and
+`fixtures/owner-staged-range.feature.zip` were copied again at commit
+`8f32e17` (the feature-bundle page at 0.6.0): a `staged_regions` setting may
+be an owner setting, with `min` and `max` on its stage count.
+
 `archive_file` names in the vectors (`feature-bundle/<name>.feature.zip`)
 resolve to `fixtures/<name>.feature.zip` here. All of it is synthetic test
 data made for the spec, and every key in `signature.json` is an invented test
