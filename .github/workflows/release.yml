@@ -253,7 +253,7 @@ jobs:
         run: echo "sha=$(git -C "$GITHUB_WORKSPACE/oss-core" rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Linux system libraries (windowing, audio, gamepad)
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+        run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
         with:
@@ -441,7 +441,7 @@ jobs:
 
       - name: Linux system libraries (windowing, audio, gamepad)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+        run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15
         with:

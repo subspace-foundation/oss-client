@@ -105,7 +105,7 @@ jobs:
           path: oss-core
       - name: Linux system libraries (windowing, audio, gamepad)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+        run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_PINNED }}
@@ -245,7 +245,7 @@ jobs:
           path: oss-core
       - name: Linux system libraries, a virtual display and software drivers
         run: >-
-          sudo apt-get update && sudo apt-get install -y
+          bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh"
           libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
           xvfb mesa-vulkan-drivers libgl1-mesa-dri libegl1 libxkbcommon-x11-0
       - uses: dtolnay/rust-toolchain@stable
@@ -302,7 +302,7 @@ jobs:
           ref: ${{ steps.server.outputs.rev }}
           path: oss-server
       - name: Linux system libraries (windowing, audio, gamepad)
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+        run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_PINNED }}
@@ -349,7 +349,7 @@ jobs:
       # cargo doc runs build scripts, so this needs the same system libraries
       # the test job installs.
       - name: Linux system libraries (windowing, audio, gamepad)
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
+        run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_PINNED }}
