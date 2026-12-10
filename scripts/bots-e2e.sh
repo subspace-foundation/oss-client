@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end check of the Bots pack (packs/bots.zip) against a local
-# oss-server with the `bots` module, which starts real oss-bot bots:
+# oss-server with the `bots` module (bots 0.2.0), which starts real oss-bot bots:
 #
 #   1. A staff player holding the pack opens the window (B) and adds two
 #      bots with its keys: a roaming Spider the zone names, and an idle
@@ -48,13 +48,13 @@ cp -R "$server_src/zone" "$zone"
 mkdir -p "$zone/packs"
 grep -q "^bots$" "$zone/conf/modules.conf" || fail "the zone does not load the bots module"
 sed -i.orig -e "s/^Port = 5000$/Port = $port/" \
-	-e 's/^; Optional = example.voice-menu 1.0.0$/Optional = foundation.bots 1.0.1/' \
+	-e 's/^; Optional = example.voice-menu 1.0.0$/Optional = foundation.bots 2.0.0/' \
 	-e "s|^; Program = /path/to/oss-bot$|Program = $bot|" \
 	"$zone/conf/global.conf"
-grep -q "^Optional = foundation.bots 1.0.1$" "$zone/conf/global.conf" ||
+grep -q "^Optional = foundation.bots 2.0.0$" "$zone/conf/global.conf" ||
 	fail "could not offer the pack in $zone/conf/global.conf"
 grep -q "^Program = $bot$" "$zone/conf/global.conf" || fail "could not set Bots:Program"
-cp "$repo/packs/bots.zip" "$zone/packs/foundation.bots-1.0.1.zip"
+cp "$repo/packs/bots.zip" "$zone/packs/foundation.bots-2.0.0.zip"
 # The staff player logs in with a password the zone checks, and staff.conf
 # puts it in smod, which has managebots. Anyone else gets in unchecked, in
 # the default group, which has not. (The hash is auth_file's: MD5 of the
@@ -85,13 +85,15 @@ count() { grep -c -- "$2" "$work/$1.log" || true; }
 
 say "staff add two bots from the window, then remove them all"
 # B opens the window. A, 3, D: a Spider (roam, the default), named by the
-# zone. A, R, T, 1, T, D: an idle Spider (the ship stays picked) on team 1.
+# zone. A, R four times (roam, chase, patrol, guard, idle), T, 1, T, D: an
+# idle Spider (the ship stays picked) on team 1.
 # Then X, Y removes every bot. (oss-bot holds a pack's key capture until it
 # is released; the game client gives the keys back after four idle seconds,
 # and B or a click takes them again.)
 run_bot staff Bots-Staff --password "$staff_pw" --duration 26 \
 	--key 2:B --key 2.4:A --key 2.6:3 --key 2.8:D \
-	--key 3.2:A --key 3.4:R --key 3.6:T --key 3.8:1 --key 4:T --key 4.2:D \
+	--key 3.2:A --key 3.3:R --key 3.4:R --key 3.5:R --key 3.6:R \
+	--key 3.7:T --key 3.8:1 --key 4:T --key 4.2:D \
 	--key 22:X --key 22.3:Y
 sleep 11
 expect zone "bot added"

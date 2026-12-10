@@ -16,6 +16,7 @@ use oss_session::security::{
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use oss_bot::behave::{self, Behaviour, Brain};
 use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
 use oss_bot::probe::{self, Manoeuvre, PHASE_TICKS, Trace};
 use oss_sandbox::client::{PackSettings, Player as PackPlayer};
@@ -57,6 +58,12 @@ Options:
   --ship <1-8|spec>      Ship to fly (default spec)
   --count <n>            Run n bots (default 1)
   --fly                  Fly around (needs a ship): thrust, turn and shoot at random
+  --chase                Fly after the nearest enemy and fire at it, or fly around
+                         when there is none (needs a ship)
+  --patrol <x,y;x,y;…>   Fly to each waypoint (pixels) in turn and loop, up to 64,
+                         firing at enemies ahead on the way (needs a ship)
+  --guard <region>       Stay in the map region of that name (from the map's eLVL
+                         regions) and go after enemies inside it (needs a ship)
   --commands             Ask the zone for its command list once in the arena, and
                          print it each time it arrives
   --chat <text>          Say this in public chat once in the arena; :name:text
@@ -149,6 +156,8 @@ struct Options {
     no_extensions: bool,
     no_pack_list: bool,
     manoeuvre: Option<Manoeuvre>,
+    /// `--chase`, `--patrol` or `--guard`.
+    behaviour: Option<Behaviour>,
     fire_every: u32,
     start: Option<(i32, i32)>,
     die_every: Option<Duration>,
@@ -199,6 +208,7 @@ fn parse_args(
         no_extensions: false,
         no_pack_list: false,
         manoeuvre: None,
+        behaviour: None,
         fire_every: 0,
         start: None,
         die_every: None,
@@ -238,6 +248,22 @@ fn parse_args(
                     .ok_or("--count must be 1-1000")?
             }
             "--fly" => o.fly = true,
+            "--chase" => {
+                set_behaviour(&mut o, Behaviour::Chase)?;
+            }
+            "--patrol" => {
+                let v = value("--patrol")?;
+                let b = Behaviour::patrol(&v)
+                    .ok_or("--patrol must be 1-64 waypoints x,y;x,y;... in pixels (0-16383)")?;
+                set_behaviour(&mut o, b)?;
+            }
+            "--guard" => {
+                let v = value("--guard")?;
+                if v.trim().is_empty() {
+                    return Err("--guard must name a region of the map".into());
+                }
+                set_behaviour(&mut o, Behaviour::Guard(v.trim().to_owned()))?;
+            }
             "--commands" => o.commands = true,
             "--security" => {
                 let word = value("--security")?;
@@ -316,6 +342,9 @@ fn parse_args(
     if o.server.is_empty() {
         return Err("--server is required".into());
     }
+    if o.behaviour.is_some() && o.manoeuvre.is_some() {
+        return Err("--manoeuvre does not go with --chase, --patrol or --guard".into());
+    }
     if o.trace.is_some() && o.count != 1 {
         return Err("--trace is for one bot (--count 1)".into());
     }
@@ -336,6 +365,16 @@ fn parse_args(
         return Err(format!("--name: {why}"));
     }
     Ok(Parsed::Run(Box::new(o)))
+}
+
+/// Takes one of `--chase`, `--patrol` and `--guard` (which also mean `--fly`).
+fn set_behaviour(o: &mut Options, b: Behaviour) -> Result<(), String> {
+    if o.behaviour.is_some() {
+        return Err("give one of --chase, --patrol and --guard".into());
+    }
+    o.behaviour = Some(b);
+    o.fly = true;
+    Ok(())
 }
 
 /// One bot: a session, its socket, and (when flying) a simulation of its ship.
@@ -363,6 +402,9 @@ struct Bot {
     dead: std::collections::BTreeSet<i16>,
     /// `--manoeuvre`'s state and `--trace`'s file.
     probe: Probe,
+    /// `--chase`, `--patrol` or `--guard`, once flying. `Err` when it cannot be done (a
+    /// `--guard` region the map lacks): the ship then holds still.
+    brain: Option<Result<Brain, ()>>,
 }
 
 /// What a measuring bot keeps (see [`oss_bot::probe`]).
@@ -568,7 +610,7 @@ impl Bot {
                     if opts.ship != SPECTATOR && current != opts.ship {
                         self.session.set_ship(opts.ship);
                     } else if opts.fly && opts.ship != SPECTATOR {
-                        self.start_flying(opts.ship, opts.start);
+                        self.start_flying(opts.ship, opts.start, opts.behaviour.as_ref());
                     }
                 }
                 SessionEvent::PlayerEntered(pid) => {
@@ -590,7 +632,7 @@ impl Bot {
                 {
                     self.log(format_args!("now in ship {} on freq {freq}", ship + 1));
                     if opts.fly && ship != SPECTATOR && self.world.is_none() {
-                        self.start_flying(ship, opts.start);
+                        self.start_flying(ship, opts.start, opts.behaviour.as_ref());
                     }
                 }
                 SessionEvent::Chat {
@@ -824,7 +866,7 @@ impl Bot {
         }
     }
 
-    fn start_flying(&mut self, ship: u8, start: Option<(i32, i32)>) {
+    fn start_flying(&mut self, ship: u8, start: Option<(i32, i32)>, b: Option<&Behaviour>) {
         let (Some(map), Some(settings)) = (self.map.as_ref(), self.session.settings()) else {
             return;
         };
@@ -838,6 +880,12 @@ impl Bot {
             world.ships[0].vel = Vel::default();
         }
         self.world = Some(world);
+        self.brain = b.map(|b| {
+            Brain::new(b.clone(), self.map.as_deref()).map_err(|e| {
+                // Every bot says it: each may be in a different arena.
+                log::error!("{}: {e}; holding still", self.label);
+            })
+        });
     }
 
     /// Advances the simulated ship to `now` and sends positions/weapons.
@@ -846,11 +894,44 @@ impl Bot {
             return;
         };
         let mut fired = None;
+        // The other players the bot has a position for, in a ship, for its brain.
+        let others: Vec<behave::Other> = match self.brain {
+            Some(Ok(_)) => {
+                let me = self.session.pid();
+                self.session
+                    .players()
+                    .filter(|p| {
+                        Some(p.pid) != me && p.ship != SPECTATOR && !self.dead.contains(&p.pid)
+                    })
+                    .filter_map(|p| {
+                        let pos = p.position?;
+                        Some(behave::Other {
+                            pid: p.pid,
+                            freq: p.freq,
+                            x: f64::from(pos.x),
+                            y: f64::from(pos.y),
+                        })
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let freq = self.session.me().map_or(0, |p| p.freq);
         while self.last_step_ms + 10 <= now {
             self.last_step_ms += 10;
             let t = world.tick;
-            let input = match opts.manoeuvre {
-                Some(m) => {
+            let r = self.rng.next_u32();
+            let input = match (&mut self.brain, opts.manoeuvre) {
+                (Some(Ok(brain)), _) => {
+                    let me = brain_me(&world.ships[0], freq);
+                    // A chasing bot with no enemy roams.
+                    brain.input(&me, &others).unwrap_or_else(|| roam(t, r))
+                }
+                (Some(Err(())), _) => {
+                    world.ships[0].vel = Vel::default();
+                    ShipInput::default()
+                }
+                (None, Some(m)) => {
                     if t.is_multiple_of(PHASE_TICKS) {
                         steer(
                             world,
@@ -863,19 +944,7 @@ impl Bot {
                     }
                     m.input(t, opts.fire_every)
                 }
-                None => {
-                    // Random walk: mostly thrust, turn in bursts, shoot now and then.
-                    let r = self.rng.next_u32();
-                    ShipInput {
-                        forward: t % 400 < 300,
-                        left: (t / 150) % 3 == 0,
-                        right: (t / 150) % 3 == 1,
-                        gun: r.is_multiple_of(40),
-                        bomb: r % 600 == 1,
-                        afterburner: t % 1000 < 100,
-                        ..Default::default()
-                    }
-                }
+                (None, None) => roam(t, r),
             };
             if opts
                 .manoeuvre
@@ -960,6 +1029,34 @@ impl Bot {
                 t.pid, p.x, p.y, p.x_speed, p.y_speed, p.rotation, p.server_ticks, p.uplink
             ));
         }
+    }
+}
+
+/// What a brain sees of the bot's own ship.
+fn brain_me(ship: &oss_sim::Ship, freq: i16) -> behave::Me {
+    let (p, v) = (ship.pos.pixels(), ship.vel.to_wire());
+    behave::Me {
+        x: f64::from(p.x),
+        y: f64::from(p.y),
+        // The wire's speeds are in pixels per 10 seconds.
+        vx: f64::from(v.x) / 10.0,
+        vy: f64::from(v.y) / 10.0,
+        heading: f64::from(ship.rotation % 40_000) / 40_000.0,
+        freq,
+    }
+}
+
+/// The random walk, which is how a bot roams (`--fly`, and `--chase` with no enemy): mostly
+/// thrust, turn in bursts, shoot now and then (`r` is this tick's random number).
+fn roam(t: u32, r: u32) -> ShipInput {
+    ShipInput {
+        forward: t % 400 < 300,
+        left: (t / 150).is_multiple_of(3),
+        right: (t / 150) % 3 == 1,
+        gun: r.is_multiple_of(40),
+        bomb: r % 600 == 1,
+        afterburner: t % 1000 < 100,
+        ..Default::default()
     }
 }
 
@@ -1133,6 +1230,7 @@ fn main() {
             last_pack_draw: Instant::now(),
             dead: Default::default(),
             probe,
+            brain: None,
         });
     }
     log::info!("{} bot(s) connecting to {}", bots.len(), opts.server);
@@ -1538,6 +1636,138 @@ mod tests {
         assert!(parse("--ship 2").is_err());
         assert!(parse("--server x:1 --ship 9").is_err());
         assert!(parse("--help").unwrap().is_none());
+    }
+
+    #[test]
+    fn the_behaviours_are_taken_one_at_a_time_and_mean_flying() {
+        let o = parse("--server x:1 --ship 1 --chase").unwrap().unwrap();
+        assert_eq!((o.behaviour, o.fly), (Some(Behaviour::Chase), true));
+        let o = parse("--server x:1 --ship 1 --patrol 100,200;300,400")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            o.behaviour,
+            Some(Behaviour::Patrol(vec![(100, 200), (300, 400)]))
+        );
+        let o = parse("--server x:1 --ship 1 --guard Base")
+            .unwrap()
+            .unwrap();
+        assert_eq!(o.behaviour, Some(Behaviour::Guard("Base".into())));
+        assert!(o.fly);
+        for bad in [
+            "--server x:1 --chase --guard Base",
+            "--server x:1 --patrol 1,1 --chase",
+            "--server x:1 --chase --manoeuvre stationary",
+            "--server x:1 --patrol 1,2;3",
+            "--server x:1 --patrol 99999,1",
+            "--server x:1 --patrol",
+            "--server x:1 --guard",
+        ] {
+            assert_eq!(asks(bad), None, "{bad}");
+        }
+        // The flying already there stays as it was.
+        let o = parse("--server x:1 --ship 1 --manoeuvre stationary")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (o.manoeuvre, o.behaviour, o.fly),
+            (Some(Manoeuvre::Stationary), None, true)
+        );
+        let o = parse("--server x:1 --ship 1 --fly").unwrap().unwrap();
+        assert_eq!((o.manoeuvre, o.behaviour), (None, None));
+    }
+
+    #[test]
+    fn a_brain_sees_the_ship_in_pixels_and_turns() {
+        let mut world = World::new(
+            oss_sim::TileMap::empty(),
+            oss_sim::ArenaSettings::sandbox(),
+            1,
+        );
+        world.add_ship(1, 0, 3);
+        let ship = &mut world.ships[0];
+        ship.pos = Pos::from_pixels(512, 640);
+        ship.vel = Vel::from_wire(1500, -300);
+        ship.rotation = 10_000;
+        let me = brain_me(ship, 3);
+        assert_eq!((me.x, me.y, me.freq), (512.0, 640.0, 3));
+        assert_eq!((me.vx, me.vy), (150.0, -30.0));
+        assert!((me.heading - 0.25).abs() < 1e-9, "a quarter turn: right");
+    }
+
+    /// The brain flying a ship in the simulation, by the arena's settings, as a bot does.
+    fn fly_for(brain: &mut Brain, ticks: u32, others: &[behave::Other]) -> World {
+        let mut world = World::new(
+            oss_sim::TileMap::empty(),
+            oss_sim::ArenaSettings::sandbox(),
+            1,
+        );
+        world.add_ship(1, 0, 0);
+        world.ships[0].pos = Pos::from_pixels(8000, 8000);
+        world.ships[0].vel = Vel::default();
+        for _ in 0..ticks {
+            let input = brain
+                .input(&brain_me(&world.ships[0], 0), others)
+                .unwrap_or_default();
+            world.step(&[input]);
+        }
+        world
+    }
+
+    #[test]
+    fn a_patrol_flown_in_the_simulation_goes_round_its_waypoints() {
+        let points = vec![(8600, 8000), (8600, 8600), (8000, 8600), (8000, 8000)];
+        let mut brain = Brain::new(Behaviour::Patrol(points), None).expect("brain");
+        let mut rounds = 0;
+        let mut last = brain.waypoint();
+        let mut world = World::new(
+            oss_sim::TileMap::empty(),
+            oss_sim::ArenaSettings::sandbox(),
+            1,
+        );
+        world.add_ship(1, 0, 0);
+        world.ships[0].pos = Pos::from_pixels(8000, 8000);
+        world.ships[0].vel = Vel::default();
+        for _ in 0..12_000 {
+            let input = brain
+                .input(&brain_me(&world.ships[0], 0), &[])
+                .unwrap_or_default();
+            world.step(&[input]);
+            if brain.waypoint() != last {
+                last = brain.waypoint();
+                rounds += 1;
+            }
+        }
+        assert!(rounds >= 4, "reached only {rounds} waypoints in 2 minutes");
+    }
+
+    #[test]
+    fn a_chase_flown_in_the_simulation_closes_on_the_enemy() {
+        let enemy = behave::Other {
+            pid: 7,
+            freq: 1,
+            x: 9000.0,
+            y: 7400.0,
+        };
+        let mut brain = Brain::new(Behaviour::Chase, None).expect("brain");
+        let world = fly_for(&mut brain, 3_000, &[enemy]);
+        let p = world.ships[0].pos.pixels();
+        let d = (f64::from(p.x) - enemy.x).hypot(f64::from(p.y) - enemy.y);
+        assert!(d < 400.0, "still {d:.0} pixels away after 30 s");
+    }
+
+    #[test]
+    fn the_help_lists_the_behaviours() {
+        let help = usage(&MechanismRegistry::builtin());
+        for flag in [
+            "--chase",
+            "--patrol <x,y;x,y;…>",
+            "--guard <region>",
+            "--fly",
+            "--manoeuvre",
+        ] {
+            assert!(help.contains(flag), "{flag}");
+        }
     }
 
     #[test]

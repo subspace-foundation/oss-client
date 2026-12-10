@@ -2378,6 +2378,7 @@ dependencies = [
  "env_logger",
  "log",
  "oss-assets",
+ "oss-formats",
  "oss-proto",
  "oss-sandbox",
  "oss-session",

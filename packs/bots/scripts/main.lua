@@ -1,4 +1,5 @@
--- foundation.bots: a window to see and run the arena's bots.
+-- foundation.bots: a window to see and run the arena's bots (spec page
+-- bots, 0.2.0).
 --
 -- B opens it (when the chat line is empty; F7 or F6 when the pack may not
 -- have a letter), and B closes it. Esc closes it too while the window holds
@@ -7,9 +8,18 @@
 -- list of bots. Players the zone lets manage bots also get the keys on the
 -- foot line, each one a button too:
 --
---   list:     A add a bot, X remove them all, a bot's Remove button
---   new bot:  1-8 ship, R behaviour (roam/idle), T team (then digits),
---             N name (then letters and digits), D deploy, Esc back
+--   list:     A add a bot, M match sizes, X remove them all, a bot's Set
+--             (team and priority) and Remove buttons
+--   new bot:  1-8 ship, R behaviour (idle, roam, chase, patrol, guard),
+--             T team, P priority, N name, W route (patrol), G region
+--             (guard), D deploy, Esc back
+--   set:      T team, P priority, D apply, Esc back
+--   match:    T team, S size (0 removes it), D apply, Esc back
+--
+-- A field's key starts typing it and the same key ends it. Packs get only
+-- letters, digits, Backspace and Esc: a route is typed as numbers with N
+-- between them (x N y N x N y ...), and a region's letters are lower case
+-- unless the window's Caps button is on (map regions are matched exactly).
 --
 -- The zone decides everything (spec page bots): who may, how many, which
 -- names. The window only asks, and shows the zone's answers on its status
@@ -17,22 +27,40 @@
 -- after four idle seconds they go back to the chat line, and a click on any
 -- key below takes them again.
 
-local LIST_REQ, ADD_REQ, REMOVE_REQ, REMOVE_ALL_REQ = 0x01, 0x02, 0x03, 0x04
+local LIST_REQ, ADD_REQ, REMOVE_REQ, REMOVE_ALL_REQ, SET_REQ, MATCH_REQ = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06
 local LIST, RESULT = 0x10, 0x11
 local LINE_H = 12
-local COLUMNS = 40
+local COLUMNS = 44
+local MAX_WAYPOINTS, MAX_TILE, MAX_REGION, MAX_MATCH = 16, 1023, 32, 16
 
 local SHIPS = { 'Warbird', 'Javelin', 'Spider', 'Leviathan', 'Terrier', 'Weasel', 'Lancaster', 'Shark' }
-local DOES = { 'idle', 'roam' }
-local STATES = { 'joining', 'playing', 'leaving' }
+local DOES = { 'idle', 'roam', 'chase', 'patrol', 'guard' }
+local STATES = { 'joining', 'playing', 'leaving', 'waiting' }
+local MARKS = { joining = '>', playing = '+', leaving = '<', waiting = '-' }
+local SAY_STATE = {
+  joining = 'joining: on its way into the arena',
+  leaving = 'stepping aside: a pilot needs its place',
+  waiting = 'waiting: out of the arena until its team has room',
+}
+local TELL = {
+  idle = 'idle sits still in its ship.',
+  roam = 'roam flies about the arena and fires.',
+  chase = 'chase flies at the nearest enemy.',
+  patrol = 'patrol flies its route round and round.',
+  guard = 'guard keeps to its region and fights there.',
+}
 
 local key          -- the key that opens the window
 local open = false
 local held = false -- whether we hold the letter keys now
-local view = 'list' -- 'list', 'add' or 'confirm'
-local editing      -- nil, 'team' or 'name' (the add form's field being typed)
-local manage, max, bots, loaded = false, 0, {}, false
-local draft = { ship = 1, does = 2, team = '0', name = '' }
+local view = 'list' -- 'list', 'add', 'set', 'match' or 'confirm'
+local editing      -- nil or the field being typed: 'team', 'prio', 'name', 'route', 'region', 'size'
+local manage, max, bots, matches, loaded = false, 0, {}, {}, false
+local draft = { ship = 1, does = 2, team = '0', prio = 5, name = '', route = {}, region = '' }
+local num = ''      -- the route number being typed
+local caps = false  -- region letters in upper case
+local setting = { name = '', team = '0', prio = 5 } -- the set form
+local match = { team = '0', size = '' }            -- the match form
 local status, status_color, status_until = nil, 'yellow', 0
 local clock = 0
 local asked -- the name we last asked to add, for the status line
@@ -55,20 +83,39 @@ local function name_field(s, i)
   return name, i + 1 + n
 end
 
+-- A LIST that breaks the page's rules is dropped whole: the window keeps
+-- the last good one.
 local function read_list(p)
   if #p < 4 then return end
   local flags, m, count = p:byte(2), p:byte(3), p:byte(4)
+  if m > 16 or count > 16 then return end
   local list, i = {}, 5
   for _ = 1, count do
-    if #p < i + 5 then return end
+    if #p < i + 6 then return end
     local state, ship, does = p:byte(i), p:byte(i + 1), p:byte(i + 2)
     local team = p:byte(i + 3) + p:byte(i + 4) * 256
+    local prio = p:byte(i + 5)
+    if not STATES[state] or ship < 1 or ship > 8 or not DOES[does] or team > 9999 or prio < 1 or prio > 9 then
+      return
+    end
     local name
-    name, i = name_field(p, i + 5)
-    if not name then return end
-    list[#list + 1] = { state = STATES[state] or '?', ship = ship, does = DOES[does] or '?', team = team, name = name }
+    name, i = name_field(p, i + 6)
+    -- A bot name is 1 to 20 bytes, each printable ASCII (0x20 to 0x7E).
+    if not name or #name < 1 or #name > 20 or name:find('[^\32-\126]') then return end
+    list[#list + 1] = { state = STATES[state], ship = ship, does = DOES[does], team = team, prio = prio, name = name }
   end
-  manage, max, bots, loaded = flags % 2 == 1, m, list, true
+  local n = p:byte(i)
+  if not n or n > 8 then return end
+  local sizes, last = {}, -1
+  for k = 1, n do
+    local at = i + 1 + (k - 1) * 3
+    if #p < at + 2 then return end
+    local team, size = p:byte(at) + p:byte(at + 1) * 256, p:byte(at + 2)
+    if team > 9999 or team <= last or size < 1 or size > MAX_MATCH then return end
+    sizes[#sizes + 1] = { team = team, size = size }
+    last = team
+  end
+  manage, max, bots, matches, loaded = flags % 2 == 1, m, list, sizes, true
   if not manage and view ~= 'list' then view, editing = 'list', nil end
 end
 
@@ -79,6 +126,10 @@ local ANSWERS = {
   [5] = { 'red', 'That name is taken.' },
   [6] = { 'red', 'No bot of that name here.' },
   [7] = { 'red', 'The zone cannot start bots right now.' },
+  [8] = { 'red', 'This map has no region of that name.' },
+  [9] = { 'red', 'This arena has match sizes for 8 teams already.' },
+  [10] = { 'red', 'That team is the spectators.' },
+  [11] = { 'red', 'You have added as many bots as one player may.' },
 }
 
 local function read_result(p)
@@ -91,6 +142,10 @@ local function read_result(p)
       say('Removed.', 'green')
     elseif request == REMOVE_ALL_REQ then
       say('All bots removed.', 'green')
+    elseif request == SET_REQ then
+      say('Changed.', 'green')
+    elseif request == MATCH_REQ then
+      say('Match size changed.', 'green')
     end
   elseif code == 2 then
     local s = #p >= 5 and (p:byte(4) + p:byte(5) * 256) or 0
@@ -122,7 +177,7 @@ end
 
 function on_arena_leave()
   open, held, view, editing = false, false, 'list', nil
-  manage, max, bots, loaded = false, 0, {}, false
+  manage, max, bots, matches, loaded = false, 0, {}, {}, false
 end
 
 function on_tick(dt)
@@ -145,11 +200,58 @@ local function open_window()
   hold()
 end
 
+-- The route's numbers, as typed: the one being typed counts once it has a
+-- digit. Pairs make waypoints; an x without its y is left out.
+local function waypoints()
+  local n = {}
+  for _, v in ipairs(draft.route) do n[#n + 1] = v end
+  if num ~= '' then n[#n + 1] = tonumber(num) end
+  local w = {}
+  for k = 1, #n - 1, 2 do w[#w + 1] = { n[k], n[k + 1] } end
+  return w, n
+end
+
 local function add()
+  local does = DOES[draft.does]
+  local tail = ''
+  if does == 'patrol' then
+    local w = waypoints()
+    if #w == 0 then
+      return say('A patrol needs a waypoint: W, then x N y.', 'red')
+    end
+    tail = string.char(#w)
+    for _, p in ipairs(w) do tail = tail .. u16(p[1]) .. u16(p[2]) end
+  elseif does == 'guard' then
+    if draft.region == '' then
+      return say('A guard needs a region: G, then its name.', 'red')
+    end
+    tail = string.char(#draft.region) .. draft.region
+  end
   asked = draft.name
   oss.send(string.char(ADD_REQ, draft.ship, draft.does) .. u16(tonumber(draft.team) or 0)
-    .. string.char(#draft.name) .. draft.name)
+    .. string.char(draft.prio, #draft.name) .. draft.name .. tail)
   view, editing = 'list', nil
+end
+
+local function set_bot()
+  oss.send(string.char(SET_REQ, #setting.name) .. setting.name .. u16(tonumber(setting.team) or 0)
+    .. string.char(setting.prio))
+  view, editing = 'list', nil
+end
+
+local function set_match()
+  local size = tonumber(match.size)
+  if not size then
+    return say('Type the size: S, then 1-16 (0 removes it).', 'red')
+  end
+  oss.send(string.char(MATCH_REQ) .. u16(tonumber(match.team) or 0) .. string.char(size))
+  view, editing = 'list', nil
+end
+
+-- The form whose team field T types.
+local function form()
+  if view == 'set' then return setting elseif view == 'match' then return match end
+  return draft
 end
 
 local function remove(name)
@@ -166,6 +268,16 @@ local function act(a)
     return
   elseif a == 'add' then
     view, editing = 'add', nil
+  elseif a == 'match' then
+    view, editing = 'match', nil
+    match.size = ''
+  elseif a:sub(1, 4) == 'set:' then
+    for _, b in ipairs(bots) do
+      if b.name == a:sub(5) then
+        setting = { name = b.name, team = tostring(b.team), prio = b.prio }
+        view, editing = 'set', nil
+      end
+    end
   elseif a == 'all' then
     if #bots > 0 then view = 'confirm' end
   elseif a == 'yes' then
@@ -174,21 +286,39 @@ local function act(a)
   elseif a == 'ship' then
     draft.ship = draft.ship % 8 + 1
   elseif a == 'does' then
-    draft.does = 3 - draft.does
-  elseif a == 'team' or a == 'name' then
+    draft.does = draft.does % #DOES + 1
+  elseif a == 'caps' then
+    caps = not caps
+  elseif a == 'team' or a == 'prio' or a == 'name' or a == 'route' or a == 'region' or a == 'size' then
     -- The key starts typing that field, and the same key ends it.
     if editing == a then
       editing = nil
+      if a == 'route' and num ~= '' then
+        draft.route[#draft.route + 1] = tonumber(num)
+        num = ''
+      end
     else
       editing = a
-      if a == 'team' then draft.team = '' end
+      if a == 'team' then form().team = '' end
+      if a == 'size' then match.size = '' end
+      if a == 'route' then draft.route, num = {}, '' end
+      if a == 'region' then draft.region = '' end
     end
   elseif a == 'deploy' then
-    add()
+    if view == 'set' then set_bot() elseif view == 'match' then set_match() else add() end
   elseif a:sub(1, 3) == 'rm:' then
     remove(a:sub(4))
   end
-  if draft.team == '' and editing ~= 'team' then draft.team = '0' end
+  for _, f in ipairs({ draft, setting, match }) do
+    if f.team == '' and editing ~= 'team' then f.team = '0' end
+  end
+end
+
+-- Digits onto a number field of at most `top`.
+local function digit(s, k, top)
+  local v = (s == '0' and '' or s) .. k
+  if tonumber(v) > top then return s end
+  return v
 end
 
 -- A key while the window holds the keyboard.
@@ -198,12 +328,61 @@ local function typed(k)
     return
   end
   if editing == 'team' then
-    if k:match('^%d$') and #draft.team < 4 then
-      draft.team = (draft.team == '0' and '' or draft.team) .. k
+    local f = form()
+    if k:match('^%d$') then
+      f.team = digit(f.team, k, 9999)
     elseif k == 'Backspace' then
-      draft.team = draft.team:sub(1, -2)
+      f.team = f.team:sub(1, -2)
     elseif k == 'T' then
       act('team')
+    end
+    return
+  end
+  if editing == 'prio' then
+    -- One digit, 1-9, and it is set.
+    if k:match('^[1-9]$') then
+      (view == 'set' and setting or draft).prio = tonumber(k)
+      editing = nil
+    elseif k == 'P' then
+      editing = nil
+    end
+    return
+  end
+  if editing == 'size' then
+    if k:match('^%d$') then
+      match.size = digit(match.size, k, MAX_MATCH)
+    elseif k == 'Backspace' then
+      match.size = match.size:sub(1, -2)
+    elseif k == 'S' then
+      act('size')
+    end
+    return
+  end
+  if editing == 'route' then
+    local _, n = waypoints()
+    if k:match('^%d$') then
+      if num ~= '' or #n < MAX_WAYPOINTS * 2 then num = digit(num, k, MAX_TILE) end
+    elseif k == 'N' then
+      if num ~= '' and #n <= MAX_WAYPOINTS * 2 then
+        draft.route[#draft.route + 1] = tonumber(num)
+        num = ''
+      end
+    elseif k == 'Backspace' then
+      if num ~= '' then
+        num = num:sub(1, -2)
+      elseif #draft.route > 0 then
+        num = tostring(table.remove(draft.route))
+      end
+    elseif k == 'W' then
+      act('route')
+    end
+    return
+  end
+  if editing == 'region' then
+    if (k:match('^%u$') or k:match('^%d$')) and #draft.region < MAX_REGION then
+      draft.region = draft.region .. (caps and k or k:lower())
+    elseif k == 'Backspace' then
+      draft.region = draft.region:sub(1, -2)
     end
     return
   end
@@ -216,7 +395,11 @@ local function typed(k)
     return
   end
   if view == 'list' then
-    if k == 'A' then act('add') elseif k == 'X' then act('all') end
+    if k == 'A' then act('add') elseif k == 'X' then act('all') elseif k == 'M' then act('match') end
+  elseif view == 'set' then
+    if k == 'T' then act('team') elseif k == 'P' then act('prio') elseif k == 'D' then act('deploy') end
+  elseif view == 'match' then
+    if k == 'T' then act('team') elseif k == 'S' then act('size') elseif k == 'D' then act('deploy') end
   elseif view == 'confirm' then
     if k == 'Y' then act('yes') elseif k == 'N' then act('back') end
   elseif view == 'add' then
@@ -226,8 +409,14 @@ local function typed(k)
       act('does')
     elseif k == 'T' then
       act('team')
+    elseif k == 'P' then
+      act('prio')
     elseif k == 'N' then
       act('name')
+    elseif k == 'W' and DOES[draft.does] == 'patrol' then
+      act('route')
+    elseif k == 'G' and DOES[draft.does] == 'guard' then
+      act('region')
     elseif k == 'D' then
       act('deploy')
     end
@@ -267,28 +456,70 @@ local function pad(s, n)
   return s .. string.rep(' ', n - #s)
 end
 
+local function route_text(cursor)
+  local w, n = waypoints()
+  local parts = {}
+  for _, p in ipairs(w) do parts[#parts + 1] = p[1] .. ',' .. p[2] end
+  local text = table.concat(parts, ' ')
+  if #n % 2 == 1 then text = text .. (text == '' and '' or ' ') .. n[#n] .. ',' end
+  if editing == 'route' then return text .. cursor end
+  return text == '' and '(none yet)' or text
+end
+
 local function lines()
   local out = {}
   local function push(text, color, button) out[#out + 1] = { text, color or 'white', button } end
+  local cursor = math.floor(clock * 2) % 2 == 0 and '_' or ' '
+  local function field(name, value, f)
+    push('   ' .. pad(name, 11) .. value .. (f and editing == f and cursor or ''), 'white')
+  end
   if view == 'add' then
+    local does = DOES[draft.does]
     push('-= New bot =-', 'green')
     push('')
-    local cursor = math.floor(clock * 2) % 2 == 0 and '_' or ' '
-    push('   Ship       ' .. draft.ship .. ' ' .. SHIPS[draft.ship], 'white')
-    push('   Behaviour  ' .. DOES[draft.does], 'white')
-    push('   Team       ' .. draft.team .. (editing == 'team' and cursor or ''), 'white')
-    push('   Name       ' .. (draft.name == '' and editing ~= 'name' and '(the zone picks)' or
-      draft.name .. (editing == 'name' and cursor or '')), 'white')
+    field('Ship', draft.ship .. ' ' .. SHIPS[draft.ship])
+    field('Behaviour', does)
+    field('Team', draft.team, 'team')
+    field('Priority', editing == 'prio' and '' or draft.prio, 'prio')
+    field('Name', draft.name == '' and editing ~= 'name' and '(the zone picks)' or draft.name, 'name')
+    if does == 'patrol' then
+      push('   ' .. pad('Route', 11) .. route_text(cursor), 'white')
+    elseif does == 'guard' then
+      field('Region', draft.region == '' and editing ~= 'region' and '(none yet)' or draft.region, 'region')
+    end
     push('')
     if editing == 'team' then
       push('Type the team (frequency), 0-9999.', 'green')
+    elseif editing == 'prio' then
+      push('Type its priority, 1-9: higher plays first.', 'green')
     elseif editing == 'name' then
       push('Type its name, up to 20 letters/digits.', 'green')
-    elseif DOES[draft.does] == 'roam' then
-      push('roam flies about the arena and fires.', 'green')
+    elseif editing == 'route' then
+      push('Tiles 0-1023: x N y N x N y ... (up to 16).', 'green')
+    elseif editing == 'region' then
+      push('Type the map region, as the map names it.', 'green')
     else
-      push('idle sits still in its ship.', 'green')
+      push(TELL[does], 'green')
     end
+    return out
+  end
+  if view == 'set' then
+    push('-= ' .. setting.name .. ' =-', 'green')
+    push('')
+    field('Team', setting.team, 'team')
+    field('Priority', editing == 'prio' and '' or setting.prio, 'prio')
+    push('')
+    push(editing == 'prio' and 'Type its priority, 1-9: higher plays first.' or
+      'A team short of room keeps its highest priorities.', 'green')
+    return out
+  end
+  if view == 'match' then
+    push('-= Match size =-', 'green')
+    push('')
+    field('Team', match.team, 'team')
+    field('Size', match.size == '' and editing ~= 'size' and '(not set)' or match.size, 'size')
+    push('')
+    push('How many players a team fields, pilots and bots: 1-16, 0 removes it.', 'green')
     return out
   end
   if view == 'confirm' then
@@ -304,16 +535,26 @@ local function lines()
   else
     push('-= Bots in ' .. arena .. ' =-', 'green')
   end
-  push('   ' .. pad('Name', 14) .. pad('Does', 6) .. pad('Ship', 10) .. 'Team', 'green')
+  push('   ' .. pad('Name', 21) .. pad('Does', 7) .. pad('Ship', 10) .. pad('Team', 6) .. 'Pri', 'green')
   if not loaded then
     push('   Loading...', 'yellow')
   elseif #bots == 0 then
     push('   No bots yet.', 'yellow')
   end
+  local seen = {}
   for _, b in ipairs(bots) do
-    local mark = b.state == 'playing' and '+' or (b.state == 'joining' and '>' or '<')
-    push(mark .. '  ' .. pad(b.name, 14) .. pad(b.does, 6) .. pad(SHIPS[b.ship] or '?', 10) .. 't' .. b.team,
-      b.state == 'playing' and 'white' or 'yellow', manage and ('rm:' .. b.name) or nil)
+    seen[b.state] = true
+    push(MARKS[b.state] .. '  ' .. pad(b.name, 21) .. pad(b.does, 7) .. pad(SHIPS[b.ship], 10)
+      .. pad('t' .. b.team, 6) .. b.prio, b.state == 'playing' and 'white' or 'yellow', manage and b.name or nil)
+  end
+  -- What the marks of bots not playing mean, in words.
+  for _, st in ipairs({ 'joining', 'leaving', 'waiting' }) do
+    if seen[st] then push(MARKS[st] .. '  ' .. SAY_STATE[st], 'yellow') end
+  end
+  if #matches > 0 then
+    local parts = {}
+    for _, m in ipairs(matches) do parts[#parts + 1] = 't' .. m.team .. ' ' .. m.size end
+    push('Match sizes: ' .. table.concat(parts, ', '), 'green')
   end
   push('')
   push((loaded and (#bots .. ' of ' .. max .. ' bots') or '') ..
@@ -333,14 +574,28 @@ end
 -- The foot line: { label, action }.
 local function keys()
   if view == 'add' then
+    if editing == 'region' then
+      return { { caps and 'Caps on' or 'Caps off', 'caps' }, { esc('Done'), 'back' } }
+    end
     if editing then return { { esc('Done'), 'back' } } end
-    return { { '1-8 Ship', 'ship' }, { 'R Does', 'does' }, { 'T Team', 'team' }, { 'N Name', 'name' },
-      { 'D Deploy', 'deploy' }, { esc('Back'), 'back' } }
+    local k = { { '1-8 Ship', 'ship' }, { 'R Does', 'does' }, { 'T Team', 'team' }, { 'P Pri', 'prio' },
+      { 'N Name', 'name' } }
+    if DOES[draft.does] == 'patrol' then k[#k + 1] = { 'W Route', 'route' } end
+    if DOES[draft.does] == 'guard' then k[#k + 1] = { 'G Region', 'region' } end
+    k[#k + 1] = { 'D Deploy', 'deploy' }
+    k[#k + 1] = { esc('Back'), 'back' }
+    return k
+  elseif view == 'set' then
+    if editing then return { { esc('Done'), 'back' } } end
+    return { { 'T Team', 'team' }, { 'P Pri', 'prio' }, { 'D Apply', 'deploy' }, { esc('Back'), 'back' } }
+  elseif view == 'match' then
+    if editing then return { { esc('Done'), 'back' } } end
+    return { { 'T Team', 'team' }, { 'S Size', 'size' }, { 'D Apply', 'deploy' }, { esc('Back'), 'back' } }
   elseif view == 'confirm' then
     return { { 'Y Yes', 'yes' }, { 'N No', 'back' } }
   end
   if manage then
-    return { { 'A Add a bot', 'add' }, { 'X Remove all', 'all' }, { esc('Close'), 'close' } }
+    return { { 'A Add a bot', 'add' }, { 'M Match', 'match' }, { 'X Remove all', 'all' }, { esc('Close'), 'close' } }
   end
   return { { esc('Close'), 'close' } }
 end
@@ -350,8 +605,9 @@ function on_draw_hud(ui)
   local list, foot = lines(), keys()
   local w = ui.text_width(string.rep('M', COLUMNS)) + 12
   local rm_w = ui.text_width('Remove') + 8
+  local set_w = ui.text_width('Set') + 8
   local has_rm = manage and view == 'list' and #bots > 0
-  if has_rm then w = w + rm_w + 4 end
+  if has_rm then w = w + rm_w + set_w + 8 end
   local bh = LINE_H + 4
   local show_status = status and clock < status_until
   local h = #list * LINE_H + (show_status and LINE_H or 0) + bh + 16
@@ -366,7 +622,8 @@ function on_draw_hud(ui)
       ui.text(x + 6, ty, l[1], { color = l[2] })
     end
     if l[3] then
-      ui.button(x + w - rm_w - 6, ty - 1, rm_w, LINE_H, 'Remove', { id = l[3] })
+      ui.button(x + w - rm_w - set_w - 10, ty - 1, set_w, LINE_H, 'Set', { id = 'set:' .. l[3] })
+      ui.button(x + w - rm_w - 6, ty - 1, rm_w, LINE_H, 'Remove', { id = 'rm:' .. l[3] })
     end
   end
   local fy = y + 4 + #list * LINE_H
