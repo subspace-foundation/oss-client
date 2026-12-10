@@ -3244,7 +3244,7 @@ end",
         );
     }
 
-    /// Runs `packs` for `secs` seconds of real time the way the client does
+    /// Runs `packs` for `secs` seconds of its test clock the way the client does
     /// at 100 Hz: each frame `frame` (the place of the player's ship, and any
     /// input or events), a tick, then the under, world and HUD hooks.
     fn run_at_100hz(
@@ -3252,15 +3252,19 @@ end",
         secs: f64,
         mut frame: impl FnMut(&mut Packs, f64) -> oss_sandbox::client::Player,
     ) -> Load {
-        let start = web_time::Instant::now();
+        // On the test clock, one tick every 10 ms of it and no sleeping: the
+        // pack's timers, and so its steps, fall at the same points of `frame`
+        // on every run however fast the machine is. On the wall clock a slow
+        // runner shifted where along the path each step sampled the ship.
+        let start = packs.now();
         let cpu = packs.list[0].script.cpu_time();
         let instructions = packs.list[0].script.instructions();
         let mut runs = [0u32; 3];
         let mut steps = 0u32;
         let r = reserved();
-        let mut next = 0.0;
-        while start.elapsed().as_secs_f64() < secs {
-            let t = start.elapsed().as_secs_f64();
+        for i in 0..(secs * 100.0).round() as u64 {
+            packs.test_now = Some(start + i * 10);
+            let t = i as f64 * 0.01;
             let me = frame(packs, t);
             let before = packs.list[0].script.cpu_time();
             packs.tick(
@@ -3290,12 +3294,8 @@ end",
                     runs[n] += 1;
                 }
             }
-            next += 0.01;
-            let wait = next - start.elapsed().as_secs_f64();
-            if wait > 0.0 {
-                std::thread::sleep(std::time::Duration::from_secs_f64(wait));
-            }
         }
+        packs.test_now = Some(start + ((secs * 100.0).round() as u64) * 10);
         let used = packs.list[0].script.cpu_time() - cpu;
         Load {
             ms: used.as_secs_f64() * 1000.0 / secs,
@@ -3313,7 +3313,7 @@ end",
         /// on it; a pack the backstop stopped fails their `is_running` check.
         ms: f64,
         /// Instructions a second: what the per-second budget counts. The
-        /// same on any machine, apart from how many frames fit in the run.
+        /// same on any machine.
         instructions: f64,
         /// World and HUD hook runs a second. These do not depend on the
         /// machine's speed: a pack whose hooks run on every tick runs them
