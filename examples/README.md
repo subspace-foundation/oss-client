@@ -25,6 +25,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.1 | `65e036cb870d3c0cc9747dd81af2f4bd5dc9f4c1d3a34f04969c89a66e9adbe5` |
 | [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.0.0 | `5fbeea9fede19cc982d26115834c5481c2670998b5c2311c1cc5024c00bae87a` |
+| [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.0.0 | `76091cb33015f5a4b61ffe80ea7a30e5759fdfbf472cd3c5f5fec32ebe182b3a` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.2 | `f3c80fc845752d5a5b29e9bfbd19ce07140ff9b96372045c22b5b3a4bbbbceb7` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
 
@@ -199,6 +200,19 @@ nothing is copied. They need a client that supports API 2.
   player on neither team sees both by frequency. The key (the first free of F9, F10 and
   F11) plays a preview round without a zone. Needs a zone running oss-server's `ctf` module
   with the pack set as its HUD pack. See [CTF HUD's art and sounds](#ctf-huds-art-and-sounds).
+- **Hold Base HUD**: the HUD for oss-server's `hold-base` module, drawn from the game-hud
+  messages it sends. At the top are the round, the clock and the objective; under them who
+  holds the base (HELD BY a team, BASE CONTESTED, BASE EMPTY or BASE NOT HELD) and a bar for
+  each team (up to 8) of its seconds held against the seconds to win, which the pack reads
+  from the objective, yours in your colour and each other team in its own. The module
+  sends no marker for the base, so the holder is the team whose seconds rose in the last
+  state; with none it is NOT HELD, contested and empty looking alike. A zone that also
+  sends a `zone` marker for the base gets held, contested and empty exactly, the base drawn
+  in the world, and an arrow at the screen's edge toward it. Sounds play when your team
+  takes the base, when another takes it from yours, each second while a team is within 5
+  seconds of winning, and for a win or a loss. The key (the first free of F9, F10 and F11)
+  plays a preview round without a zone. Needs a zone running oss-server's `hold-base` module
+  with the pack set as its HUD pack. See [Hold Base HUD's art and sounds](#hold-base-huds-art-and-sounds).
 - **Orbital Exchange** (a shop): the client side of the [`shop`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/shop.md)
   page. The Shop button on the credits panel opens a market of the zone's catalogue by
   category, with Buy and Sell buttons, and a hangar of what each hull carries. Its one key
@@ -331,4 +345,16 @@ made from sine waves. The display font is Round HUD's, copied from `escort-hud/`
 [scripts/example-art.py](../scripts/example-art.py)). The script was written with an AI
 coding assistant for the project's maintainer and contributed with the pack
 (oss-client#311) under the repository's licence (GPL-2.0-or-later), as are the images and
+sounds it makes.
+
+## Hold Base HUD's art and sounds
+
+Everything in `hold-base-hud/` is made by
+[tools/hold-base-hud/art.py](../tools/hold-base-hud/art.py), and nothing was recorded or
+made by an image or sound generation model: the panels, the bars, the base mark, the arrow,
+the glow and the ring are drawn with Pillow, and the sounds are made from sine waves. The
+display font is Round HUD's, copied from `escort-hud/` (drawn by
+[scripts/example-art.py](../scripts/example-art.py)). The script was written with an AI
+coding assistant for the project's maintainer and contributed with the pack
+(oss-client#313) under the repository's licence (GPL-2.0-or-later), as are the images and
 sounds it makes.
