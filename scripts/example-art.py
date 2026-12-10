@@ -202,27 +202,6 @@ def neon_hud(root):
     ring(os.path.join(root, "assets/img/ring.png"), 96, 24, 5)
 
 
-def flame(path, w, h):
-    """A flame tongue: drawn to a point at the top, widest low down and
-    round at the base, brightest in the middle. Tinted orange to yellow."""
-    rows = []
-    base = 0.72                               # where it is widest, top to bottom
-    for y in range(h):
-        row = []
-        v = (y + 0.5) / h                     # 0 at the tip, 1 at the base
-        if v < base:
-            half = (v / base) ** 0.75
-        else:
-            half = math.sqrt(max(0.0, 1 - ((v - base) / (1 - base)) ** 2))
-        half *= w / 2
-        for x in range(w):
-            d = abs(x + 0.5 - w / 2) / max(half, 0.01)
-            a = max(0.0, 1 - d * d) * (0.55 + 0.45 * v)
-            row.append(white(a))
-        rows.append(row)
-    png(path, w, h, rows)
-
-
 def star(path, size, points):
     """A twinkle: `points` thin soft rays from a bright core."""
     c = (size - 1) / 2
@@ -321,7 +300,7 @@ def name_fx(root):
     glow(os.path.join(img, "glow.png"), 64)
     glow(os.path.join(img, "spark.png"), 8)
     bar_glow(os.path.join(img, "halo.png"), 128, 32)
-    flame(os.path.join(img, "flame.png"), 16, 32)
+    # flames.png is not drawn here: it is PixelLab art (examples/name-fx.ART.md).
     star(os.path.join(img, "star.png"), 24, 4)
     puff(os.path.join(img, "puff.png"), 32, 1)
     flake(os.path.join(img, "flake.png"), 32)

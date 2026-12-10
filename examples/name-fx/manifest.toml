@@ -1,5 +1,5 @@
 pack_id = "foundation.name-fx"
-version = "1.1.0"
+version = "1.2.0"
 api_version = 2
 cosmetic = true
 name = "Name Effects"
@@ -10,10 +10,10 @@ license = "GPL-2.0-or-later"
 [files]
 "assets/img/arc.png" = "8602324e336dcb0214c02a8db4f21bf52d50219c583f907628b177899166a9b8"
 "assets/img/flake.png" = "406d87aaed53be5b8c0633b3a1adae81ddf55f328adca635a6448622eb8dd920"
-"assets/img/flame.png" = "d4743654eab8e9b51c8d1764471a0b6c25582d3d59c87a17d61ea4156175269f"
+"assets/img/flames.png" = "1723b3339e6f893d9d8c9e6ea06babda366d1665d46a0d103d1841594bc3285d"
 "assets/img/glow.png" = "305696fa5ee36da8e8d0d767362355b4417f17c7a9f412afae8ab01d5e55a0d8"
 "assets/img/halo.png" = "52176768213355c8f0f2e77ed5109599650c6db40bfd10d39397e7c5fc8c4156"
 "assets/img/puff.png" = "1d555db4d4c8e63f68a62cd68ed4aa18185de4aed9c9e5b412685e3223ce0350"
 "assets/img/spark.png" = "c816ed330f89d874d1fa45f5986b840af213cbca53e09389d5dd2bd850b08167"
 "assets/img/star.png" = "ed0d285dafe3bf045f55c9cdf614a3367bd3e3bfa0c99ab5e77a9729c6b6a493"
-"scripts/main.lua" = "fe600408f7091419c2447da2d282c5d3a6951c175e99c664924e623c96555d76"
+"scripts/main.lua" = "e513645549fd34add7af46d3ca87e3ddaed3a71fa2ca56eb354a62b64b9a03fa"
