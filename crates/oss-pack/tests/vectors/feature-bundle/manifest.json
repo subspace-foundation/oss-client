@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "feature-bundle",
-  "spec_version": "0.3.0",
+  "spec_version": "0.4.0",
   "description": "Parsing feature.toml (parse_feature).",
   "cases": [
     {
@@ -72,7 +72,8 @@
                   "OldMode"
                 ]
               }
-            }
+            },
+            "owner": null
           }
         }
       }
@@ -112,7 +113,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           }
         }
       }
@@ -159,7 +161,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           }
         }
       }
@@ -204,7 +207,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           }
         }
       }
@@ -284,7 +288,8 @@
                 "arena"
               ]
             },
-            "migrate": {}
+            "migrate": {},
+            "owner": null
           }
         }
       }
