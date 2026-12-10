@@ -17,7 +17,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Time Trial](time-trial) | `foundation.time-trial` | 1.3.0 | `248014db8e8f56449fbe279d97270ff37e348581be9e9d6ce1873cbc70bea65c` |
 | [Hill](hill) | `foundation.hill` | 1.1.0 | `5ae2edd570a3da4b474e2c29b75f0409af877b93015f6c53626356c2b2fcf967` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.1 | `352bcef8db24534d7948a6990b31bd9e989c7ea2e03dac91c495d072f921348d` |
-| [Name Effects](name-fx) | `foundation.name-fx` | 1.2.0 | `fb0b479829135cbf6d0b836461ce87096cd6a6dfae6bf5eee48106c2acab9cb0` |
+| [Name Effects](name-fx) | `foundation.name-fx` | 1.2.0 | `2f57937e36c5ddbda74142b2a4325ae7da370f86f4ff918bed06661158a8c708` |
 | [Control Deck](control-deck) | `foundation.control-deck` | 1.0.0 | `5a3ab58ca0b3450641b0b1dbae4820f0e1cdafad8ea6a59ba657372514d1cf5d` |
 | [Arena Board](arena-board) | `foundation.arena-board` | 1.0.1 | `4aa8f1be1d312ec27b79657ed7ae932c8b62c617430873f0e1419218865f06ad` |
 | [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `3106d5f02a1e68b84a18ecf2953738ac1da04b7c333f308b0f38ef82249399dc` |
