@@ -38,6 +38,9 @@ takes every option below, and the list it prints is the one to trust. The main o
 | `--arena <name>` | the arena to enter; otherwise any public one |
 | `--ship <1-8\|spec>` | the ship to fly, or spectator mode (the default) |
 | `--fly` | fly around and fire at random (needs a ship) |
+| `--chase` | fly after the nearest enemy (another freq) and fire when it is in front and in range |
+| `--patrol <x,y;x,y;…>` | fly to each waypoint in turn, in pixels (0–16383), and loop; up to 64 |
+| `--guard <region>` | stay in the map region of that name (the map's eLVL regions, any case), braking to a stop inside it, and go after enemies that come into it; a map without that region is reported and the ship holds still |
 | `--count <n>` | run *n* bots in one process; their names are numbered |
 | `--chat <text>` | say this once in the arena |
 | `--duration <secs>` | leave after this long, instead of running until Ctrl+C |
@@ -46,6 +49,11 @@ takes every option below, and the list it prints is the one to trust. The main o
 | `--key <secs>:<key>` | press a key for the packs' scripts that long after entering the arena (repeatable) |
 | `--no-extensions` | stay a classic client: ask for no packs |
 | `--version` | print the program's name and version, and leave |
+
+`--chase`, `--patrol` and `--guard` (one at a time) fly the ship as a player would, by the arena's
+settings: the bot only chooses the keys. Space has no drag, so it steers on its velocity rather
+than straight at its target, and slows to arrive. oss-server's `bots` module starts bots with
+these options.
 
 A swarm of three ships flying around a local zone:
 
