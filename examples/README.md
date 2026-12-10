@@ -25,6 +25,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.1 | `65e036cb870d3c0cc9747dd81af2f4bd5dc9f4c1d3a34f04969c89a66e9adbe5` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.2 | `f3c80fc845752d5a5b29e9bfbd19ce07140ff9b96372045c22b5b3a4bbbbceb7` |
+| [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -208,8 +209,42 @@ nothing is copied. They need a client that supports API 2.
   client's 8 MB pack cap, but some of 3,400 to 3,900 items stop the pack under a 6 MB cap. A
   catalogue past what it can hold is dropped with "This zone's catalogue is too large".
 
-All nineteen are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
-Name Effects, Escort HUD and Orbital Exchange need nothing from a zone but to be offered (Zone Commands shows an empty list without command
+- **Matchmaking**: the client side of the [`matchmaking`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/matchmaking.md)
+  page at 0.2.0. One window shows:
+  - the zone's queues, with how many are searching, the estimated wait, the player's own
+    state and wait, and any hold before they may search again, with Join, Leave and Leave all;
+  - the player's group, with an invite field, Accept and Decline for an invite waiting, and
+    Leave and Disband;
+  - the match card: its phase and time left, each team's score, average rating and chance to
+    win, and each slot with its ship, lives, rating and the ready, lagged-out and
+    needs-a-sub flags, with a Ready button during the ready check;
+  - a sub offer, with a button to take it;
+  - the end of a match, with each player's rating change.
+
+  Waits and holds count on the client between the zone's messages. A refusal shows as the
+  zone's sentence, or a plain one when it sends none. The window opens by itself when a
+  match is found, a sub is offered or a match ends; closed, it leaves one line at the top
+  of the screen while there is something to follow, and clicking it opens the window.
+
+  - **Keys:** one key opens and closes the window: F9, or F10 or F8, whichever is free. All
+    three were checked against the original client's keys, which this client keeps as its
+    defaults (`crates/oss-client/src/game/input.rs`, and [docs/playing.md](../docs/playing.md)).
+    None of the three is bound on its own: F7 is attach, F11 spectate and F12 the frame rate,
+    and the editing keys fire weapons. F8 does have a use with the Esc menu open, where it
+    turns the engine sound on or off, and a key a pack binds reaches the pack with the menu
+    open too. So the pack takes F8 only when F9 and F10 are both taken, and then the engine
+    sound is left to the engine level in Options (Audio) or `engine_sounds` in the settings
+    file. Everything else is a click.
+  - **Older zones:** a zone at 0.1.0 sends `QUEUES` without the hold, and ignores `READY` and
+    `GROUP`. There the pack hides its ready and group controls and says to use `?ready` and
+    `?group`.
+  - **Sounds:** its three tones, for a match found, starting and over, are made from sine
+    waves by [scripts/example-tones.py](../scripts/example-tones.py); nothing is recorded.
+    It draws no images.
+  - **Needs:** a zone running oss-server's `matchmaking` module that speaks the page.
+
+All twenty are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
+Name Effects, Escort HUD, Orbital Exchange and Matchmaking need nothing from a zone but to be offered (Zone Commands shows an empty list without command
 discovery). `scripts/playtest.sh` offers those but Hill to its local zone as optional
 packs, so the Packs menu (Esc, then P) can turn each one off. Hill needs a zone running
 oss-server's `hill` module with an arena that sets `[Hill] Radius` (its

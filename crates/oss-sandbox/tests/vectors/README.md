@@ -39,6 +39,10 @@ instruction budget) is from spec commit `2ded783` (subspace-extensions#99).
 `game-hud/messages.json` (HUD_STATE, HUD_BANNER and HUD_POINT, for
 `tests/round_hud.rs`) is from spec commit `8d300e6`.
 
+`matchmaking/messages.json` and `matchmaking/errors.json` (the matchmaking
+page at 0.2.0, for `tests/matchmaking.rs`) are from spec commit `1e4a80e`
+(subspace-extensions#115).
+
 `source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.
 The server module API vectors (`lua-server-api/`) are not vendored: the client
 has no server profile. All of it is synthetic test data made for the spec.

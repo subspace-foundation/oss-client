@@ -180,9 +180,19 @@ ROUND_HUD = {
     "point.wav": note(1174.66, 0.18, volume=0.4, decay=10),
 }
 
+MATCHMAKING = {
+    # A match was found: two bright notes and a ringing third, G B D.
+    "found.wav": join(note(783.99, 0.08, decay=14), note(987.77, 0.08, decay=14),
+                      note(1174.66, 0.36, decay=5)),
+    # The match starts: one low and one high D, an octave apart.
+    "go.wav": join(note(587.33, 0.10, decay=12), note(1174.66, 0.40, decay=5)),
+    # The match is over: D down to G, soft.
+    "end.wav": join(note(587.33, 0.10, volume=0.4, decay=12), note(392.00, 0.40, volume=0.4, decay=5)),
+}
+
 PACKS = {"chimes": CHIMES, "kill-streak": KILL_STREAK, "time-trial": TIME_TRIAL, "hill": HILL,
          "neon-hud": NEON_HUD, "fireworks": FIREWORKS, "soundtrack": SOUNDTRACK,
-         "round-hud": ROUND_HUD}
+         "round-hud": ROUND_HUD, "matchmaking": MATCHMAKING}
 
 
 def main():
