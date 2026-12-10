@@ -333,39 +333,68 @@ end
 
 SHAPES = {}
 
--- Flames: separate tongues of fire that roll along the top of the name and
--- back, rising from the letters' tops. Each tongue has its own pace and
--- starting place, so they pass one another; it slows and turns at the
--- name's ends, leans back from the way it is going, stands taller over the
--- middle of the name than at its ends, and flicks through the frames of
--- `flames.png` (a tongue that sways and licks) at its own rate. The client
--- eases each tongue from one step's place to the next, so it glides.
-local FLAME_W, FLAME_H, FLAME_FRAMES = 24, 48, 8 -- one frame of flames.png
-local TONGUE_W, TONGUE_H = 15, 25                -- a tongue, in world pixels
+-- Flames: a band of fire along the name, from `flames.png` (PixelLab art:
+-- examples/name-fx.ART.md), its base behind the letters' lower half. The
+-- band is drawn pixel for pixel, never scaled: a name is filled with pieces
+-- of the strip, its own two ends at the name's ends and, for a name longer
+-- than those, a stretch of its middle repeated between them. Pieces meet
+-- where the flames are low (FLAME_TALL), so the joins hide among the
+-- tongues. The 8 frames loop at FLAME_FPS, each name from its own frame.
+local FLAME_W, FLAME_H, FLAME_FRAMES = 256, 28, 8 -- one frame; frames one under another
+local FLAME_FPS = 10
+-- How tall the flames stand at each column of the strip, 0 to 9, over all
+-- its frames (measured from flames.png).
+local FLAME_TALL = '0123333578766555644337887654456654444567987645666544456777664543345544588887544344555356777665355557898754467876675244665446998866446533566456777776444444655447887533567775444543477775345533454336688864332456554358887644664566667767889964576455678876322110'
+local FLAME_L, FLAME_R = 116, 135 -- a long name keeps the strip up to x 116 and from x 135
+local FLAME_MID = { 64, 140 }     -- repeated between them: the strip from x 64, 140 wide
+local FLAME_OVER = 3              -- the band reaches this far past each end of the name
+
+-- The flames at a cut between columns c - 1 and c of the strip.
+local function cut_cost(c)
+  return FLAME_TALL:byte(c) + FLAME_TALL:byte(c + 1) - 96
+end
+
+-- The pieces of the strip that fill `w` pixels, left to right: { x in the
+-- strip, width }. Widths are whole pixels and add up to `w`. A global, so
+-- the tests can check it.
+function flame_pieces(w)
+  w = math.max(2, math.floor(w + 0.5))
+  if w <= FLAME_L + FLAME_W - FLAME_R then
+    -- The strip's two ends, cut where the flames are low; each end keeps at
+    -- least a third of the name.
+    local lo = math.max(1, w - (FLAME_W - 1), math.floor(w / 3))
+    local hi = math.min(FLAME_W - 1, w - 1, w - math.floor(w / 3))
+    local best, cost
+    for a = lo, hi do
+      local c = cut_cost(a) + cut_cost(FLAME_W - (w - a))
+      if not best or c < cost or (c == cost and math.abs(a - w / 2) < math.abs(best - w / 2)) then
+        best, cost = a, c
+      end
+    end
+    return { { 0, best }, { FLAME_W - (w - best), w - best } }
+  end
+  local out = { { 0, FLAME_L } }
+  local mid = w - FLAME_L - (FLAME_W - FLAME_R)
+  while mid > 0 do
+    local n = math.min(FLAME_MID[2], mid)
+    out[#out + 1] = { FLAME_MID[1], n }
+    mid = mid - n
+  end
+  out[#out + 1] = { FLAME_R, FLAME_W - FLAME_R }
+  return out
+end
 
 SHAPES[1] = function(ops, key, b, a, k)
-  halo(ops, key, b, '#ff5a18', a * 0.4, 9, 1.3)
-  -- About one tongue for each 15 pixels of name, 3 to 7 of them.
-  local n = math.max(3, math.min(7, math.floor(b.w / 15 + 0.5)))
-  local base = b.h * 0.45 -- the tongue's faded base sits behind the letters
-  local lo, hi = 1, b.w - 1
-  local step = math.floor(CLOCK / STEP + 0.5)
-  for i = 1, n do
-    -- 0 to 2 over one trip along the name and back.
-    local trip = 1.7 + 1.5 * hash(k, i, 7)
-    local p = (CLOCK / trip + 2 * hash(i, k, 8)) % 2
-    local u = p < 1 and p or 2 - p
-    -- Steady along the name, slowing a little to turn at its ends.
-    local s = 0.7 * u + 0.3 * (1 - math.cos(math.pi * u)) / 2
-    local v = (0.7 + 0.3 * math.pi / 2 * math.sin(math.pi * u)) / 1.17 * (p < 1 and 1 or -1)
-    local x = lo + (hi - lo) * s
-    local tall = (0.62 + 0.38 * math.sin(math.pi * s)) * (0.85 + 0.3 * hash(k, i, step))
-    local frame = math.floor(CLOCK * (8 + 6 * hash(i, k, 9)) + i * 3) % FLAME_FRAMES
-    img(ops, key .. 'f' .. i, IMG.flames, x - TONGUE_W / 2, base - TONGUE_H, TONGUE_W, TONGUE_H, {
-      src = { frame * FLAME_W, 0, FLAME_W, FLAME_H }, blend = 'add',
-      alpha = a * (0.75 + 0.25 * hash(i, step, k)), pivot = { 0.5, 1 },
-      scale = tall, rotate = -0.32 * v,
+  halo(ops, key, b, '#ff5a18', a * 0.3, 9, 1.3)
+  local w = math.floor(b.w + 0.5) + 2 * FLAME_OVER
+  local frame = math.floor(CLOCK * FLAME_FPS + k * FLAME_FRAMES) % FLAME_FRAMES
+  local top = math.floor(b.h * 0.75 + 0.5) - FLAME_H
+  local x = -FLAME_OVER
+  for i, piece in ipairs(flame_pieces(w)) do
+    img(ops, key .. 'f' .. i, IMG.flames, x, top, piece[2], FLAME_H, {
+      src = { piece[1], frame * FLAME_H, piece[2], FLAME_H }, alpha = a,
     })
+    x = x + piece[2]
   end
 end
 

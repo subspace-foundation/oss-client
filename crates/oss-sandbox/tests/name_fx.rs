@@ -61,6 +61,17 @@ fn pilot(pid: i64, dx: f64, dy: f64) -> Player {
     }
 }
 
+/// An image the under hook drew: its key, box and the part of the image.
+#[derive(Debug)]
+struct Shape {
+    key: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    src: Option<[f64; 4]>,
+}
+
 struct Run {
     script: Script<ClientApi>,
     now: u64,
@@ -71,6 +82,8 @@ struct Run {
     under: Vec<String>,
     /// Each shape's `follow`, x and y, in the order of `under`.
     under_at: Vec<(Option<u16>, f64, f64)>,
+    /// The images among them.
+    under_shapes: Vec<Shape>,
 }
 
 impl Run {
@@ -108,6 +121,7 @@ impl Run {
             hud_draws: 0,
             under: Vec::new(),
             under_at: Vec::new(),
+            under_shapes: Vec::new(),
         };
         run.take(&load);
         run
@@ -147,6 +161,28 @@ impl Run {
                 .count();
             let o = self.script.draw(Layer::Under, screen(), self.now);
             self.take(&o);
+            self.under_shapes = o
+                .effects
+                .iter()
+                .filter_map(|e| match e {
+                    Effect::Draw {
+                        style,
+                        op: DrawOp::Image { x, y, w, h, .. },
+                        ..
+                    } => Some(Shape {
+                        key: style
+                            .as_ref()
+                            .and_then(|s| s.key.clone())
+                            .unwrap_or_default(),
+                        x: *x,
+                        y: *y,
+                        w: w.unwrap_or(f64::NAN),
+                        h: h.unwrap_or(f64::NAN),
+                        src: style.as_ref().and_then(|s| s.src),
+                    }),
+                    _ => None,
+                })
+                .collect();
             (self.under, self.under_at) = o
                 .effects
                 .iter()
@@ -290,8 +326,8 @@ fn it_keeps_to_its_budget() {
     };
     assert!((10..18).all(|p| !halo_only(p)), "{:?}", r.under);
     assert!((18..34).all(halo_only), "{:?}", r.under);
-    // Flames draw the most: a halo and at most 7 tongues.
-    assert!(r.under.len() <= 8 * 8 + 16, "{} shapes", r.under.len());
+    // Flames draw the most: a halo and the band's pieces.
+    assert!(r.under.len() <= 8 * 4 + 16, "{} shapes", r.under.len());
     // Every shape follows its own name's ship, placed relative to it.
     for (key, (follow, x, _)) in r.under.iter().zip(&r.under_at) {
         let pid: u16 = key.split(':').next().unwrap().parse().unwrap();
@@ -342,57 +378,66 @@ fn pilot_w(pid: i64, dx: f64, dy: f64, w: f64) -> Player {
     }
 }
 
-/// Flames are separate tongues that roll along the top of the name and back:
-/// each one crosses most of the name both ways, keeps within it, and its
-/// base stays on the letters' tops.
+/// Flames are a band of fire along the name, drawn pixel for pixel: pieces of
+/// the strip, each drawn at exactly its own size, side by side from just
+/// before the name to just after it, its base behind the letters, all of one
+/// frame that changes as the fire flickers.
 #[test]
-fn flames_roll_along_the_name_and_back() {
-    let mut r = Run::new(vec![pilot_w(2, 0.0, 0.0, 112.0)]);
-    r.ext(&entries(ALL, &[(2, 1)]));
-    r.run(1000);
-    let tongues: Vec<String> = r
-        .under
-        .iter()
-        .filter(|k| k.starts_with("2:f"))
-        .cloned()
-        .collect();
-    assert_eq!(tongues.len(), 7, "one tongue for each 15 pixels, at most 7");
-    // The label is at (12, 12) from the ship, 112 by 12.
-    let mut seen: BTreeMap<String, Vec<(f64, f64)>> = BTreeMap::new();
-    for _ in 0..100 {
-        r.run(80);
-        for (k, (_, x, y)) in r.under.iter().zip(&r.under_at) {
-            if k.starts_with("2:f") {
-                seen.entry(k.clone()).or_default().push((*x, *y));
+fn flames_are_the_strip_tiled_pixel_for_pixel_along_the_name() {
+    for (w, pieces) in [
+        (40.0, 2usize),
+        (112.0, 2),
+        (230.0, 2),
+        (250.0, 3),
+        (300.0, 3),
+        (520.0, 5),
+    ] {
+        let mut r = Run::new(vec![pilot_w(2, 0.0, 0.0, w)]);
+        r.ext(&entries(ALL, &[(2, 1)]));
+        r.run(1000);
+        let mut frames = std::collections::BTreeSet::new();
+        for _ in 0..20 {
+            r.run(80);
+            let band: Vec<&Shape> = r
+                .under_shapes
+                .iter()
+                .filter(|s| s.key.starts_with("2:f"))
+                .collect();
+            assert_eq!(band.len(), pieces, "a {w}-pixel name: {band:?}");
+            // The label is at (12, 12) from the ship, w by 12.
+            let mut x = 12.0 - 3.0;
+            for s in &band {
+                let [sx, sy, sw, sh] = s.src.expect("a piece of the strip");
+                assert_eq!((s.w, s.h), (sw, sh), "drawn at its own size: {s:?}");
+                assert_eq!(sh, 28.0);
+                assert!(sx >= 0.0 && sx + sw <= 256.0, "{s:?}");
+                assert_eq!(sy % 28.0, 0.0, "a whole frame: {s:?}");
+                assert_eq!(s.x, x, "side by side: {s:?}");
+                assert_eq!(s.y + s.h, 12.0 + 9.0, "its base behind the letters: {s:?}");
+                x += sw;
+                frames.insert(sy as i64 / 28);
+            }
+            assert_eq!(
+                x,
+                12.0 + w + 3.0,
+                "from just before the name to just after it"
+            );
+            // The strip's own ends at the name's ends.
+            assert_eq!(band[0].src.unwrap()[0], 0.0);
+            let last = band.last().unwrap().src.unwrap();
+            assert_eq!(last[0] + last[2], 256.0);
+            let first: Vec<i64> = band.iter().map(|s| s.src.unwrap()[1] as i64).collect();
+            assert!(
+                first.windows(2).all(|p| p[0] == p[1]),
+                "one frame at a time"
+            );
+            if pieces == 2 {
+                // Each end of the strip keeps at least a third of the band.
+                let third = ((w + 6.0) / 3.0).floor();
+                assert!(band.iter().all(|s| s.w >= third), "{band:?}");
             }
         }
-    }
-    for (k, at) in &seen {
-        assert_eq!(at.len(), 100, "{k} is drawn every step");
-        // x is the tongue's left: its middle is half a tongue (7.5) in.
-        let mid: Vec<f64> = at.iter().map(|(x, _)| x + 7.5).collect();
-        let (lo, hi) = mid
-            .iter()
-            .fold((f64::MAX, f64::MIN), |(a, b), &m| (a.min(m), b.max(m)));
-        assert!(
-            lo >= 12.0 && hi <= 12.0 + 112.0,
-            "{k} keeps to the name: {lo}..{hi}"
-        );
-        assert!(
-            hi - lo > 112.0 * 0.8,
-            "{k} crosses most of the name: {lo}..{hi}"
-        );
-        let right = mid.windows(2).any(|w| w[1] > w[0] + 1.0);
-        let left = mid.windows(2).any(|w| w[1] < w[0] - 1.0);
-        assert!(right && left, "{k} rolls both ways");
-        // Its bottom is a little below the label's top, behind the letters.
-        let bottom: Vec<f64> = at.iter().map(|(_, y)| y + 25.0).collect();
-        assert!(
-            bottom
-                .iter()
-                .all(|b| (b - (12.0 + 12.0 * 0.45)).abs() < 1e-9),
-            "{k}: {bottom:?}"
-        );
+        assert!(frames.len() >= 6, "the frames turn over: {frames:?}");
     }
 }
 
@@ -413,8 +458,8 @@ fn the_longest_flaming_names_stay_within_the_client_caps() {
     assert_eq!(r.drawn().len(), 24);
     assert_eq!(
         r.under.len(),
-        8 * 8 + 16,
-        "8 halos and 56 tongues, 16 glows"
+        8 * 3 + 16,
+        "8 halos and 8 bands of 2 pieces, 16 glows"
     );
     assert!(r.under.len() <= 256);
 }
