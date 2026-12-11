@@ -525,10 +525,11 @@ local function draw_base_line(ui, top)
   return y + 18
 end
 
+-- The bars, from `top`; returns how far down they reach.
 local function draw_bars(ui, top)
-  if not STATE then return end
+  if not STATE then return top end
   local rows = STATE.rows
-  if #rows == 0 then return end
+  if #rows == 0 then return top end
   local goal = STATE.goal or math.max(1, rows[1].score)
   local holder = base_state()
   local w, h, gap = 240, 14, 6
@@ -551,6 +552,7 @@ local function draw_bars(ui, top)
     local label = STATE.goal and (r.score .. '/' .. STATE.goal) or tostring(r.score)
     ui.text(x + w + 8, ry, label, { color = holder == r.freq and team or LIGHT })
   end
+  return y + #rows * (h + gap) - gap
 end
 
 -- An arrow at the edge of the screen toward the base when it is off screen.
@@ -573,13 +575,16 @@ end
 
 local BANNER_COLOURS = { info = LIGHT, alert = AMBER }
 
-local function draw_banner(ui)
+-- The banner, at 250 or, when the layout reaches further down (classic with
+-- many teams), 12 below what it drew (`below`).
+local function draw_banner(ui, below)
   local b = BANNER
   local w = math.max(220, ui.text_width(b.text) + 48)
   local x = math.floor((ui.width - w) / 2)
+  local y = math.max(250, below + 12)
   local colour = b.style == 'win' and team_hex(b.freq) or BANNER_COLOURS[b.style]
-  ui.image(IMG .. 'banner.png', x, 250, w, 40, { key = 'banner', from = { y = 230, alpha = 0 } })
-  ui.text(ui.width / 2, 262, b.text, { align = 'center', color = colour })
+  ui.image(IMG .. 'banner.png', x, y, w, 40, { key = 'banner', from = { y = y - 20, alpha = 0 } })
+  ui.text(ui.width / 2, y + 12, b.text, { align = 'center', color = colour })
 end
 
 -- The base's state in a word, for the minimal layout.
@@ -600,7 +605,7 @@ local MOST = 4 -- teams the minimal and big-score layouts show, the leaders
 
 -- minimal: one line in the top right corner, right to left: each team's
 -- seconds in its colour (the leaders, up to four), the base's state in a
--- word, and the clock.
+-- word, and the clock. Returns how far down it reaches.
 local function draw_minimal(ui)
   local rx, y = ui.width - 12, 10
   local holder = base_state()
@@ -626,11 +631,12 @@ local function draw_minimal(ui)
         color = secs <= 10 and STATE.running and RED or LIGHT })
     end
   end
+  return y + 16
 end
 
 -- big-score: each team's seconds large at the top middle (the leaders, up to
 -- four, between dim dashes), then the phase and the clock, the base's state,
--- and the objective.
+-- and the objective. Returns how far down it reaches.
 local function draw_big_score(ui)
   local y = 10
   if STATE and STATE.phase ~= 'none' then
@@ -664,24 +670,26 @@ local function draw_big_score(ui)
   y = draw_base_line(ui, y - 6)
   if STATE and STATE.phase ~= 'none' and STATE.objective ~= '' then
     ui.text(ui.width / 2, y + 2, STATE.objective, { align = 'center', color = 'white' })
+    y = y + 18
   end
+  return y
 end
 
 function on_draw_hud(ui)
+  local below = 8
   if LAYOUT == 'minimal' then
-    draw_minimal(ui)
+    below = draw_minimal(ui)
   elseif LAYOUT == 'big-score' then
-    draw_big_score(ui)
+    below = draw_big_score(ui)
   else
-    local below = 8
     if STATE and STATE.phase ~= 'none' then
       below = draw_top(ui)
       below = draw_base_line(ui, below)
-      draw_bars(ui, below)
+      below = draw_bars(ui, below)
     elseif BASE then
-      draw_base_line(ui, below)
+      below = draw_base_line(ui, below)
     end
   end
   draw_arrow(ui)
-  if BANNER then draw_banner(ui) end
+  if BANNER then draw_banner(ui, below) end
 end

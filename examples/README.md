@@ -25,7 +25,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.1.0 | `bf4620b33e040f05d5beac92237d337d14a190cf4112ae440c43cee663c44880` |
 | [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.2 | `463a96bb2e8228b645e55f89d3e1b0d290510142ab1f5207639dfe7b66955d0e` |
-| [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.1.0 | `7a1f776bdadbdd54f6ea80093970e08e5453b13ad5ec482c2ec87cbec7e682e4` |
+| [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.1.1 | `105020759e2e4d2708ff721c7c6538866f66258209b873f60437c32e512d3982` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.2 | `f3c80fc845752d5a5b29e9bfbd19ce07140ff9b96372045c22b5b3a4bbbbceb7` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
 

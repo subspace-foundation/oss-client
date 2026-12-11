@@ -1,5 +1,5 @@
 pack_id = "foundation.hold-base-hud"
-version = "1.1.0"
+version = "1.1.1"
 api_version = 2
 name = "Hold Base HUD"
 description = "The HUD for hold the base: each team's seconds held against the seconds to win, who holds the base, the clock, the round, banners, and sounds for taking and losing the base, the last seconds and the result. Draws what the zone's game-hud messages say (API 2)."
@@ -31,7 +31,7 @@ description = "Each team's seconds large at the top middle, with the clock, who 
 "assets/img/glow.png" = "c2d10bc53e8acdc16505aac018fbe24d07857891d1cb35a9e75350cbfa50da81"
 "assets/img/panel.png" = "58aeb20b67d65f67fac08f9437dcb0cbc341e980d806f153c3b0b80c85b08178"
 "assets/img/ring.png" = "f1eaa8229d0734ff37e18c600148754ec263ac67e24f3ce040e4b7b94780a587"
-"scripts/main.lua" = "044d83fd705481813af3bc453dcb17e3775b4eb75cc882536772a25016ff1ecd"
+"scripts/main.lua" = "d6184c3fb6b7d597926eb8417225f06348c321ff01c373f358b1466b988e0393"
 "sounds/hold.wav" = "faa5f33045980aa9f19c06d7b611acaee76dcd3e1ccd1fa73844f766cc458372"
 "sounds/lose.wav" = "66a6c9edf9bd315dbba0a22909a7cdeada6e7d0dfcdbccb869baabffa11bf047"
 "sounds/lost.wav" = "b83d87a659f76abc5b62e5daca37fcae750f4e9286422f0405a8790b385b7695"
