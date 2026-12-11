@@ -52,6 +52,28 @@ oss-bot --server 127.0.0.1:5000 --new-user --pack-cache /tmp/packs --key 2:F3 --
 [oss-bot] pack example.voice-menu plays sounds/clip2.wav
 ```
 
+The bot logs the pack settings the zone gives each pack, keys only
+(`pack settings for pack_idx 3: revision 2, 1 key(s): feature.layout`). A bot has no
+screen, so it does not log what a pack draws. `--draw-log <file>` writes it: each time a
+pack's drawing on a layer changes, one JSON line with the wall-clock time, the bot, the
+pack, the layer (`hud`, `world` or `under`) and the draw calls, each with its `kind` and
+the position, size, text and colour the pack gave. The settings go in the same file, with
+their values:
+
+```sh
+oss-bot --server 127.0.0.1:5000 --new-user --arena 0 --duration 10 --draw-log /tmp/draws.jsonl
+```
+
+```
+{"t_ms":1765400000100,"bot":"oss-bot","settings":{"pack_idx":3,"revision":2,"can_configure":false,"entries":{"feature.layout":"big-score"}}}
+{"t_ms":1765400000123,"bot":"oss-bot","pack":"foundation.ctf-hud","layer":"hud","ops":[{"kind":"text","x":12,"y":40,"text":"big-score","color":"yellow"}]}
+```
+
+So a test can check which layout a HUD pack drew, not only that it drew something
+(`grep '"pack":"foundation.ctf-hud"' /tmp/draws.jsonl | tail -1`). A settings value that is
+not UTF-8 is written as `{"hex":"…"}`. `oss-pack run --server` passes it on after `--`:
+`oss-pack run my-hud --server 127.0.0.1:5000 -- --draw-log /tmp/hud.jsonl`.
+
 ### The Voice Menu end to end
 
 `scripts/voice-menu-e2e.sh` runs the Voice Menu pack against a local

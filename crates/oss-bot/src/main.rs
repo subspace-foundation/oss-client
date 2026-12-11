@@ -13,7 +13,9 @@
 use oss_session::security::{
     Identities, MechanismRegistry, SecurityMode, client_handshake, context, fingerprint,
 };
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -21,6 +23,7 @@ use oss_bot::aim::{AimKnobs, Arms};
 use oss_bot::arena;
 use oss_bot::behave::{self, Behaviour, Brain};
 use oss_bot::dodge::{DodgeKnobs, Dodger};
+use oss_bot::drawlog::{self, DrawLog};
 use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
 use oss_bot::perception::{Knobs, Overrides, Perception, Senses};
 use oss_bot::probe::{self, Manoeuvre, PHASE_TICKS, Trace};
@@ -153,6 +156,11 @@ Options:
                          retreat and recharge, reposition (default on)
   --pathing on|off       Whether the brain routes round walls and holds
                          shots a wall would stop (default on)
+  --draw-log <file>      Write what the packs draw, each time a drawing changes,
+                         and the pack settings the zone gives them, values and
+                         all, one JSON object a line (see docs/testing.md).
+                         Without it a bot logs only the settings' keys, and
+                         how many calls a drawing has at RUST_LOG=debug
   --trace <file>         Write every position sent and received, with the
                          wall clock, as CSV (one bot only; see
                          docs/latency-audit.md)
@@ -226,6 +234,8 @@ struct Options {
     /// Whether the brain routes round walls (`--pathing`).
     pathing: bool,
     trace: Option<PathBuf>,
+    /// `--draw-log`.
+    draw_log: Option<PathBuf>,
     poll: Duration,
 }
 
@@ -307,6 +317,7 @@ fn parse_args(
         goals: true,
         pathing: true,
         trace: None,
+        draw_log: None,
         poll: Duration::from_millis(5),
     };
     let mut knob_sets: Vec<(String, String)> = Vec::new();
@@ -465,6 +476,7 @@ fn parse_args(
             }
             "--skill-file" => o.skill_file = Some(PathBuf::from(value("--skill-file")?)),
             "--trace" => o.trace = Some(PathBuf::from(value("--trace")?)),
+            "--draw-log" => o.draw_log = Some(PathBuf::from(value("--draw-log")?)),
             "--poll-ms" => {
                 o.poll = Duration::from_millis(
                     value("--poll-ms")?
@@ -567,6 +579,8 @@ struct Bot {
     dead: std::collections::BTreeSet<i16>,
     /// `--manoeuvre`'s state and `--trace`'s file.
     probe: Probe,
+    /// `--draw-log`'s file, shared by every bot.
+    draw_log: Option<Rc<RefCell<DrawLog>>>,
     /// `--chase`, `--patrol` or `--guard`, once flying. `Err` when it cannot be done (a
     /// `--guard` region the map lacks): the ship then holds still.
     brain: Option<Result<Brain, ()>>,
@@ -660,16 +674,28 @@ impl Bot {
                         entries: held.entries.clone(),
                         can_configure: held.can_write,
                     };
+                    // Keys only: a value may be anything the zone keeps.
+                    let keys: Vec<&str> = settings.entries.keys().map(String::as_str).collect();
                     self.log(format_args!(
-                        "pack settings for pack_idx {pack_idx}: revision {}, {} key(s){}",
+                        "pack settings for pack_idx {pack_idx}: revision {}, {} key(s){}{}{}",
                         settings.revision,
-                        settings.entries.len(),
+                        keys.len(),
+                        if keys.is_empty() { "" } else { ": " },
+                        keys.join(" "),
                         if settings.can_configure {
                             ", may configure"
                         } else {
                             ""
                         }
                     ));
+                    if let Some(log) = &self.draw_log {
+                        log.borrow_mut().line(&drawlog::settings_line(
+                            probe::wall_us() / 1000,
+                            &self.label,
+                            pack_idx,
+                            &settings,
+                        ));
+                    }
                     let out = self.packs.settings(Some(pack_idx), Some(settings));
                     self.carry(out);
                 }
@@ -975,12 +1001,24 @@ impl Bot {
                 Out::Error { pack, message } => {
                     log::warn!("[{}] pack {pack}: {message}", self.label)
                 }
-                // A bot has no screen; RUST_LOG=debug shows how much is drawn.
-                Out::Drew { pack, layer, ops } => log::debug!(
-                    "[{}] pack {pack} draws {} call(s) on the {layer:?} layer",
-                    self.label,
-                    ops.len()
-                ),
+                // A bot has no screen; RUST_LOG=debug shows how much is
+                // drawn, and --draw-log what.
+                Out::Drew { pack, layer, ops } => {
+                    log::debug!(
+                        "[{}] pack {pack} draws {} call(s) on the {layer:?} layer",
+                        self.label,
+                        ops.len()
+                    );
+                    if let Some(log) = &self.draw_log {
+                        log.borrow_mut().line(&drawlog::drawing_line(
+                            probe::wall_us() / 1000,
+                            &self.label,
+                            &pack,
+                            layer,
+                            &ops,
+                        ));
+                    }
+                }
             }
         }
     }
@@ -1379,6 +1417,16 @@ fn main() {
             .unwrap_or_else(|| default_cache_dir(&opts.server)),
     );
 
+    let draw_log = opts
+        .draw_log
+        .as_ref()
+        .map(|path| match DrawLog::create(path) {
+            Ok(log) => Rc::new(RefCell::new(log)),
+            Err(e) => {
+                eprintln!("error: --draw-log {}: {e}", path.display());
+                std::process::exit(1);
+            }
+        });
     let mut bots = Vec::new();
     for i in 0..opts.count {
         let name = if opts.count > 1 {
@@ -1485,6 +1533,7 @@ fn main() {
             last_pack_draw: Instant::now(),
             dead: Default::default(),
             probe,
+            draw_log: draw_log.clone(),
             brain: None,
             perception: Perception::new(opts.perception(), seed.rotate_left(7) | 1),
         });
@@ -1562,6 +1611,12 @@ fn main() {
             std::process::exit(1);
         }
     }
+    if let Some(log) = draw_log.and_then(|l| Rc::try_unwrap(l).ok())
+        && let Err(e) = log.into_inner().finish()
+    {
+        eprintln!("error: writing the draw log: {e}");
+        std::process::exit(1);
+    }
 }
 
 /// `:name:text` → (name, text), Continuum's private-message syntax.
@@ -1612,6 +1667,10 @@ mod tests {
         assert_eq!(o.pack_cache, Some(PathBuf::from("packs")));
         assert!(o.packs.is_empty());
         assert_eq!(o.keys, [(1.0, "F3".to_string()), (1.5, "2".to_string())]);
+        assert_eq!(o.draw_log, None, "off by default");
+        let o = parse("--server x:1 --draw-log d.jsonl").unwrap().unwrap();
+        assert_eq!(o.draw_log, Some(PathBuf::from("d.jsonl")));
+        assert!(parse("--server x:1 --draw-log").is_err());
         for bad in ["--key F3", "--key x:F3", "--key 1:", "--key -1:F3"] {
             assert!(parse(&format!("--server x:1 {bad}")).is_err(), "{bad}");
         }

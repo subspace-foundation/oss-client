@@ -6,6 +6,7 @@ pub mod arena;
 pub mod behave;
 pub mod bench;
 pub mod dodge;
+pub mod drawlog;
 pub mod goals;
 pub mod packs;
 pub mod path;
