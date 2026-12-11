@@ -24,7 +24,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.1 | `65e036cb870d3c0cc9747dd81af2f4bd5dc9f4c1d3a34f04969c89a66e9adbe5` |
-| [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.1 | `4d6bd72db0f964d9431216d8389c6fd2f59fbc7d5c144a02ffa94ee4f83c689e` |
+| [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.2 | `463a96bb2e8228b645e55f89d3e1b0d290510142ab1f5207639dfe7b66955d0e` |
 | [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.0.0 | `76091cb33015f5a4b61ffe80ea7a30e5759fdfbf472cd3c5f5fec32ebe182b3a` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.2 | `f3c80fc845752d5a5b29e9bfbd19ce07140ff9b96372045c22b5b3a4bbbbceb7` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
@@ -209,7 +209,8 @@ nothing is copied. They need a client that supports API 2.
   when yours is taken, when a flag goes home, at a capture, and for a win or a loss. A
   player on neither team sees both by frequency. The key (the first free of F9, F10 and
   F11) plays a preview round without a zone. It offers three layouts (pack-format 0.4.0
-  `[[layout]]`), picked with the pack setting `layout`: `classic` (the default, as above),
+  `[[layout]]`), picked with the feature's pack choice `layout`, which the zone stores in the
+  pack's settings as `feature.layout`: `classic` (the default, as above),
   `minimal` (one small line in the top right corner: the clock, the captures and a small
   flag each, with a word only while it is away) and `big-score` (the captures large at the
   top middle, the clock under them, the flags' rows at the bottom); any other value draws
