@@ -786,10 +786,11 @@ fn an_unknown_or_missing_layout_draws_classic() {
 }
 
 /// At 640x480, 1024x768 and 1920x1080, with eight teams and a long
-/// objective, each layout's boxes are on the screen, and the new ones' above
-/// the banner (which starts at 250); minimal and big-score show the four
-/// leaders; and
-/// the base, the edge arrow and the banner are still drawn.
+/// objective, each layout's boxes are on the screen; minimal and big-score
+/// end above 250 and show the four leaders; the base, the edge arrow and
+/// the banner are still drawn, and the banner starts below everything else
+/// the layout drew (classic's eight bars push it down from 250) and stays on
+/// the screen.
 #[test]
 fn each_layout_fits_each_screen_and_keeps_the_base_arrow_and_banner() {
     let eight: Vec<(u16, i32)> = (0..8).map(|f| (f, 59 - f as i32 * 7)).collect();
@@ -816,10 +817,10 @@ fn each_layout_fits_each_screen_and_keeps_the_base_arrow_and_banner() {
                     b.1 >= 0.0 && b.2 >= 0.0 && b.3 <= w && b.4 <= h,
                     "{id} {w}x{h}: {b:?} off the screen"
                 );
-                // classic is 1.0.0's look, whose eighth bar ends at 262
-                if id != "classic" {
-                    assert!(b.4 <= 250.0, "{id} {w}x{h}: {b:?} reaches the banner");
-                }
+                assert!(
+                    b.4 <= 250.0 || id == "classic",
+                    "{id} {w}x{h}: {b:?} past 250"
+                );
             }
             if id != "classic" {
                 let t = texts(&r.hud);
@@ -840,6 +841,26 @@ fn each_layout_fits_each_screen_and_keeps_the_base_arrow_and_banner() {
                 find(&r.hud, "arrow.png").len(),
                 1,
                 "{id} {w}x{h}: the arrow"
+            );
+            // the banner starts below everything else the layout drew, and
+            // on the screen
+            let all = boxes(&r.hud, screen(w, h).glyph_width);
+            let banner = all.iter().find(|b| b.0 == "assets/img/banner.png").unwrap();
+            for b in &all {
+                if !b.0.starts_with("assets/img/banner")
+                    && !b.0.ends_with("arrow.png")
+                    && b.0 != "The base is contested"
+                {
+                    assert!(
+                        b.4 <= banner.2,
+                        "{id} {w}x{h}: {b:?} runs into the banner at {}",
+                        banner.2
+                    );
+                }
+            }
+            assert!(
+                banner.4 <= h,
+                "{id} {w}x{h}: the banner on the screen: {banner:?}"
             );
             assert_eq!(
                 find(&r.hud, "banner.png").len(),
