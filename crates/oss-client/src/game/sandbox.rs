@@ -40,6 +40,7 @@ use crate::gfx::{Renderer, StarParams, TextureId};
 use scripts::LOCAL_PACK_IDX;
 pub(crate) use scripts::flags_hidden;
 
+mod arena_settings_panel;
 mod arenas;
 mod clock;
 mod commands;
@@ -161,6 +162,13 @@ pub struct Sandbox {
     preview: Option<web_time::Instant>,
     /// The Packs menu: every pack, its state, and the player's choices.
     pack_list: PackList,
+    /// The arena settings window (`?quickfix`), while it is up.
+    arena_settings: Option<crate::game::arena_settings::ArenaSettingsUi>,
+    /// The last `?quickfix` or `?getsettings` line sent, which the window
+    /// sends again to reload.
+    settings_query: String,
+    /// Where the pointer is, in UI pixels, for what it is over.
+    pointer_at: Option<(f32, f32)>,
     pub(super) flags: Flags,
     pub(super) balls: Balls,
     /// The chat box, its log and its history.
@@ -599,6 +607,9 @@ impl Sandbox {
             pack_host: Packs::default(),
             pack_reserved: packs::always_reserved(),
             pack_list: PackList::default(),
+            arena_settings: None,
+            settings_query: String::new(),
+            pointer_at: None,
             pack_pending: Vec::new(),
             pack_watch: None,
             preview: None,
@@ -1546,6 +1557,12 @@ impl Sandbox {
         strokes: &[Stroke],
         (shift, ctrl): (bool, bool),
     ) {
+        // The arena settings window is over everything while it is up.
+        if self.arena_settings.is_some() {
+            self.arena_settings_input(strokes, shift, ctrl);
+            edges.clear();
+            return;
+        }
         if self.help_open {
             self.help_input(strokes);
             edges.clear();
@@ -1761,6 +1778,7 @@ impl Sandbox {
         if line.starts_with('?') && self.client_command(line) {
             return;
         }
+        self.note_settings_query(line);
         // Continuum's % substitutions happen before the line is read as a prefix,
         // so ":%tickname:hi" works.
         let expanded = self.expand_macros(line);
@@ -2304,6 +2322,10 @@ impl Sandbox {
                     text,
                     ..
                 } => self.receive_chat(kind, pid, name, text),
+                SessionEvent::ArenaSettings { lines, asked } => {
+                    self.arena_settings_arrived(lines, asked)
+                }
+                SessionEvent::SettingsRefused => self.arena_settings_refused(),
                 SessionEvent::News(text) => {
                     self.news = text.replace('\r', "").lines().map(str::to_string).collect();
                     self.message(
@@ -3586,6 +3608,7 @@ impl Sandbox {
         if self.pack_list.open {
             self.draw_packs_panel(&ui, r);
         }
+        self.draw_arena_settings(&ui, r);
         if self.help_open {
             self.draw_help(&ui, r);
         }

@@ -460,6 +460,7 @@ impl Sandbox {
     /// The pointer, each frame: a held window or slider follows it, and a
     /// release drops or folds a window.
     pub fn pointer(&mut self, at: Option<(f32, f32)>, released: bool) {
+        self.pointer_at = at;
         let Some((x, y)) = at else {
             return;
         };
@@ -474,6 +475,10 @@ impl Sandbox {
     /// The wheel over a pack's list scrolls it. Returns whether one took it.
     /// While a client menu or help page is up the wheel is never a pack's.
     pub fn wheel(&mut self, x: f32, y: f32, lines: f32) -> bool {
+        if self.arena_settings.is_some() {
+            self.arena_settings_wheel(lines);
+            return true;
+        }
         // With the menu up, the wheel over the log scrolls it, as
         // Ctrl+PgUp/PgDn do (ours; Continuum cannot scroll).
         if self.menu && lines != 0.0 && self.log_spot.is_some_and(|spot| spot.holds(x, y)) {
@@ -484,10 +489,14 @@ impl Sandbox {
     }
 
     /// Whether one of the client's own menus or pages is up: the menu, help,
-    /// the pack list or the news. They take the keyboard and the wheel back
-    /// from packs.
+    /// the pack list, the news or the arena settings. They take the keyboard
+    /// and the wheel back from packs.
     pub(super) fn client_menu_open(&self) -> bool {
-        self.menu || self.help_open || self.pack_list.open || self.news_open
+        self.menu
+            || self.help_open
+            || self.pack_list.open
+            || self.news_open
+            || self.arena_settings.is_some()
     }
 
     /// A click the client took for itself (the arena list, a link) ends a
