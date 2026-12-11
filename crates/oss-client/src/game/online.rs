@@ -180,8 +180,11 @@ impl fmt::Debug for ServerOptions {
 /// the connecting screen drives [`Online::pump`] and drops what it returns
 /// (it has no pack host and no game). Dropped, a zone's pack downloaded and
 /// was cached but never started: its key was never bound and its data went
-/// nowhere. So until [`Online::game_started`] these are held, in arrival
-/// order, and handed over first once the game is pumping.
+/// nowhere. The first arena's pack settings, which the zone sends right after
+/// the arena response, were lost the same way, so a layout an arena's owner
+/// picked never reached its HUD (oss-client#374). So until
+/// [`Online::game_started`] these are held, in arrival order, and handed over
+/// first once the game is pumping.
 #[derive(Debug, Default)]
 struct HeldForGame {
     started: bool,
@@ -194,8 +197,12 @@ impl HeldForGame {
         let for_the_game = matches!(
             ev,
             SessionEvent::ExtGranted { .. }
+                | SessionEvent::PacksAdded { .. }
                 | SessionEvent::PackReady { .. }
                 | SessionEvent::PackFailed { .. }
+                | SessionEvent::PackSettings { .. }
+                | SessionEvent::PackConfigured { .. }
+                | SessionEvent::Commands
                 | SessionEvent::ExtData { .. }
                 | SessionEvent::TileLayer(_)
                 | SessionEvent::ShipVisual(_)
@@ -1093,6 +1100,47 @@ mod tests {
         assert_eq!(payloads, [1, 2], "in arrival order");
         assert!(held.release().is_empty(), "handed over once");
         assert!(held.offer(data(3)).is_some(), "passed straight on in game");
+    }
+
+    /// What the zone sends a pack on entering the first arena reaches the game
+    /// screen too: the arena's settings for each pack (`SETTINGS`, sent right
+    /// after the arena response), packs the arena adds (`PACK_LIST_ADD`), the
+    /// command list and a change's answer. Dropped, an owner's HUD layout never
+    /// reached the pack and every player saw the default (oss-client#374).
+    #[test]
+    fn pack_settings_from_the_first_arena_wait_for_the_game_screen() {
+        let mut held = HeldForGame::default();
+        for ev in [
+            SessionEvent::PacksAdded { packs: Vec::new() },
+            SessionEvent::PackSettings { pack_idx: 12 },
+            SessionEvent::Commands,
+            SessionEvent::PackConfigured {
+                pack_idx: 12,
+                status: "ok",
+            },
+        ] {
+            assert!(
+                held.offer(ev.clone()).is_none(),
+                "{ev:?} held while connecting"
+            );
+        }
+        held.started = true;
+        let out = held.release();
+        assert!(matches!(out[0], SessionEvent::PacksAdded { .. }));
+        assert!(matches!(
+            out[1],
+            SessionEvent::PackSettings { pack_idx: 12 }
+        ));
+        assert!(matches!(out[2], SessionEvent::Commands));
+        assert!(matches!(
+            out[3],
+            SessionEvent::PackConfigured { pack_idx: 12, .. }
+        ));
+        assert!(
+            held.offer(SessionEvent::PackSettings { pack_idx: 12 })
+                .is_some(),
+            "passed straight on in game"
+        );
     }
 
     /// A recording carries on beside the first after a redirect, never over it.

@@ -670,6 +670,26 @@ impl Sandbox {
         let Some(held) = net.session.pack_settings(pack_idx) else {
             return;
         };
+        // The zone's own keys (`feature.layout`) with their values, so a run
+        // can tell what reached the pack (the owner walkthrough's `hud` step);
+        // a pack's own keys are named only.
+        let keys: Vec<String> = held
+            .entries
+            .iter()
+            .map(|(k, v)| {
+                if k.starts_with("feature.") {
+                    format!("{k}={}", String::from_utf8_lossy(v))
+                } else {
+                    k.clone()
+                }
+            })
+            .collect();
+        log::info!(
+            "pack settings for pack_idx {pack_idx}: revision {}, {} key(s): {}",
+            held.revision,
+            keys.len(),
+            keys.join(", ")
+        );
         let settings = oss_sandbox::client::PackSettings {
             revision: held.revision,
             entries: held.entries.clone(),
