@@ -130,8 +130,8 @@ Runs the pack's entry script in the client's sandbox, headless, after
 checking the pack as `validate` does. Everything the script does is printed
 as a line: what it prints, the DATA it sends the zone, the sounds it plays
 and the errors it hits. Its draw hooks run 10 times a second on a 1024x768
-screen, and what each draws is printed when it changes, but nothing is shown:
-use the client (oss-client --pack <dir>) to see the pack on screen.
+screen. Offline, what each draws is printed when it changes; nothing is
+shown either way: use the client (oss-client --pack <dir>) to see the pack.
 
 Without --server it runs offline for a few seconds. Keys are pressed at the
 times given, and --ext hands the script DATA as if the zone had sent it:
@@ -149,10 +149,12 @@ and runs the pack there; its DATA reaches the zone when the zone offers a
 pack with the same pack_id (any version), on that pack's index. A pack the
 zone does not offer still runs, but its DATA goes nowhere. The pack sees the
 bot as oss.me() and, in view, every player in a ship whose position the bot
-knows, except cloaked players and the dead. The bot runs until --duration or
-Ctrl+C:
+knows, except cloaked players and the dead. The bot does not print what the
+pack draws: give it --draw-log <file> after -- to have each changed drawing
+written to that file as a JSON line. The bot runs until --duration or Ctrl+C:
 
   oss-pack run my-menu --server 127.0.0.1:5000 --key 3:F3 --key 3.5:2
+  oss-pack run my-hud --server 127.0.0.1:5000 -- --draw-log /tmp/hud.jsonl
 
 Options:
   --key <secs>:<key>   Press a key that many seconds in, e.g. 1.5:F3 (repeatable).
