@@ -37,6 +37,9 @@ pub enum PilotKind {
         aim: Option<AimKnobs>,
         /// How it looks ahead to dodge ([`crate::dodge`]).
         dodge: DodgeKnobs,
+        /// Whether it chooses goals ([`crate::goals`]): `goals=off` keeps it
+        /// to its behaviour, as before goals.
+        goals: bool,
     },
     Script(Script),
     /// One of oss-bot's measuring manoeuvres (`--manoeuvre`), firing every
@@ -65,8 +68,8 @@ impl PilotSpec {
     /// (default 1), `freq=<n>` (default the pilot's number, so everyone is an
     /// enemy), and for a brain `senses=human|machine`, the four perception
     /// settings `perceive_ms`, `react_ms`, `react_spread_ms`, `aware_px`,
-    /// `aim=lead|plain`, the aim knobs ([`AimKnobs::set`]) and the dodge
-    /// knobs ([`DodgeKnobs::set`]).
+    /// `aim=lead|plain`, the aim knobs ([`AimKnobs::set`]), the dodge
+    /// knobs ([`DodgeKnobs::set`]) and `goals=on|off`.
     /// `index` is the pilot's place on the command line, from 0.
     pub fn parse(text: &str, index: usize) -> Result<Self, String> {
         let mut parts = text.split(',');
@@ -78,6 +81,7 @@ impl PilotSpec {
         let mut over = crate::perception::Overrides::default();
         let (mut aim, mut plain, mut aimed) = (AimKnobs::default(), false, false);
         let mut dodge = DodgeKnobs::default();
+        let mut goals = true;
         for opt in parts {
             let (k, v) = opt
                 .split_once('=')
@@ -121,6 +125,14 @@ impl PilotSpec {
                     };
                     aimed = true;
                 }
+                "goals" => {
+                    goals = match v {
+                        "on" => true,
+                        "off" => false,
+                        _ => return Err(bad()),
+                    };
+                    aimed = true;
+                }
                 k if DodgeKnobs::NAMES.contains(&k) => {
                     dodge
                         .set(k, v)
@@ -140,6 +152,7 @@ impl PilotSpec {
                 knobs: over.over(knobs),
                 aim: (!plain).then_some(aim),
                 dodge,
+                goals,
             },
             ("straight", "") => PilotKind::Script(Script::Straight),
             ("circle", "") => PilotKind::Script(Script::Circle),
@@ -157,7 +170,7 @@ impl PilotSpec {
         };
         if (over != Default::default() || aimed) && !matches!(kind, PilotKind::Brain { .. }) {
             return Err(format!(
-                "--pilot {text}: perception, aim and dodge settings are for a brain"
+                "--pilot {text}: perception, aim, dodge and goal settings are for a brain"
             ));
         }
         Ok(Self {

@@ -184,6 +184,11 @@ impl Dodger {
         }
     }
 
+    /// Whether its last plan changed course: a shot or a wall is coming.
+    pub fn dodging(&self) -> bool {
+        self.plan.is_some()
+    }
+
     /// The controls to fly this tick: `goal`, or a manoeuvre that dodges.
     /// `me` is the bot's ship's index in `world`.
     pub fn adjust(&mut self, world: &World, me: usize, goal: ShipInput) -> ShipInput {

@@ -8,9 +8,12 @@
 //! floating point, which is fine here, since nothing has to match the server: the zone sees
 //! only the positions that come of it.
 
+use std::sync::Arc;
+
 use crate::aim::{Aim, AimKnobs, Arms, fire};
+use crate::goals::{CHOOSE_TICKS, Goal, Situation, retreat_point, sight_spot};
 use oss_formats::RegionBitmap;
-use oss_sim::ShipInput;
+use oss_sim::{ShipInput, TileMap};
 
 /// The most waypoints `--patrol` takes.
 pub const MAX_WAYPOINTS: usize = 64;
@@ -117,7 +120,7 @@ pub fn roam(t: u32, r: u32) -> ShipInput {
 }
 
 /// Another player as the bot perceives them ([`crate::perception`]).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Other {
     pub pid: i16,
     pub freq: i16,
@@ -131,6 +134,21 @@ pub struct Other {
     /// its reports: positive turns `(vx, vy)` towards `(-vy, vx)` (clockwise
     /// on screen, where y grows down).
     pub turn: f64,
+    /// Its energy as the bot reckons it, when it knows the ships' settings.
+    pub energy: Option<EnemyEnergy>,
+    /// How long ago it was last seen to fire, in milliseconds.
+    pub fired_ms_ago: Option<f64>,
+}
+
+/// Another ship's energy as the bot reckons it, in points.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct EnemyEnergy {
+    /// The best guess.
+    pub points: f64,
+    /// How far off the guess may be, either way.
+    pub band: f64,
+    /// Its ship's maximum.
+    pub max: f64,
 }
 
 /// A `--guard` region, read from the map.
@@ -164,6 +182,24 @@ pub struct Brain {
     arms: Option<(Arms, Aim)>,
     /// Ticks since its aim error was last drawn.
     since_draw: u32,
+    /// Its goals ([`crate::goals`]); without them it keeps to its behaviour.
+    goals: Option<Goals>,
+}
+
+/// A brain's goal, and what it chooses it from.
+#[derive(Debug, Clone)]
+struct Goals {
+    goal: Goal,
+    /// Ticks until it chooses again.
+    choose_in: u32,
+    map: Option<Arc<TileMap>>,
+    /// A shot is coming at it, as its dodger last said.
+    threat: bool,
+    /// The enemy it last fought, which it keeps its aim on while evading.
+    aim_at: Option<i16>,
+    /// Ticks spent on each goal: behaviour, engage, evade, retreat,
+    /// reposition.
+    ticks: [u32; 5],
 }
 
 impl Brain {
@@ -182,7 +218,41 @@ impl Brain {
             region,
             arms: None,
             since_draw: 0,
+            goals: None,
         })
+    }
+
+    /// Chooses goals by utility ([`crate::goals`]) a few times a second:
+    /// engage, evade, retreat and recharge, reposition, or its behaviour's
+    /// own. `map` is for line of sight and room to retreat.
+    pub fn with_goals(mut self, map: Option<Arc<TileMap>>) -> Self {
+        self.goals = Some(Goals {
+            goal: Goal::Behaviour,
+            choose_in: 0,
+            map,
+            threat: false,
+            aim_at: None,
+            ticks: [0; 5],
+        });
+        self
+    }
+
+    /// A shot is coming at it (or not), for the evade goal.
+    pub fn set_threat(&mut self, threat: bool) {
+        if let Some(g) = &mut self.goals {
+            g.threat = threat;
+        }
+    }
+
+    /// Its goal now, with goals.
+    pub fn goal(&self) -> Option<Goal> {
+        self.goals.as_ref().map(|g| g.goal)
+    }
+
+    /// With goals, the ticks it spent on each: behaviour, engage, evade,
+    /// retreat, reposition.
+    pub fn goal_ticks(&self) -> Option<[u32; 5]> {
+        self.goals.as_ref().map(|g| g.ticks)
     }
 
     /// Aims with lead and fires with discipline ([`crate::aim`]), with its
@@ -262,9 +332,162 @@ impl Brain {
         self.next
     }
 
+    /// The energy it keeps back, as a share of its maximum.
+    fn reserve(&self) -> f64 {
+        self.arms.as_ref().map_or(0.3, |(_, a)| a.knobs.reserve)
+    }
+
+    /// The inputs for this tick, by its goal.
+    fn goal_input(&mut self, me: &Me, others: &[Other]) -> Option<ShipInput> {
+        let enemies: Vec<Other> = others
+            .iter()
+            .filter(|o| o.freq != me.freq)
+            .copied()
+            .collect();
+        let friends: Vec<Other> = others
+            .iter()
+            .filter(|o| o.freq == me.freq)
+            .copied()
+            .collect();
+        let targets: Vec<Other> = match &self.region {
+            Some(r) => enemies
+                .iter()
+                .filter(|e| r.contains(e.x, e.y))
+                .copied()
+                .collect(),
+            None => enemies.clone(),
+        };
+        let reserve = self.reserve();
+        let shot_damage = self.arms.as_ref().map_or(0.0, |(a, _)| {
+            a.gun
+                .map_or(0.0, |w| w.damage)
+                .max(a.bomb.map_or(0.0, |w| w.damage))
+        });
+        let g = self.goals.as_mut().expect("goals are on");
+        let map = g.map.clone();
+        if g.choose_in == 0 {
+            let s = Situation {
+                me,
+                targets: &targets,
+                enemies: &enemies,
+                friends: &friends,
+                reserve,
+                shot_damage,
+                threat: g.threat,
+                map: map.as_deref(),
+            };
+            g.goal = s.choose(g.goal);
+            g.choose_in = CHOOSE_TICKS;
+        }
+        g.choose_in -= 1;
+        let goal = g.goal;
+        g.ticks[match goal {
+            Goal::Behaviour => 0,
+            Goal::Engage(_) => 1,
+            Goal::Evade => 2,
+            Goal::Retreat => 3,
+            Goal::Reposition(_) => 4,
+        }] += 1;
+        let find = |pid: Option<i16>| {
+            pid.and_then(|p| targets.iter().find(|t| t.pid == p))
+                .or_else(|| nearest(me, targets.iter()))
+                .copied()
+        };
+        match goal {
+            Goal::Engage(pid) => {
+                let Some(t) = find(Some(pid)) else {
+                    return self.behaviour_input(me, others);
+                };
+                if t.pid != pid {
+                    // Its target is gone: it chooses again next tick.
+                    self.goals.as_mut().expect("on").choose_in = 0;
+                }
+                self.goals.as_mut().expect("on").aim_at = Some(t.pid);
+                Some(self.attack(me, &t))
+            }
+            Goal::Evade => {
+                let aim_at = self.goals.as_ref().and_then(|g| g.aim_at);
+                // It keeps its aim, if it has a target, and holds its course:
+                // the dodger moves it.
+                let mut i = match find(aim_at) {
+                    Some(t) => self.attack(me, &t),
+                    None => ShipInput::default(),
+                };
+                i.forward = false;
+                i.backward = false;
+                i.afterburner = false;
+                Some(i)
+            }
+            Goal::Retreat => {
+                let (x, y) = retreat_point(me, &enemies, map.as_deref());
+                let Some(e) = nearest(me, enemies.iter()).copied() else {
+                    return Some(go_to(me, x, y, 0.0));
+                };
+                // It backs away facing the nearest enemy, so it can turn
+                // its guns on it, and holds fire, to recharge.
+                let mut i = self.attack(me, &e);
+                let (cx, cy) = ((x - me.x) - me.vx, (y - me.y) - me.vy);
+                let along = (cx.atan2(-cy) / std::f64::consts::TAU).rem_euclid(1.0);
+                i.forward = turn(me.heading, along).abs() < THRUST_ARC;
+                i.backward = turn(me.heading, along + 0.5).abs() < 0.25;
+                i.gun = false;
+                i.bomb = false;
+                Some(i)
+            }
+            Goal::Reposition(pid) => {
+                let Some(t) = find(Some(pid)) else {
+                    return self.behaviour_input(me, others);
+                };
+                match map.as_deref().and_then(|m| sight_spot(me, &t, m)) {
+                    Some((x, y)) => {
+                        let mut i = go_to(me, x, y, 0.0);
+                        (i.gun, i.bomb) = self.fire_in_passing(me, targets.iter());
+                        Some(i)
+                    }
+                    None => Some(self.attack(me, &t)),
+                }
+            }
+            Goal::Behaviour => self.behaviour_input(me, others),
+        }
+    }
+
+    /// What its behaviour does with no enemy to fight.
+    fn behaviour_input(&mut self, me: &Me, others: &[Other]) -> Option<ShipInput> {
+        match &self.behaviour {
+            Behaviour::Chase => None,
+            Behaviour::Guard(_) => {
+                let region = self.region.as_ref()?;
+                Some(if region.contains(me.x, me.y) {
+                    brake(me)
+                } else {
+                    go_to(me, region.home.0, region.home.1, 0.0)
+                })
+            }
+            Behaviour::Patrol(_) => self.plain_input(me, others),
+        }
+    }
+
     /// The inputs for this tick; `None` when the bot is to roam (a chasing bot with no enemy
     /// in the arena), which the caller flies as its random walk.
     pub fn input(&mut self, me: &Me, others: &[Other]) -> Option<ShipInput> {
+        if self.goals.is_none() {
+            return self.plain_input(me, others);
+        }
+        if let Behaviour::Patrol(_) = self.behaviour {
+            // A patrol keeps its route; with goals, it holds fire under its
+            // reserve, to recharge.
+            let low = me.max_energy > 0.0 && me.energy < self.reserve() * me.max_energy;
+            let mut i = self.plain_input(me, others)?;
+            if low {
+                (i.gun, i.bomb) = (false, false);
+            }
+            return Some(i);
+        }
+        self.goal_input(me, others)
+    }
+
+    /// The inputs for this tick without goals.
+    fn plain_input(&mut self, me: &Me, others: &[Other]) -> Option<ShipInput> {
         let enemies = others.iter().filter(|o| o.freq != me.freq);
         Some(match &self.behaviour {
             Behaviour::Chase => {
@@ -463,6 +686,7 @@ mod tests {
             vx: 0.0,
             vy: 0.0,
             turn: 0.0,
+            ..Default::default()
         }
     }
 
@@ -490,6 +714,7 @@ mod tests {
             vx: 0.0,
             vy: 0.0,
             turn: 0.0,
+            ..Default::default()
         };
         let i = b
             .input(&me(100.0, 100.0, 0.0), &[far, near, friend])

@@ -214,3 +214,31 @@ fn dodging_takes_less_damage_and_hits_fewer_walls() {
     );
     assert!(on.cpu_share().is_some());
 }
+
+#[test]
+fn goals_give_a_better_kill_ratio_and_fewer_deaths_in_a_melee() {
+    // Two brains, with goals and without, in a free-for-all with three
+    // scripted pilots, each brain in each place in turn.
+    let mut on = Metrics::default();
+    let mut off = Metrics::default();
+    for first in [true, false] {
+        let (a, b) = if first {
+            ("brain", "brain,goals=off")
+        } else {
+            ("brain,goals=off", "brain")
+        };
+        let p = pilots(&[a, b, "jink", "circle", "stand"]);
+        let r = run(&arena("pillars"), &p, Net::default(), 60, 1, 10);
+        let (with, without) = if first { (0, 1) } else { (1, 0) };
+        on.add(&r.pilots[with].1);
+        off.add(&r.pilots[without].1);
+    }
+    let kd = |m: &Metrics| f64::from(m.kills) / f64::from(m.deaths.max(1));
+    assert!(kd(&on) > kd(&off), "K/D {} vs {}", kd(&on), kd(&off));
+    assert!(
+        on.deaths * 5 < off.deaths * 4,
+        "deaths {} vs {}",
+        on.deaths,
+        off.deaths
+    );
+}

@@ -19,15 +19,27 @@
 //!   enemy that is cloaked, nor a stealthed enemy beyond [`SCREEN_PX`], which
 //!   only a radar would show.
 //!
+//! - **Enemy energy**: with the ships' settings
+//!   ([`Perception::with_ships`]), each ship's energy is estimated as a
+//!   player would reckon it. A report's energy field, when the zone sends it,
+//!   is taken as it is. Otherwise a ship starts full when it spawns, loses the
+//!   cost of each weapon its reports show it firing and the damage of each hit
+//!   seen to land ([`Perception::hit`]), and recharges by its ship's settings,
+//!   up to its maximum. The estimate carries an uncertainty band, which grows
+//!   while the ship is out of view. All of it is learned with the perceived
+//!   delay.
+//!
 //! Everything here is deterministic for a given seed, so a recorded stream of
 //! reports gives the same view every time.
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::behave::Other;
+use crate::behave::{EnemyEnergy, Other};
 use oss_proto::position::status;
 use oss_session::RemotePosition;
+use oss_session::sim::remote_weapon;
 use oss_sim::fixed::Rng;
+use oss_sim::{ArenaSettings, Fired, Loadout, RemoteWeaponKind, ShipSettings, fire_cost};
 
 /// How far a player sees on screen, in pixels: half a wide screen across.
 pub const SCREEN_PX: f64 = 640.0;
@@ -48,6 +60,15 @@ const MIN_TURN_SPEED: f64 = 40.0;
 /// by up to half a turn between two reports, which is far more, and resets
 /// the estimate.
 const MAX_TURN: f64 = 8.0;
+/// How fast the energy band grows while a ship is out of view, as a share of
+/// its maximum per second: in that time it may have fired, or not.
+const BAND_GROWTH: f64 = 0.25;
+/// The band of a ship first seen alive, whose spawn the bot did not see, as a
+/// share of its maximum.
+const FIRST_SIGHT_BAND: f64 = 0.5;
+/// Reports further apart than this, in milliseconds, leave the ship out of
+/// view in between.
+const REPORT_GAP_MS: f64 = 1000.0;
 
 /// The perception settings. A [`Senses`] profile gives them all, and each can
 /// be set on its own over it.
@@ -160,6 +181,12 @@ struct Seen {
     /// When it was true, in the session's milliseconds: when it arrived
     /// less its age.
     at_ms: f64,
+    /// Its energy field, in points, when the zone sent one.
+    energy: Option<f64>,
+    /// The energy the weapon fired with it cost, in points (0 for none).
+    spent: f64,
+    /// Whether it fired a weapon.
+    fired: bool,
 }
 
 impl Seen {
@@ -206,6 +233,98 @@ struct Track {
     /// How fast its velocity turns, in radians per second (the sign as
     /// [`crate::behave::Other::turn`]), estimated from the reports shown.
     turn: f64,
+    /// Its ship (0–7), as the caller last said.
+    ship: u8,
+    /// Its energy as the brain reckons it, once a report is perceived.
+    energy: Option<Energy>,
+    /// Hits seen to land on it, not yet perceived: when each may be, and the
+    /// damage in points.
+    hits: VecDeque<(f64, f64)>,
+    /// When it was last seen to fire, by a perceived report.
+    fired_at_ms: Option<f64>,
+    /// When it last left view (out of awareness or hidden), while it is out.
+    out_since_ms: Option<f64>,
+    /// Dead or out of a ship since the last report perceived: its next one is
+    /// a spawn.
+    respawning: bool,
+    /// Time out of view since the last report perceived is already in the
+    /// band.
+    counted_out: bool,
+}
+
+/// One ship's energy as the brain reckons it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Energy {
+    /// The estimate at `at_ms`, in points.
+    points: f64,
+    /// How far off it may be, either way, in points.
+    band: f64,
+    at_ms: f64,
+    /// The ship's maximum and recharge (points per second).
+    max: f64,
+    recharge: f64,
+}
+
+/// A ship's settings, and its energy as it spawns.
+#[derive(Debug, Clone)]
+struct ShipEnergy {
+    settings: ShipSettings,
+    /// Its maximum energy, in points, and recharge, in points per second,
+    /// with the prizes it spawns with.
+    max: f64,
+    recharge: f64,
+}
+
+impl Energy {
+    fn full(s: &ShipEnergy, at_ms: f64, band: f64) -> Self {
+        Self {
+            points: s.max,
+            band: band * s.max,
+            at_ms,
+            max: s.max,
+            recharge: s.recharge,
+        }
+    }
+
+    /// Recharged on to `now_ms`.
+    fn at(&self, now_ms: f64) -> Self {
+        let dt = ((now_ms - self.at_ms) / 1000.0).max(0.0);
+        Self {
+            points: (self.points + self.recharge * dt).min(self.max),
+            at_ms: self.at_ms.max(now_ms),
+            ..*self
+        }
+    }
+
+    /// Spends `points` at `at_ms`: a weapon fired or a hit taken. A ship
+    /// alive afterwards had more than that, so the estimate stays above 0.
+    fn spend(&mut self, points: f64, at_ms: f64) {
+        *self = self.at(at_ms);
+        self.points = (self.points - points).max(0.0);
+    }
+
+    /// The band grown by `ms` out of view.
+    fn unseen(&mut self, ms: f64) {
+        self.band = (self.band + BAND_GROWTH * self.max * ms.max(0.0) / 1000.0).min(self.max);
+    }
+}
+
+/// The energy cost of a weapon a report shows, in points.
+fn weapon_cost(s: &ShipSettings, pos: &RemotePosition) -> Option<f64> {
+    let w = pos.weapon.and_then(remote_weapon)?;
+    let fired = match w.kind {
+        RemoteWeaponKind::Bullet | RemoteWeaponKind::BouncingBullet => Fired::Bullet {
+            level: w.level,
+            multifire: w.alternate,
+        },
+        RemoteWeaponKind::Bomb | RemoteWeaponKind::ProximityBomb if w.alternate => {
+            Fired::Mine { level: w.level }
+        }
+        RemoteWeaponKind::Bomb | RemoteWeaponKind::ProximityBomb => Fired::Bomb { level: w.level },
+        // Items cost no energy.
+        _ => return Some(0.0),
+    };
+    Some(f64::from(fire_cost(s, fired).max(0)) / 1000.0)
 }
 
 impl Track {
@@ -244,6 +363,8 @@ pub struct Perception {
     knobs: Knobs,
     tracks: BTreeMap<i16, Track>,
     rng: Rng,
+    /// The arena's ships, for the energy estimate.
+    ships: Option<Box<[ShipEnergy; 8]>>,
 }
 
 impl Perception {
@@ -252,17 +373,55 @@ impl Perception {
             knobs,
             tracks: BTreeMap::new(),
             rng: Rng::new(seed),
+            ships: None,
         }
+    }
+
+    /// Estimates the other ships' energy, by the arena's settings and the
+    /// prize seed its ships spawn with ([`Loadout::spawn`]).
+    pub fn with_ships(mut self, arena: &ArenaSettings, prize_seed: u32) -> Self {
+        self.set_ships(arena, prize_seed);
+        self
+    }
+
+    /// The arena's settings and prize seed, for the energy estimate (after
+    /// entering an arena).
+    pub fn set_ships(&mut self, arena: &ArenaSettings, prize_seed: u32) {
+        self.ships = Some(Box::new(std::array::from_fn(|i| {
+            let settings = arena.ships[i];
+            let spawn = Loadout::spawn(&settings, arena, prize_seed);
+            ShipEnergy {
+                // Recharge is in points per 10 seconds.
+                max: f64::from(spawn.stats.max_energy),
+                recharge: f64::from(spawn.stats.recharge) / 10.0,
+                settings,
+            }
+        })));
     }
 
     pub fn knobs(&self) -> Knobs {
         self.knobs
     }
 
-    /// A report of player `pid` on `freq` arrived at `now_ms`, `age_ms` old.
-    /// A report of (-1, -1) is a dead or unspawned ship.
-    pub fn report(&mut self, pid: i16, freq: i16, pos: &RemotePosition, age_ms: u32, now_ms: f64) {
+    /// A report of player `pid` on `freq`, in `ship` (0–7), arrived at
+    /// `now_ms`, `age_ms` old. A report of (-1, -1) is a dead or unspawned
+    /// ship.
+    pub fn report(
+        &mut self,
+        pid: i16,
+        freq: i16,
+        ship: u8,
+        pos: &RemotePosition,
+        age_ms: u32,
+        now_ms: f64,
+    ) {
+        let settings = self.ships.as_ref().map(|s| &s[usize::from(ship.min(7))]);
+        let spent = settings.and_then(|s| weapon_cost(&s.settings, pos));
         let t = self.tracks.entry(pid).or_default();
+        if t.ship != ship {
+            t.ship = ship;
+            t.energy = None;
+        }
         if t.held.len() >= MAX_HELD {
             t.held.pop_front();
         }
@@ -275,9 +434,24 @@ impl Perception {
             vy: f64::from(pos.y_speed) / 10.0,
             status: pos.status,
             at_ms: now_ms - f64::from(age_ms),
+            energy: pos.energy.map(f64::from),
+            spent: spent.unwrap_or(0.0),
+            fired: pos.weapon.and_then(remote_weapon).is_some(),
         };
         t.held
             .push_back((now_ms + f64::from(self.knobs.perceive_ms), seen));
+    }
+
+    /// The bot saw a hit of `damage` points land on `pid` at `now_ms`; the
+    /// brain learns it after the perceived delay. A ship it does not see is
+    /// not counted.
+    pub fn hit(&mut self, pid: i16, damage: f64, now_ms: f64) {
+        if let Some(t) = self.tracks.get_mut(&pid)
+            && t.shown.is_some()
+        {
+            t.hits
+                .push_back((now_ms + f64::from(self.knobs.perceive_ms), damage));
+        }
     }
 
     /// The zone said `pid` died, at `now_ms`; the brain learns it after the
@@ -297,19 +471,60 @@ impl Perception {
     /// shows the events whose reaction time is over.
     pub fn advance(&mut self, now_ms: f64) {
         let (react, spread) = (self.knobs.react_ms, self.knobs.react_spread_ms);
+        let ships = self.ships.as_deref();
         for t in self.tracks.values_mut() {
             while t.held.front().is_some_and(|(due, _)| *due <= now_ms) {
                 let (due, seen) = t.held.pop_front().expect("checked");
                 if t.dead_after_ms.is_some_and(|d| d <= due) && seen.x >= 0.0 {
-                    // A report perceived after the death was perceived: back.
+                    // A report perceived after the death was perceived: back,
+                    // and full.
                     t.dead_after_ms = None;
                     t.shown = None;
                     t.pending = None;
+                    t.energy = None;
+                    t.respawning = true;
                 }
                 if seen.x < 0.0 || seen.y < 0.0 {
                     t.shown = None;
                     t.pending = None;
+                    // Not in a ship: it starts full when it is back.
+                    t.energy = None;
+                    t.respawning = true;
                     continue;
+                }
+                if let Some(s) = ships.map(|s| &s[usize::from(t.ship.min(7))]) {
+                    let mut e = match t.energy {
+                        Some(e) => e,
+                        // Seen spawning: full, and sure of it.
+                        None if t.respawning => Energy::full(s, seen.at_ms, 0.0),
+                        None => Energy::full(s, seen.at_ms, FIRST_SIGHT_BAND),
+                    };
+                    // A gap in its reports is time out of view, unless it was
+                    // counted as out of the bot's awareness.
+                    if seen.at_ms - e.at_ms > REPORT_GAP_MS
+                        && t.out_since_ms.is_none()
+                        && !t.counted_out
+                    {
+                        e.unseen(seen.at_ms - e.at_ms);
+                    }
+                    match seen.energy {
+                        Some(points) => {
+                            e = Energy {
+                                points: points.min(e.max),
+                                band: 0.0,
+                                at_ms: seen.at_ms,
+                                ..e
+                            };
+                        }
+                        None => e.spend(seen.spent, seen.at_ms),
+                    }
+                    e = e.at(seen.at_ms);
+                    t.energy = Some(e);
+                }
+                t.respawning = false;
+                t.counted_out = false;
+                if seen.fired {
+                    t.fired_at_ms = Some(seen.at_ms);
                 }
                 // A ship seen for the first time is shown at once here: coming
                 // into view, which [`Perception::others`] times, is its event.
@@ -328,9 +543,18 @@ impl Perception {
                 t.show(seen);
                 t.pending = None;
             }
+            while t.hits.front().is_some_and(|(due, _)| *due <= now_ms) {
+                let (due, damage) = t.hits.pop_front().expect("checked");
+                if let Some(e) = &mut t.energy {
+                    e.spend(damage, due);
+                }
+            }
             if t.dead_after_ms.is_some_and(|d| d <= now_ms) {
                 t.shown = None;
                 t.pending = None;
+                t.energy = None;
+                t.respawning = true;
+                t.hits.clear();
             }
             if t.shown.is_none() {
                 t.in_view_at = None;
@@ -358,7 +582,14 @@ impl Perception {
                         || (s.status & status::STEALTH != 0 && d > SCREEN_PX));
                 if d > aware || hidden {
                     t.in_view_at = None;
+                    t.out_since_ms.get_or_insert(now_ms);
                     return None;
+                }
+                if let Some(since) = t.out_since_ms.take()
+                    && let Some(e) = &mut t.energy
+                {
+                    e.unseen(now_ms - since);
+                    t.counted_out = true;
                 }
                 // Coming into view is an event: the brain acts on the ship
                 // only after its reaction time.
@@ -373,6 +604,15 @@ impl Perception {
                     vx,
                     vy,
                     turn: t.turn,
+                    energy: t.energy.map(|e| {
+                        let e = e.at(now_ms);
+                        EnemyEnergy {
+                            points: e.points,
+                            band: e.band,
+                            max: e.max,
+                        }
+                    }),
+                    fired_ms_ago: t.fired_at_ms.map(|f| (now_ms - f).max(0.0)),
                 })
             })
             .collect()
@@ -407,10 +647,104 @@ mod tests {
         p.others(8000.0, 8000.0, 0, now)
     }
 
+    /// Perception with the sandbox's ships, for the energy estimate: and
+    /// the first ship's settings, maximum energy and recharge.
+    fn reckoning() -> (Perception, ShipSettings, f64, f64) {
+        let arena = ArenaSettings::sandbox();
+        let spawn = Loadout::spawn(&arena.ships[0], &arena, 5);
+        let p = Perception::new(knobs(0, 0), 1).with_ships(&arena, 5);
+        let (max, recharge) = (
+            f64::from(spawn.stats.max_energy),
+            f64::from(spawn.stats.recharge) / 10.0,
+        );
+        (p, arena.ships[0], max, recharge)
+    }
+
+    fn energy(p: &mut Perception, now: f64) -> EnemyEnergy {
+        view(p, now)[0].energy.expect("an estimate")
+    }
+
+    fn bomb_at(x: i16) -> RemotePosition {
+        let mut w = oss_proto::WeaponInfo::default();
+        w.set_kind(oss_proto::position::weapon_type::BOMB);
+        RemotePosition {
+            weapon: Some(w),
+            ..pos(x, 8000, 0, 0)
+        }
+    }
+
+    #[test]
+    fn a_ship_seen_spawning_is_full_and_loses_what_it_fires_then_recharges() {
+        let (mut p, s, max, recharge) = reckoning();
+        let cost = f64::from(s.bomb_fire_energy);
+        p.report(3, 1, 0, &pos(-1, -1, 0, 0), 0, 0.0);
+        p.report(3, 1, 0, &pos(8100, 8000, 0, 0), 0, 10.0);
+        let e = energy(&mut p, 10.0);
+        assert_eq!((e.points, e.band, e.max), (max, 0.0, max));
+        p.report(3, 1, 0, &bomb_at(8100), 0, 20.0);
+        let e = energy(&mut p, 20.0);
+        assert!((e.points - (max - cost)).abs() < 1e-6, "{e:?}");
+        assert_eq!(view(&mut p, 20.0)[0].fired_ms_ago, Some(0.0));
+        // A second later it has recharged.
+        let e = energy(&mut p, 1020.0);
+        assert!((e.points - (max - cost + recharge)).abs() < 1e-6, "{e:?}");
+    }
+
+    #[test]
+    fn a_ship_first_seen_alive_is_guessed_full_but_unsure() {
+        let (mut p, _, max, _) = reckoning();
+        p.report(3, 1, 0, &pos(8100, 8000, 0, 0), 0, 0.0);
+        let e = energy(&mut p, 0.0);
+        assert_eq!(e.points, max);
+        assert_eq!(e.band, FIRST_SIGHT_BAND * max);
+    }
+
+    #[test]
+    fn a_reported_energy_is_taken_as_it_is() {
+        let (mut p, ..) = reckoning();
+        let told = RemotePosition {
+            energy: Some(321),
+            ..pos(8100, 8000, 0, 0)
+        };
+        p.report(3, 1, 0, &told, 0, 0.0);
+        let e = energy(&mut p, 0.0);
+        assert_eq!((e.points, e.band), (321.0, 0.0));
+    }
+
+    #[test]
+    fn hits_seen_land_drain_it_and_out_of_view_the_band_grows() {
+        let (mut p, _, max, _) = reckoning();
+        p.report(3, 1, 0, &pos(-1, -1, 0, 0), 0, 0.0);
+        p.report(3, 1, 0, &pos(8100, 8000, 0, 0), 0, 0.0);
+        view(&mut p, 0.0);
+        p.hit(3, 400.0, 0.0);
+        let e = energy(&mut p, 0.0);
+        assert_eq!((e.points, e.band), (max - 400.0, 0.0));
+        // Two seconds beyond its awareness.
+        p.report(3, 1, 0, &pos(8000, 11000, 0, 0), 0, 10.0);
+        assert!(view(&mut p, 10.0).is_empty());
+        p.report(3, 1, 0, &pos(8100, 8000, 0, 0), 0, 2010.0);
+        let e = energy(&mut p, 2010.0);
+        assert!((e.band - 2.0 * BAND_GROWTH * max).abs() < 1e-6, "{e:?}");
+    }
+
+    #[test]
+    fn a_death_and_a_spawn_bring_it_back_full() {
+        let (mut p, _, max, _) = reckoning();
+        p.report(3, 1, 0, &pos(-1, -1, 0, 0), 0, 0.0);
+        p.report(3, 1, 0, &bomb_at(8100), 0, 10.0);
+        assert!(energy(&mut p, 10.0).points < max);
+        p.killed(3, 20.0);
+        assert!(view(&mut p, 20.0).is_empty());
+        p.report(3, 1, 0, &pos(8100, 8000, 0, 0), 0, 30.0);
+        let e = energy(&mut p, 30.0);
+        assert_eq!((e.points, e.band), (max, 0.0));
+    }
+
     #[test]
     fn machine_senses_show_a_report_at_once() {
         let mut p = Perception::new(Senses::Machine.knobs(), 1);
-        p.report(3, 1, &pos(8100, 8000, 0, 0), 0, 0.0);
+        p.report(3, 1, 0, &pos(8100, 8000, 0, 0), 0, 0.0);
         let v = view(&mut p, 0.0);
         assert_eq!((v.len(), v[0].x, v[0].pid), (1, 8100.0, 3));
     }
@@ -418,7 +752,7 @@ mod tests {
     #[test]
     fn a_new_ship_shows_after_the_delay_and_the_reaction_time() {
         let mut p = Perception::new(knobs(100, 300), 1);
-        p.report(3, 1, &pos(8100, 8000, 0, 0), 0, 0.0);
+        p.report(3, 1, 0, &pos(8100, 8000, 0, 0), 0, 0.0);
         // The brain looks every 10 ms.
         let first = (0..=50)
             .map(|k| f64::from(k) * 10.0)
@@ -437,14 +771,14 @@ mod tests {
         };
         let mut last = Vec::new();
         for k in 0..10 {
-            p.report(3, 1, &at(k), 0, f64::from(k) * 100.0);
+            p.report(3, 1, 0, &at(k), 0, f64::from(k) * 100.0);
             p.advance(f64::from(k) * 100.0);
             last = p.others(8000.0, 8000.0, 0, f64::from(k) * 100.0);
         }
         let o = last[0];
         assert!((o.turn - 1.0).abs() < 0.1, "{}", o.turn);
         // A bounce (the velocity reversed) is not a turn.
-        p.report(3, 1, &pos(8000, 8000, -1500, -1500), 0, 1000.0);
+        p.report(3, 1, 0, &pos(8000, 8000, -1500, -1500), 0, 1000.0);
         p.advance(1000.0);
         assert_eq!(p.others(8000.0, 8000.0, 0, 1000.0)[0].turn, 0.0);
     }
@@ -456,7 +790,7 @@ mod tests {
             p.advance(t);
             p.others(8000.0, 8000.0, 0, t)
         };
-        p.report(3, 1, &pos(8100, 8000, 0, 0), 0, 0.0);
+        p.report(3, 1, 0, &pos(8100, 8000, 0, 0), 0, 0.0);
         for t in (0..300).step_by(10) {
             assert!(near(&mut p, f64::from(t)).is_empty());
         }
@@ -476,7 +810,7 @@ mod tests {
     fn a_ship_is_carried_forward_by_its_full_age() {
         let mut p = Perception::new(knobs(100, 0), 1);
         // 200 px/s to the right, reported 50 ms old.
-        p.report(3, 1, &pos(8100, 8000, 2000, 0), 50, 1000.0);
+        p.report(3, 1, 0, &pos(8100, 8000, 2000, 0), 50, 1000.0);
         let v = view(&mut p, 1100.0);
         assert!(
             (v[0].x - 8130.0).abs() < 1e-9,
@@ -489,11 +823,11 @@ mod tests {
     #[test]
     fn small_corrections_show_after_the_delay_only() {
         let mut p = Perception::new(knobs(100, 300), 1);
-        p.report(3, 1, &pos(8100, 8000, 2000, 0), 0, 0.0);
+        p.report(3, 1, 0, &pos(8100, 8000, 2000, 0), 0, 0.0);
         for k in 0..=40 {
             view(&mut p, f64::from(k) * 10.0);
         }
-        p.report(3, 1, &pos(8190, 8000, 2100, 0), 0, 450.0);
+        p.report(3, 1, 0, &pos(8190, 8000, 2100, 0), 0, 450.0);
         let v = view(&mut p, 550.0);
         assert_eq!(v[0].vx, 210.0, "no reaction time for a small change");
     }
@@ -501,12 +835,12 @@ mod tests {
     #[test]
     fn a_change_of_course_shows_after_the_reaction_time() {
         let mut p = Perception::new(knobs(100, 300), 1);
-        p.report(3, 1, &pos(8100, 8000, 2000, 0), 0, 0.0);
+        p.report(3, 1, 0, &pos(8100, 8000, 2000, 0), 0, 0.0);
         for k in 0..=40 {
             view(&mut p, f64::from(k) * 10.0);
         }
         // Reverses at 500 ms.
-        p.report(3, 1, &pos(8200, 8000, -2000, 0), 0, 500.0);
+        p.report(3, 1, 0, &pos(8200, 8000, -2000, 0), 0, 500.0);
         let v = view(&mut p, 800.0);
         assert_eq!(v[0].vx, 200.0, "still flying the old course");
         assert!(
@@ -530,7 +864,7 @@ mod tests {
                 },
                 seed,
             );
-            p.report(3, 1, &pos(8100, 8000, 0, 0), 0, 0.0);
+            p.report(3, 1, 0, &pos(8100, 8000, 0, 0), 0, 0.0);
             (0..=400).find(|&t| !view(&mut p, f64::from(t)).is_empty())
         };
         let a = times(1).expect("shown");
@@ -543,13 +877,13 @@ mod tests {
     #[test]
     fn machine_senses_see_far_but_no_more_than_a_client_shows() {
         let mut p = Perception::new(Senses::Machine.knobs(), 1);
-        p.report(1, 1, &pos(8000, 12000, 0, 0), 0, 0.0); // 4000 px away
+        p.report(1, 1, 0, &pos(8000, 12000, 0, 0), 0, 0.0); // 4000 px away
         let mut cloaked = pos(8100, 8000, 0, 0);
         cloaked.status = status::CLOAK;
-        p.report(2, 1, &cloaked, 0, 0.0);
+        p.report(2, 1, 0, &cloaked, 0, 0.0);
         let mut stealth_far = pos(8800, 8000, 0, 0);
         stealth_far.status = status::STEALTH;
-        p.report(3, 1, &stealth_far, 0, 0.0);
+        p.report(3, 1, 0, &stealth_far, 0, 0.0);
         let pids: Vec<i16> = view(&mut p, 0.0).iter().map(|o| o.pid).collect();
         assert_eq!(pids, vec![1]);
     }
@@ -586,17 +920,17 @@ mod tests {
             },
             1,
         );
-        p.report(1, 1, &pos(8000, 9500, 0, 0), 0, 0.0); // 1500 px: beyond awareness
+        p.report(1, 1, 0, &pos(8000, 9500, 0, 0), 0, 0.0); // 1500 px: beyond awareness
         let mut cloaked = pos(8100, 8000, 0, 0);
         cloaked.status = status::CLOAK;
-        p.report(2, 1, &cloaked, 0, 0.0);
+        p.report(2, 1, 0, &cloaked, 0, 0.0);
         let mut stealth_far = pos(8800, 8000, 0, 0);
         stealth_far.status = status::STEALTH;
-        p.report(3, 1, &stealth_far, 0, 0.0); // off screen: only a radar would show it
+        p.report(3, 1, 0, &stealth_far, 0, 0.0); // off screen: only a radar would show it
         let mut stealth_near = pos(8300, 8000, 0, 0);
         stealth_near.status = status::STEALTH;
-        p.report(4, 1, &stealth_near, 0, 0.0);
-        p.report(5, 0, &cloaked, 0, 0.0); // a cloaked teammate
+        p.report(4, 1, 0, &stealth_near, 0, 0.0);
+        p.report(5, 0, 0, &cloaked, 0, 0.0); // a cloaked teammate
         let pids: Vec<i16> = view(&mut p, 0.0).iter().map(|o| o.pid).collect();
         assert_eq!(pids, vec![4, 5]);
     }
@@ -604,7 +938,7 @@ mod tests {
     #[test]
     fn a_death_hides_the_ship_until_it_is_back() {
         let mut p = Perception::new(knobs(100, 0), 1);
-        p.report(3, 1, &pos(8100, 8000, 0, 0), 0, 0.0);
+        p.report(3, 1, 0, &pos(8100, 8000, 0, 0), 0, 0.0);
         assert_eq!(view(&mut p, 100.0).len(), 1);
         p.killed(3, 200.0);
         assert_eq!(
@@ -613,7 +947,7 @@ mod tests {
             "the death is not perceived yet"
         );
         assert!(view(&mut p, 300.0).is_empty());
-        p.report(3, 1, &pos(9000, 8000, 0, 0), 0, 1000.0);
+        p.report(3, 1, 0, &pos(9000, 8000, 0, 0), 0, 1000.0);
         assert_eq!(view(&mut p, 1100.0)[0].x, 9000.0);
         p.forget(3);
         assert!(view(&mut p, 1200.0).is_empty());
@@ -643,7 +977,7 @@ mod tests {
             for t in (0..1000).step_by(10) {
                 for (at, r) in &stream {
                     if *at == t {
-                        p.report(3, 1, r, 0, f64::from(t));
+                        p.report(3, 1, 0, r, 0, f64::from(t));
                     }
                 }
                 p.advance(f64::from(t));

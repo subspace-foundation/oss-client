@@ -19,8 +19,9 @@ pub mod report;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use oss_proto::WeaponInfo;
 use oss_session::RemotePosition;
-use oss_session::sim::{remote_state, remote_weapon};
+use oss_session::sim::{remote_state, remote_weapon, weapon_for};
 use oss_sim::fixed::Rng;
 use oss_sim::{ArenaSettings, Event, Fired, ShipInput, TileMap, World, fire_cost};
 
@@ -48,6 +49,8 @@ pub struct Net {
     pub jitter_ms: u32,
     /// The share of position reports lost, 0 to 1. Kills always arrive.
     pub loss: f64,
+    /// Whether reports carry the ship's energy, as a zone may send it.
+    pub energy: bool,
 }
 
 impl Default for Net {
@@ -56,6 +59,7 @@ impl Default for Net {
             delay_ms: 50,
             jitter_ms: 10,
             loss: 0.0,
+            energy: false,
         }
     }
 }
@@ -126,8 +130,8 @@ The same seed gives the same fights.
                       the pilot's number: everyone fights everyone), and for
                       a brain senses=human|machine, perceive_ms, react_ms,
                       react_spread_ms, aware_px, aim=lead|plain, the aim
-                      settings (aim_error, lead, accel, reserve, weapons)
-                      and dodge_ms, dodge_candidates.
+                      settings (aim_error, lead, accel, reserve, weapons),
+                      dodge_ms, dodge_candidates and goals=on|off.
   --map <map>         open (default), pillars, corridors, bounce, or a .lvl
   --conf <file>       Arena settings from a zone's .conf (default: the
                       simulation's own)
@@ -137,6 +141,8 @@ The same seed gives the same fights.
   --delay-ms <ms>     The network's one-way delay between pilots (default 50)
   --jitter-ms <ms>    How much it varies either way (default 10)
   --loss <share>      The share of position reports lost, 0 to 1 (default 0)
+  --report-energy     Reports carry each ship's energy, as some zones send
+                      it (by default brains estimate it)
   -h, --help          Show this help
 
 oss-bot bench ladder rates pilots against each other: oss-bot bench ladder --help";
@@ -181,6 +187,7 @@ pub fn cli(args: impl IntoIterator<Item = String>) -> Result<Option<ladder::Outc
                     .filter(|l| (0.0..=1.0).contains(l))
                     .ok_or("--loss must be 0 to 1")?
             }
+            "--report-energy" => net.energy = true,
             other => return Err(format!("bench: unknown argument {other}")),
         }
     }
@@ -267,10 +274,16 @@ enum Msg {
     Report {
         pid: u16,
         freq: u16,
+        ship: u8,
         pos: RemotePosition,
         sent: u32,
     },
     Killed(u16),
+    /// A hit was seen to land on the ship: damage in points.
+    Hit {
+        pid: u16,
+        damage: u32,
+    },
 }
 
 /// One fight; each pilot's counts, in the order given.
@@ -287,6 +300,8 @@ pub fn fight(
         world.spawn_radius = r;
     }
     let mut drivers = Vec::with_capacity(pilots.len());
+    // The map, shared by the brains, for sight and room.
+    let map = std::sync::Arc::new(world.map.clone());
     for (i, p) in pilots.iter().enumerate() {
         let id = i as u16;
         let index = match &p.kind {
@@ -306,10 +321,15 @@ pub fn fight(
                     behaviour,
                     knobs,
                     aim,
+                    goals,
                     ..
                 } => Some((
                     {
-                        let b = Brain::new(behaviour.clone(), None).expect("chase needs no map");
+                        let mut b =
+                            Brain::new(behaviour.clone(), None).expect("chase needs no map");
+                        if *goals {
+                            b = b.with_goals(Some(map.clone()));
+                        }
                         match aim {
                             Some(k) => b.with_arms(
                                 arms_of(&world, index),
@@ -319,7 +339,8 @@ pub fn fight(
                             None => b,
                         }
                     },
-                    Perception::new(*knobs, pilot_seed.rotate_left(7) | 1),
+                    Perception::new(*knobs, pilot_seed.rotate_left(7) | 1)
+                        .with_ships(&world.settings, world.prize_seed),
                 )),
                 _ => None,
             },
@@ -371,10 +392,21 @@ pub fn fight(
                     Msg::Report {
                         pid,
                         freq,
+                        ship,
                         pos,
                         sent,
-                    } => perception.report(pid as i16, freq as i16, &pos, (t - sent) * 10, now_ms),
+                    } => perception.report(
+                        pid as i16,
+                        freq as i16,
+                        ship,
+                        &pos,
+                        (t - sent) * 10,
+                        now_ms,
+                    ),
                     Msg::Killed(pid) => perception.killed(pid as i16, now_ms),
+                    Msg::Hit { pid, damage } => {
+                        perception.hit(pid as i16, f64::from(damage), now_ms)
+                    }
                 }
             }
         }
@@ -431,6 +463,15 @@ pub fn fight(
 
         // What happened.
         let mut hit_by: BTreeSet<(usize, usize)> = BTreeSet::new();
+        // A ship that fires sends a report with the weapon at once.
+        let mut fired_now: BTreeMap<usize, WeaponInfo> = BTreeMap::new();
+        for e in &events {
+            for (i, s) in world.ships.iter().enumerate() {
+                if let Some(w) = weapon_for(e, s) {
+                    fired_now.insert(i, w);
+                }
+            }
+        }
         for e in &events {
             match *e {
                 Event::FiredGun {
@@ -460,6 +501,14 @@ pub fn fight(
                         metrics[s].self_damage += u64::from(damage);
                     }
                     hit_by.insert((s, o));
+                    // Every brain sees the hit land (if it sees the ship).
+                    for (j, d) in drivers.iter().enumerate() {
+                        if j != s && d.brain.is_some() {
+                            seq += 1;
+                            let at = t + net.delay_ms.div_ceil(10);
+                            inbox.insert((at, seq), (j, Msg::Hit { pid: ship, damage }));
+                        }
+                    }
                     if s != o && o < metrics.len() {
                         metrics[s].near_hits += 1;
                         metrics[o].damage_dealt += u64::from(damage);
@@ -568,10 +617,11 @@ pub fn fight(
 
         // Position reports, staggered by ship, over the network.
         for (i, ship) in world.ships.iter().enumerate() {
-            if !(t + i as u32).is_multiple_of(SEND_TICKS) {
+            let weapon = fired_now.get(&i).copied();
+            if !(t + i as u32).is_multiple_of(SEND_TICKS) && weapon.is_none() {
                 continue;
             }
-            let pos = report_of(ship);
+            let pos = report_of(ship, weapon, net.energy);
             for (j, d) in drivers.iter().enumerate() {
                 if j == i || d.brain.is_none() {
                     continue;
@@ -593,6 +643,7 @@ pub fn fight(
                         Msg::Report {
                             pid: ship.id,
                             freq: ship.freq,
+                            ship: ship.kind,
                             pos,
                             sent: t,
                         },
@@ -623,8 +674,9 @@ fn fired(world: &World, metrics: &mut [Metrics], ship: u16, what: Fired) {
     m.energy_spent += (cost.max(0) / 1000) as u64;
 }
 
-/// A ship as its position report says it: dead ships are nowhere.
-fn report_of(ship: &oss_sim::Ship) -> RemotePosition {
+/// A ship as its position report says it, with the `weapon` it fired and,
+/// with `energy`, its energy: dead ships are nowhere.
+fn report_of(ship: &oss_sim::Ship, weapon: Option<WeaponInfo>, energy: bool) -> RemotePosition {
     if !ship.is_alive() {
         return RemotePosition {
             x: -1,
@@ -641,6 +693,8 @@ fn report_of(ship: &oss_sim::Ship) -> RemotePosition {
         rotation: p.rotation,
         status: p.status,
         bounty: p.bounty,
+        energy: energy.then(|| ship.energy_points().clamp(0, i32::from(u16::MAX)) as u16),
+        weapon,
         ..Default::default()
     }
 }
@@ -670,6 +724,7 @@ fn pilot_input(
             let r = d.rng.next_u32();
             let (brain, perception) = d.brain.as_mut().expect("a brain pilot has one");
             brain.set_arms(arms_of(world, i));
+            brain.set_threat(d.dodge.as_ref().is_some_and(Dodger::dodging));
             perception.advance(now_ms);
             let me = Me::from_ship(ship, ship.freq as i16);
             let others = perception.others(me.x, me.y, me.freq, now_ms);

@@ -88,7 +88,7 @@ oss-bot bench --pilot brain --pilot brain,senses=machine --pilot jink --pilot st
 
 Each `--pilot` is a ship and who flies it:
 
-- `brain`: the bot's brain, seeing the others through its perception. Its options set the senses, the aim (`aim_error`, `lead`, `accel`, `reserve`, `weapons`, as the bot's own `--aim-error` and so on) and the dodging (`dodge_ms`, `dodge_candidates`), and `aim=plain` gives the plain aim from before lead aim, to compare against;
+- `brain`: the bot's brain, seeing the others through its perception. Its options set the senses, the aim (`aim_error`, `lead`, `accel`, `reserve`, `weapons`, as the bot's own `--aim-error` and so on) the dodging (`dodge_ms`, `dodge_candidates`) and the goals (`goals=on|off`), and `aim=plain` gives the plain aim from before lead aim, to compare against;
 - `straight`, `circle` or `jink`: scripted pilots;
 - `stand`: a turret;
 - `probe:<manoeuvre>`: a `--manoeuvre`;
@@ -96,7 +96,9 @@ Each `--pilot` is a ship and who flies it:
 
 The maps are built in: `open`, `pillars`, `corridors` and `bounce`, each a closed room. A `.lvl`
 file works too, and `--conf` takes a zone's arena settings. Position reports cross a simulated
-network (`--delay-ms`, `--jitter-ms`, `--loss`).
+network (`--delay-ms`, `--jitter-ms`, `--loss`). A ship that fires sends a report with the weapon at
+once, as a client does, and `--report-energy` makes reports carry each ship's energy, as some zones
+send it.
 
 For each pilot the report shows:
 
@@ -123,6 +125,35 @@ the bot could know of: its own, and others' once they are older than its percept
 reaction time, so a slower bot dodges later. While one of its own bombs is in flight it looks far
 enough ahead to keep out of the blast, and it holds back a bomb that would go off on itself.
 `--dodge-ms 0` turns dodging off. It costs well under 1% of a core per bot.
+
+### Goals
+
+A brain picks a goal about every 100 ms. It scores each one from what it believes, and the goal it
+already has gets a small bonus so the bot doesn't flip between two:
+
+- **Engage** a target: it has energy above its reserve, or the target is weak enough to finish.
+  The target is the best mix of near, low on estimated energy, alone, and having fired at it lately.
+- **Retreat and recharge:**
+  - when it triggers:
+    - its energy falls under its reserve;
+    - it is outnumbered near it;
+    - or, under half energy, its target clearly has more energy than it.
+  - what it does: it backs away from the nearest enemy, still facing it, and holds fire until it
+    has recharged well past its reserve.
+- **Reposition:** with its target behind a wall, it flies to a nearby spot that can see it.
+- **Evade:** with a shot coming and no target to aim at, it holds its course and lets the dodger move
+  it. With a target, it fights on while the dodger dodges.
+- **Its behaviour:** roam, or for `--guard`, keep to its region. `--guard` engages only enemies in its
+  region. `--patrol` keeps its route and holds fire under its reserve.
+
+Enemy energy is estimated as a player would reckon it:
+- a report's energy field, when the zone sends one, is used as it is;
+- otherwise a ship starts full when it spawns, with the prizes ships spawn with;
+- it loses the cost of each weapon it is seen to fire, and the damage of each hit seen to land;
+- it recharges by its ship's settings.
+
+The estimate has an uncertainty band, which grows while the ship is out of view. `--goals off`
+keeps a brain to its behaviour alone.
 
 ### The ladder and the CI suite
 

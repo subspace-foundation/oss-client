@@ -14,6 +14,7 @@ use oss_session::security::{
     Identities, MechanismRegistry, SecurityMode, client_handshake, context, fingerprint,
 };
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use oss_bot::aim::{AimKnobs, Arms};
@@ -139,6 +140,8 @@ Options:
   --dodge-ms <ms>        How far ahead the brain looks to dodge shots and
                          walls, 0 (no dodging) to 2000 (default 600)
   --dodge-candidates <n> How many manoeuvres it tries, 2 to 16 (default 16)
+  --goals on|off         Whether the brain chooses goals: engage, evade,
+                         retreat and recharge, reposition (default on)
   --trace <file>         Write every position sent and received, with the
                          wall clock, as CSV (one bot only; see
                          docs/latency-audit.md)
@@ -203,6 +206,8 @@ struct Options {
     aim: AimKnobs,
     /// How the brain looks ahead to dodge (`--dodge-ms`, `--dodge-candidates`).
     dodge: DodgeKnobs,
+    /// Whether the brain chooses goals (`--goals`).
+    goals: bool,
     trace: Option<PathBuf>,
     poll: Duration,
 }
@@ -274,6 +279,7 @@ fn parse_args(
         senses_over: Overrides::default(),
         aim: AimKnobs::default(),
         dodge: DodgeKnobs::default(),
+        goals: true,
         trace: None,
         poll: Duration::from_millis(5),
     };
@@ -414,6 +420,13 @@ fn parse_args(
                     .set(&a[2..].replace('-', "_"), &v)
                     .map_err(|e| format!("--{}", e.replace('_', "-")))?
             }
+            "--goals" => {
+                o.goals = match value("--goals")?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("--goals must be on or off".into()),
+                }
+            }
             "--dodge-ms" | "--dodge-candidates" => {
                 let v = value(&a)?;
                 o.dodge
@@ -484,6 +497,8 @@ struct Bot {
     aim: (AimKnobs, u32),
     /// How its brain looks ahead to dodge ([`oss_bot::dodge`]).
     dodger: Dodger,
+    /// Whether its brain chooses goals ([`oss_bot::goals`]).
+    goals: bool,
     world: Option<World>,
     rng: Rng,
     chatted: bool,
@@ -784,7 +799,8 @@ impl Bot {
                         && let Some(p) = self.session.player(pid)
                     {
                         let now = self.driver.now_ms() as f64;
-                        self.perception.report(pid, p.freq, &pos, age * 10, now);
+                        self.perception
+                            .report(pid, p.freq, p.ship, &pos, age * 10, now);
                     }
                     if let Some(w) = self.world.as_mut() {
                         arena::apply_report(w, me, pid, &pos, age, &mut Vec::new());
@@ -1030,11 +1046,17 @@ impl Bot {
         }
         let s = &world.ships[0];
         let arms = Arms::new(&world.settings, s.kind, s.guns, s.bombs);
+        self.perception.set_ships(&world.settings, world.prize_seed);
+        let map = self.goals.then(|| Arc::new(world.map.clone()));
         self.world = Some(world);
         let (knobs, seed) = self.aim;
         self.brain = b.map(|b| {
             Brain::new(b.clone(), self.map.as_deref())
                 .map(|b| b.with_arms(arms, knobs, seed))
+                .map(|b| match map {
+                    Some(m) => b.with_goals(Some(m)),
+                    None => b,
+                })
                 .map_err(|e| {
                     // Every bot says it: each may be in a different arena.
                     log::error!("{}: {e}; holding still", self.label);
@@ -1079,6 +1101,7 @@ impl Bot {
                     let s = &world.ships[0];
                     brain.set_arms(Arms::new(&world.settings, s.kind, s.guns, s.bombs));
                     let me = behave::Me::from_ship(s, freq);
+                    brain.set_threat(self.dodger.dodging());
                     // A chasing bot with no enemy roams.
                     let chosen = brain
                         .input(&me, &others)
@@ -1122,6 +1145,13 @@ impl Bot {
             for ev in &events {
                 if fired.is_none() {
                     fired = weapon_for(ev, &world.ships[0]);
+                }
+                // A hit seen to land on another ship, for its energy.
+                if let oss_sim::Event::ShipHit { ship, damage, .. } = *ev
+                    && ship != world.ships[0].id
+                {
+                    self.perception
+                        .hit(ship as i16, f64::from(damage), self.last_step_ms as f64);
                 }
             }
             let me = world.ships[0].id;
@@ -1375,6 +1405,7 @@ fn main() {
             map: None,
             green_seed: 0,
             aim: (opts.aim, seed.rotate_left(13) | 1),
+            goals: opts.goals,
             dodger: Dodger::new(opts.dodge, {
                 let k = opts.perception();
                 f64::from(k.perceive_ms + k.react_ms)
@@ -1800,6 +1831,14 @@ mod tests {
     }
 
     #[test]
+    fn goals_are_on_unless_turned_off() {
+        assert!(parse("--server x:1").unwrap().unwrap().goals);
+        assert!(!parse("--server x:1 --goals off").unwrap().unwrap().goals);
+        assert!(parse("--server x:1 --goals on").unwrap().unwrap().goals);
+        assert!(parse("--server x:1 --goals maybe").is_err());
+    }
+
+    #[test]
     fn perception_defaults_to_human_and_takes_each_setting_over_its_profile() {
         let o = parse("--server x:1").unwrap().unwrap();
         assert_eq!(o.perception(), Knobs::default());
@@ -1945,6 +1984,7 @@ mod tests {
             vx: 0.0,
             vy: 0.0,
             turn: 0.0,
+            ..Default::default()
         };
         let mut brain = Brain::new(Behaviour::Chase, None).expect("brain");
         let world = fly_for(&mut brain, 3_000, &[enemy]);
