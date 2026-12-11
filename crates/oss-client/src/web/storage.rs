@@ -103,8 +103,6 @@ fn maps_area(server: &str) -> String {
 /// The settings area and the settings file's name in it.
 pub(crate) const SETTINGS: (&str, &str) = ("settings", "settings.toml");
 
-/// The most the page keeps of packs and maps, in bytes, all zones together.
-const MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Packs and maps unused for this long are dropped.
 const MAX_AGE_MS: u64 = 60 * 24 * 60 * 60 * 1000;
 
@@ -120,11 +118,22 @@ pub fn storage_areas() -> Vec<String> {
     areas
 }
 
+/// The most the page keeps of packs and maps, in bytes, all zones together:
+/// 256 MiB ([`oss_session::store::BROWSER_MAX_BYTES`]), or `allowed` when the
+/// browser leaves less room than that (a negative or unknown `allowed`: the
+/// browser didn't say).
+#[wasm_bindgen]
+pub fn storage_limit(allowed: f64) -> f64 {
+    let allowed = (allowed.is_finite() && allowed >= 0.0).then_some(allowed as u64);
+    oss_session::store::browser_limit(allowed) as f64
+}
+
 /// What the page should drop before the game starts, given every entry it
-/// keeps (`areas[i]`, `keys[i]`, `lens[i]` bytes, last used `used[i]`):
+/// keeps (`areas[i]`, `keys[i]`, `lens[i]` bytes, last used `used[i]`) and the
+/// room the browser leaves for them (`allowed`, see [`storage_limit`]):
 /// indexes into those lists. Anything unused for 60 days goes, then the
-/// least recently used until packs and maps fit in 64 MiB. The settings are
-/// never dropped.
+/// least recently used until packs and maps fit in 256 MiB, or what the
+/// browser allows. The settings are never dropped.
 #[wasm_bindgen]
 pub fn storage_evictions(
     areas: Vec<String>,
@@ -132,6 +141,7 @@ pub fn storage_evictions(
     lens: Vec<f64>,
     used: Vec<f64>,
     now_ms: f64,
+    allowed: f64,
 ) -> Vec<u32> {
     let ms = |v: f64| {
         if v.is_finite() && v > 0.0 {
@@ -152,7 +162,8 @@ pub fn storage_evictions(
             used_ms: used.get(i).copied().map_or(0, ms),
         });
     }
-    oss_session::store::evictions(&entries, ms(now_ms), MAX_BYTES, MAX_AGE_MS)
+    let max_bytes = storage_limit(allowed) as u64;
+    oss_session::store::evictions(&entries, ms(now_ms), max_bytes, MAX_AGE_MS)
         .into_iter()
         .filter_map(|j| u32::try_from(index[j]).ok())
         .collect()

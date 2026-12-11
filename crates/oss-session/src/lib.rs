@@ -949,8 +949,10 @@ pub struct Session {
     pack_settings: pack_settings::State,
     /// Where downloaded packs are kept ([`Session::set_pack_cache`]).
     pack_cache: Option<pack::PackCache>,
-    /// Hashes asked for with `PACK_WANT` and not yet answered.
-    packs_wanted: std::collections::BTreeSet<[u8; 32]>,
+    /// Hashes asked for with `PACK_WANT` and not yet answered, with when
+    /// they were asked for (ms, the session's clock), for the download time
+    /// the session logs.
+    packs_wanted: std::collections::BTreeMap<[u8; 32], u64>,
     /// Hashes that failed on this connection: not asked for again.
     packs_failed: std::collections::BTreeSet<[u8; 32]>,
 }
@@ -2564,7 +2566,7 @@ impl Session {
         listed.sort_by_key(|p| !p.required);
         for listing in listed {
             let sha = listing.pack.sha256;
-            if self.packs_failed.contains(&sha) || self.packs_wanted.contains(&sha) {
+            if self.packs_failed.contains(&sha) || self.packs_wanted.contains_key(&sha) {
                 continue;
             }
             let cached = self
@@ -2583,7 +2585,7 @@ impl Session {
             let want = ext::Frame::control(ext::Message::PackWant { sha256: sha });
             match want.encode(ext::Via::DATAGRAM) {
                 Ok(bytes) => {
-                    self.packs_wanted.insert(sha);
+                    self.packs_wanted.insert(sha, self.last_now_ms);
                     self.send_bytes(&bytes, true);
                 }
                 Err(e) => log::warn!("could not ask for pack {}: {e}", listing.pack.id),
@@ -2591,27 +2593,29 @@ impl Session {
         }
     }
 
-    /// The listing of a pack this session asked for, taking it off the
-    /// wanted list; `None` for an archive nobody asked for.
-    fn answered(&mut self, sha256: &[u8; 32]) -> Option<ext::AckPack> {
-        if !self.packs_wanted.remove(sha256) {
+    /// The listing of a pack this session asked for, and when it asked
+    /// (ms), taking it off the wanted list; `None` for an archive nobody
+    /// asked for.
+    fn answered(&mut self, sha256: &[u8; 32]) -> Option<(ext::AckPack, u64)> {
+        let Some(wanted_ms) = self.packs_wanted.remove(sha256) else {
             log::debug!(
                 "dropped an answer for pack {}: not asked for",
                 pack::hex(sha256)
             );
             return None;
-        }
+        };
         self.ext_grant
             .as_ref()?
             .packs
             .iter()
             .find(|p| p.pack.sha256 == *sha256)
             .cloned()
+            .map(|listing| (listing, wanted_ms))
     }
 
     /// `PACK_BLOB`: hash first, then the archive checks, then the cache.
     fn on_pack_blob(&mut self, sha256: [u8; 32], zip: &[u8]) {
-        let Some(listing) = self.answered(&sha256) else {
+        let Some((listing, wanted_ms)) = self.answered(&sha256) else {
             return;
         };
         if pack::sha256(zip) != sha256 {
@@ -2623,6 +2627,31 @@ impl Session {
         }
         match pack::validate_archive(zip, pack::API_VERSION, ext::PROTO) {
             Ok(found) => {
+                // How long the download took, for docs/pack-downloads.md and
+                // scripts/pack-download-e2e.sh: from PACK_WANT to the checked
+                // archive, with the limits the zone sends with: a granted
+                // max_datagram's, or a core peer's (512 B, 24 in flight).
+                let (max_datagram, window) = match self.max_datagram() {
+                    Some(n) => {
+                        let l = Limits::granted(n);
+                        (l.max_datagram, l.window as usize)
+                    }
+                    None => {
+                        let c = Config::server();
+                        (c.max_send, c.send_window)
+                    }
+                };
+                log::info!(
+                    "pack {} {}.{}.{} downloaded: {} bytes in {} ms from PACK_WANT to the checked archive (datagrams up to {} B, window {})",
+                    listing.pack.id,
+                    listing.pack.version[0],
+                    listing.pack.version[1],
+                    listing.pack.version[2],
+                    zip.len(),
+                    self.last_now_ms.saturating_sub(wanted_ms),
+                    max_datagram,
+                    window,
+                );
                 if let Some(cache) = self.pack_cache.as_ref()
                     && let Err(e) = cache.store(&sha256, zip)
                 {
@@ -2640,7 +2669,7 @@ impl Session {
 
     /// `PACK_UNAVAILABLE`: the pack stays inactive.
     fn on_pack_unavailable(&mut self, sha256: [u8; 32], reason: u8) {
-        let Some(listing) = self.answered(&sha256) else {
+        let Some((listing, _)) = self.answered(&sha256) else {
             return;
         };
         let why = match reason {
