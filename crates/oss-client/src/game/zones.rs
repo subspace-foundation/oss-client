@@ -595,6 +595,66 @@ mod tests {
         assert_eq!(l.server, typed, "a typed address wins");
     }
 
+    /// oss-client#378: a name and the list's suggestion don't connect. Enter
+    /// asks for a pick and focuses the list; picking a row or typing an
+    /// address connects; an empty name on a cold install still flies offline,
+    /// and the built-in local address still connects.
+    #[test]
+    fn enter_asks_for_a_zone_the_player_did_not_pick() {
+        use super::super::login::{Choice, Field, PICK_A_ZONE};
+        let base = || Box::new(Login::default().into_base());
+        let mut b = ZoneBrowser::open(&[]);
+        b.add(vec![
+            zone("Busy", "127.0.0.1:6002", 40),
+            zone("Quiet", "127.0.0.1:6001", 1),
+        ]);
+
+        let mut l = Login::load(None, None, base());
+        b.lead(&mut l);
+        assert!(l.zone_unchosen());
+        l.name = "Pilot".into();
+        assert!(l.input(&keys(&[KeyCode::Enter]), false).is_none());
+        assert_eq!(l.error.as_deref(), Some(PICK_A_ZONE));
+        assert_eq!(l.focused(), Field::Zones);
+        assert!(l.play().is_none(), "the Fly button asks too");
+
+        // Enter on the list picks the row, then plays it.
+        let enter = keys(&[KeyCode::Enter]);
+        b.form_keys(&mut l, &enter);
+        assert!(!l.zone_unchosen());
+        match l.input(&enter, false) {
+            Some(Choice::Connect(o)) => assert_eq!(o.server, "127.0.0.1:6002"),
+            other => panic!("expected a connect, got {other:?}"),
+        }
+
+        // A typed address is the player's own.
+        let mut typed = Login::load(None, None, base());
+        b.lead(&mut typed);
+        typed.name = "Pilot".into();
+        typed.focus_on(Field::Server);
+        typed.input(&keys(&[KeyCode::Backspace]), false);
+        assert!(matches!(
+            typed.input(&enter, false),
+            Some(Choice::Connect(_))
+        ));
+
+        // No zones listed: the built-in local address connects as before.
+        let mut local = Login::load(None, None, base());
+        ZoneBrowser::open(&[]).lead(&mut local);
+        local.name = "Pilot".into();
+        assert!(!local.zone_unchosen());
+        assert!(matches!(
+            local.input(&enter, false),
+            Some(Choice::Connect(_))
+        ));
+
+        // A cold install with no name: Enter still flies offline.
+        let missing = std::env::temp_dir().join(format!("oss-378-{}.ini", std::process::id()));
+        let mut cold = Login::load(Some(&missing), None, base());
+        b.lead(&mut cold);
+        assert!(matches!(cold.input(&enter, false), Some(Choice::Sandbox)));
+    }
+
     /// A saved address wins over the list from the start.
     #[test]
     fn a_saved_address_is_not_led_by_the_list() {

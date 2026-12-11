@@ -813,6 +813,11 @@ impl Lobby {
                 "Practice offline".to_string(),
                 "Type a name to play a zone".to_string(),
             ),
+            // Only the list's suggestion: Fly asks for a pick rather than
+            // going there.
+            Some(z) if login.zone_unchosen() => {
+                (z.name.clone(), "Suggested: pick a zone to play".to_string())
+            }
             Some(z) => (
                 z.name.clone(),
                 format!(
