@@ -40,6 +40,10 @@ pub enum PilotKind {
         /// Whether it chooses goals ([`crate::goals`]): `goals=off` keeps it
         /// to its behaviour, as before goals.
         goals: bool,
+        /// Whether it routes round walls ([`crate::path`]) and knows the map
+        /// for its shots: `pathing=off` flies straight and shoots blind, as
+        /// before.
+        pathing: bool,
     },
     Script(Script),
     /// One of oss-bot's measuring manoeuvres (`--manoeuvre`), firing every
@@ -82,6 +86,7 @@ impl PilotSpec {
         let (mut aim, mut plain, mut aimed) = (AimKnobs::default(), false, false);
         let mut dodge = DodgeKnobs::default();
         let mut goals = true;
+        let mut pathing = true;
         for opt in parts {
             let (k, v) = opt
                 .split_once('=')
@@ -133,6 +138,14 @@ impl PilotSpec {
                     };
                     aimed = true;
                 }
+                "pathing" => {
+                    pathing = match v {
+                        "on" => true,
+                        "off" => false,
+                        _ => return Err(bad()),
+                    };
+                    aimed = true;
+                }
                 k if DodgeKnobs::NAMES.contains(&k) => {
                     dodge
                         .set(k, v)
@@ -153,6 +166,7 @@ impl PilotSpec {
                 aim: (!plain).then_some(aim),
                 dodge,
                 goals,
+                pathing,
             },
             ("straight", "") => PilotKind::Script(Script::Straight),
             ("circle", "") => PilotKind::Script(Script::Circle),
@@ -170,7 +184,7 @@ impl PilotSpec {
         };
         if (over != Default::default() || aimed) && !matches!(kind, PilotKind::Brain { .. }) {
             return Err(format!(
-                "--pilot {text}: perception, aim, dodge and goal settings are for a brain"
+                "--pilot {text}: perception, aim, dodge, goal and pathing settings are for a brain"
             ));
         }
         Ok(Self {

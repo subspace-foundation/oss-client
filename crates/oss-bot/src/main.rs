@@ -137,11 +137,15 @@ Options:
                          (default 0.3)
   --weapons <which>      gun, gun,bombs (bombs when no gun shot is good) or
                          value (the most damage per energy; default)
+  --bounces <n>          Wall bounces a bounce shot may make, where shots
+                         bounce: 0 (none) to 2 (default 2)
   --dodge-ms <ms>        How far ahead the brain looks to dodge shots and
                          walls, 0 (no dodging) to 2000 (default 600)
   --dodge-candidates <n> How many manoeuvres it tries, 2 to 16 (default 16)
   --goals on|off         Whether the brain chooses goals: engage, evade,
                          retreat and recharge, reposition (default on)
+  --pathing on|off       Whether the brain routes round walls and holds
+                         shots a wall would stop (default on)
   --trace <file>         Write every position sent and received, with the
                          wall clock, as CSV (one bot only; see
                          docs/latency-audit.md)
@@ -208,6 +212,8 @@ struct Options {
     dodge: DodgeKnobs,
     /// Whether the brain chooses goals (`--goals`).
     goals: bool,
+    /// Whether the brain routes round walls (`--pathing`).
+    pathing: bool,
     trace: Option<PathBuf>,
     poll: Duration,
 }
@@ -280,6 +286,7 @@ fn parse_args(
         aim: AimKnobs::default(),
         dodge: DodgeKnobs::default(),
         goals: true,
+        pathing: true,
         trace: None,
         poll: Duration::from_millis(5),
     };
@@ -414,7 +421,7 @@ fn parse_args(
                     .map(Some)
                     .ok_or("--aware-px must be pixels, 1 to 16384")?
             }
-            "--aim-error" | "--lead" | "--accel" | "--reserve" | "--weapons" => {
+            "--aim-error" | "--lead" | "--accel" | "--reserve" | "--weapons" | "--bounces" => {
                 let v = value(&a)?;
                 o.aim
                     .set(&a[2..].replace('-', "_"), &v)
@@ -425,6 +432,13 @@ fn parse_args(
                     "on" => true,
                     "off" => false,
                     _ => return Err("--goals must be on or off".into()),
+                }
+            }
+            "--pathing" => {
+                o.pathing = match value("--pathing")?.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("--pathing must be on or off".into()),
                 }
             }
             "--dodge-ms" | "--dodge-candidates" => {
@@ -499,6 +513,8 @@ struct Bot {
     dodger: Dodger,
     /// Whether its brain chooses goals ([`oss_bot::goals`]).
     goals: bool,
+    /// Whether its brain routes round walls ([`oss_bot::path`]).
+    pathing: bool,
     world: Option<World>,
     rng: Rng,
     chatted: bool,
@@ -1045,9 +1061,17 @@ impl Bot {
             arena::set_player_ship(&mut world, pid, p.pid, p.ship, p.freq);
         }
         let s = &world.ships[0];
-        let arms = Arms::new(&world.settings, s.kind, s.guns, s.bombs);
+        let arms = Arms::new(&world.settings, s.kind, s.guns, s.bombs)
+            .bouncing(s.has(oss_sim::cap::BOUNCING_BULLETS));
+        let radius = world.settings.ships[usize::from(s.kind.min(7))].radius_pixels();
         self.perception.set_ships(&world.settings, world.prize_seed);
-        let map = self.goals.then(|| Arc::new(world.map.clone()));
+        let tiles = Arc::new(world.map.clone());
+        let map = self.goals.then(|| tiles.clone());
+        // The path grid, once per map.
+        let grid = self
+            .pathing
+            .then(|| Arc::new(oss_bot::path::PathGrid::new(&tiles, radius)));
+        let pathing = self.pathing;
         self.world = Some(world);
         let (knobs, seed) = self.aim;
         self.brain = b.map(|b| {
@@ -1057,6 +1081,7 @@ impl Bot {
                     Some(m) => b.with_goals(Some(m)),
                     None => b,
                 })
+                .map(|b| if pathing { b.with_map(tiles, grid) } else { b })
                 .map_err(|e| {
                     // Every bot says it: each may be in a different arena.
                     log::error!("{}: {e}; holding still", self.label);
@@ -1099,7 +1124,10 @@ impl Bot {
             let input = match (&mut self.brain, opts.manoeuvre) {
                 (Some(Ok(brain)), _) => {
                     let s = &world.ships[0];
-                    brain.set_arms(Arms::new(&world.settings, s.kind, s.guns, s.bombs));
+                    brain.set_arms(
+                        Arms::new(&world.settings, s.kind, s.guns, s.bombs)
+                            .bouncing(s.has(oss_sim::cap::BOUNCING_BULLETS)),
+                    );
                     let me = behave::Me::from_ship(s, freq);
                     brain.set_threat(self.dodger.dodging());
                     // A chasing bot with no enemy roams.
@@ -1406,6 +1434,7 @@ fn main() {
             green_seed: 0,
             aim: (opts.aim, seed.rotate_left(13) | 1),
             goals: opts.goals,
+            pathing: opts.pathing,
             dodger: Dodger::new(opts.dodge, {
                 let k = opts.perception();
                 f64::from(k.perceive_ms + k.react_ms)
@@ -1836,6 +1865,13 @@ mod tests {
         assert!(!parse("--server x:1 --goals off").unwrap().unwrap().goals);
         assert!(parse("--server x:1 --goals on").unwrap().unwrap().goals);
         assert!(parse("--server x:1 --goals maybe").is_err());
+        assert!(parse("--server x:1").unwrap().unwrap().pathing);
+        let o = parse("--server x:1 --pathing off --bounces 1")
+            .unwrap()
+            .unwrap();
+        assert!(!o.pathing);
+        assert_eq!(o.aim.bounces, 1);
+        assert!(parse("--server x:1 --bounces 3").is_err());
     }
 
     #[test]
