@@ -46,12 +46,14 @@ impl Entrant {
     }
 }
 
-/// The entrants until the brain has skill levels: the brain with each senses,
-/// and the scripted pilots as fixed marks to rate it against.
+/// The brain at each skill level (human senses), and the scripted pilots as
+/// fixed marks to rate it against.
 pub fn default_entrants() -> Vec<Entrant> {
     vec![
-        Entrant::new("brain-machine", "brain,senses=machine"),
-        Entrant::new("brain-human", "brain"),
+        Entrant::new("easy", "brain,skill=easy"),
+        Entrant::new("normal", "brain,skill=normal"),
+        Entrant::new("hard", "brain,skill=hard"),
+        Entrant::new("expert", "brain,skill=expert"),
         Entrant::new("stand", "stand"),
         Entrant::new("jink", "jink"),
         Entrant::new("circle", "circle"),
@@ -286,8 +288,9 @@ Every entrant fights every other one on one, many times, and gets a rating
 the CI suite.
 
   --entrant <name=pilot>  An entrant and its --pilot (see oss-bot bench
-                          --help); two or more. Default: brain-machine,
-                          brain-human, stand, jink and circle.
+                          --help); two or more. Default: easy, normal,
+                          hard, expert (the brain's skill levels), stand,
+                          jink and circle.
   --games <n>             Fights per pair (default 48; the baseline is taken
                           from 400)
   --seconds <s>           Each fight's length (default 30)
@@ -466,9 +469,9 @@ mod tests {
         assert!(
             matches!(checked, Ok(Some(Outcome::Report(o))) if o.contains("holds its baseline"))
         );
-        // The circling script under the machine brain's name falls far below it.
+        // The circling script under the expert brain's name falls far below it.
         let failed = cli(args(
-            "--entrant brain-machine=circle --entrant stand=stand --games 8 --seconds 10 --check",
+            "--entrant expert=circle --entrant stand=stand --games 8 --seconds 10 --check",
         ));
         assert!(
             matches!(&failed, Ok(Some(Outcome::Failed(o))) if o.contains("below the baseline: ")),

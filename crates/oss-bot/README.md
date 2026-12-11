@@ -181,15 +181,47 @@ The map also shapes its shots:
 `--bounces 0` turns bounce shots off. In the bench, `--bouncing-bullets` gives every ship bouncing
 bullets, and the `bounce` column counts hits after a bounce.
 
+### Skill levels
+
+`--skill easy|normal|hard|expert` (bench `skill=`) sets the brain's knobs together. The levels
+differ mostly in reaction and aim, which players read as fair, rather than in what the bot knows:
+
+| Knob | Easy | Normal | Hard | Expert |
+|---|---|---|---|---|
+| `perceive_ms` | 150 | 100 | 70 | 40 |
+| `react_ms` ± `react_spread_ms` | 450 ± 120 | 300 ± 80 | 200 ± 50 | 110 ± 20 |
+| `aware_px` | 600 | 900 | 1200 | all the zone sends |
+| `aim_error` | 1.5 | 0.8 | 0.4 | 0.15 |
+| `lead` | 0.45 | 0.7 | 1.0 | 1.0 |
+| `reserve` | 0.1 | 0.3 | 0.3 | 0.2 |
+| `weapons` | gun | gun,bombs | gun,bombs | value |
+| `bounces` | 0 | 0 | 1 | 2 |
+| `dodge_ms` / `dodge_candidates` | off | 300 / 6 | 450 / 10 | 900 / 16 |
+| `pathing` | off | on | on | on |
+
+The senses in the table are the human senses: with `--senses machine` a bot keeps the machine's
+senses at every level, and the level sets the rest. Each knob flag given goes over the level.
+Without `--skill`, every knob keeps its own default.
+
+The levels were tuned on the ladder so that each beats the one below it 70–80% of the time (400
+fights a pair: expert beats hard 78%, hard beats normal 75%, normal beats easy 77%). For tuning,
+`--skill-file <file>` sets the knobs one by one, `name = value` a line, with a `skill = "hard"` line
+to start from a level and `#` for comments:
+
+```toml
+skill = "hard"
+react_ms = 250
+aim_error = 0.6
+```
+
 ### The ladder and the CI suite
 
 `oss-bot bench ladder` has every entrant fight every other one on one, many times. It prints each
 entrant's rating (Elo scale, centred on 1000), a win-rate table, and how each entrant does against
 the one rated just below it. The target between skill levels is 70–80%.
 
-With no options it runs the CI suite: five entrants, 48 fights a pair of 30 s, on every built-in
-map. The entrants are the brain with machine senses, the brain with human senses, and three
-scripted pilots as fixed marks. The suite also runs as a test, `the_suite_holds_the_baseline`, which
+With no options it runs the CI suite: seven entrants, 48 fights a pair of 30 s, on every built-in
+map. The entrants are the brain at each skill level, and three scripted pilots as fixed marks. The suite also runs as a test, `the_suite_holds_the_baseline`, which
 fails when an entrant is rated more than 75 below its rating in `src/bench/baseline.txt`. Between
 seeds the suite's ratings vary by about 20, so a change that only reshuffles the fights passes.
 

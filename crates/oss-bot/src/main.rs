@@ -24,6 +24,7 @@ use oss_bot::dodge::{DodgeKnobs, Dodger};
 use oss_bot::packs::{BotPacks, LOCAL_PACK_IDX, Out};
 use oss_bot::perception::{Knobs, Overrides, Perception, Senses};
 use oss_bot::probe::{self, Manoeuvre, PHASE_TICKS, Trace};
+use oss_bot::skill::{Level, Skill};
 use oss_sandbox::client::{PackSettings, Player as PackPlayer};
 use oss_session::map::{MapCache, default_cache_dir};
 use oss_session::pack::Pack;
@@ -113,6 +114,12 @@ Options:
                          there when a phase ends more than 600 pixels away
   --die-every <secs>     Report a death every n seconds, killed by the first
                          other player in the arena (for timing kill messages)
+  --skill <level>        easy, normal, hard or expert: sets the senses (for
+                         human senses), aim, dodging and pathing together.
+                         Each of those flags given goes over it. Without
+                         it, every knob has its own default
+  --skill-file <file>    The knobs one by one, name = value a line (a
+                         skill line starts from that level), for tuning
   --senses <how>         human (default): the brain learns what the network
                          says late and reacts like a player, so it can be
                          snuck up on; machine: no added delay or reaction
@@ -205,6 +212,10 @@ struct Options {
     /// over it (`--perceive-ms`, `--react-ms`, `--react-spread-ms`, `--aware-px`).
     senses: Senses,
     senses_over: Overrides,
+    /// The human senses of its skill level (`--skill`, `--skill-file`).
+    human: Knobs,
+    skill: Option<Skill>,
+    skill_file: Option<PathBuf>,
     /// How the brain aims and fires (`--aim-error`, `--lead`, `--accel`,
     /// `--reserve`, `--weapons`).
     aim: AimKnobs,
@@ -222,7 +233,12 @@ impl Options {
     /// The perception settings: the `--senses` profile, with each setting
     /// given on its own over it.
     fn perception(&self) -> Knobs {
-        self.senses_over.over(self.senses.knobs())
+        // Machine senses are the same at every level.
+        let base = match self.senses {
+            Senses::Machine => Senses::Machine.knobs(),
+            Senses::Human => self.human,
+        };
+        self.senses_over.over(base)
     }
 }
 
@@ -283,6 +299,9 @@ fn parse_args(
         die_every: None,
         senses: Senses::Human,
         senses_over: Overrides::default(),
+        human: Knobs::default(),
+        skill: None,
+        skill_file: None,
         aim: AimKnobs::default(),
         dodge: DodgeKnobs::default(),
         goals: true,
@@ -290,6 +309,7 @@ fn parse_args(
         trace: None,
         poll: Duration::from_millis(5),
     };
+    let mut knob_sets: Vec<(String, String)> = Vec::new();
     while let Some(a) = args.next() {
         let mut value = |n: &str| args.next().ok_or_else(|| format!("{n} needs a value"));
         match a.as_str() {
@@ -421,32 +441,29 @@ fn parse_args(
                     .map(Some)
                     .ok_or("--aware-px must be pixels, 1 to 16384")?
             }
-            "--aim-error" | "--lead" | "--accel" | "--reserve" | "--weapons" | "--bounces" => {
+            "--aim-error" | "--lead" | "--accel" | "--reserve" | "--weapons" | "--bounces"
+            | "--dodge-ms" | "--dodge-candidates" => {
+                // Checked now, set over the skill level once all are read.
+                let (k, v) = (a[2..].replace('-', "_"), value(&a)?);
+                Level::default()
+                    .set(&k, &v)
+                    .map_err(|e| format!("--{}", e.replace('_', "-")))?;
+                knob_sets.push((k, v));
+            }
+            "--goals" | "--pathing" => {
                 let v = value(&a)?;
-                o.aim
-                    .set(&a[2..].replace('-', "_"), &v)
-                    .map_err(|e| format!("--{}", e.replace('_', "-")))?
-            }
-            "--goals" => {
-                o.goals = match value("--goals")?.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err("--goals must be on or off".into()),
+                if v != "on" && v != "off" {
+                    return Err(format!("{a} must be on or off"));
                 }
+                knob_sets.push((a[2..].to_string(), v));
             }
-            "--pathing" => {
-                o.pathing = match value("--pathing")?.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err("--pathing must be on or off".into()),
-                }
+            "--skill" => {
+                o.skill = Some(
+                    Skill::parse(&value("--skill")?)
+                        .ok_or("--skill must be easy, normal, hard or expert")?,
+                )
             }
-            "--dodge-ms" | "--dodge-candidates" => {
-                let v = value(&a)?;
-                o.dodge
-                    .set(&a[2..].replace('-', "_"), &v)
-                    .map_err(|e| format!("--{}", e.replace('_', "-")))?
-            }
+            "--skill-file" => o.skill_file = Some(PathBuf::from(value("--skill-file")?)),
             "--trace" => o.trace = Some(PathBuf::from(value("--trace")?)),
             "--poll-ms" => {
                 o.poll = Duration::from_millis(
@@ -486,6 +503,24 @@ fn parse_args(
     if let Some(why) = name_refusal(&o.name) {
         return Err(format!("--name: {why}"));
     }
+    // The level, the skill file over it, then each knob given on its own.
+    let mut level = o.skill.map_or_else(Level::default, Skill::level);
+    if let Some(path) = &o.skill_file {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| format!("--skill-file {}: {e}", path.display()))?;
+        level = Level::read(&text, level)
+            .map_err(|e| format!("--skill-file {}: {e}", path.display()))?;
+    }
+    for (k, v) in &knob_sets {
+        level
+            .set(k, v)
+            .map_err(|e| format!("--{}", e.replace('_', "-")))?;
+    }
+    o.human = level.senses;
+    o.aim = level.aim;
+    o.dodge = level.dodge;
+    o.goals = level.goals;
+    o.pathing = level.pathing;
     Ok(Parsed::Run(Box::new(o)))
 }
 
@@ -1905,6 +1940,56 @@ mod tests {
         assert!(parse("--server x:1 --react-ms 10001").is_err());
         assert!(parse("--server x:1 --perceive-ms -5").is_err());
         assert!(parse("--server x:1 --aware-px 0").is_err());
+    }
+
+    #[test]
+    fn a_skill_level_sets_the_knobs_and_each_flag_goes_over_it() {
+        let hard = Skill::Hard.level();
+        let o = parse("--server x:1 --skill hard").unwrap().unwrap();
+        assert_eq!(o.perception(), hard.senses);
+        assert_eq!((o.aim, o.dodge), (hard.aim, hard.dodge));
+        let o = parse("--server x:1 --aim-error 0.9 --skill hard --react-ms 250 --pathing off")
+            .unwrap()
+            .unwrap();
+        assert_eq!(o.aim.aim_error, 0.9);
+        assert_eq!(o.perception().react_ms, 250);
+        assert_eq!(o.perception().perceive_ms, hard.senses.perceive_ms);
+        assert!(!o.pathing);
+        // Machine senses stay the same at every level.
+        for s in Skill::ALL {
+            let o = parse(&format!(
+                "--server x:1 --senses machine --skill {}",
+                s.name()
+            ))
+            .unwrap()
+            .unwrap();
+            assert_eq!(o.perception(), Knobs::machine(), "{}", s.name());
+            assert_eq!(o.aim, s.level().aim);
+        }
+        assert!(parse("--server x:1 --skill godlike").is_err());
+    }
+
+    #[test]
+    fn a_skill_file_sets_knobs_over_the_level() {
+        let dir = std::env::temp_dir().join(format!("oss-bot-skill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tune.toml");
+        std::fs::write(&file, "skill = \"easy\"\ndodge_ms = 250 # a little\n").unwrap();
+        let args = format!(
+            "--server x:1 --skill-file {} --dodge-ms 100",
+            file.display()
+        );
+        let o = parse(&args).unwrap().unwrap();
+        assert_eq!(o.aim, Skill::Easy.level().aim);
+        // The flag goes over the file.
+        assert_eq!(o.dodge.horizon_ms, 100);
+        std::fs::write(&file, "dodge_ms = lots\n").unwrap();
+        let Err(err) = parse(&format!("--server x:1 --skill-file {}", file.display())) else {
+            panic!("a bad value is refused");
+        };
+        assert!(err.contains("line 1"), "{err}");
+        assert!(parse("--server x:1 --skill-file /no/such/file.toml").is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
