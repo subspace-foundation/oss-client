@@ -464,6 +464,7 @@ mod tests {
             vx,
             vy,
             turn: 0.0,
+            ..Default::default()
         }
     }
 
