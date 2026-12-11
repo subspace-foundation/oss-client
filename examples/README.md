@@ -25,7 +25,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.1.0 | `bf4620b33e040f05d5beac92237d337d14a190cf4112ae440c43cee663c44880` |
 | [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.2 | `463a96bb2e8228b645e55f89d3e1b0d290510142ab1f5207639dfe7b66955d0e` |
-| [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.0.0 | `76091cb33015f5a4b61ffe80ea7a30e5759fdfbf472cd3c5f5fec32ebe182b3a` |
+| [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.1.0 | `7a1f776bdadbdd54f6ea80093970e08e5453b13ad5ec482c2ec87cbec7e682e4` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.2 | `f3c80fc845752d5a5b29e9bfbd19ce07140ff9b96372045c22b5b3a4bbbbceb7` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
 
@@ -232,7 +232,12 @@ nothing is copied. They need a client that supports API 2.
   in the world, and an arrow at the screen's edge toward it. Sounds play when your team
   takes the base, when another takes it from yours, each second while a team is within 5
   seconds of winning, and for a win or a loss. The key (the first free of F9, F10 and F11)
-  plays a preview round without a zone. Needs a zone running oss-server's `hold-base` module
+  plays a preview round without a zone. From 1.1.0 it offers three layouts (pack-format 0.4.0
+  `[[layout]]`), picked with the feature's pack choice `layout`, which the zone stores in the
+  pack's settings as `feature.layout`: `classic` (the default, as above), `minimal` (one line in
+  the top right corner: the clock, who holds the base in a word, and each team's seconds) and
+  `big-score` (each team's seconds large at the top middle, then the clock, who holds the base
+  and the objective); any other value draws `classic`. Needs a zone running oss-server's `hold-base` module
   with the pack set as its HUD pack. See [Hold Base HUD's art and sounds](#hold-base-huds-art-and-sounds).
 - **Orbital Exchange** (a shop): the client side of the [`shop`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/shop.md)
   page. The Shop button on the credits panel opens a market of the zone's catalogue by
