@@ -202,6 +202,17 @@ globalThis.ossStorage = {
     });
   },
 };
+const mib = (bytes) => `${Math.floor(bytes / 1048576)} MiB`;
+// The room the browser leaves for packs and maps: its quota for this page, less what the page uses
+// for anything else (usage less what `kept` holds). -1 when the browser doesn't say.
+async function storageAllowed(kept) {
+  try {
+    const { quota, usage } = await navigator.storage.estimate();
+    if (!Number.isFinite(quota) || !Number.isFinite(usage)) return -1;
+    const ours = kept.reduce((n, m) => n + (Number(m.len) || 0), 0);
+    return Math.max(0, quota - Math.max(0, usage - ours));
+  } catch { return -1; }
+}
 // Drops what the game says to, then hands it the areas it needs. Bounded by HAND_OVER_MS: storage
 // that answers late is ignored for this visit (the game downloads instead).
 async function handOverStorage() {
@@ -211,10 +222,15 @@ async function handOverStorage() {
     if (!db) return;
     const kept = (await asked(db.transaction(META, "readonly").objectStore(META).getAll())) ?? [];
     const valid = kept.filter((m) => typeof m?.area === "string" && typeof m?.key === "string");
+    const allowed = await storageAllowed(valid);
+    const limit = game.storage_limit(allowed);
+    if (allowed >= 0 && limit < game.storage_limit(-1)) {
+      console.info(`This browser lets the page keep ${mib(limit)} of packs and maps, so the game keeps no more than that (it would keep ${mib(game.storage_limit(-1))}).`);
+    }
     const drop = game.storage_evictions(
       valid.map((m) => m.area), valid.map((m) => m.key),
       Float64Array.from(valid, (m) => Number(m.len) || 0), Float64Array.from(valid, (m) => Number(m.used) || 0),
-      Date.now());
+      Date.now(), allowed);
     // Past the time limit the game may already be writing what it downloaded; a plan made from
     // the meta read before that must not delete it.
     if (late) return;

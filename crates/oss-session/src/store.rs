@@ -56,6 +56,19 @@ pub fn now_ms() -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// The most the browser client keeps of packs and maps, all zones together:
+/// room for a player's packs across zones (64 packs at the 4 MiB pack limit).
+/// Raised from 64 MiB for oss-client#382.
+pub const BROWSER_MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+/// What the browser client may keep of packs and maps: [`BROWSER_MAX_BYTES`],
+/// or less when the browser allows the page less. `allowed` is the room the
+/// browser leaves for them (its quota for the page, less what the page uses
+/// for anything else), or `None` when it doesn't say.
+pub fn browser_limit(allowed: Option<u64>) -> u64 {
+    allowed.map_or(BROWSER_MAX_BYTES, |a| a.min(BROWSER_MAX_BYTES))
+}
+
 /// Which of `entries` to drop so what is left stays within `max_bytes` and
 /// holds nothing unused for longer than `max_age_ms`: first everything that
 /// old, then the least recently used until the rest fits. Returns indexes
@@ -310,6 +323,51 @@ mod tests {
         assert_eq!(evictions(&entries, now, 5, 60 * day), [0, 1, 2, 3]);
         // A use in the future (another clock) is simply recent.
         assert!(evictions(&[e("x", 1, now + day)], now, 10, day).is_empty());
+    }
+
+    /// The browser keeps 256 MiB of packs and maps: at the bound nothing goes,
+    /// one byte over and the least recently used goes. A browser that allows
+    /// less is held to what it allows, and one that says nothing gets the bound.
+    #[test]
+    fn the_browser_keeps_256_mib_or_what_it_allows() {
+        const MIB: u64 = 1024 * 1024;
+        assert_eq!(BROWSER_MAX_BYTES, 256 * MIB);
+        assert_eq!(browser_limit(None), 256 * MIB);
+        assert_eq!(browser_limit(Some(10 * 1024 * MIB)), 256 * MIB);
+        assert_eq!(browser_limit(Some(100 * MIB)), 100 * MIB);
+        assert_eq!(browser_limit(Some(0)), 0);
+
+        let day = 86_400_000;
+        let now = 10 * day;
+        // 64 packs of 4 MiB, used one minute apart, oldest first: exactly 256 MiB.
+        let packs: Vec<Stored> = (0..64u64)
+            .map(|i| Stored {
+                key: format!("pack{i:02}"),
+                len: 4 * MIB,
+                used_ms: now - day + i * 60_000,
+            })
+            .collect();
+        let limit = browser_limit(None);
+        assert!(
+            evictions(&packs, now, limit, 60 * day).is_empty(),
+            "256 MiB fits"
+        );
+        let mut over = packs.clone();
+        over.push(Stored {
+            key: "map".into(),
+            len: 1,
+            used_ms: now,
+        });
+        assert_eq!(
+            evictions(&over, now, limit, 60 * day),
+            [0],
+            "the oldest pack goes"
+        );
+        // A browser that allows 100 MiB keeps the 25 most recent packs.
+        let kept = 64 - evictions(&packs, now, browser_limit(Some(100 * MIB)), 60 * day).len();
+        assert_eq!(kept, 25);
+        // The old bound would have kept 16.
+        assert_eq!(64 - evictions(&packs, now, 64 * MIB, 60 * day).len(), 16);
     }
 
     /// Uses in quick succession still order: a touch is always the latest.
