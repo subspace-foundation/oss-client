@@ -24,6 +24,20 @@
 --
 -- A key (the first free of F9, F10 and F11) plays a short preview from
 -- made-up messages, to see it all without a server.
+--
+-- Layouts (pack-format 0.4.0, named in manifest.toml): the zone picks one
+-- with the feature's pack choice `layout`, which it stores in the pack's
+-- settings as `feature.layout` (pack-settings 0.2.0, "Zone keys"); anything
+-- else, no settings, or a client without settings draws the first.
+-- - classic: the panel at the top (phase, clock, round wins, objective) and
+--   the track under it;
+-- - minimal: one line in the top right corner: the clock, the round wins,
+--   "HELD" or "GOING BACK", the progress and a small bar;
+-- - big-progress: the route's progress large at the top middle, a wide bar
+--   with the checkpoints and the percentage under it, then the phase, the
+--   clock, the round wins and the objective.
+-- Every layout draws the beacon and markers in the world, the edge arrow
+-- and banners.
 
 local FONT = 'assets/fonts/display.png'
 local ADV = 11             -- the display font's advance
@@ -62,6 +76,28 @@ local MUSIC = false  -- whether the final-push music is on
 local HELD_AT = -10  -- CLOCK the held alert last played
 
 local PREVIEW        -- the preview's queued messages: { at, payload }
+
+-- The layouts, in manifest.toml's order: the first is the default.
+local LAYOUTS = { 'classic', 'minimal', 'big-progress' }
+local LAYOUT = LAYOUTS[1]
+
+-- The layout the zone picked: its `feature.layout` setting when it names one
+-- of LAYOUTS, otherwise the first. A bare `layout` key is not the zone's pick.
+-- A client without `oss.settings` (before API 2's pack settings) gets the first.
+local function read_layout()
+  local s = type(oss.settings) == 'function' and oss.settings() or nil
+  local want = type(s) == 'table' and s['feature.layout'] or nil
+  LAYOUT = LAYOUTS[1]
+  for _, id in ipairs(LAYOUTS) do
+    if id == want then LAYOUT = id end
+  end
+end
+
+-- The layout being drawn. A global, so the tests can check it.
+function layout() return LAYOUT end
+
+-- The zone's pack settings came or changed.
+function on_settings() read_layout() end
 
 -- ---- decoding (game-hud 0.2.0) -----------------------------------------------------
 
@@ -400,6 +436,7 @@ function on_load()
     end
   end
   print('Escort HUD: ' .. (KEY and (KEY .. ' plays a preview') or 'no free key for the preview'))
+  read_layout()
 end
 
 function on_ui_event(ev)
@@ -622,12 +659,129 @@ local function draw_banner(ui)
   ui.text(ui.width / 2, 162, b.text, { align = 'center', color = colour })
 end
 
-function on_draw_hud(ui)
-  local below = 8
-  if STATE and STATE.phase ~= 'none' then
-    below = draw_top(ui)
+-- The round wins: yours, and the first other team's.
+local function wins()
+  local me = my_freq()
+  local mine, theirs = nil, nil
+  for _, r in ipairs(STATE.rows) do
+    if r.freq == me then mine = r.score elseif theirs == nil then theirs = r.score end
   end
-  if TRACK then draw_track(ui, below) end
+  if mine or theirs then return string.format('%d - %d', mine or 0, theirs or 0) end
+  return nil
+end
+
+local function fill_tint(t)
+  return t.state == 'contested' and RED or (t.state == 'returning' and AMBER or team_hex(t.freq))
+end
+
+local function tag_of(t)
+  return t.state == 'contested' and 'HELD' or (t.state == 'returning' and 'GOING BACK' or nil)
+end
+
+local function percent()
+  return string.format('%d%%', math.floor(math.max(0, math.min(1, SHOWN)) * 100 + 0.5))
+end
+
+-- minimal: one line in the top right corner, right to left: a small bar, the
+-- progress, "HELD" or "GOING BACK", the round wins and the clock.
+local function draw_minimal(ui)
+  local rx, y = ui.width - 12, 10
+  local t = TRACK
+  if t then
+    local w, h = 96, 12
+    ui.image(IMG .. 'bar.png', rx - w, y, w, h)
+    local fw = math.floor((w - 4) * math.max(0, math.min(1, SHOWN)))
+    if fw > 0 then
+      ui.image(IMG .. 'fill.png', rx - w + 2, y + 2, fw, h - 4, { tint = fill_tint(t), key = 'fill', ease = 0.1 })
+    end
+    rx = rx - w - 8
+    local p = percent()
+    ui.text(rx, y, p, { align = 'right', color = team_hex(t.freq) })
+    rx = rx - ui.text_width(p) - 10
+    local tag = tag_of(t)
+    if tag then
+      ui.text(rx, y, tag, { align = 'right', color = t.state == 'contested' and RED or AMBER,
+        key = 'tag', pulse = { rate = 2, alpha = 0.4 } })
+      rx = rx - ui.text_width(tag) - 10
+    end
+  end
+  if STATE and STATE.phase ~= 'none' then
+    local w = wins()
+    if w then
+      ui.text(rx, y, w, { align = 'right', color = MINE })
+      rx = rx - ui.text_width(w) - 10
+    end
+    local clock, secs = clock_text()
+    if clock then
+      ui.text(rx, y, clock, { font = FONT, font_advance = ADV, align = 'right',
+        color = secs <= 10 and STATE.running and RED or '#e8fff6' })
+    end
+  end
+end
+
+-- big-progress: the route's progress large at the top middle: a wide bar with
+-- the checkpoints, the percentage large under it, then a line with the phase,
+-- the clock and the round wins, and the objective under that.
+local function draw_big_progress(ui)
+  local y = 12
+  local t = TRACK
+  if t then
+    local w, h = math.min(ui.width - 80, 720), 28
+    local x = math.floor((ui.width - w) / 2)
+    ui.image(IMG .. 'bar.png', x, y, w, h)
+    local fw = math.floor((w - 8) * math.max(0, math.min(1, SHOWN)))
+    if fw > 0 then
+      ui.image(IMG .. 'fill.png', x + 4, y + 4, fw, h - 8, { tint = fill_tint(t), key = 'fill', ease = 0.1 })
+    end
+    local team = team_hex(t.freq)
+    for i, v in ipairs(t.stops) do
+      ui.image(IMG .. 'stop.png', x + 4 + math.floor((w - 8) * v) - 10, y + 4, 20, 20, {
+        tint = i <= t.reached and team or '#5b6d6a',
+      })
+    end
+    local n = math.min(t.pushers, 8)
+    for i = 1, n do
+      ui.rect(x + 4 + (i - 1) * 9, y + h + 4, 6, 4, { color = team, fill = true })
+    end
+    local tag = tag_of(t)
+    if tag then
+      ui.text(x + w, y + h + 2, tag, { font = FONT, font_advance = ADV, align = 'right',
+        color = t.state == 'contested' and RED or AMBER, key = 'tag', pulse = { rate = 2, alpha = 0.4 } })
+    end
+    ui.text(ui.width / 2, y + h + 6, percent(), { font = FONT, font_advance = ADV, scale = 3,
+      align = 'center', color = team })
+    y = y + h + 60
+  end
+  if STATE and STATE.phase ~= 'none' then
+    local parts = {}
+    local phase = phase_text()
+    if phase ~= '' then parts[#parts + 1] = phase end
+    local clock, secs = clock_text()
+    if clock then parts[#parts + 1] = clock end
+    local w = wins()
+    if w then parts[#parts + 1] = w end
+    if #parts > 0 then
+      ui.text(ui.width / 2, y, table.concat(parts, '   '), { font = FONT, font_advance = ADV,
+        align = 'center', color = clock and secs <= 10 and STATE.running and RED or '#e8fff6' })
+    end
+    if STATE.objective ~= '' then
+      ui.text(ui.width / 2, y + 20, STATE.objective, { align = 'center', color = 'white' })
+    end
+  end
+end
+
+function on_draw_hud(ui)
+  if LAYOUT == 'minimal' then
+    draw_minimal(ui)
+  elseif LAYOUT == 'big-progress' then
+    draw_big_progress(ui)
+  else
+    local below = 8
+    if STATE and STATE.phase ~= 'none' then
+      below = draw_top(ui)
+    end
+    if TRACK then draw_track(ui, below) end
+  end
   draw_arrow(ui)
   if BANNER then draw_banner(ui) end
 end

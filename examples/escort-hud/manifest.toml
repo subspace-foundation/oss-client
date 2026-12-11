@@ -1,10 +1,25 @@
 pack_id = "foundation.escort-hud"
-version = "1.0.1"
+version = "1.1.0"
 api_version = 2
 name = "Escort HUD"
 description = "The HUD for Escort: a turning beacon with its glow, ring and push radius, the checkpoints, the route's progress, round wins, banners, and sound and music for the final push. Draws what the zone's game-hud messages say (API 2)."
 authors = ["Open SubSpace contributors"]
 license = "GPL-2.0-or-later"
+
+[[layout]]
+id = "classic"
+name = "Classic"
+description = "A panel at the top with the round, the clock, the round wins and the objective, and the route's bar with its checkpoints under it."
+
+[[layout]]
+id = "minimal"
+name = "Minimal"
+description = "One small line in the top right corner: the clock, the round wins, the route's progress and a small bar."
+
+[[layout]]
+id = "big-progress"
+name = "Big progress"
+description = "The route's progress large at the top middle: a wide bar with the checkpoints and the percentage, then the clock and the round wins."
 
 [files]
 "assets/fonts/display.png" = "e1238fbcc4e35c65274cf6a4d1e6c780eaf00a73f72f0d2a8fcad69dbb7eb890"
@@ -20,7 +35,7 @@ license = "GPL-2.0-or-later"
 "assets/img/ring.png" = "3acd52d7037e62533b906bd1c1a24beb2dec0cc23dbec0e903b7bbfea9700d27"
 "assets/img/stop.png" = "f0f3ecddb4090dc0955df3c3c15cc11e527d0c7ddf6b0642c4de36e64723f53b"
 "assets/img/waypoint.png" = "6012ac82befcb298439ec225372c63de519cbcfe7107f724685c8d98e2284707"
-"scripts/main.lua" = "f25b9699ee6cc7b6ca518b085246957d3b038354fe3d57bb791ba22a10df8404"
+"scripts/main.lua" = "3c80f589fa783ae56f5fcc9ad2066b13b10a643fef54bc67a8912b823e4d17d9"
 "sounds/back.wav" = "0dc0f78ba7ee948bd22d1fb7a32cd3c6111e67df9a4015fb9acb267d2ac13f4f"
 "sounds/checkpoint.wav" = "ecb5f525692953c2fd1f287cc9952b1b9fdf75913ea86cbaf95b079b09d8dafc"
 "sounds/final.ogg" = "a6ac0e176bf3ecea406ce41c59398a67f03dbcb6f88bc81f0f6bd037ef433e98"

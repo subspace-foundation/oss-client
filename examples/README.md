@@ -23,7 +23,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `3106d5f02a1e68b84a18ecf2953738ac1da04b7c333f308b0f38ef82249399dc` |
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
 | [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
-| [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.0.1 | `65e036cb870d3c0cc9747dd81af2f4bd5dc9f4c1d3a34f04969c89a66e9adbe5` |
+| [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.1.0 | `bf4620b33e040f05d5beac92237d337d14a190cf4112ae440c43cee663c44880` |
 | [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.2 | `463a96bb2e8228b645e55f89d3e1b0d290510142ab1f5207639dfe7b66955d0e` |
 | [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.0.0 | `76091cb33015f5a4b61ffe80ea7a30e5759fdfbf472cd3c5f5fec32ebe182b3a` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.2 | `f3c80fc845752d5a5b29e9bfbd19ce07140ff9b96372045c22b5b3a4bbbbceb7` |
@@ -196,7 +196,12 @@ nothing is copied. They need a client that supports API 2.
   the route's progress with its checkpoints, a pip for each player pushing, and HELD or
   GOING BACK. A hum plays while the beacon moves, a chime at each checkpoint, an alert when
   it is held, and music for the final push. The key plays a preview round without a zone.
-  It shows any mode's markers and track. Needs a zone running oss-server's `escort` module
+  It shows any mode's markers and track. From 1.1.0 it offers three layouts (pack-format 0.4.0
+  `[[layout]]`), picked with the feature's pack choice `layout`, which the zone stores in the
+  pack's settings as `feature.layout`: `classic` (the default, as above), `minimal` (one line in
+  the top right corner: the clock, the round wins, the progress and a small bar) and
+  `big-progress` (the route's progress large at the top middle, with a wide bar and the
+  percentage); any other value draws `classic`. Needs a zone running oss-server's `escort` module
   with the pack set as its HUD pack. See [Escort HUD's art and sounds](#escort-huds-art-and-sounds).
 - **CTF HUD**: the HUD for oss-server's `ctf` (capture the flag) module, drawn from the
   game-hud messages it sends. At the top are the round, the clock, the objective and the
