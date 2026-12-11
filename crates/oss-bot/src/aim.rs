@@ -14,10 +14,17 @@
 //! fall under a reserve, and the weapon is chosen by expected damage per
 //! energy at the range. Each of these is a knob ([`AimKnobs`]), for the skill
 //! levels to set.
+//!
+//! With the map, it takes no straight shot at a target out of sight behind a
+//! wall. Where the shots bounce (bouncing bullets, or bombs with `BombBounceCount`), the brain
+//! with the target out of sight tries each of the 40 headings, flying the shot
+//! off the walls as the simulation does (each axis reflected as it enters a
+//! solid tile), up to the `bounces` knob's number of bounces, and takes the
+//! one that passes nearest the target.
 
 use crate::behave::{Me, Other};
 use oss_sim::fixed::Rng;
-use oss_sim::{ArenaSettings, Fired, fire_cost};
+use oss_sim::{ArenaSettings, Fired, TileMap, fire_cost};
 
 /// Headings a shot can leave along.
 pub const HEADINGS: f64 = 40.0;
@@ -74,6 +81,8 @@ pub struct AimKnobs {
     /// Energy kept back, as a share of the maximum.
     pub reserve: f64,
     pub weapons: Weapons,
+    /// How many wall bounces a bounce shot may make, 0 to 2 (0: none).
+    pub bounces: u8,
 }
 
 impl Default for AimKnobs {
@@ -86,17 +95,25 @@ impl Default for AimKnobs {
             accel: true,
             reserve: 0.3,
             weapons: Weapons::Value,
+            bounces: 2,
         }
     }
 }
 
 impl AimKnobs {
     /// The knob names [`AimKnobs::set`] takes.
-    pub const NAMES: [&str; 5] = ["aim_error", "lead", "accel", "reserve", "weapons"];
+    pub const NAMES: [&str; 6] = [
+        "aim_error",
+        "lead",
+        "accel",
+        "reserve",
+        "weapons",
+        "bounces",
+    ];
 
     /// Sets the knob `key` from `value`: `aim_error` in headings (0–5),
-    /// `lead` and `reserve` as shares (0–1), `accel` `on` or `off`, and
-    /// `weapons` `gun`, `gun,bombs` or `value`.
+    /// `lead` and `reserve` as shares (0–1), `accel` `on` or `off`,
+    /// `weapons` `gun`, `gun,bombs` or `value`, and `bounces` 0 to 2.
     pub fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
         let share = |max: f64| {
             value
@@ -108,6 +125,13 @@ impl AimKnobs {
         match key {
             "aim_error" => self.aim_error = share(5.0)?,
             "lead" => self.lead = share(1.0)?,
+            "bounces" => {
+                self.bounces = value
+                    .parse()
+                    .ok()
+                    .filter(|b| *b <= 2)
+                    .ok_or("bounces must be 0 to 2")?
+            }
             "reserve" => self.reserve = share(1.0)?,
             "accel" => {
                 self.accel = match value {
@@ -139,6 +163,9 @@ pub struct Weapon {
     pub damage: f64,
     /// A bomb's blast radius, in pixels; 0 for a bullet.
     pub blast: f64,
+    /// Wall bounces a shot makes before it ends on a wall (`u8::MAX` for
+    /// bouncing bullets, which bounce until they die).
+    pub bounces: u8,
 }
 
 /// The weapons of the bot's ship, read from the arena's settings.
@@ -168,6 +195,7 @@ impl Arms {
                     a.bullet_damage_level + a.bullet_damage_upgrade * u32::from(level),
                 ),
                 blast: 0.0,
+                bounces: 0,
             }
         });
         let bomb = (bombs > 0).then(|| {
@@ -178,12 +206,21 @@ impl Arms {
                 cost: points(Fired::Bomb { level }),
                 damage: f64::from(a.bomb_damage_level),
                 blast: f64::from(a.bomb_explode_pixels * (1 + u32::from(level))),
+                bounces: s.bomb_bounce_count,
             }
         });
         Self {
             gun: gun.filter(|w| w.speed > 0.0 && w.life_s > 0.0),
             bomb: bomb.filter(|w| w.speed > 0.0 && w.life_s > 0.0),
         }
+    }
+
+    /// With bouncing bullets (the prize), or without.
+    pub fn bouncing(mut self, on: bool) -> Self {
+        if let Some(g) = &mut self.gun {
+            g.bounces = if on { u8::MAX } else { 0 };
+        }
+        self
     }
 }
 
@@ -325,6 +362,105 @@ pub fn chance(me: &Me, e: &Other, w: &Weapon, direction: u8, knobs: &AimKnobs) -
     }
 }
 
+/// The longest a bounce shot is flown, in seconds: further, it is a long
+/// shot anyway ([`CHANCE_HALF_S`]).
+pub const BOUNCE_HORIZON_S: f64 = 2.0;
+/// How far short of the target the bot checks its sight of it, in pixels: a
+/// target estimated just past a wall it bounces off is still in sight.
+pub const WALL_SLACK: f64 = 48.0;
+
+/// The chance a bounce shot needs for the bot to turn its aim to it from
+/// the target's lead (where the target may come into sight).
+pub const BOUNCE_TURN_CHANCE: f64 = 0.3;
+
+/// A shot with `w` along `direction`, now, at `e`, flown on `map` as the
+/// simulation flies it: each axis reflected as it enters a solid tile, up to
+/// `bounces` times, and ended at the next wall. Its chance, and the bounces
+/// it made before it came nearest the target.
+#[allow(clippy::too_many_arguments)]
+pub fn traced(
+    map: &TileMap,
+    me: &Me,
+    e: &Other,
+    w: &Weapon,
+    direction: u8,
+    knobs: &AimKnobs,
+    bounces: u8,
+    horizon_s: f64,
+) -> (Chance, u8) {
+    let u = unit(direction);
+    let (mut x, mut y) = (me.x, me.y);
+    let (mut vx, mut vy) = (w.speed * u.0 + me.vx, w.speed * u.1 + me.vy);
+    // Steps short enough not to pass through a tile.
+    let dt = (8.0 / vx.hypot(vy).max(1.0)).min(0.01);
+    let reach = TARGET_RADIUS + TOLERANCE + w.blast / 2.0;
+    let solid = |x: f64, y: f64| map.is_solid((x / 16.0).floor() as i32, (y / 16.0).floor() as i32);
+    let (mut used, mut t) = (0u8, 0.0);
+    let (mut miss, mut at, mut by) = (f64::INFINITY, 0.0, 0u8);
+    let end = horizon_s.min(w.life_s);
+    while t < end {
+        t += dt;
+        let nx = x + vx * dt;
+        if solid(nx, y) {
+            if used >= bounces {
+                break;
+            }
+            vx = -vx;
+            used += 1;
+        } else {
+            x = nx;
+        }
+        let ny = y + vy * dt;
+        if solid(x, ny) {
+            if used >= bounces {
+                break;
+            }
+            vy = -vy;
+            used += 1;
+        } else {
+            y = ny;
+        }
+        // Where the target is then (`predict` takes the bot's own motion off).
+        let (px, py) = predict(me, e, knobs, t);
+        let d = (x - (me.x + px + me.vx * t)).hypot(y - (me.y + py + me.vy * t));
+        if d < miss {
+            (miss, at, by) = (d, t, used);
+        }
+        if d < TARGET_RADIUS {
+            // It hits here.
+            break;
+        }
+    }
+    let near = (1.0 - miss / reach).clamp(0.0, 1.0);
+    let flight = 0.5f64.powf(at / CHANCE_HALF_S);
+    (
+        Chance {
+            time_s: at,
+            miss,
+            chance: near.sqrt() * flight,
+        },
+        by,
+    )
+}
+
+/// The best bounce shot at `e` with `w`, of up to `bounces` bounces: its
+/// direction and chance. Only shots that bounce before they reach it.
+pub fn bounce_shot(
+    map: &TileMap,
+    me: &Me,
+    e: &Other,
+    w: &Weapon,
+    knobs: &AimKnobs,
+    bounces: u8,
+) -> Option<(u8, Chance)> {
+    (0..HEADINGS as u8)
+        .filter_map(|d| {
+            let (c, by) = traced(map, me, e, w, d, knobs, bounces, BOUNCE_HORIZON_S);
+            (by > 0 && c.chance >= MIN_CHANCE).then_some((d, c))
+        })
+        .max_by(|a, b| a.1.chance.total_cmp(&b.1.chance))
+}
+
 /// How a bot fires at `e` this tick: the heading to turn to (with its aim
 /// error), and whether to fire the gun or a bomb along the heading it has.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -335,8 +471,17 @@ pub struct Firing {
 }
 
 /// Aims at `e` and decides what to fire. `error` is this shot's aim error
-/// in headings (drawn by [`Aim`]).
-pub fn fire(me: &Me, e: &Other, arms: &Arms, knobs: &AimKnobs, error: f64) -> Firing {
+/// in headings (drawn by [`Aim`]). With the `map` and the target out of
+/// sight behind a wall, it takes no straight shot, and looks for a bounce
+/// shot.
+pub fn fire(
+    me: &Me,
+    e: &Other,
+    arms: &Arms,
+    knobs: &AimKnobs,
+    error: f64,
+    map: Option<&TileMap>,
+) -> Firing {
     let dist = (e.x - me.x).hypot(e.y - me.y);
     let bomb = arms
         .bomb
@@ -354,6 +499,15 @@ pub fn fire(me: &Me, e: &Other, arms: &Arms, knobs: &AimKnobs, error: f64) -> Fi
         return Firing::default();
     };
     let nearest = |h: f64| direction(h + 0.5 / HEADINGS);
+    let floor = knobs.reserve.clamp(0.0, 1.0) * me.max_energy;
+    if let Some(map) = map
+        && !in_sight(map, me, e)
+    {
+        let lead = Some(holding(nearest(ideal)));
+        let mut f = bounce_firing(me, e, &usable, knobs, error, map, floor).unwrap_or_default();
+        f.heading = f.heading.or(lead);
+        return f;
+    }
     let aimed = nearest(ideal + error / HEADINGS);
     let mut out = Firing {
         heading: Some(holding(aimed)),
@@ -366,7 +520,6 @@ pub fn fire(me: &Me, e: &Other, arms: &Arms, knobs: &AimKnobs, error: f64) -> Fi
         return out;
     }
     let dir = nearest(ideal);
-    let floor = knobs.reserve.clamp(0.0, 1.0) * me.max_energy;
     let worth: Vec<(bool, f64, f64)> = usable
         .iter()
         .map(|(g, w)| {
@@ -400,6 +553,66 @@ pub fn fire(me: &Me, e: &Other, arms: &Arms, knobs: &AimKnobs, error: f64) -> Fi
         None => {}
     }
     out
+}
+
+/// Whether the bot sees `e`: no wall on the way to [`WALL_SLACK`] short of
+/// it (its estimated place may be just past a wall it bounces off).
+fn in_sight(map: &TileMap, me: &Me, e: &Other) -> bool {
+    let (dx, dy) = (e.x - me.x, e.y - me.y);
+    let d = dx.hypot(dy);
+    if d <= WALL_SLACK {
+        return true;
+    }
+    let f = (d - WALL_SLACK) / d;
+    crate::goals::clear(map, (me.x, me.y), (me.x + dx * f, me.y + dy * f))
+}
+
+/// With the target out of sight: it turns to the best bounce shot of the
+/// weapons that bounce (with the aim error), and fires when the heading it
+/// has now makes a good one, as it does a straight shot.
+fn bounce_firing(
+    me: &Me,
+    e: &Other,
+    usable: &[(bool, Weapon)],
+    knobs: &AimKnobs,
+    error: f64,
+    map: &TileMap,
+    floor: f64,
+) -> Option<Firing> {
+    let bouncing: Vec<(bool, Weapon, u8)> = usable
+        .iter()
+        .filter(|(_, w)| knobs.bounces > 0 && w.bounces > 0)
+        .map(|(g, w)| (*g, *w, knobs.bounces.min(w.bounces)))
+        .collect();
+    let best = bouncing
+        .iter()
+        .filter_map(|(g, w, b)| Some((*g, bounce_shot(map, me, e, w, knobs, *b)?, w)))
+        .filter(|(_, (_, c), _)| c.chance >= BOUNCE_TURN_CHANCE)
+        .max_by(|a, b| (a.1.1.chance * a.2.damage).total_cmp(&(b.1.1.chance * b.2.damage)));
+    let mut out = Firing {
+        heading: best.map(|(_, (dir, _), _)| holding(direction(holding(dir) + error / HEADINGS))),
+        ..Firing::default()
+    };
+    // Along the heading it has now (the bot does not know its error).
+    let now = direction(me.heading);
+    let full = AimKnobs {
+        lead: 1.0,
+        ..*knobs
+    };
+    let shot = bouncing.iter().find(|(gun, w, b)| {
+        let (c, by) = traced(map, me, e, w, now, knobs, *b, BOUNCE_HORIZON_S);
+        // A bomb that would go off near the bot is not fired.
+        let (x, y) = predict(me, e, &full, c.time_s);
+        by > 0
+            && c.chance >= MIN_CHANCE
+            && (*gun || x.hypot(y) >= w.blast + BOMB_SAFE)
+            && me.energy - w.cost >= floor
+    });
+    if let Some((gun, _, _)) = shot {
+        out.gun = *gun;
+        out.bomb = !*gun;
+    }
+    (out.heading.is_some() || out.gun || out.bomb).then_some(out)
 }
 
 /// A bot's aim error: drawn afresh for each shot, so a bot with error does
@@ -475,6 +688,7 @@ mod tests {
             cost: 20.0,
             damage: 200.0,
             blast: 0.0,
+            bounces: 0,
         }
     }
 
@@ -556,23 +770,24 @@ mod tests {
                 cost: 100.0,
                 damage: 800.0,
                 blast: 40.0,
+                bounces: 0,
             }),
         };
         let e = target(0.0, -400.0, 0.0, 0.0);
         let k = AimKnobs::default();
         let facing = me(0.0, 0.0, holding(0));
-        let f = fire(&facing, &e, &arms, &k, 0.0);
+        let f = fire(&facing, &e, &arms, &k, 0.0, None);
         assert_eq!(f.heading, Some(holding(0)));
         assert!(f.gun || f.bomb, "{f:?}");
         // Turned away, it turns and holds fire.
-        let away = fire(&me(0.0, 0.0, 0.3), &e, &arms, &k, 0.0);
+        let away = fire(&me(0.0, 0.0, 0.3), &e, &arms, &k, 0.0, None);
         assert!(!away.gun && !away.bomb && away.heading == Some(holding(0)));
         // Under its reserve, it holds fire.
         let low = Me {
             energy: 310.0,
             ..facing
         };
-        let held = fire(&low, &e, &arms, &k, 0.0);
+        let held = fire(&low, &e, &arms, &k, 0.0, None);
         assert!(!held.gun && !held.bomb, "{held:?}");
         // Guns only: never a bomb; and an aim error turns it off the shot.
         let guns = AimKnobs {
@@ -580,18 +795,18 @@ mod tests {
             ..k
         };
         assert_eq!(
-            fire(&facing, &e, &arms, &guns, 0.0),
+            fire(&facing, &e, &arms, &guns, 0.0, None),
             Firing {
                 heading: Some(holding(0)),
                 gun: true,
                 bomb: false
             }
         );
-        let erring = fire(&facing, &e, &arms, &k, 1.2);
+        let erring = fire(&facing, &e, &arms, &k, 1.2, None);
         assert_eq!(erring.heading, Some(holding(1)));
         // No bomb at an enemy inside its blast.
         let close = target(0.0, -50.0, 0.0, 0.0);
-        assert!(!fire(&facing, &close, &arms, &k, 0.0).bomb);
+        assert!(!fire(&facing, &close, &arms, &k, 0.0, None).bomb);
     }
 
     #[test]
@@ -602,6 +817,7 @@ mod tests {
         k.set("accel", "off").unwrap();
         k.set("reserve", "0.1").unwrap();
         k.set("weapons", "gun,bombs").unwrap();
+        k.set("bounces", "1").unwrap();
         assert_eq!(
             k,
             AimKnobs {
@@ -609,10 +825,12 @@ mod tests {
                 lead: 0.7,
                 accel: false,
                 reserve: 0.1,
-                weapons: Weapons::GunBombs
+                weapons: Weapons::GunBombs,
+                bounces: 1,
             }
         );
         for (key, v) in [
+            ("bounces", "3"),
             ("lead", "2"),
             ("accel", "yes"),
             ("weapons", "lasers"),
@@ -646,5 +864,73 @@ mod tests {
         let gun = arms.gun.expect("a warbird has guns");
         assert!(gun.speed > 0.0 && gun.cost > 0.0 && gun.damage > 0.0);
         assert!(Arms::new(&settings, 0, 0, 0).gun.is_none());
+    }
+
+    /// A wall between the bot at (8000, 8000) and a target 400 px above it.
+    fn walled() -> TileMap {
+        let mut map = TileMap::empty();
+        // Tiles 496..=504 across, at y 7808..7824 px.
+        for x in 496..=504 {
+            map.set(x, 488, 1);
+        }
+        // A side wall to bounce off, at x 8144 px.
+        for y in 470..=505 {
+            map.set(509, y, 1);
+        }
+        map
+    }
+
+    #[test]
+    fn a_target_behind_a_wall_is_not_shot_at_straight() {
+        let map = walled();
+        let arms = Arms {
+            gun: Some(gun()),
+            bomb: None,
+        };
+        let k = AimKnobs {
+            bounces: 0,
+            ..AimKnobs::default()
+        };
+        let facing = me(8000.0, 8000.0, holding(0));
+        let e = target(8000.0, 7600.0, 0.0, 0.0);
+        assert!(
+            fire(&facing, &e, &arms, &k, 0.0, None).gun,
+            "blind, it fires"
+        );
+        assert!(
+            !fire(&facing, &e, &arms, &k, 0.0, Some(&map)).gun,
+            "it sees the wall"
+        );
+        let (c, by) = traced(&map, &facing, &e, &gun(), 0, &k, 0, 2.0);
+        assert_eq!(by, 0);
+        assert!(c.miss > 150.0, "{c:?}");
+    }
+
+    #[test]
+    fn a_bounce_shot_off_a_side_wall_finds_a_target_behind_cover() {
+        let map = walled();
+        let bouncing = Arms {
+            gun: Some(gun()),
+            bomb: None,
+        }
+        .bouncing(true);
+        let k = AimKnobs::default();
+        let m = me(8000.0, 8000.0, 0.0);
+        let e = target(8000.0, 7600.0, 0.0, 0.0);
+        let (dir, c) = bounce_shot(&map, &m, &e, &bouncing.gun.unwrap(), &k, 1).expect("a bounce");
+        // Up and to the right, off the side wall.
+        assert!((1..10).contains(&dir), "{dir}");
+        assert!(c.miss < TARGET_RADIUS + TOLERANCE, "{c:?}");
+        // Facing it, it fires; without bouncing bullets, it holds.
+        let facing = me(8000.0, 8000.0, holding(dir));
+        let f = fire(&facing, &e, &bouncing, &k, 0.0, Some(&map));
+        assert!(f.gun, "{f:?}");
+        let plain = Arms {
+            gun: Some(gun()),
+            bomb: None,
+        };
+        assert!(!fire(&facing, &e, &plain, &k, 0.0, Some(&map)).gun);
+        let none = AimKnobs { bounces: 0, ..k };
+        assert!(!fire(&facing, &e, &bouncing, &none, 0.0, Some(&map)).gun);
     }
 }

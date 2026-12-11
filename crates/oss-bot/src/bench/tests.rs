@@ -222,10 +222,11 @@ fn goals_give_a_better_kill_ratio_and_fewer_deaths_in_a_melee() {
     let mut on = Metrics::default();
     let mut off = Metrics::default();
     for first in [true, false] {
+        // Both fly straight, so as to measure the goals alone.
         let (a, b) = if first {
-            ("brain", "brain,goals=off")
+            ("brain,pathing=off", "brain,goals=off,pathing=off")
         } else {
-            ("brain,goals=off", "brain")
+            ("brain,goals=off,pathing=off", "brain,pathing=off")
         };
         let p = pilots(&[a, b, "jink", "circle", "stand"]);
         let r = run(&arena("pillars"), &p, Net::default(), 60, 1, 10);
@@ -241,4 +242,104 @@ fn goals_give_a_better_kill_ratio_and_fewer_deaths_in_a_melee() {
         on.deaths,
         off.deaths
     );
+}
+
+/// A patrol between two points with a wall across the way between them, as
+/// on the corridors map: with pathing it goes round by the gap and gets
+/// there; flying straight, it does not.
+#[test]
+fn a_patrol_routes_round_a_corridor_wall_and_flying_straight_does_not() {
+    use crate::behave::Behaviour;
+    use std::sync::Arc;
+    let a = arena("corridors");
+    // Tile 512 (the centre) and 536, with the wall at tile row 528 between,
+    // its gap at the far left.
+    let (from, to) = ((8192, 8192), (8192, 8576));
+    let there = |pathing: bool| {
+        let mut world = World::new(a.map.clone(), a.settings.clone(), 1);
+        world.add_ship(0, 0, 0);
+        world.step(&[ShipInput::default()]);
+        world.ships[0].pos = oss_sim::Pos::from_pixels(from.0, from.1);
+        world.ships[0].vel = oss_sim::Vel::default();
+        let map = Arc::new(world.map.clone());
+        let mut brain = Brain::new(Behaviour::Patrol(vec![from, to]), None).unwrap();
+        if pathing {
+            let grid = Arc::new(PathGrid::new(&map, a.settings.ships[0].radius_pixels()));
+            brain = brain.with_map(map, Some(grid));
+        }
+        let mut reached = false;
+        for _ in 0..6000 {
+            let me = Me::from_ship(&world.ships[0], 0);
+            let input = brain.input(&me, &[]).unwrap_or_default();
+            world.step(&[input]);
+            let p = world.ships[0].pos.pixels();
+            reached |= (f64::from(p.x - to.0)).hypot(f64::from(p.y - to.1)) < 64.0;
+        }
+        reached
+    };
+    assert!(there(true), "with pathing it gets there");
+    assert!(!there(false), "straight, the wall stops it");
+}
+
+/// The bounce shot the brain picks, fired in the simulation, hits a target
+/// behind cover.
+#[test]
+fn a_bounce_shot_flown_in_the_simulation_hits_behind_cover() {
+    use crate::aim::{AimKnobs, Arms, bounce_shot};
+    // Cover across the way at y 7904 px, and a side wall at x 8080 px; the
+    // sandbox's bullets fly at 200 px/s.
+    let mut map = TileMap::empty();
+    for x in 498..=502 {
+        map.set(x, 494, 1);
+    }
+    for y in 480..=505 {
+        map.set(505, y, 1);
+    }
+    let settings = ArenaSettings::sandbox();
+    let mut world = World::new(map.clone(), settings.clone(), 1);
+    world.add_ship(0, 0, 0);
+    world.add_ship(1, 0, 1);
+    let none = [ShipInput::default(); 2];
+    world.step(&none);
+    let place = |w: &mut World, i: usize, x: i32, y: i32| {
+        w.ships[i].pos = oss_sim::Pos::from_pixels(x, y);
+        w.ships[i].vel = oss_sim::Vel::default();
+    };
+    place(&mut world, 0, 8000, 8000);
+    place(&mut world, 1, 8000, 7800);
+    world.ships[0].caps |= oss_sim::cap::BOUNCING_BULLETS;
+    let me = Me::from_ship(&world.ships[0], 0);
+    let e = crate::behave::Other {
+        pid: 1,
+        freq: 1,
+        x: 8000.0,
+        y: 7800.0,
+        ..Default::default()
+    };
+    let s = &world.ships[0];
+    let arms = Arms::new(&settings, s.kind, s.guns.max(1), s.bombs).bouncing(true);
+    let gun = arms.gun.expect("a gun");
+    let (dir, _) =
+        bounce_shot(&map, &me, &e, &gun, &AimKnobs::default(), 2).expect("a bounce shot");
+    world.ships[0].rotation = u32::from(dir) * 1000;
+    let mut hit = false;
+    for t in 0..300 {
+        let fire = ShipInput {
+            gun: t == 0,
+            ..ShipInput::default()
+        };
+        place(&mut world, 1, 8000, 7800);
+        let events = world.step(&[fire, ShipInput::default()]);
+        hit |= events.iter().any(|e| {
+            matches!(
+                e,
+                Event::ShipHit {
+                    ship: 1,
+                    shooter: 0,
+                    ..
+                }
+            )
+        });
+    }
+    assert!(hit, "heading {dir}");
 }

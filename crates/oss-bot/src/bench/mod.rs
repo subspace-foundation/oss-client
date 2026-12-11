@@ -27,6 +27,7 @@ use oss_sim::{ArenaSettings, Event, Fired, ShipInput, TileMap, World, fire_cost}
 
 use crate::behave::{self, Brain, Me};
 use crate::dodge::Dodger;
+use crate::path::PathGrid;
 use crate::perception::Perception;
 pub use pilot::{PilotKind, PilotSpec, Script};
 pub use report::{Metrics, Report};
@@ -71,6 +72,8 @@ pub struct Arena {
     pub settings: ArenaSettings,
     /// Spawn centre and radius in tiles; `None` keeps the world's own.
     pub spawn: Option<((i32, i32), i32)>,
+    /// Every ship has bouncing bullets (`--bouncing-bullets`).
+    pub bouncing: bool,
 }
 
 impl Arena {
@@ -81,6 +84,7 @@ impl Arena {
             map: b.map,
             settings,
             spawn: Some(b.spawn),
+            bouncing: false,
         })
     }
 }
@@ -131,7 +135,8 @@ The same seed gives the same fights.
                       a brain senses=human|machine, perceive_ms, react_ms,
                       react_spread_ms, aware_px, aim=lead|plain, the aim
                       settings (aim_error, lead, accel, reserve, weapons),
-                      dodge_ms, dodge_candidates and goals=on|off.
+                      dodge_ms, dodge_candidates, goals=on|off and
+                      pathing=on|off (bounces is an aim setting).
   --map <map>         open (default), pillars, corridors, bounce, or a .lvl
   --conf <file>       Arena settings from a zone's .conf (default: the
                       simulation's own)
@@ -143,6 +148,8 @@ The same seed gives the same fights.
   --loss <share>      The share of position reports lost, 0 to 1 (default 0)
   --report-energy     Reports carry each ship's energy, as some zones send
                       it (by default brains estimate it)
+  --bouncing-bullets  Every ship has bouncing bullets (the bench reports
+                      hits after a bounce)
   -h, --help          Show this help
 
 oss-bot bench ladder rates pilots against each other: oss-bot bench ladder --help";
@@ -159,6 +166,7 @@ pub fn cli(args: impl IntoIterator<Item = String>) -> Result<Option<ladder::Outc
     let (mut map, mut conf) = ("open".to_string(), None::<String>);
     let (mut seconds, mut fights, mut seed) = (60u32, 10u32, 1u32);
     let mut net = Net::default();
+    let mut bouncing = false;
     while let Some(a) = args.next() {
         let mut value = |n: &str| args.next().ok_or_else(|| format!("{n} needs a value"));
         let num = |v: String, n: &str, max: u32| {
@@ -188,6 +196,7 @@ pub fn cli(args: impl IntoIterator<Item = String>) -> Result<Option<ladder::Outc
                     .ok_or("--loss must be 0 to 1")?
             }
             "--report-energy" => net.energy = true,
+            "--bouncing-bullets" => bouncing = true,
             other => return Err(format!("bench: unknown argument {other}")),
         }
     }
@@ -212,7 +221,7 @@ pub fn cli(args: impl IntoIterator<Item = String>) -> Result<Option<ladder::Outc
         }
         None => ArenaSettings::sandbox(),
     };
-    let arena = match Arena::built(&map, settings.clone()) {
+    let mut arena = match Arena::built(&map, settings.clone()) {
         Some(a) => a,
         None => {
             let data = std::fs::read(&map).map_err(|e| {
@@ -230,9 +239,11 @@ pub fn cli(args: impl IntoIterator<Item = String>) -> Result<Option<ladder::Outc
                 map: world.map,
                 settings,
                 spawn: None,
+                bouncing: false,
             }
         }
     };
+    arena.bouncing = bouncing;
     let report = run(&arena, &pilots, net, seconds, seed, fights);
     Ok(Some(ladder::Outcome::Report(format!(
         "{notes}map {map}, seed {seed}, network {} ms ± {} ms, {:.0}% lost\n{}",
@@ -300,8 +311,14 @@ pub fn fight(
         world.spawn_radius = r;
     }
     let mut drivers = Vec::with_capacity(pilots.len());
-    // The map, shared by the brains, for sight and room.
+    // The map, shared by the brains, for sight and room, and its path grid
+    // if a brain routes.
     let map = std::sync::Arc::new(world.map.clone());
+    let routes = pilots
+        .iter()
+        .any(|p| matches!(p.kind, PilotKind::Brain { pathing: true, .. }));
+    let radius = arena.settings.ships[0].radius_pixels();
+    let grid = routes.then(|| std::sync::Arc::new(PathGrid::new(&map, radius)));
     for (i, p) in pilots.iter().enumerate() {
         let id = i as u16;
         let index = match &p.kind {
@@ -322,6 +339,7 @@ pub fn fight(
                     knobs,
                     aim,
                     goals,
+                    pathing,
                     ..
                 } => Some((
                     {
@@ -329,6 +347,9 @@ pub fn fight(
                             Brain::new(behaviour.clone(), None).expect("chase needs no map");
                         if *goals {
                             b = b.with_goals(Some(map.clone()));
+                        }
+                        if *pathing {
+                            b = b.with_map(map.clone(), grid.clone());
                         }
                         match aim {
                             Some(k) => b.with_arms(
@@ -377,6 +398,8 @@ pub fn fight(
     // Enemy shots that came near a ship: (projectile id, ship index) → the
     // shot's owner.
     let mut near: BTreeMap<(u32, usize), usize> = BTreeMap::new();
+    // Shots that have bounced off a wall.
+    let mut bounced: BTreeSet<u32> = BTreeSet::new();
     let enter_delay = world.settings.enter_delay;
 
     for t in 0..seconds * 100 {
@@ -459,7 +482,45 @@ pub fn fight(
             }
             inputs.push(input);
         }
+        // Shots as they were, to see which bounce and which hit after.
+        let before: BTreeMap<u32, (usize, i32, i32, bool, u8)> = world
+            .projectiles
+            .iter()
+            .map(|p| {
+                let v = (p.vel.x.signum(), p.vel.y.signum());
+                (
+                    p.id,
+                    (p.owner as usize, v.0, v.1, p.bouncing, p.bounces_left),
+                )
+            })
+            .collect();
         events.extend(world.step(&inputs));
+        let mut gone_bounced: BTreeMap<usize, u32> = BTreeMap::new();
+        {
+            let now: BTreeMap<u32, (i32, i32, u8)> = world
+                .projectiles
+                .iter()
+                .map(|p| (p.id, (p.vel.x.signum(), p.vel.y.signum(), p.bounces_left)))
+                .collect();
+            for (id, &(owner, sx, sy, bouncing, left)) in &before {
+                match now.get(id) {
+                    // A bouncing bullet turned back, or a bomb used a bounce.
+                    Some(&(nx, ny, now_left))
+                        if (bouncing && ((nx != 0 && nx == -sx) || (ny != 0 && ny == -sy)))
+                            || now_left < left =>
+                    {
+                        bounced.insert(*id);
+                    }
+                    None if bounced.remove(id) => *gone_bounced.entry(owner).or_default() += 1,
+                    _ => {}
+                }
+            }
+        }
+        if arena.bouncing {
+            for s in &mut world.ships {
+                s.caps |= oss_sim::cap::BOUNCING_BULLETS;
+            }
+        }
 
         // What happened.
         let mut hit_by: BTreeSet<(usize, usize)> = BTreeSet::new();
@@ -510,6 +571,10 @@ pub fn fight(
                         }
                     }
                     if s != o && o < metrics.len() {
+                        if let Some(n) = gone_bounced.get_mut(&o).filter(|n| **n > 0) {
+                            *n -= 1;
+                            metrics[o].bounce_hits += 1;
+                        }
                         metrics[s].near_hits += 1;
                         metrics[o].damage_dealt += u64::from(damage);
                         metrics[o].hits += 1;
@@ -703,6 +768,7 @@ fn report_of(ship: &oss_sim::Ship, weapon: Option<WeaponInfo>, energy: bool) -> 
 fn arms_of(world: &World, i: usize) -> crate::aim::Arms {
     let s = &world.ships[i];
     crate::aim::Arms::new(&world.settings, s.kind, s.guns, s.bombs)
+        .bouncing(s.has(oss_sim::cap::BOUNCING_BULLETS))
 }
 
 /// The controls pilot `i` holds this tick.

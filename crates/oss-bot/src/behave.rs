@@ -11,7 +11,8 @@
 use std::sync::Arc;
 
 use crate::aim::{Aim, AimKnobs, Arms, fire};
-use crate::goals::{CHOOSE_TICKS, Goal, Situation, retreat_point, sight_spot};
+use crate::goals::{CHOOSE_TICKS, Goal, SHIP_RADIUS, Situation, retreat_point, sight_spot};
+use crate::path::{CELL_PX, PathGrid, flyable, next_visible};
 use oss_formats::RegionBitmap;
 use oss_sim::{ShipInput, TileMap};
 
@@ -184,7 +185,25 @@ pub struct Brain {
     since_draw: u32,
     /// Its goals ([`crate::goals`]); without them it keeps to its behaviour.
     goals: Option<Goals>,
+    /// The map, for shots walls stop and bounce shots.
+    map: Option<Arc<TileMap>>,
+    /// Its routes round walls ([`crate::path`]); without, it flies straight.
+    nav: Option<Nav>,
 }
+
+/// A brain's route round walls.
+#[derive(Debug, Clone)]
+struct Nav {
+    grid: Arc<PathGrid>,
+    /// The point routed to, and the way there.
+    to: (f64, f64),
+    route: Vec<(f64, f64)>,
+    /// Ticks since it was routed.
+    age: u32,
+}
+
+/// Ticks a route is kept before it is found again (from where it is now).
+const REROUTE_TICKS: u32 = 50;
 
 /// A brain's goal, and what it chooses it from.
 #[derive(Debug, Clone)]
@@ -219,6 +238,8 @@ impl Brain {
             arms: None,
             since_draw: 0,
             goals: None,
+            map: None,
+            nav: None,
         })
     }
 
@@ -235,6 +256,53 @@ impl Brain {
             ticks: [0; 5],
         });
         self
+    }
+
+    /// Knows the arena's `map`: it takes no shot a wall would stop, and
+    /// tries bounce shots ([`crate::aim`]). With a `grid` it routes round
+    /// walls ([`crate::path`]) to where its goals or behaviour take it.
+    pub fn with_map(mut self, map: Arc<TileMap>, grid: Option<Arc<PathGrid>>) -> Self {
+        self.map = Some(map);
+        self.nav = grid.map(|grid| Nav {
+            grid,
+            to: (f64::NAN, f64::NAN),
+            route: Vec::new(),
+            age: 0,
+        });
+        self
+    }
+
+    /// Where to steer for `(x, y)`: straight there if it can fly there,
+    /// else the furthest point of its route there that it can fly to.
+    fn travel(&mut self, me: &Me, x: f64, y: f64) -> (f64, f64) {
+        let (Some(nav), Some(map)) = (&mut self.nav, &self.map) else {
+            return (x, y);
+        };
+        let at = (me.x, me.y);
+        if flyable(map, at, (x, y), SHIP_RADIUS) {
+            nav.route.clear();
+            return (x, y);
+        }
+        nav.age += 1;
+        let moved = (nav.to.0 - x).hypot(nav.to.1 - y) > CELL_PX;
+        if nav.route.is_empty() || moved || nav.age > REROUTE_TICKS {
+            nav.route = nav.grid.route(at, (x, y)).unwrap_or_default();
+            nav.to = (x, y);
+            nav.age = 0;
+        }
+        // Drop the points it has reached.
+        while nav.route.len() > 1
+            && (nav.route[0].0 - at.0).hypot(nav.route[0].1 - at.1) < CELL_PX / 2.0
+        {
+            nav.route.remove(0);
+        }
+        next_visible(map, at, &nav.route, SHIP_RADIUS).unwrap_or((x, y))
+    }
+
+    /// Fly to a point, round walls with a route.
+    fn go(&mut self, me: &Me, x: f64, y: f64) -> ShipInput {
+        let (sx, sy) = self.travel(me, x, y);
+        go_to(me, sx, sy, 0.0)
     }
 
     /// A shot is coming at it (or not), for the evade goal.
@@ -274,7 +342,7 @@ impl Brain {
         let Some((arms, aim)) = &mut self.arms else {
             return attack(me, e);
         };
-        let f = fire(me, e, arms, &aim.knobs, aim.error());
+        let f = fire(me, e, arms, &aim.knobs, aim.error(), self.map.as_deref());
         let (wx, wy) = towards(me, e.x, e.y, CHASE_CLOSE);
         let mut input = match f.heading {
             // A shot can reach it: aim first, and thrust (forward or back)
@@ -307,8 +375,9 @@ impl Brain {
             let mut enemies = enemies;
             return (enemies.any(|e| in_sights(me, e)), false);
         };
+        let map = self.map.as_deref();
         let f = enemies
-            .map(|e| fire(me, e, arms, &aim.knobs, aim.error()))
+            .map(|e| fire(me, e, arms, &aim.knobs, aim.error(), map))
             .find(|f| f.gun || f.bomb)
             .unwrap_or_default();
         self.fired(f.gun || f.bomb);
@@ -420,6 +489,9 @@ impl Brain {
             }
             Goal::Retreat => {
                 let (x, y) = retreat_point(me, &enemies, map.as_deref());
+                // The retreat point is picked for the room to fly to it, so
+                // it is not routed: a route there, round walls, kept it in
+                // the fight longer in the bench.
                 let Some(e) = nearest(me, enemies.iter()).copied() else {
                     return Some(go_to(me, x, y, 0.0));
                 };
@@ -440,7 +512,7 @@ impl Brain {
                 };
                 match map.as_deref().and_then(|m| sight_spot(me, &t, m)) {
                     Some((x, y)) => {
-                        let mut i = go_to(me, x, y, 0.0);
+                        let mut i = self.go(me, x, y);
                         (i.gun, i.bomb) = self.fire_in_passing(me, targets.iter());
                         Some(i)
                     }
@@ -457,11 +529,11 @@ impl Brain {
             Behaviour::Chase => None,
             Behaviour::Guard(_) => {
                 let region = self.region.as_ref()?;
-                Some(if region.contains(me.x, me.y) {
-                    brake(me)
-                } else {
-                    go_to(me, region.home.0, region.home.1, 0.0)
-                })
+                if region.contains(me.x, me.y) {
+                    return Some(brake(me));
+                }
+                let home = region.home;
+                Some(self.go(me, home.0, home.1))
             }
             Behaviour::Patrol(_) => self.plain_input(me, others),
         }
@@ -501,7 +573,7 @@ impl Brain {
                     self.next = (self.next + 1) % points.len();
                 }
                 let (x, y) = points[self.next];
-                let mut input = go_to(me, f64::from(x), f64::from(y), 0.0);
+                let mut input = self.go(me, f64::from(x), f64::from(y));
                 // It fires at an enemy it meets, but keeps its course: only one in range and
                 // already in its sights.
                 (input.gun, input.bomb) = self.fire_in_passing(me, enemies);
@@ -518,7 +590,8 @@ impl Brain {
                 if region.contains(me.x, me.y) {
                     brake(me)
                 } else {
-                    go_to(me, region.home.0, region.home.1, 0.0)
+                    let home = region.home;
+                    self.go(me, home.0, home.1)
                 }
             }
         })

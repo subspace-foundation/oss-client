@@ -1,0 +1,276 @@
+//! Routes round walls: a coarse grid of the map, and A* on it.
+//!
+//! Once per map, [`PathGrid::new`] marks each cell of [`CELL_TILES`]×
+//! [`CELL_TILES`] tiles that a ship of the bot's radius can pass, and keeps a
+//! spot in it the ship fits at. On demand, [`PathGrid::route`] finds a way
+//! from one point to another by A* over the cells (eight ways, no corner
+//! cutting, and only where the ship can fly straight from one cell's spot to
+//! the next, so a thin wall is not crossed), and a bot steers to the furthest point of the route it can fly
+//! to straight ([`next_visible`]), so its course is smooth. Doors and bricks
+//! are not on the grid: it only routes, and the look-ahead
+//! ([`crate::dodge`]) has them.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+use oss_sim::TileMap;
+
+/// Tiles a cell is across.
+pub const CELL_TILES: i32 = 4;
+/// Pixels a cell is across.
+pub const CELL_PX: f64 = (CELL_TILES * 16) as f64;
+/// Cells the map is across.
+pub const CELLS: i32 = 1024 / CELL_TILES;
+/// The most cells A* looks at for one route.
+pub const MAX_EXPANDED: usize = 40_000;
+
+/// Which cells a ship can pass, and where in each it fits.
+#[derive(Debug, Clone)]
+pub struct PathGrid {
+    /// For each cell, a spot (pixels) a ship fits at, if any.
+    spots: Vec<Option<(f32, f32)>>,
+    map: TileMap,
+    radius: i32,
+}
+
+fn index(cx: i32, cy: i32) -> usize {
+    (cy * CELLS + cx) as usize
+}
+
+impl PathGrid {
+    /// The grid of `map` for a ship of half-size `radius` pixels: a cell is
+    /// passable if the ship fits at the centre of one of its tiles, the one
+    /// nearest the cell's centre first.
+    pub fn new(map: &TileMap, radius: i32) -> Self {
+        let mut order: Vec<(i32, i32)> = (0..CELL_TILES)
+            .flat_map(|y| (0..CELL_TILES).map(move |x| (x, y)))
+            .collect();
+        let mid = f64::from(CELL_TILES - 1) / 2.0;
+        order.sort_by(|a, b| {
+            let d = |p: &(i32, i32)| (f64::from(p.0) - mid).hypot(f64::from(p.1) - mid);
+            d(a).total_cmp(&d(b))
+        });
+        let spots = (0..CELLS * CELLS)
+            .map(|i| {
+                let (cx, cy) = (i % CELLS, i / CELLS);
+                order.iter().find_map(|&(tx, ty)| {
+                    let (px, py) = (
+                        (cx * CELL_TILES + tx) * 16 + 8,
+                        (cy * CELL_TILES + ty) * 16 + 8,
+                    );
+                    (!map.box_collides(px, py, radius)).then_some((px as f32, py as f32))
+                })
+            })
+            .collect();
+        Self {
+            spots,
+            map: map.clone(),
+            radius,
+        }
+    }
+
+    /// The cell a point (pixels) is in.
+    pub fn cell(x: f64, y: f64) -> (i32, i32) {
+        let c = |v: f64| ((v / CELL_PX).floor() as i32).clamp(0, CELLS - 1);
+        (c(x), c(y))
+    }
+
+    /// Where a ship fits in cell `(cx, cy)`, if it does.
+    pub fn spot(&self, cx: i32, cy: i32) -> Option<(f64, f64)> {
+        if !(0..CELLS).contains(&cx) || !(0..CELLS).contains(&cy) {
+            return None;
+        }
+        self.spots[index(cx, cy)].map(|(x, y)| (f64::from(x), f64::from(y)))
+    }
+
+    pub fn passable(&self, cx: i32, cy: i32) -> bool {
+        self.spot(cx, cy).is_some()
+    }
+
+    /// The passable cell nearest `c`, within a few cells.
+    fn nearest_passable(&self, c: (i32, i32)) -> Option<(i32, i32)> {
+        (0..=4).find_map(|r: i32| {
+            (-r..=r)
+                .flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)))
+                .filter(|(dx, dy)| dx.abs().max(dy.abs()) == r)
+                .map(|(dx, dy)| (c.0 + dx, c.1 + dy))
+                .filter(|&(x, y)| self.passable(x, y))
+                .min_by_key(|&(x, y)| (x - c.0).pow(2) + (y - c.1).pow(2))
+        })
+    }
+
+    /// A way from `from` to `to` (pixels): the spots of the cells between,
+    /// then `to` itself. `None` if there is no way within [`MAX_EXPANDED`]
+    /// cells.
+    pub fn route(&self, from: (f64, f64), to: (f64, f64)) -> Option<Vec<(f64, f64)>> {
+        let start = self.nearest_passable(Self::cell(from.0, from.1))?;
+        let goal = self.nearest_passable(Self::cell(to.0, to.1))?;
+        // Costs in tenths of a cell: 10 straight, 14 diagonal.
+        let h = |c: (i32, i32)| {
+            let (dx, dy) = ((c.0 - goal.0).abs(), (c.1 - goal.1).abs());
+            (10 * dx.max(dy) + 4 * dx.min(dy)) as u32
+        };
+        let n = (CELLS * CELLS) as usize;
+        let mut cost = vec![u32::MAX; n];
+        let mut came = vec![u32::MAX; n];
+        let mut open = BinaryHeap::new();
+        cost[index(start.0, start.1)] = 0;
+        open.push(Reverse((h(start), 0u32, start.0, start.1)));
+        let mut expanded = 0;
+        while let Some(Reverse((_, g, cx, cy))) = open.pop() {
+            if (cx, cy) == goal {
+                break;
+            }
+            if g > cost[index(cx, cy)] {
+                continue;
+            }
+            expanded += 1;
+            if expanded > MAX_EXPANDED {
+                return None;
+            }
+            for (dx, dy) in [
+                (1, 0),
+                (-1, 0),
+                (0, 1),
+                (0, -1),
+                (1, 1),
+                (1, -1),
+                (-1, 1),
+                (-1, -1),
+            ] {
+                let (nx, ny) = (cx + dx, cy + dy);
+                if !self.passable(nx, ny) {
+                    continue;
+                }
+                // No cutting a wall's corner.
+                if dx != 0 && dy != 0 && !(self.passable(cx + dx, cy) && self.passable(cx, cy + dy))
+                {
+                    continue;
+                }
+                // Nor a thin wall between them.
+                let (a, b) = (self.spot(cx, cy), self.spot(nx, ny));
+                if !a
+                    .zip(b)
+                    .is_some_and(|(a, b)| flyable(&self.map, a, b, self.radius))
+                {
+                    continue;
+                }
+                let step = if dx != 0 && dy != 0 { 14 } else { 10 };
+                let ng = g + step;
+                let ni = index(nx, ny);
+                if ng < cost[ni] {
+                    cost[ni] = ng;
+                    came[ni] = index(cx, cy) as u32;
+                    open.push(Reverse((ng + h((nx, ny)), ng, nx, ny)));
+                }
+            }
+        }
+        if cost[index(goal.0, goal.1)] == u32::MAX {
+            return None;
+        }
+        let mut cells = vec![goal];
+        let mut at = index(goal.0, goal.1);
+        while at != index(start.0, start.1) {
+            at = came[at] as usize;
+            cells.push(((at as i32) % CELLS, (at as i32) / CELLS));
+        }
+        cells.reverse();
+        let mut points: Vec<(f64, f64)> = cells
+            .into_iter()
+            .skip(1)
+            .filter_map(|(x, y)| self.spot(x, y))
+            .collect();
+        points.pop();
+        points.push(to);
+        Some(points)
+    }
+}
+
+/// Whether a ship of half-size `radius` can fly straight from `a` to `b`
+/// (pixels) without touching a wall.
+pub fn flyable(map: &TileMap, a: (f64, f64), b: (f64, f64), radius: i32) -> bool {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let steps = (dx.hypot(dy) / 8.0).ceil().max(1.0) as i32;
+    (1..=steps).all(|k| {
+        let f = f64::from(k) / f64::from(steps);
+        !map.box_collides((a.0 + dx * f) as i32, (a.1 + dy * f) as i32, radius)
+    })
+}
+
+/// The furthest point of `route` a ship at `from` can fly to straight; the
+/// first if it can fly to none.
+pub fn next_visible(
+    map: &TileMap,
+    from: (f64, f64),
+    route: &[(f64, f64)],
+    radius: i32,
+) -> Option<(f64, f64)> {
+    // Only a few ahead: a long route's far end is rarely in sight.
+    route
+        .iter()
+        .take(12)
+        .rev()
+        .find(|&&p| flyable(map, from, p, radius))
+        .or(route.first())
+        .copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A wall across x = 8192..8208 px from y = 7680 to 8320, with open map
+    /// round its ends.
+    fn wall() -> TileMap {
+        let mut map = TileMap::empty();
+        for y in 480..520 {
+            map.set(512, y, 1);
+        }
+        map
+    }
+
+    #[test]
+    fn a_route_goes_round_a_wall_and_steering_takes_the_furthest_point_in_sight() {
+        let map = wall();
+        let grid = PathGrid::new(&map, 14);
+        let (from, to) = ((8000.0, 8000.0), (8400.0, 8000.0));
+        assert!(!flyable(&map, from, to, 14));
+        let route = grid.route(from, to).expect("a way round");
+        assert_eq!(*route.last().unwrap(), to);
+        // It goes round an end of the wall.
+        assert!(
+            route.iter().any(|p| p.1 < 7680.0 || p.1 > 8320.0),
+            "{route:?}"
+        );
+        // Every leg is flyable.
+        let mut at = from;
+        for &p in &route {
+            assert!(
+                flyable(&map, at, p, 14) || PathGrid::cell(at.0, at.1) == PathGrid::cell(p.0, p.1),
+                "{at:?} to {p:?}"
+            );
+            at = p;
+        }
+        let next = next_visible(&map, from, &route, 14).unwrap();
+        assert!(flyable(&map, from, next, 14));
+        assert_ne!(next, route[0], "it looks past the first point");
+    }
+
+    #[test]
+    fn walled_cells_are_not_passable_and_a_sealed_room_has_no_way_in() {
+        let mut map = TileMap::empty();
+        for i in 490..=510 {
+            map.set(i, 490, 1);
+            map.set(i, 510, 1);
+            map.set(490, i, 1);
+            map.set(510, i, 1);
+        }
+        let grid = PathGrid::new(&map, 14);
+        assert!(grid.passable(
+            PathGrid::cell(8000.0, 8000.0).0,
+            PathGrid::cell(8000.0, 8000.0).1
+        ));
+        assert!(grid.route((8000.0, 8000.0), (9000.0, 9000.0)).is_none());
+        assert!(grid.route((8000.0, 8000.0), (8050.0, 8100.0)).is_some());
+    }
+}
