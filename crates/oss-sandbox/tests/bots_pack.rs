@@ -1,9 +1,11 @@
 #![cfg(feature = "lua")]
-//! The `foundation.bots` pack (`packs/bots`, spec page `bots`, 0.3.0) run
+//! The `foundation.bots` pack (`packs/bots`, spec page `bots`, 0.4.0) run
 //! against the client API with a pretend clock: its window shows each bot's
 //! skill from a 0.3.0 `LIST` (and the arena's level from a 0.2.0 one), drops
 //! a `LIST` whose skills break the page's rules, and its add and set forms
-//! pick a skill with S and send it as the trailing `skill` byte.
+//! pick a skill with S and send it as the trailing `skill` byte. From a 0.4.0
+//! `LIST` it shows each bot's senses, and H picks them, sent after the skill
+//! (by the set form only when they change).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -239,7 +241,8 @@ fn the_add_form_picks_a_skill_and_sends_it_last() {
         r.texts
     );
 
-    // A deploy without a pick asks for the arena's level: skill 0.
+    // A deploy without a pick asks for the arena's level, skill 0, and the
+    // arena's senses, by sending none.
     r.key("D");
     assert_eq!(r.sent(), vec![vec![ADD_REQ, 1, 2, 0, 0, 5, 0, 0]]);
 
@@ -295,5 +298,104 @@ fn the_set_form_changes_a_skill() {
     let mut want = vec![SET_REQ, 7];
     want.extend_from_slice(b"Sparrow");
     want.extend_from_slice(&[1, 0, 5, 0]);
+    assert_eq!(r.sent(), vec![want]);
+}
+
+/// A 0.4.0 `LIST`: `flags` (bit 0 manage, bit 1 machine by default, bit 2 no
+/// machine), then `names`, their `skills` and the `machine` bits.
+fn list4(flags: u8, names: &[&str], skills: &[u8], machine: u16) -> Vec<u8> {
+    let mut out = list(names, skills);
+    out[1] = flags;
+    out.extend_from_slice(&machine.to_le_bytes());
+    out
+}
+
+#[test]
+fn the_list_shows_each_bots_senses_when_the_zone_sends_them() {
+    // A 0.3.0 zone: no Senses column.
+    let mut r = open_with(&list(&["Sparrow"], &[0x03]));
+    assert!(!r.shows("Senses"), "{:?}", r.texts);
+    // Ann machine (bit 0), Bo human, Cy machine (bit 2).
+    r.ext(&list4(1, &["Ann", "Bo", "Cy"], &[0x41, 0x00], 0b101));
+    assert!(r.shows("Senses"), "{:?}", r.texts);
+    assert!(r.row("Ann").ends_with("machine"), "{}", r.row("Ann"));
+    assert!(r.row("Bo").ends_with("human"), "{}", r.row("Bo"));
+    assert!(r.row("Bo").contains("expert"), "{}", r.row("Bo"));
+    assert!(r.row("Cy").ends_with("machine"), "{}", r.row("Cy"));
+    // One byte of machine bits is truncated: the LIST is dropped whole.
+    let mut short = list(&["Dee"], &[0x01]);
+    short.push(1);
+    r.ext(&short);
+    assert!(!r.shows("Dee"), "{:?}", r.texts);
+    assert!(r.shows("Ann"), "{:?}", r.texts);
+}
+
+#[test]
+fn the_add_form_picks_senses_and_sends_them_after_the_skill() {
+    let mut r = open_with(&list4(1 | 2, &[], &[], 0));
+    r.key("A");
+    assert!(r.buttons.iter().any(|b| b == "senses"), "{:?}", r.buttons);
+    // The arena's own senses, which this zone says are machine.
+    assert!(r.shows("arena (machine)"), "{:?}", r.texts);
+    // The spec's example: "Sparrow", hard, machine senses.
+    r.keys(&["3", "S", "S", "S", "H", "H"]);
+    assert!(r.shows("machine"), "{:?}", r.texts);
+    r.keys(&[
+        "T", "1", "T", "N", "S", "P", "A", "R", "R", "O", "W", "Esc", "D",
+    ]);
+    let mut want = vec![ADD_REQ, 3, 2, 1, 0, 5, 7];
+    want.extend_from_slice(b"Sparrow");
+    want.extend_from_slice(&[3, 2]);
+    assert_eq!(r.sent(), vec![want]);
+    // H wraps from machine to the arena's own.
+    r.key("A");
+    r.key("H");
+    assert!(r.shows("arena (machine)"), "{:?}", r.texts);
+    // A zone that has said nothing of senses: the arena's own, unnamed.
+    let mut r = open_with(&list(&[], &[]));
+    r.key("A");
+    assert!(r.shows("arena") && !r.shows("arena ("), "{:?}", r.texts);
+}
+
+#[test]
+fn an_arena_without_machine_senses_skips_them() {
+    let mut r = open_with(&list4(1 | 4, &[], &[], 0));
+    r.key("A");
+    assert!(r.shows("arena (human)"), "{:?}", r.texts);
+    r.key("H");
+    assert!(r.shows("human"), "{:?}", r.texts);
+    // From human, H goes back to the arena's own: machine is not offered.
+    r.key("H");
+    assert!(r.shows("arena (human)"), "{:?}", r.texts);
+    r.key("D");
+    assert_eq!(r.sent(), vec![vec![ADD_REQ, 1, 2, 0, 0, 5, 0, 0]]);
+}
+
+#[test]
+fn the_set_form_sends_senses_only_when_changed() {
+    // Sparrow, expert, human senses.
+    let mut r = open_with(&list4(1, &["Sparrow"], &[0x04], 0));
+    r.click("set:Sparrow");
+    assert!(r.buttons.iter().any(|b| b == "senses"), "{:?}", r.buttons);
+    // Unchanged senses are not sent, so the zone leaves them.
+    r.keys(&["T", "2", "T", "P", "8", "D"]);
+    let mut want = vec![SET_REQ, 7];
+    want.extend_from_slice(b"Sparrow");
+    want.extend_from_slice(&[2, 0, 8, 4]);
+    assert_eq!(r.sent(), vec![want]);
+    // H from human: machine. The spec's example has it the other way.
+    r.click("set:Sparrow");
+    r.keys(&["H", "D"]);
+    let mut want = vec![SET_REQ, 7];
+    want.extend_from_slice(b"Sparrow");
+    want.extend_from_slice(&[1, 0, 5, 4, 2]);
+    assert_eq!(r.sent(), vec![want]);
+    // The spec's example: "Sparrow", team 2, priority 8, expert, human senses.
+    r.ext(&list4(1, &["Sparrow"], &[0x04], 1));
+    r.click("set:Sparrow");
+    r.keys(&["H", "H", "T", "2", "T", "P", "8", "D"]);
+    let mut want = vec![SET_REQ, 7];
+    want.extend_from_slice(b"Sparrow");
+    want.extend_from_slice(&[2, 0, 8, 4, 1]);
     assert_eq!(r.sent(), vec![want]);
 }

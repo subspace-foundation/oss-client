@@ -1,5 +1,5 @@
 -- foundation.bots: a window to see and run the arena's bots (spec page
--- bots, 0.3.0).
+-- bots, 0.4.0).
 --
 -- B opens it (when the chat line is empty; F7 or F6 when the pack may not
 -- have a letter), and B closes it. Esc closes it too while the window holds
@@ -11,9 +11,9 @@
 --   list:     A add a bot, M match sizes, X remove them all, a bot's Set
 --             (team and priority) and Remove buttons
 --   new bot:  1-8 ship, R behaviour (idle, roam, chase, patrol, guard),
---             T team, P priority, S skill, N name, W route (patrol),
---             G region (guard), D deploy, Esc back
---   set:      T team, P priority, S skill, D apply, Esc back
+--             T team, P priority, S skill, H senses, N name, W route
+--             (patrol), G region (guard), D deploy, Esc back
+--   set:      T team, P priority, S skill, H senses, D apply, Esc back
 --   match:    T team, S size (0 removes it), D apply, Esc back
 --
 -- A field's key starts typing it and the same key ends it. Packs get only
@@ -27,6 +27,12 @@
 -- zone has it ("arena" for the arena's level, and for every bot of a zone
 -- that does not send skills).
 --
+-- Its senses are how fast and how far it takes in the arena: the arena's
+-- own (the zone's choice), human (a player's: a little late, a moment to
+-- react, about a screen around it) or machine (the bot at its fastest). H
+-- steps through them, without machine where the zone does not allow it.
+-- The list shows each bot's as the zone has them, when the zone sends them.
+--
 -- The zone decides everything (spec page bots): who may, how many, which
 -- names. The window only asks, and shows the zone's answers on its status
 -- line. While it is open the window holds the letter keys for a moment;
@@ -36,7 +42,7 @@
 local LIST_REQ, ADD_REQ, REMOVE_REQ, REMOVE_ALL_REQ, SET_REQ, MATCH_REQ = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06
 local LIST, RESULT = 0x10, 0x11
 local LINE_H = 12
-local COLUMNS = 53
+local COLUMNS = 61
 local MAX_WAYPOINTS, MAX_TILE, MAX_REGION, MAX_MATCH = 16, 1023, 32, 16
 
 local SHIPS = { 'Warbird', 'Javelin', 'Spider', 'Leviathan', 'Terrier', 'Weasel', 'Lancaster', 'Shark' }
@@ -50,6 +56,13 @@ local TELL_SKILL = {
   'normal plays like an average pilot.',
   'hard reacts fast and aims well.',
   'expert is as good as the zone makes them.',
+}
+-- Senses by their byte, from 0: 0 is the arena's own.
+local SENSES = { [0] = 'arena', 'human', 'machine' }
+local TELL_SENSES = {
+  [0] = "Senses: this arena's own.",
+  'Senses: human, a little late and about a screen around it.',
+  'Senses: machine, at its fastest and seeing all the zone sends.',
 }
 local MARKS = { joining = '>', playing = '+', leaving = '<', waiting = '-' }
 local SAY_STATE = {
@@ -71,10 +84,14 @@ local held = false -- whether we hold the letter keys now
 local view = 'list' -- 'list', 'add', 'set', 'match' or 'confirm'
 local editing      -- nil or the field being typed: 'team', 'prio', 'name', 'route', 'region', 'size'
 local manage, max, bots, matches, loaded = false, 0, {}, {}, false
-local draft = { ship = 1, does = 2, team = '0', prio = 5, skill = 0, name = '', route = {}, region = '' }
+-- From a 0.4.0 LIST: the arena's default senses, whether it allows machine,
+-- and whether the zone sent each bot's senses.
+local machine_default, no_machine, senses_shown = false, false, false
+local draft = { ship = 1, does = 2, team = '0', prio = 5, skill = 0, senses = 0, name = '', route = {}, region = '' }
 local num = ''      -- the route number being typed
 local caps = false  -- region letters in upper case
-local setting = { name = '', team = '0', prio = 5, skill = 0 } -- the set form
+-- The set form; `was` is the senses it opened with, sent only if changed.
+local setting = { name = '', team = '0', prio = 5, skill = 0, senses = 0, was = 0 }
 local match = { team = '0', size = '' }            -- the match form
 local status, status_color, status_until = nil, 'yellow', 0
 local clock = 0
@@ -118,7 +135,7 @@ local function read_list(p)
     -- A bot name is 1 to 20 bytes, each printable ASCII (0x20 to 0x7E).
     if not name or #name < 1 or #name > 20 or name:find('[^\32-\126]') then return end
     list[#list + 1] = { state = STATES[state], ship = ship, does = DOES[does], team = team, prio = prio, name = name,
-      skill = 0 }
+      skill = 0, senses = 0 }
   end
   local n = p:byte(i)
   if not n or n > 8 then return end
@@ -134,6 +151,7 @@ local function read_list(p)
   -- 0.3.0: the skills, four bits a bot, after the match sizes. A zone that
   -- sends none (0.2.0) has every bot at the arena's level.
   i = i + 1 + n * 3
+  local shown = false
   if count > 0 and #p >= i then
     if #p < i + math.floor((count - 1) / 2) then return end
     for k = 1, count do
@@ -142,8 +160,24 @@ local function read_list(p)
       if not SKILLS[skill] then return end
       list[k].skill = skill
     end
+    -- 0.4.0: a bit a bot, 1 for machine senses, in a u16 after the skills.
+    -- A zone that sends none shows no bot's senses.
+    i = i + math.floor((count + 1) / 2)
+    if #p >= i then
+      if #p < i + 1 then return end
+      local bits = p:byte(i) + p:byte(i + 1) * 256
+      for k = 1, count do
+        list[k].senses = math.floor(bits / 2 ^ (k - 1)) % 2 == 1 and 2 or 1
+      end
+      shown = true
+    end
   end
   manage, max, bots, matches, loaded = flags % 2 == 1, m, list, sizes, true
+  machine_default, no_machine, senses_shown = math.floor(flags / 2) % 2 == 1, math.floor(flags / 4) % 2 == 1, shown
+  if no_machine then
+    if draft.senses == 2 then draft.senses = 0 end
+    if setting.senses == 2 then setting.senses = setting.was end
+  end
   if not manage and view ~= 'list' then view, editing = 'list', nil end
 end
 
@@ -256,14 +290,18 @@ local function add()
     tail = string.char(#draft.region) .. draft.region
   end
   asked = draft.name
+  -- Senses 0, the arena's own, is what a payload without the byte asks for.
+  local senses = draft.senses ~= 0 and string.char(draft.senses) or ''
   oss.send(string.char(ADD_REQ, draft.ship, draft.does) .. u16(tonumber(draft.team) or 0)
-    .. string.char(draft.prio, #draft.name) .. draft.name .. tail .. string.char(draft.skill))
+    .. string.char(draft.prio, #draft.name) .. draft.name .. tail .. string.char(draft.skill) .. senses)
   view, editing = 'list', nil
 end
 
 local function set_bot()
+  -- Senses go only when changed: without the byte the zone leaves them.
+  local senses = setting.senses ~= setting.was and string.char(setting.senses) or ''
   oss.send(string.char(SET_REQ, #setting.name) .. setting.name .. u16(tonumber(setting.team) or 0)
-    .. string.char(setting.prio, setting.skill))
+    .. string.char(setting.prio, setting.skill) .. senses)
   view, editing = 'list', nil
 end
 
@@ -302,7 +340,8 @@ local function act(a)
   elseif a:sub(1, 4) == 'set:' then
     for _, b in ipairs(bots) do
       if b.name == a:sub(5) then
-        setting = { name = b.name, team = tostring(b.team), prio = b.prio, skill = b.skill }
+        setting = { name = b.name, team = tostring(b.team), prio = b.prio, skill = b.skill, senses = b.senses,
+          was = b.senses }
         view, editing = 'set', nil
       end
     end
@@ -318,6 +357,10 @@ local function act(a)
   elseif a == 'skill' then
     local f = view == 'set' and setting or draft
     f.skill = (f.skill + 1) % 5
+  elseif a == 'senses' then
+    local f = view == 'set' and setting or draft
+    f.senses = (f.senses + 1) % 3
+    if f.senses == 2 and no_machine then f.senses = 0 end
   elseif a == 'caps' then
     caps = not caps
   elseif a == 'team' or a == 'prio' or a == 'name' or a == 'route' or a == 'region' or a == 'size' then
@@ -429,7 +472,7 @@ local function typed(k)
     if k == 'A' then act('add') elseif k == 'X' then act('all') elseif k == 'M' then act('match') end
   elseif view == 'set' then
     if k == 'T' then act('team') elseif k == 'P' then act('prio') elseif k == 'S' then act('skill')
-    elseif k == 'D' then act('deploy') end
+    elseif k == 'H' then act('senses') elseif k == 'D' then act('deploy') end
   elseif view == 'match' then
     if k == 'T' then act('team') elseif k == 'S' then act('size') elseif k == 'D' then act('deploy') end
   elseif view == 'confirm' then
@@ -445,6 +488,8 @@ local function typed(k)
       act('prio')
     elseif k == 'S' then
       act('skill')
+    elseif k == 'H' then
+      act('senses')
     elseif k == 'N' then
       act('name')
     elseif k == 'W' and DOES[draft.does] == 'patrol' then
@@ -500,6 +545,14 @@ local function route_text(cursor)
   return text == '' and '(none yet)' or text
 end
 
+-- A senses value as the form shows it: the arena's own names what that is
+-- when the zone has said (its flags, or each bot's senses).
+local function senses_text(v)
+  -- A 0.3.0 zone sends neither flag nor bits, and so says nothing.
+  if v == 0 and (senses_shown or machine_default or no_machine) then return 'arena (' .. (machine_default and 'machine' or 'human') .. ')' end
+  return SENSES[v]
+end
+
 local function lines()
   local out = {}
   local function push(text, color, button) out[#out + 1] = { text, color or 'white', button } end
@@ -516,6 +569,7 @@ local function lines()
     field('Team', draft.team, 'team')
     field('Priority', editing == 'prio' and '' or draft.prio, 'prio')
     field('Skill', SKILLS[draft.skill])
+    field('Senses', senses_text(draft.senses))
     field('Name', draft.name == '' and editing ~= 'name' and '(the zone picks)' or draft.name, 'name')
     if does == 'patrol' then
       push('   ' .. pad('Route', 11) .. route_text(cursor), 'white')
@@ -536,6 +590,7 @@ local function lines()
     else
       push(TELL[does], 'green')
       push(TELL_SKILL[draft.skill], 'green')
+      push(TELL_SENSES[draft.senses], 'green')
     end
     return out
   end
@@ -545,10 +600,11 @@ local function lines()
     field('Team', setting.team, 'team')
     field('Priority', editing == 'prio' and '' or setting.prio, 'prio')
     field('Skill', SKILLS[setting.skill])
+    field('Senses', senses_text(setting.senses))
     push('')
     push(editing == 'prio' and 'Type its priority, 1-9: higher plays first.' or
       'A team short of room keeps its highest priorities.', 'green')
-    push('A new skill takes effect when the bot next starts.', 'green')
+    push('A new skill or senses take effect when the bot next starts.', 'green')
     return out
   end
   if view == 'match' then
@@ -573,8 +629,8 @@ local function lines()
   else
     push('-= Bots in ' .. arena .. ' =-', 'green')
   end
-  push('   ' .. pad('Name', 21) .. pad('Does', 7) .. pad('Ship', 10) .. pad('Team', 6) .. pad('Pri', 4) .. 'Skill',
-    'green')
+  push('   ' .. pad('Name', 21) .. pad('Does', 7) .. pad('Ship', 10) .. pad('Team', 6) .. pad('Pri', 4)
+    .. (senses_shown and pad('Skill', 7) .. 'Senses' or 'Skill'), 'green')
   if not loaded then
     push('   Loading...', 'yellow')
   elseif #bots == 0 then
@@ -584,7 +640,8 @@ local function lines()
   for _, b in ipairs(bots) do
     seen[b.state] = true
     push(MARKS[b.state] .. '  ' .. pad(b.name, 21) .. pad(b.does, 7) .. pad(SHIPS[b.ship], 10)
-      .. pad('t' .. b.team, 6) .. pad(b.prio, 4) .. SKILLS[b.skill], b.state == 'playing' and 'white' or 'yellow', manage and b.name or nil)
+      .. pad('t' .. b.team, 6) .. pad(b.prio, 4)
+      .. (senses_shown and pad(SKILLS[b.skill], 7) .. SENSES[b.senses] or SKILLS[b.skill]), b.state == 'playing' and 'white' or 'yellow', manage and b.name or nil)
   end
   -- What the marks of bots not playing mean, in words.
   for _, st in ipairs({ 'joining', 'leaving', 'waiting' }) do
@@ -618,7 +675,7 @@ local function keys()
     end
     if editing then return { { esc('Done'), 'back' } } end
     local k = { { '1-8 Ship', 'ship' }, { 'R Does', 'does' }, { 'T Team', 'team' }, { 'P Pri', 'prio' },
-      { 'S Skill', 'skill' }, { 'N Name', 'name' } }
+      { 'S Skill', 'skill' }, { 'H Senses', 'senses' }, { 'N Name', 'name' } }
     if DOES[draft.does] == 'patrol' then k[#k + 1] = { 'W Route', 'route' } end
     if DOES[draft.does] == 'guard' then k[#k + 1] = { 'G Region', 'region' } end
     k[#k + 1] = { 'D Deploy', 'deploy' }
@@ -626,8 +683,8 @@ local function keys()
     return k
   elseif view == 'set' then
     if editing then return { { esc('Done'), 'back' } } end
-    return { { 'T Team', 'team' }, { 'P Pri', 'prio' }, { 'S Skill', 'skill' }, { 'D Apply', 'deploy' },
-      { esc('Back'), 'back' } }
+    return { { 'T Team', 'team' }, { 'P Pri', 'prio' }, { 'S Skill', 'skill' }, { 'H Senses', 'senses' },
+      { 'D Apply', 'deploy' }, { esc('Back'), 'back' } }
   elseif view == 'match' then
     if editing then return { { esc('Done'), 'back' } } end
     return { { 'T Team', 'team' }, { 'S Size', 'size' }, { 'D Apply', 'deploy' }, { esc('Back'), 'back' } }
