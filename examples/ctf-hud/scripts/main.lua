@@ -26,8 +26,9 @@
 -- made-up messages, to see it all without a server.
 --
 -- Layouts (pack-format 0.4.0, named in manifest.toml): the zone picks one
--- with the pack setting `layout`, and anything else, or no settings, draws
--- the first.
+-- with the feature's pack choice `layout`, which it stores in the pack's
+-- settings as `feature.layout` (pack-settings 0.2.0, "Zone keys"); anything
+-- else, or no settings, draws the first.
 -- - classic: the panel at the top (phase, clock, captures, objective) and a
 --   row for each flag under it;
 -- - minimal: one small line in the top right corner, the clock and the
@@ -68,11 +69,12 @@ local PREVIEW        -- the preview's queued messages: { at, payload }
 -- The layouts, in manifest.toml's order: the first is the default.
 local LAYOUTS = { 'classic', 'minimal', 'big-score' }
 
--- The layout to draw: the zone's `layout` setting when it names one of
--- LAYOUTS, otherwise the first. A global, so the tests can check it.
+-- The layout to draw: the zone's `feature.layout` setting when it names one
+-- of LAYOUTS, otherwise the first. A bare `layout` key is not the zone's pick
+-- and is ignored. A global, so the tests can check it.
 function layout()
   local s = oss.settings()
-  local want = s and s.layout
+  local want = s and s['feature.layout']
   for _, id in ipairs(LAYOUTS) do
     if id == want then return id end
   end
