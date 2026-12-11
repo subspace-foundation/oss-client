@@ -1,6 +1,7 @@
 //! Game-side code: art loading, input mapping, drawing and the offline sandbox.
 
 pub mod account;
+pub mod arena_settings;
 pub mod art;
 pub mod balls;
 pub mod banner;
