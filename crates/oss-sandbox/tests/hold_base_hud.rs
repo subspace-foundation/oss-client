@@ -8,9 +8,9 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use oss_sandbox::client::{ClientApi, ClientState, Player, Screen, UiEvent};
+use oss_sandbox::client::{ClientApi, ClientState, PackSettings, Player, Screen, UiEvent};
 use oss_sandbox::graphics::Style;
-use oss_sandbox::{DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
+use oss_sandbox::{Align, DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
 
 const NONE: u16 = 0xFFFF;
 const MINE: [u8; 4] = [0xff, 0xcf, 0x4a, 255];
@@ -51,12 +51,13 @@ fn files(dir: &Path, base: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
     }
 }
 
-/// The camera is at (8192, 8192) on a 1280 by 800 screen at a zoom of 1.
-fn screen() -> Screen {
+/// The camera is at (8192, 8192) on a `w` by `h` screen at a zoom of 1:
+/// 1280 by 800 unless a test says otherwise.
+fn screen(w: f64, h: f64) -> Screen {
     Screen {
         camera_x: 8192.0,
         camera_y: 8192.0,
-        ..Screen::new(1280.0, 800.0, 1.0)
+        ..Screen::new(w, h, 1.0)
     }
 }
 
@@ -86,6 +87,7 @@ struct Run {
     effects: Vec<Effect>,
     hud: Vec<Effect>,
     world: Vec<Effect>,
+    size: (f64, f64),
 }
 
 impl Run {
@@ -129,6 +131,7 @@ impl Run {
             effects: Vec::new(),
             hud: Vec::new(),
             world: Vec::new(),
+            size: (1280.0, 800.0),
         };
         run.keep(load);
         run
@@ -144,7 +147,9 @@ impl Run {
     }
 
     fn draws(&mut self, layer: Layer) -> Vec<Effect> {
-        let o = self.script.draw(layer, screen(), self.now);
+        let o = self
+            .script
+            .draw(layer, screen(self.size.0, self.size.1), self.now);
         assert!(o.result.is_ok(), "{o:?}");
         let (draws, rest): (Vec<_>, Vec<_>) = o
             .effects
@@ -184,6 +189,30 @@ impl Run {
             );
             self.keep(o);
         }
+    }
+
+    /// The zone's pack settings arrive with one entry `key` = `value`, or
+    /// none.
+    fn settings(&mut self, entry: Option<(&str, &str)>) {
+        let mut entries = BTreeMap::new();
+        if let Some((key, value)) = entry {
+            entries.insert(key.to_string(), value.as_bytes().to_vec());
+        }
+        let o = self.script.settings_arrived(
+            Some(PackSettings {
+                revision: 1,
+                entries,
+                can_configure: false,
+            }),
+            self.now,
+        );
+        self.keep(o);
+    }
+
+    /// The zone picks the layout `id`, stored as `feature.layout`
+    /// (pack-settings 0.2.0, "Zone keys").
+    fn layout(&mut self, id: &str) {
+        self.settings(Some(("feature.layout", id)));
     }
 
     fn take(&mut self) -> Vec<Effect> {
@@ -615,4 +644,229 @@ fn the_preview() {
     }
     assert!(find(&r.hud, "panel.png").is_empty());
     assert!(find(&r.hud, "bar.png").is_empty());
+}
+
+// ---- layouts (pack-format 0.4.0) ----
+
+/// The layouts manifest.toml names, in its order.
+fn manifest_layouts() -> Vec<String> {
+    let text = std::fs::read_to_string(pack_dir().join("manifest.toml")).unwrap();
+    let mut out = Vec::new();
+    let mut in_layout = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_layout = line == "[[layout]]";
+        } else if in_layout && let Some(id) = line.strip_prefix("id = \"") {
+            out.push(id.trim_end_matches('"').to_string());
+            in_layout = false;
+        }
+    }
+    out
+}
+
+/// A round under way, the clock stopped at 4:00: freq 1 has 30 seconds,
+/// your team (freq 0) 12 and is holding the base, which the zone marks.
+fn game(r: &mut Run) {
+    r.ext(&state(2, 2, 240_000, 0x01, OBJECTIVE, &[(1, 30), (0, 11)]));
+    r.run(1000);
+    r.ext(&marker(0, 2, 0, 8200, 8200, IDLE, 64));
+    r.ext(&state(2, 2, 240_000, 0x01, OBJECTIVE, &[(1, 30), (0, 12)]));
+    r.run(500);
+}
+
+/// A box drawn on the HUD: `what` (an image's asset or a text), its left,
+/// top, right and bottom, in HUD units. A text's width is its characters
+/// times the font's advance (the client's glyph width without one) times
+/// its scale, placed by its alignment, and its height is 16 times its scale.
+fn boxes(draws: &[Effect], glyph: f64) -> Vec<(String, f64, f64, f64, f64)> {
+    draws
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Draw {
+                op: DrawOp::Image { asset, x, y, w, h },
+                ..
+            } => Some((
+                asset.clone(),
+                *x,
+                *y,
+                x + w.unwrap_or(0.0),
+                y + h.unwrap_or(0.0),
+            )),
+            Effect::Draw {
+                op: DrawOp::Text {
+                    text, x, y, align, ..
+                },
+                style,
+                ..
+            } => {
+                let scale = style.as_deref().and_then(|s| s.scale).unwrap_or(1.0);
+                let adv = style
+                    .as_deref()
+                    .and_then(|s| s.font_advance)
+                    .unwrap_or(glyph);
+                let w = text.chars().count() as f64 * adv * scale;
+                let left = match align {
+                    Some(Align::Center) => x - w / 2.0,
+                    Some(Align::Right) => x - w,
+                    _ => *x,
+                };
+                Some((text.clone(), left, *y, left + w, y + 16.0 * scale))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The layout comes from `feature.layout`, at load or whenever the
+/// settings change: classic has the panel and the bars, minimal one line in
+/// the top right corner, big-score each team's seconds large at the top
+/// middle.
+#[test]
+fn the_layout_comes_from_feature_layout() {
+    assert_eq!(manifest_layouts(), ["classic", "minimal", "big-score"]);
+    let g = screen(1280.0, 800.0).glyph_width;
+    let mut r = Run::new();
+    game(&mut r);
+    assert_eq!(find(&r.hud, "panel.png").len(), 1, "no settings: classic");
+    assert_eq!(find(&r.hud, "bar.png").len(), 2);
+
+    r.layout("minimal");
+    r.run(100);
+    assert!(find(&r.hud, "panel.png").is_empty() && find(&r.hud, "bar.png").is_empty());
+    let all = boxes(&r.hud, g);
+    // drawn right to left, so read left to right: the clock, the base, the
+    // leader's seconds, then yours
+    let mut all = all;
+    all.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let t: Vec<&str> = all.iter().map(|b| b.0.as_str()).collect();
+    assert_eq!(t, ["4:00", "YOURS", "30/60", "12/60"], "left to right");
+    assert!(all.iter().all(|b| b.2 == 10.0), "one line: {all:?}");
+    assert!(all[3].3 == 1268.0 && all[0].1 > 900.0, "top right: {all:?}");
+
+    r.layout("big-score");
+    r.run(100);
+    assert!(find(&r.hud, "panel.png").is_empty() && find(&r.hud, "bar.png").is_empty());
+    let all = boxes(&r.hud, g);
+    let big: Vec<_> = all.iter().filter(|b| b.4 - b.2 == 48.0).collect();
+    let words: Vec<&str> = big.iter().map(|b| b.0.as_str()).collect();
+    assert_eq!(words, ["30", " - ", "12"], "the leader first, large");
+    let (left, right) = (big[0].1, big[2].3);
+    assert!(
+        ((left + right) / 2.0 - 640.0).abs() <= 1.0 && big[0].2 == 10.0,
+        "top middle: {big:?}"
+    );
+    let t = texts(&r.hud);
+    for want in ["ROUND 2  4:00  TO 60", "HELD BY YOUR TEAM", OBJECTIVE] {
+        assert!(t.contains(&want.to_string()), "{want} in {t:?}");
+    }
+
+    r.layout("classic");
+    r.run(100);
+    assert_eq!(find(&r.hud, "panel.png").len(), 1, "and back");
+}
+
+/// Anything but one of the manifest's ids draws classic: an unknown id, the
+/// wrong case, an empty value, and a bare `layout` key, which no zone writes.
+#[test]
+fn an_unknown_or_missing_layout_draws_classic() {
+    let mut r = Run::new();
+    game(&mut r);
+    for entry in [
+        None,
+        Some(("feature.layout", "neon")),
+        Some(("feature.layout", "Minimal")),
+        Some(("feature.layout", "")),
+        Some(("layout", "minimal")),
+    ] {
+        r.settings(entry);
+        r.run(100);
+        assert_eq!(find(&r.hud, "panel.png").len(), 1, "{entry:?}");
+    }
+}
+
+/// At 640x480, 1024x768 and 1920x1080, with eight teams and a long
+/// objective, each layout's boxes are on the screen; minimal and big-score
+/// end above 250 and show the four leaders; the base, the edge arrow and
+/// the banner are still drawn, and the banner starts below everything else
+/// the layout drew (classic's eight bars push it down from 250) and stays on
+/// the screen.
+#[test]
+fn each_layout_fits_each_screen_and_keeps_the_base_arrow_and_banner() {
+    let eight: Vec<(u16, i32)> = (0..8).map(|f| (f, 59 - f as i32 * 7)).collect();
+    for (w, h) in [(640.0, 480.0), (1024.0, 768.0), (1920.0, 1080.0)] {
+        for id in manifest_layouts() {
+            let mut r = Run::new();
+            r.size = (w, h);
+            r.layout(&id);
+            game(&mut r);
+            r.ext(&state(
+                2,
+                12,
+                3_599_000,
+                0x01,
+                "Hold the base: 60 seconds to win, and keep the others out",
+                &eight,
+            ));
+            r.ext(&marker(0, 2, NONE, 8200, 8200, CONTESTED, 64));
+            r.run(500);
+            let all = boxes(&r.hud, screen(w, h).glyph_width);
+            assert!(!all.is_empty(), "{id} {w}x{h}");
+            for b in &all {
+                assert!(
+                    b.1 >= 0.0 && b.2 >= 0.0 && b.3 <= w && b.4 <= h,
+                    "{id} {w}x{h}: {b:?} off the screen"
+                );
+                assert!(
+                    b.4 <= 250.0 || id == "classic",
+                    "{id} {w}x{h}: {b:?} past 250"
+                );
+            }
+            if id != "classic" {
+                let t = texts(&r.hud);
+                assert!(
+                    t.iter().any(|t| t.starts_with("38")),
+                    "{id}: the fourth: {t:?}"
+                );
+                assert!(
+                    !t.iter().any(|t| t.starts_with("31")),
+                    "{id}: not the fifth: {t:?}"
+                );
+            }
+            assert_eq!(find(&r.world, "base.png").len(), 1, "{id}");
+            r.ext(&marker(0, 2, NONE, 8192 + 3000, 8192, CONTESTED, 64));
+            r.ext(&banner(0, NONE, 2000, "The base is contested"));
+            r.run(100);
+            assert_eq!(
+                find(&r.hud, "arrow.png").len(),
+                1,
+                "{id} {w}x{h}: the arrow"
+            );
+            // the banner starts below everything else the layout drew, and
+            // on the screen
+            let all = boxes(&r.hud, screen(w, h).glyph_width);
+            let banner = all.iter().find(|b| b.0 == "assets/img/banner.png").unwrap();
+            for b in &all {
+                if !b.0.starts_with("assets/img/banner")
+                    && !b.0.ends_with("arrow.png")
+                    && b.0 != "The base is contested"
+                {
+                    assert!(
+                        b.4 <= banner.2,
+                        "{id} {w}x{h}: {b:?} runs into the banner at {}",
+                        banner.2
+                    );
+                }
+            }
+            assert!(
+                banner.4 <= h,
+                "{id} {w}x{h}: the banner on the screen: {banner:?}"
+            );
+            assert_eq!(
+                find(&r.hud, "banner.png").len(),
+                1,
+                "{id} {w}x{h}: the banner"
+            );
+        }
+    }
 }
