@@ -18,6 +18,7 @@ pub mod map;
 pub mod netstats;
 pub mod pack;
 pub mod pack_settings;
+pub mod quickfix;
 pub mod replay;
 pub mod security;
 pub mod sim;
@@ -537,6 +538,19 @@ pub enum SessionEvent {
     },
     /// The zone's news file, as text ([`Session::request_news`] asked for it).
     News(String),
+    /// The zone sent `server.set`, the arena settings staff may change
+    /// ([`quickfix`]). `asked` is true when the player sent `?quickfix` or
+    /// `?getsettings` within [`quickfix::ASK_WINDOW_MS`]; a file that arrives
+    /// unasked is still passed on, for the client to decide what to do.
+    ArenaSettings {
+        lines: Vec<quickfix::SettingLine>,
+        asked: bool,
+    },
+    /// The zone refused setting changes sent by
+    /// [`Session::send_setting_changes`] within
+    /// [`quickfix::REFUSAL_WINDOW_MS`]: it said [`quickfix::REFUSAL`]. The
+    /// line also comes as a [`SessionEvent::Chat`]. Nothing was changed.
+    SettingsRefused,
     /// A flag is on the map at tile (x, y), owned by `freq` (`0xFFFF` neutral)
     /// (S2C `0x12`).
     FlagLocation {
@@ -876,6 +890,10 @@ pub struct Session {
     login_text: Option<String>,
     /// A news request is in flight (the reply is an S2C `0x10` with no name).
     news_pending: bool,
+    /// When the player last sent `?quickfix` or `?getsettings`.
+    settings_asked_ms: Option<u64>,
+    /// When setting changes last went out ([`Session::send_setting_changes`]).
+    settings_sent_ms: Option<u64>,
     entering_done: bool,
     events: VecDeque<SessionEvent>,
     weapons_received: u32,
@@ -1038,6 +1056,8 @@ impl Session {
             news_checksum: 0,
             login_text: None,
             news_pending: false,
+            settings_asked_ms: None,
+            settings_sent_ms: None,
             entering_done: false,
             events: VecDeque::new(),
             weapons_received: 0,
@@ -1992,6 +2012,15 @@ impl Session {
                 } = c.0;
                 let name = self.players.get(&pid).map(|p| p.name.clone());
                 let text = String::from_utf8_lossy(&text).into_owned();
+                let refused = kind == chat_type::ARENA && text == quickfix::REFUSAL;
+                if refused {
+                    // ?quickfix itself refused: no file is coming.
+                    self.settings_asked_ms = None;
+                }
+                let changes_refused = refused
+                    && self.settings_sent_ms.is_some_and(|t| {
+                        self.last_now_ms.saturating_sub(t) <= quickfix::REFUSAL_WINDOW_MS
+                    });
                 self.events.push_back(SessionEvent::Chat {
                     kind,
                     pid,
@@ -1999,6 +2028,10 @@ impl Session {
                     text,
                     sound,
                 });
+                if changes_refused {
+                    self.settings_sent_ms = None;
+                    self.events.push_back(SessionEvent::SettingsRefused);
+                }
             }
             S2CPacket::WarpTo(w) => self
                 .events
@@ -3038,10 +3071,24 @@ impl Session {
         }
     }
 
-    /// S2C `0x10`. An all-zero name is the news file; anything else is a file
-    /// transfer this client never starts, so it is only logged.
+    /// S2C `0x10`. An all-zero name is the news file and `server.set` is the
+    /// arena settings `?quickfix` asked for; any other file is a transfer this
+    /// client never starts, so it is only logged.
     fn on_news(&mut self, name: &FixedStr<16>, data: &[u8]) {
         let name = fixed_to_string(name.as_bytes());
+        if name.eq_ignore_ascii_case(quickfix::FILE_NAME) {
+            let now = self.last_now_ms;
+            let asked = self
+                .settings_asked_ms
+                .is_some_and(|t| now.saturating_sub(t) <= quickfix::ASK_WINDOW_MS);
+            if asked {
+                self.settings_asked_ms = None;
+            }
+            let lines = quickfix::parse_server_set(data);
+            self.events
+                .push_back(SessionEvent::ArenaSettings { lines, asked });
+            return;
+        }
         if !name.is_empty() {
             log::debug!("ignoring an incoming file we did not ask for: {name}");
             return;
@@ -3585,7 +3632,32 @@ impl Session {
             pid: target,
             text: text.as_bytes().to_vec(),
         };
+        if quickfix::is_settings_command(text) {
+            self.settings_asked_ms = Some(self.last_now_ms);
+        }
         self.send(&c2s::C2SChat(body), true);
+    }
+
+    /// Sends setting changes for the arena (C2S `0x1D`), split over as many
+    /// packets as they need, and returns how many packets went. With
+    /// `permanent` false the zone keeps them only until it restarts. The zone
+    /// sends no answer except [`SessionEvent::SettingsRefused`]; nothing is sent
+    /// when any change can't be.
+    pub fn send_setting_changes(
+        &mut self,
+        changes: &[quickfix::Change],
+        permanent: bool,
+    ) -> Result<usize, quickfix::ChangeError> {
+        let packets = quickfix::encode_changes(changes, permanent)?;
+        for p in &packets {
+            let mut data = Vec::new();
+            p.encode(&mut data);
+            self.send_bytes(&data, true);
+        }
+        if !packets.is_empty() {
+            self.settings_sent_ms = Some(self.last_now_ms);
+        }
+        Ok(packets.len())
     }
 
     /// Sends your banner (C2S `0x19`): [`BANNER_WIDTH`] by [`BANNER_HEIGHT`]
@@ -6649,5 +6721,82 @@ mod tests {
         s.handle_packet(now, &p);
         let pos = s.players[&7].position.unwrap();
         assert_eq!((pos.x, pos.y), (50, 60));
+    }
+
+    /// oss-client#373: `server.set` comes out as the arena's settings, marked
+    /// asked for after `?quickfix`; changes go out as `0x1D`; the zone's refusal
+    /// soon after a send is reported, and only then.
+    #[test]
+    fn quickfix_settings_arrive_changes_go_and_refusals_are_seen() {
+        let file = |s: &mut Session, now: u64| {
+            s.last_now_ms = now;
+            let mut data = Vec::new();
+            s2c::IncomingFile {
+                name: FixedStr::new(b"server.set"),
+                data: b"Bomb:BombExplodeDelay:150:::How long\r\n".to_vec(),
+            }
+            .encode(&mut data);
+            s.handle_packet(now, &data);
+        };
+        let refusal = |s: &mut Session, now: u64| {
+            s.last_now_ms = now;
+            let mut data = Vec::new();
+            s2c::S2CChat(ChatBody {
+                kind: chat_type::ARENA,
+                sound: 0,
+                pid: -1,
+                text: quickfix::REFUSAL.as_bytes().to_vec(),
+            })
+            .encode(&mut data);
+            s.handle_packet(now, &data);
+        };
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        s.last_now_ms = 1_000;
+        s.send_chat(chat_type::PUBLIC, -1, "?quickfix bomb");
+        file(&mut s, 2_000);
+        let lines = vec![quickfix::SettingLine {
+            section: "Bomb".into(),
+            key: "BombExplodeDelay".into(),
+            value: Some("150".into()),
+            min: String::new(),
+            max: String::new(),
+            help: "How long".into(),
+        }];
+        assert_eq!(
+            drained(&mut s),
+            [SessionEvent::ArenaSettings {
+                lines: lines.clone(),
+                asked: true
+            }]
+        );
+        // The next one wasn't asked for.
+        file(&mut s, 3_000);
+        assert_eq!(
+            drained(&mut s),
+            [SessionEvent::ArenaSettings {
+                lines,
+                asked: false
+            }]
+        );
+
+        sent(&mut s);
+        let change = [quickfix::Change::new("Bomb", "BombExplodeDelay", "120")];
+        assert_eq!(s.send_setting_changes(&change, true), Ok(1));
+        assert!(carries(&sent(&mut s), b"\x1dBomb:BombExplodeDelay:120\0\0"));
+        refusal(&mut s, 4_000);
+        let got = drained(&mut s);
+        assert!(matches!(got[0], SessionEvent::Chat { .. }));
+        assert_eq!(got[1..], [SessionEvent::SettingsRefused]);
+        // Said again, or long after a send, it is only chat.
+        refusal(&mut s, 4_500);
+        assert_eq!(drained(&mut s).len(), 1);
+        s.send_setting_changes(&change, false).unwrap();
+        refusal(&mut s, 20_000);
+        assert_eq!(drained(&mut s).len(), 1);
+        // Bad changes send nothing.
+        sent(&mut s);
+        let bad = [quickfix::Change::new("Bo:mb", "K", "1")];
+        assert!(s.send_setting_changes(&bad, true).is_err());
+        assert!(sent(&mut s).is_empty());
     }
 }
