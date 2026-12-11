@@ -27,6 +27,19 @@
 --
 -- A key (the first free of F9, F10 and F11) plays a short preview from
 -- made-up messages, to see it all without a server.
+--
+-- Layouts (pack-format 0.4.0, named in manifest.toml): the zone picks one
+-- with the feature's pack choice `layout`, which it stores in the pack's
+-- settings as `feature.layout` (pack-settings 0.2.0, "Zone keys"); anything
+-- else, no settings, or a client without settings draws the first.
+-- - classic: the panel at the top (phase, clock, objective), the base's
+--   state and a bar for each team under it;
+-- - minimal: one line in the top right corner: the clock, the base's state
+--   in a word, and each team's seconds in its colour (up to four);
+-- - big-score: each team's seconds large at the top middle (up to four),
+--   and under them the phase and the clock, the base's state and the
+--   objective.
+-- Every layout draws the base in the world, the edge arrow and banners.
 
 local FONT = 'assets/fonts/display.png'
 local ADV = 11             -- the display font's advance
@@ -62,6 +75,28 @@ local LAST_HOLDER    -- the base's holder as last sounded (a freq, or false)
 local SOUNDED = -10  -- CLOCK a win or loss last played
 
 local PREVIEW        -- the preview's queued messages: { at, payload }
+
+-- The layouts, in manifest.toml's order: the first is the default.
+local LAYOUTS = { 'classic', 'minimal', 'big-score' }
+local LAYOUT = LAYOUTS[1]
+
+-- The layout the zone picked: its `feature.layout` setting when it names one
+-- of LAYOUTS, otherwise the first. A bare `layout` key is not the zone's pick.
+-- A client without `oss.settings` (before API 2's pack settings) gets the first.
+local function read_layout()
+  local s = type(oss.settings) == 'function' and oss.settings() or nil
+  local want = type(s) == 'table' and s['feature.layout'] or nil
+  LAYOUT = LAYOUTS[1]
+  for _, id in ipairs(LAYOUTS) do
+    if id == want then LAYOUT = id end
+  end
+end
+
+-- The layout being drawn. A global, so the tests can check it.
+function layout() return LAYOUT end
+
+-- The zone's pack settings came or changed.
+function on_settings() read_layout() end
 
 -- ---- decoding (game-hud 0.2.0) -----------------------------------------------------
 
@@ -380,6 +415,7 @@ function on_load()
     end
   end
   print('Hold Base HUD: ' .. (KEY and (KEY .. ' plays a preview') or 'no free key for the preview'))
+  read_layout()
 end
 
 function on_ui_event(ev)
@@ -546,14 +582,105 @@ local function draw_banner(ui)
   ui.text(ui.width / 2, 262, b.text, { align = 'center', color = colour })
 end
 
-function on_draw_hud(ui)
-  local below = 8
+-- The base's state in a word, for the minimal layout.
+local function base_word(st)
+  if st == nil then return nil end
+  if st == 'contested' then return 'CONTESTED' end
+  if st == 'empty' then return 'EMPTY' end
+  if st == 'not held' then return 'NOT HELD' end
+  return st == my_freq() and 'YOURS' or ('FREQ ' .. st)
+end
+
+-- A team's seconds as the layouts show them: "12/60" against a goal.
+local function seconds_text(r)
+  return STATE.goal and (r.score .. '/' .. STATE.goal) or tostring(r.score)
+end
+
+local MOST = 4 -- teams the minimal and big-score layouts show, the leaders
+
+-- minimal: one line in the top right corner, right to left: each team's
+-- seconds in its colour (the leaders, up to four), the base's state in a
+-- word, and the clock.
+local function draw_minimal(ui)
+  local rx, y = ui.width - 12, 10
+  local holder = base_state()
   if STATE and STATE.phase ~= 'none' then
-    below = draw_top(ui)
-    below = draw_base_line(ui, below)
-    draw_bars(ui, below)
-  elseif BASE then
-    draw_base_line(ui, below)
+    for i = math.min(#STATE.rows, MOST), 1, -1 do
+      local r = STATE.rows[i]
+      local t = seconds_text(r)
+      ui.text(rx, y, t, { align = 'right', color = team_hex(r.freq),
+        pulse = holder == r.freq and { rate = 1.5, alpha = 0.3 } or nil })
+      rx = rx - ui.text_width(t) - 10
+    end
+  end
+  local word = base_word(holder)
+  if word then
+    ui.text(rx, y, word, { font = FONT, font_advance = ADV, align = 'right', color = state_colour(holder),
+      key = 'base', pulse = holder == 'contested' and { rate = 2, alpha = 0.4 } or nil })
+    rx = rx - #word * ADV - 12
+  end
+  if STATE and STATE.phase ~= 'none' then
+    local clock, secs = clock_text()
+    if clock then
+      ui.text(rx, y, clock, { font = FONT, font_advance = ADV, align = 'right',
+        color = secs <= 10 and STATE.running and RED or LIGHT })
+    end
+  end
+end
+
+-- big-score: each team's seconds large at the top middle (the leaders, up to
+-- four, between dim dashes), then the phase and the clock, the base's state,
+-- and the objective.
+local function draw_big_score(ui)
+  local y = 10
+  if STATE and STATE.phase ~= 'none' then
+    local parts = {}
+    for i = 1, math.min(#STATE.rows, MOST) do
+      if i > 1 then parts[#parts + 1] = { text = ' - ', color = DIM } end
+      local r = STATE.rows[i]
+      parts[#parts + 1] = { text = tostring(r.score), color = team_hex(r.freq) }
+    end
+    if #parts > 0 then
+      local scale = 3
+      local w = 0
+      for _, p in ipairs(parts) do w = w + #p.text * ADV * scale end
+      local x = math.floor((ui.width - w) / 2)
+      for _, p in ipairs(parts) do
+        ui.text(x, y, p.text, { font = FONT, font_advance = ADV, scale = scale, color = p.color })
+        x = x + #p.text * ADV * scale
+      end
+      y = y + 54
+    end
+    local line = phase_text()
+    local clock, secs = clock_text()
+    if clock then line = line ~= '' and (line .. '  ' .. clock) or clock end
+    if STATE.goal then line = line ~= '' and (line .. '  TO ' .. STATE.goal) or ('TO ' .. STATE.goal) end
+    if line ~= '' then
+      ui.text(ui.width / 2, y, line, { font = FONT, font_advance = ADV, align = 'center',
+        color = clock and secs <= 10 and STATE.running and RED or LIGHT })
+      y = y + 20
+    end
+  end
+  y = draw_base_line(ui, y - 6)
+  if STATE and STATE.phase ~= 'none' and STATE.objective ~= '' then
+    ui.text(ui.width / 2, y + 2, STATE.objective, { align = 'center', color = 'white' })
+  end
+end
+
+function on_draw_hud(ui)
+  if LAYOUT == 'minimal' then
+    draw_minimal(ui)
+  elseif LAYOUT == 'big-score' then
+    draw_big_score(ui)
+  else
+    local below = 8
+    if STATE and STATE.phase ~= 'none' then
+      below = draw_top(ui)
+      below = draw_base_line(ui, below)
+      draw_bars(ui, below)
+    elseif BASE then
+      draw_base_line(ui, below)
+    end
   end
   draw_arrow(ui)
   if BANNER then draw_banner(ui) end
