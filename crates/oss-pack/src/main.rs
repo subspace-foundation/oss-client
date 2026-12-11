@@ -172,7 +172,10 @@ Options:
                        the name if the zone does not know it. Offline, the
                        name --me has
   -- <options>         Everything after -- goes to oss-bot as it is, e.g.
-                       -- --arena 2 --password secret
+                       -- --arena 2. Give the bot's password in
+                       $OSS_BOT_PASSWORD rather than -- --password, which
+                       other users can see in the process list (the
+                       \"Starting\" line shows it as ***)
 
 oss-bot is looked for in $OSS_BOT, then beside oss-pack, then on the PATH;
 `cargo build -p oss-bot` puts it beside oss-pack.
@@ -995,7 +998,7 @@ fn run(args: &[String]) -> Result<ExitCode, Usage> {
     }
     bot_args.extend(passed.iter().cloned());
     let program = bot_program();
-    println!("Starting {} {}", program.display(), bot_args.join(" "));
+    println!("{}", starting_line(&program, &bot_args));
     match std::process::Command::new(&program)
         .args(&bot_args)
         .status()
@@ -1023,4 +1026,69 @@ fn bot_program() -> PathBuf {
         .map(|me| me.with_file_name(&name))
         .filter(|p| p.is_file())
         .unwrap_or_else(|| PathBuf::from(name))
+}
+
+/// The "Starting" line `run --server` prints: the bot's command line, with any
+/// password shown as `***`, so it stays out of the terminal and logs.
+fn starting_line(program: &Path, args: &[String]) -> String {
+    let mut shown = Vec::with_capacity(args.len());
+    let mut hide_next = false;
+    for a in args {
+        if hide_next {
+            shown.push("***".to_string());
+            hide_next = false;
+        } else if a == "--password" {
+            shown.push(a.clone());
+            hide_next = true;
+        } else if a.starts_with("--password=") {
+            shown.push("--password=***".to_string());
+        } else {
+            shown.push(a.clone());
+        }
+    }
+    format!("Starting {} {}", program.display(), shown.join(" "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::starting_line;
+    use std::path::Path;
+
+    fn line(args: &[&str]) -> String {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        starting_line(Path::new("/bin/oss-bot"), &args)
+    }
+
+    #[test]
+    fn the_starting_line_hides_the_password() {
+        let l = line(&[
+            "--server",
+            "127.0.0.1:5000",
+            "--name",
+            "Bot",
+            "--password",
+            "hunter2",
+            "--arena",
+            "2",
+        ]);
+        assert_eq!(
+            l,
+            "Starting /bin/oss-bot --server 127.0.0.1:5000 --name Bot --password *** --arena 2"
+        );
+        assert!(!line(&["--password=hunter2"]).contains("hunter2"));
+        assert_eq!(
+            line(&["--password=hunter2"]),
+            "Starting /bin/oss-bot --password=***"
+        );
+    }
+
+    #[test]
+    fn the_starting_line_keeps_everything_else() {
+        assert_eq!(
+            line(&["--name", "Bot", "--duration", "5"]),
+            "Starting /bin/oss-bot --name Bot --duration 5"
+        );
+        // a trailing --password with no value hides nothing that isn't there
+        assert_eq!(line(&["--password"]), "Starting /bin/oss-bot --password");
+    }
 }
