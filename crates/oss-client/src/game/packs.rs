@@ -301,6 +301,10 @@ pub(super) struct Packs {
     /// so that timers fire at known times.
     #[cfg(test)]
     test_now: Option<u64>,
+    /// Tests only: the sandbox limits a pack starts with, by pack id, in
+    /// place of [`Limits::default`].
+    #[cfg(test)]
+    test_limits: std::collections::HashMap<String, Limits>,
     /// Frames rendered, for the API 2 area budget.
     frame: u64,
     list: Vec<Running>,
@@ -409,6 +413,8 @@ impl Default for Packs {
             started: Instant::now(),
             #[cfg(test)]
             test_now: None,
+            #[cfg(test)]
+            test_limits: std::collections::HashMap::new(),
             frame: 0,
             list: Vec::new(),
             images: HashMap::new(),
@@ -445,6 +451,16 @@ impl Default for Packs {
 
 impl Packs {
     /// Host time in milliseconds since the packs started.
+    /// The sandbox limits `pack_id` starts with.
+    fn limits(&self, pack_id: &str) -> Limits {
+        #[cfg(test)]
+        if let Some(l) = self.test_limits.get(pack_id) {
+            return l.clone();
+        }
+        let _ = pack_id;
+        Limits::default()
+    }
+
     fn now(&self) -> u64 {
         #[cfg(test)]
         if let Some(now) = self.test_now {
@@ -529,7 +545,7 @@ impl Packs {
             api.clone(),
             source,
             pack.files.clone(),
-            Limits::default(),
+            self.limits(&pack.manifest.pack_id),
             now,
         );
         let mut running = Running {
@@ -4816,16 +4832,16 @@ end";
         assert!(!c.visible(100 + super::CONSOLE_SHOW_MS));
     }
 
-    /// Runs the frame loop as fast as it goes (an uncapped frame rate) for
-    /// `secs` of real time, as the game does: ticks, then both draw layers.
-    /// Returns the frames run.
-    fn fly_uncapped(packs: &mut Packs, secs: f64) -> u64 {
-        let start = web_time::Instant::now();
-        let mut last = start;
-        let mut frames = 0;
-        while start.elapsed().as_secs_f64() < secs {
-            let dt = last.elapsed().as_secs_f64();
-            last = web_time::Instant::now();
+    /// Flies `packs` at an uncapped frame rate on the test clock: `fps`
+    /// frames a second for `secs` seconds of host time, however long they
+    /// take, so the frames, ticks and instructions are the same on every
+    /// machine. Returns the frames run.
+    fn fly_uncapped_on_test_clock(packs: &mut Packs, secs: f64, fps: u64) -> u64 {
+        let frames = (secs * fps as f64).round() as u64;
+        let start = packs.test_now.expect("on the test clock");
+        let dt = 1.0 / fps as f64;
+        for i in 1..=frames {
+            packs.test_now = Some(start + i * 1000 / fps);
             packs.tick(
                 dt,
                 Some(player(1, 1)),
@@ -4836,7 +4852,6 @@ end";
             );
             packs.draw_hooks(Layer::World, SCREEN);
             packs.draw_hooks(Layer::Hud, SCREEN);
-            frames += 1;
         }
         frames
     }
@@ -5050,9 +5065,27 @@ end";
     /// really does too much is still stopped: one whose hooks each run a long
     /// loop (the per-second budget), and one that never returns (the per-call
     /// budget).
+    ///
+    /// It runs on the test clock, 2000 frames a second for 4 s, so every
+    /// machine runs the same frames, ticks and instructions (oss-client#343:
+    /// on wall-clock time a slow runner ran fewer). The light packs and the
+    /// endless loop keep every default limit, the wall-clock backstops too.
+    /// The heavy pack runs without the backstops, as the conformance vectors
+    /// do: on a slow machine its 50 000-step loops can reach 200 ms of
+    /// wall-clock time in a second before they reach a million instructions,
+    /// and it is the instruction budget this test checks it against.
     #[test]
     fn an_uncapped_frame_rate_stops_only_packs_that_use_too_much_time() {
         let mut packs = Packs::default();
+        packs.test_now = Some(0);
+        packs.test_limits.insert(
+            "test.heavy".into(),
+            oss_sandbox::Limits {
+                wall_per_second: None,
+                call_time: None,
+                ..oss_sandbox::Limits::default()
+            },
+        );
         packs.start(&load_example("arena-clock"), 1, reserved());
         packs.start(
             &named_pack(
@@ -5079,8 +5112,8 @@ end";
             4,
             reserved(),
         );
-        let frames = fly_uncapped(&mut packs, 4.0);
-        eprintln!("{frames} frames in 4 s");
+        let frames = fly_uncapped_on_test_clock(&mut packs, 4.0, 2000);
+        assert_eq!(frames, 8000);
         let state = |id: &str| {
             let p = packs.list.iter().find(|p| p.pack_id == id).unwrap();
             (p.script.is_running(), p.script.disabled().cloned())
