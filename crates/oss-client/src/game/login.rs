@@ -281,6 +281,15 @@ impl Login {
         )
     }
 
+    /// The Zone field holds the address the list put there
+    /// ([`Self::follow_list`]), and nobody chose it: no zone was saved, given
+    /// on the command line, typed or picked. Enter doesn't take a name to a
+    /// zone the player didn't pick ([`PICK_A_ZONE`]). The built-in local
+    /// address is not the list's, so it still connects.
+    pub fn zone_unchosen(&self) -> bool {
+        self.follow_list && self.server != Login::default().server
+    }
+
     /// The form exactly as a straight-in `--server` start would have connected:
     /// its zone, name, arena and ship, and nothing kept in `login.ini` from the
     /// last time the form was used.
@@ -609,6 +618,14 @@ impl Login {
             self.error = None;
             return Some(Choice::Sandbox);
         }
+        // A name, and a zone the list chose rather than the player: the
+        // busiest zone in the directory is someone else's server, and the
+        // next Enter could be "create a new user" there.
+        if self.zone_unchosen() {
+            self.error = Some(PICK_A_ZONE.into());
+            self.focus_zones();
+            return None;
+        }
         let server = self.server.trim();
         if !server.contains(':') {
             self.error = Some("Zone must be host:port".into());
@@ -647,6 +664,11 @@ impl Login {
         })))
     }
 }
+
+/// What Enter says while the Zone field only holds the list's suggestion
+/// ([`Login::zone_unchosen`]).
+pub const PICK_A_ZONE: &str =
+    "Pick a zone first: Up/Down and Enter on the list, or type an address.";
 
 fn ship_name(ship: u8) -> String {
     if ship == SPECTATOR {
@@ -814,8 +836,10 @@ mod tests {
             .collect();
         l.input(&typed, false);
         assert_eq!(l.name, "ace");
-        // And Enter still acts once however long it is held.
+        // And Enter still acts once however long it is held, with a zone the
+        // player chose (one the list only suggests asks for a pick: #378).
         l.server = "zone.example:5000".into();
+        l.follow_list = false;
         let held_enter = [
             Stroke::press(KeyCode::Enter),
             Stroke::press(KeyCode::Enter).repeated(true),

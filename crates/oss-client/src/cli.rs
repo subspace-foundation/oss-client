@@ -92,7 +92,9 @@ Options:
                             (Enter, Tab, KeyQ, ArrowDown...; a key that types a
                             character types it, so this drives the menu, the chat
                             line, the form and the settings window; repeatable;
-                            testing)
+                            testing). A scripted run that should stay offline
+                            adds --sandbox: the start-up screen's zone list is
+                            other people's servers
   --hold <secs>:<key>:<for> Hold that key for <for> seconds, repeating it the way
                             a keyboard does (thrust, guns; repeatable; testing)
   --click <secs>:<x>,<y>    Click at that point <secs> in, in UI pixels (screen
