@@ -9,6 +9,7 @@ use crate::behave::Behaviour;
 use crate::dodge::DodgeKnobs;
 use crate::perception::{Knobs, Senses};
 use crate::probe::Manoeuvre;
+use crate::skill::{Level, Skill};
 
 /// A fixed manoeuvre, flown without looking at anyone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,27 +74,30 @@ impl PilotSpec {
     /// enemy), and for a brain `senses=human|machine`, the four perception
     /// settings `perceive_ms`, `react_ms`, `react_spread_ms`, `aware_px`,
     /// `aim=lead|plain`, the aim knobs ([`AimKnobs::set`]), the dodge
-    /// knobs ([`DodgeKnobs::set`]) and `goals=on|off`.
+    /// knobs ([`DodgeKnobs::set`]), `goals=on|off`, `pathing=on|off`, and
+    /// `skill=easy|normal|hard|expert` ([`crate::skill`]), which sets them all
+    /// (the human senses only) and which each knob given goes over.
     /// `index` is the pilot's place on the command line, from 0.
     pub fn parse(text: &str, index: usize) -> Result<Self, String> {
         let mut parts = text.split(',');
         let head = parts.next().unwrap_or("").trim();
         let (word, arg) = head.split_once(':').unwrap_or((head, ""));
-        let mut knobs = Senses::Human.knobs();
+        let mut senses = Senses::Human;
+        let mut skill = None;
         let mut ship = 0u8;
         let mut freq = index as u16;
         let mut over = crate::perception::Overrides::default();
-        let (mut aim, mut plain, mut aimed) = (AimKnobs::default(), false, false);
-        let mut dodge = DodgeKnobs::default();
-        let mut goals = true;
-        let mut pathing = true;
+        let (mut plain, mut aimed) = (false, false);
+        // The knobs given, set over the level in the order given.
+        let mut sets: Vec<(&str, &str)> = Vec::new();
         for opt in parts {
             let (k, v) = opt
                 .split_once('=')
                 .ok_or_else(|| format!("--pilot {text}: {opt} must be key=value"))?;
+            let (k, v) = (k.trim(), v.trim());
             let bad = || format!("--pilot {text}: bad {k}");
             let ms = |v: &str| v.parse::<u32>().ok().filter(|&m| m <= 10_000);
-            match k.trim() {
+            match k {
                 "ship" => {
                     ship = v
                         .parse::<u8>()
@@ -109,7 +113,11 @@ impl PilotSpec {
                         .filter(|&f| f < 10_000)
                         .ok_or_else(bad)?
                 }
-                "senses" => knobs = Senses::parse(v).ok_or_else(bad)?.knobs(),
+                "senses" => senses = Senses::parse(v).ok_or_else(bad)?,
+                "skill" => {
+                    skill = Some(Skill::parse(v).ok_or_else(bad)?);
+                    aimed = true;
+                }
                 "perceive_ms" => over.perceive_ms = Some(ms(v).ok_or_else(bad)?),
                 "react_ms" => over.react_ms = Some(ms(v).ok_or_else(bad)?),
                 "react_spread_ms" => over.react_spread_ms = Some(ms(v).ok_or_else(bad)?),
@@ -130,43 +138,36 @@ impl PilotSpec {
                     };
                     aimed = true;
                 }
-                "goals" => {
-                    goals = match v {
-                        "on" => true,
-                        "off" => false,
-                        _ => return Err(bad()),
-                    };
-                    aimed = true;
-                }
-                "pathing" => {
-                    pathing = match v {
-                        "on" => true,
-                        "off" => false,
-                        _ => return Err(bad()),
-                    };
-                    aimed = true;
-                }
-                k if DodgeKnobs::NAMES.contains(&k) => {
-                    dodge
-                        .set(k, v)
-                        .map_err(|e| format!("--pilot {text}: {e}"))?;
-                    aimed = true;
-                }
-                k if AimKnobs::NAMES.contains(&k) => {
-                    aim.set(k, v).map_err(|e| format!("--pilot {text}: {e}"))?;
+                k if k == "goals"
+                    || k == "pathing"
+                    || DodgeKnobs::NAMES.contains(&k)
+                    || AimKnobs::NAMES.contains(&k) =>
+                {
+                    sets.push((k, v));
                     aimed = true;
                 }
                 _ => return Err(format!("--pilot {text}: unknown option {k}")),
             }
         }
+        let mut level = skill.map_or_else(Level::default, Skill::level);
+        for (k, v) in sets {
+            level
+                .set(k, v)
+                .map_err(|e| format!("--pilot {text}: {e}"))?;
+        }
+        // Machine senses are the same at every level.
+        let base = match senses {
+            Senses::Machine => Senses::Machine.knobs(),
+            Senses::Human => level.senses,
+        };
         let kind = match (word, arg) {
             ("brain", "") => PilotKind::Brain {
                 behaviour: Behaviour::Chase,
-                knobs: over.over(knobs),
-                aim: (!plain).then_some(aim),
-                dodge,
-                goals,
-                pathing,
+                knobs: over.over(base),
+                aim: (!plain).then_some(level.aim),
+                dodge: level.dodge,
+                goals: level.goals,
+                pathing: level.pathing,
             },
             ("straight", "") => PilotKind::Script(Script::Straight),
             ("circle", "") => PilotKind::Script(Script::Circle),
@@ -184,7 +185,7 @@ impl PilotSpec {
         };
         if (over != Default::default() || aimed) && !matches!(kind, PilotKind::Brain { .. }) {
             return Err(format!(
-                "--pilot {text}: perception, aim, dodge, goal and pathing settings are for a brain"
+                "--pilot {text}: skill, perception, aim, dodge, goal and pathing settings are for a brain"
             ));
         }
         Ok(Self {
