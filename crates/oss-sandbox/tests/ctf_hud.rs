@@ -193,12 +193,18 @@ impl Run {
         });
     }
 
-    /// The zone's pack settings arrive: `layout` set to `id`, or no
-    /// `layout` key (`None`).
+    /// The zone's pack settings arrive: the pack choice `layout` set to
+    /// `id`, stored as `feature.layout` (pack-settings 0.2.0, "Zone keys"),
+    /// or no such key (`None`).
     fn layout(&mut self, id: Option<&str>) {
+        self.settings(id.map(|id| ("feature.layout", id)));
+    }
+
+    /// The zone's pack settings arrive with one entry `key` = `value`, or none.
+    fn settings(&mut self, entry: Option<(&str, &str)>) {
         let mut entries = BTreeMap::new();
-        if let Some(id) = id {
-            entries.insert("layout".to_string(), id.as_bytes().to_vec());
+        if let Some((key, value)) = entry {
+            entries.insert(key.to_string(), value.as_bytes().to_vec());
         }
         let o = self.script.settings_arrived(
             Some(PackSettings {
@@ -855,6 +861,30 @@ fn an_unknown_or_missing_layout_draws_classic() {
     r.layout(Some("unknown"));
     r.run(100);
     assert!(classic(&r), "back to classic");
+}
+
+/// The zone stores the pack choice as `feature.layout`: that key picks the
+/// layout, and a bare `layout` key, which no zone writes, is ignored.
+#[test]
+fn the_layout_comes_from_feature_layout_and_a_bare_layout_key_is_ignored() {
+    let big = |r: &Run| {
+        let chips = find(&r.hud, "chip.png");
+        find(&r.hud, "panel.png").is_empty()
+            && chips.len() == 2
+            && chips.iter().all(|c| c.y > 700.0)
+    };
+    let mut r = Run::new();
+    game(&mut r);
+    r.settings(Some(("feature.layout", "big-score")));
+    r.run(100);
+    assert!(big(&r), "feature.layout = big-score draws big-score");
+    r.settings(Some(("layout", "big-score")));
+    r.run(100);
+    assert_eq!(
+        find(&r.hud, "panel.png").len(),
+        1,
+        "a bare layout key draws classic"
+    );
 }
 
 /// Every layout draws the flags in the world, the edge arrows and banners.
