@@ -88,7 +88,7 @@ oss-bot bench --pilot brain --pilot brain,senses=machine --pilot jink --pilot st
 
 Each `--pilot` is a ship and who flies it:
 
-- `brain`: the bot's brain, seeing the others through its perception. Its options set the senses, the aim (`aim_error`, `lead`, `accel`, `reserve`, `weapons`, as the bot's own `--aim-error` and so on) the dodging (`dodge_ms`, `dodge_candidates`) and the goals (`goals=on|off`), and `aim=plain` gives the plain aim from before lead aim, to compare against;
+- `brain`: the bot's brain, seeing the others through its perception. Its options set the senses, the aim (`aim_error`, `lead`, `accel`, `reserve`, `weapons`, `bounces`, as the bot's own `--aim-error` and so on) the dodging (`dodge_ms`, `dodge_candidates`), the goals (`goals=on|off`) and the pathing (`pathing=on|off`), and `aim=plain` gives the plain aim from before lead aim, to compare against;
 - `straight`, `circle` or `jink`: scripted pilots;
 - `stand`: a turret;
 - `probe:<manoeuvre>`: a `--manoeuvre`;
@@ -154,6 +154,32 @@ Enemy energy is estimated as a player would reckon it:
 
 The estimate has an uncertainty band, which grows while the ship is out of view. `--goals off`
 keeps a brain to its behaviour alone.
+
+### Pathing and bounce shots
+
+Once per map, a brain builds a coarse grid of the map, a cell for every 4×4 tiles. A cell is
+passable if a ship fits somewhere in it, and the bot can step to a neighbouring cell only if it can
+fly straight between them. To fly somewhere it cannot reach in a straight line, it finds a route by
+A* on that grid and steers to the furthest point of the route it can fly to straight, so its course
+is smooth. Its goals and behaviour use routes for:
+
+- moving to see a target behind a wall;
+- a patrol's waypoints;
+- a guard's way home.
+
+A retreat is not routed: its point is already chosen for open room, and routing it kept bots in the
+fight longer in the bench. Doors and bricks are not on the grid: the dodger's look-ahead keeps it off them.
+
+The map also shapes its shots:
+
+- **Blocked shots:** it holds a shot that a wall would stop.
+- **Bounce shots:** where shots bounce (bouncing bullets, or a `BombBounceCount`) and the target is
+  out of sight, it flies each of the 40 headings off the walls, as the simulation does, up to
+  `bounces` bounces (0 to 2). It turns to a good one and fires when the heading it has makes one.
+
+`--pathing off` (bench `pathing=off`) flies straight and shoots without the map, as before.
+`--bounces 0` turns bounce shots off. In the bench, `--bouncing-bullets` gives every ship bouncing
+bullets, and the `bounce` column counts hits after a bounce.
 
 ### The ladder and the CI suite
 

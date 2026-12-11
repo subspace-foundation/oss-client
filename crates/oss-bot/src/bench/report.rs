@@ -36,6 +36,8 @@ pub struct Metrics {
     pub reactions: u32,
     /// Times it bounced off a wall.
     pub wall_hits: u32,
+    /// Hits by its shots after they bounced off a wall.
+    pub bounce_hits: u32,
     /// Look-ahead plans that changed its course, for brains that dodge.
     pub dodges: u32,
     /// Time its pilot took to choose its controls (perception, brain and
@@ -75,6 +77,7 @@ impl Metrics {
         self.reaction_ticks += o.reaction_ticks;
         self.reactions += o.reactions;
         self.wall_hits += o.wall_hits;
+        self.bounce_hits += o.bounce_hits;
         self.dodges += o.dodges;
         self.think.0 += o.think.0;
     }
@@ -132,7 +135,7 @@ impl Report {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "{} fight(s) of {} s\n{:<16} {:>5} {:>5} {:>5} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6}",
+            "{} fight(s) of {} s\n{:<16} {:>5} {:>5} {:>5} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6}",
             self.fights,
             self.seconds,
             "pilot",
@@ -151,7 +154,8 @@ impl Report {
             "walls",
             "lives",
             "dodges",
-            "cpu%"
+            "cpu%",
+            "bounce"
         );
         let opt = |v: Option<f64>, scale: f64, prec: usize| {
             v.map_or("-".to_string(), |v| format!("{:.prec$}", v * scale))
@@ -159,7 +163,7 @@ impl Report {
         for (label, m) in &self.pilots {
             let _ = writeln!(
                 out,
-                "{:<16} {:>5} {:>5} {:>5.2} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8.1} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6}",
+                "{:<16} {:>5} {:>5} {:>5.2} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8.1} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6}",
                 label,
                 m.kills,
                 m.deaths,
@@ -177,6 +181,7 @@ impl Report {
                 m.lives,
                 m.dodges,
                 opt(m.cpu_share(), 100.0, 2),
+                m.bounce_hits,
             );
         }
         out

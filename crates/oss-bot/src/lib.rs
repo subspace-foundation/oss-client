@@ -8,5 +8,6 @@ pub mod bench;
 pub mod dodge;
 pub mod goals;
 pub mod packs;
+pub mod path;
 pub mod perception;
 pub mod probe;
