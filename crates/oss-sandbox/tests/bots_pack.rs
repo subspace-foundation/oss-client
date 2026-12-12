@@ -251,7 +251,9 @@ fn the_add_form_picks_a_skill_and_sends_it_last() {
     r.key("A");
     r.keys(&["3", "S", "S", "S"]);
     assert!(r.shows("hard"), "{:?}", r.texts);
-    r.keys(&["T", "1", "T", "N", "S", "P", "A", "R", "R", "O", "W", "Esc"]);
+    r.keys(&[
+        "T", "1", "T", "N", "S", "P", "A", "R", "R", "O", "W", "Enter",
+    ]);
     r.key("D");
     let mut want = vec![ADD_REQ, 3, 2, 1, 0, 5, 7];
     want.extend_from_slice(b"Sparrow");
@@ -341,7 +343,7 @@ fn the_add_form_picks_senses_and_sends_them_after_the_skill() {
     r.keys(&["3", "S", "S", "S", "H", "H"]);
     assert!(r.shows("machine"), "{:?}", r.texts);
     r.keys(&[
-        "T", "1", "T", "N", "S", "P", "A", "R", "R", "O", "W", "Esc", "D",
+        "T", "1", "T", "N", "S", "P", "A", "R", "R", "O", "W", "Enter", "D",
     ]);
     let mut want = vec![ADD_REQ, 3, 2, 1, 0, 5, 7];
     want.extend_from_slice(b"Sparrow");
@@ -398,4 +400,147 @@ fn the_set_form_sends_senses_only_when_changed() {
     want.extend_from_slice(b"Sparrow");
     want.extend_from_slice(&[2, 0, 8, 4, 1]);
     assert_eq!(r.sent(), vec![want]);
+}
+
+// --- #416: the window from the keyboard alone ------------------------------
+
+const REMOVE_REQ: u8 = 0x03;
+
+/// The window takes an editing capture (lua-client-api 0.17.0), so Enter,
+/// Delete and the arrows reach it.
+#[test]
+fn the_window_takes_an_editing_capture() {
+    let r = open_with(&list(&[], &[]));
+    assert!(r.script.api().has_capture());
+    assert!(r.script.api().has_edit_capture());
+}
+
+/// A bot added with the arrows, digits and Enter alone: the arrows move the
+/// > marker between fields and Left/Right step a choice.
+#[test]
+fn a_bot_is_added_from_the_keyboard_alone() {
+    let mut r = open_with(&list(&[], &[]));
+    r.key("A");
+    assert!(
+        r.shows(" > Ship"),
+        "the arrows start on the ship: {:?}",
+        r.texts
+    );
+    assert!(r.shows("Up/Down field"), "a key hint: {:?}", r.texts);
+    // Ship: Right to the Javelin. Behaviour: Right from roam to chase.
+    r.keys(&["Right", "Down", "Right"]);
+    assert!(r.shows("2 Javelin") && r.shows("chase"), "{:?}", r.texts);
+    // Team: digits type it and Enter keeps it. Priority: Right from 5 to 6.
+    r.keys(&["Down", "1", "2", "Enter", "Down", "Right"]);
+    // Skill and senses as they are; the name: Enter starts it, Enter keeps it.
+    r.keys(&["Down", "Down", "Down"]);
+    assert!(r.shows(" > Name"), "{:?}", r.texts);
+    assert!(r.shows("Enter edit"), "{:?}", r.texts);
+    r.keys(&["Enter", "S", "K", "Y", "Enter"]);
+    assert!(r.sent().is_empty(), "nothing sent yet");
+    // Up to the senses, then Enter deploys.
+    r.keys(&["Up", "Enter"]);
+    let mut want = vec![ADD_REQ, 2, 3, 12, 0, 6, 3];
+    want.extend_from_slice(b"Sky");
+    want.push(0);
+    assert_eq!(r.sent(), vec![want]);
+    assert!(r.shows("Bots in"), "back to the list: {:?}", r.texts);
+}
+
+/// Esc puts back what was there before the edit; outside an edit it goes
+/// back to the list.
+#[test]
+fn esc_undoes_an_edit_and_then_goes_back() {
+    let mut r = open_with(&list(&[], &[]));
+    r.key("A");
+    r.keys(&["Down", "Down", "1", "2", "Enter"]);
+    assert!(r.shows(" > Team       12"), "{:?}", r.texts);
+    r.keys(&["4", "Esc"]);
+    assert!(
+        r.shows(" > Team       12"),
+        "the team as it was: {:?}",
+        r.texts
+    );
+    // The name, by its letter: Esc puts back the empty name.
+    r.keys(&["N", "Q", "Esc"]);
+    assert!(r.shows("(the zone picks)"), "{:?}", r.texts);
+    // Delete clears the team, and Esc puts it back too.
+    r.keys(&["Up", "Up", "Up", "Up", "Delete"]);
+    assert!(
+        r.shows(" > Team       _") || r.shows(" > Team        "),
+        "{:?}",
+        r.texts
+    );
+    r.key("Esc");
+    assert!(r.shows(" > Team       12"), "{:?}", r.texts);
+    r.key("Esc");
+    assert!(r.shows("Bots in"), "{:?}", r.texts);
+    assert!(r.sent().is_empty());
+}
+
+/// The client ends the capture on Esc; after an Esc that undid an edit, the
+/// window's key takes the keys back instead of closing the window.
+#[test]
+fn after_an_esc_the_windows_key_takes_the_keys_again() {
+    let mut r = open_with(&list(&[], &[]));
+    r.key("A");
+    r.keys(&["N", "Q", "Esc"]);
+    let o = r.script.release_keys(oss_sandbox::Release::Esc, r.now);
+    r.take(&o);
+    r.run(10);
+    assert!(!r.script.api().has_capture());
+    assert!(r.shows("B takes the keys again"), "{:?}", r.texts);
+    r.key("B");
+    assert!(r.script.api().has_edit_capture(), "taken again");
+    assert!(r.shows("-= New bot =-"), "still open: {:?}", r.texts);
+    // Held again, B closes it.
+    r.key("B");
+    assert!(r.texts.is_empty(), "{:?}", r.texts);
+}
+
+/// In the list Up/Down pick a bot, Delete asks before removing it, and
+/// Enter opens its Set form.
+#[test]
+fn the_list_picks_removes_and_sets_a_bot_by_key() {
+    let mut r = open_with(&list(&["Ann", "Bo"], &[]));
+    assert!(r.row("Ann").starts_with("+>"), "{}", r.row("Ann"));
+    assert!(r.shows("Del remove"), "{:?}", r.texts);
+    r.key("Down");
+    assert!(r.row("Bo").starts_with("+>"), "{}", r.row("Bo"));
+    assert!(r.row("Ann").starts_with("+ "), "{}", r.row("Ann"));
+    // Delete asks; N keeps the bot.
+    r.key("Delete");
+    assert!(r.shows("Remove Bo from this arena?"), "{:?}", r.texts);
+    r.key("N");
+    assert!(r.sent().is_empty());
+    // Delete and Enter remove it.
+    r.keys(&["Delete", "Enter"]);
+    let mut want = vec![REMOVE_REQ, 2];
+    want.extend_from_slice(b"Bo");
+    assert_eq!(r.sent(), vec![want]);
+    // The zone's new list: the pick, on the bot gone, falls back to Ann.
+    // Enter opens her form, Right raises the priority and Enter applies it.
+    r.ext(&list(&["Ann"], &[]));
+    assert!(r.row("Ann").starts_with("+>"), "{}", r.row("Ann"));
+    r.key("Enter");
+    assert!(r.shows("-= Ann =-"), "{:?}", r.texts);
+    r.keys(&["Down", "Right", "Enter"]);
+    let mut want = vec![SET_REQ, 3];
+    want.extend_from_slice(b"Ann");
+    want.extend_from_slice(&[1, 0, 6, 0]);
+    assert_eq!(r.sent(), vec![want]);
+}
+
+/// A list the player may only look at: no marker, and Delete and Enter do
+/// nothing.
+#[test]
+fn a_view_only_list_takes_no_edits() {
+    let mut payload = list(&["Ann"], &[]);
+    payload[1] = 0;
+    let mut r = open_with(&payload);
+    assert!(r.row("Ann").starts_with("+ "), "{}", r.row("Ann"));
+    r.keys(&["Down", "Delete", "Enter"]);
+    assert!(r.sent().is_empty());
+    assert!(r.shows("Bots in"), "{:?}", r.texts);
+    assert!(r.shows("Esc close"), "{:?}", r.texts);
 }

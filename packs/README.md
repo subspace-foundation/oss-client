@@ -77,15 +77,24 @@ foot line, each one a button too:
 
 | View | Keys |
 | --- | --- |
-| The list | A add a bot, M match sizes, X remove them all (Y to confirm), a bot's Set and Remove buttons |
-| A new bot | 1-8 ship, R behaviour (`idle`, `roam`, `chase`, `patrol`, `guard`), T team (then digits, T again), P priority (then one digit, 1-9), S skill, H senses, N name (then letters and digits; Esc ends the name), W route for a patrol, G region for a guard, D deploy, Esc back |
+| The list | Up/Down pick a bot (marked `>`), Enter its Set form, Delete removes it (Y or Enter to confirm), A add a bot, M match sizes, X remove them all (Y to confirm), a bot's Set and Remove buttons |
+| A new bot | 1-8 ship, R behaviour (`idle`, `roam`, `chase`, `patrol`, `guard`), T team (then digits, T again), P priority (then one digit, 1-9), S skill, H senses, N name (then letters and digits), W route for a patrol, G region for a guard, D deploy, Esc back |
 | Set (a bot) | T team, P priority, S skill, H senses, D apply, Esc back |
 | Match sizes | T team, S size (1-16; 0 removes the team's), D apply, Esc back |
 
-A pack gets only letters, digits, Backspace and Esc, so a route is typed as tile numbers (0-1023)
-with N between them, `x N y N x N y ...`, up to 16 waypoints, and W again ends it. A region's
-letters are lower case unless the Caps button is on, since the map's region names are matched
-exactly; Esc or Done ends it. A team short of room keeps its highest priorities playing.
+Every form also works from the arrows (2.3.0, with a client that has lua-client-api 0.17.0's
+editing capture): Up/Down move the `>` marker between fields, Left/Right step a choice (ship,
+behaviour, priority, skill, senses), digits type into the number field the marker is on (team,
+size, route, priority), and Enter starts typing the name or region. While a field is being typed,
+Enter keeps it, Esc puts back what was there, Backspace erases and Delete clears it. Otherwise
+Enter deploys or applies, and Esc goes back. A hint line at the window's foot says which keys work
+where. The client hands the keys back to the chat line after Esc, so after an Esc that undid an
+edit or went back, B takes them again rather than closing the window.
+
+A route is typed as tile numbers (0-1023) with N between them, `x N y N x N y ...`, up to 16
+waypoints, and W again ends it (an older client gives a pack only letters, digits, Backspace and
+Esc). A region's letters are lower case unless the Caps button is on, since the map's region
+names are matched exactly. A team short of room keeps its highest priorities playing.
 
 A bot's skill is how well it plays: `arena` (the arena's own level, which the zone sets), `easy`,
 `normal`, `hard` or `expert`, and S steps through them. The zone may hold an arena to a highest
@@ -113,9 +122,9 @@ click on any key takes them again.
 Offer it in a zone that loads the `bots` module:
 
 ```
-cp packs/bots.zip <zone>/packs/foundation.bots-2.2.0.zip
+cp packs/bots.zip <zone>/packs/foundation.bots-2.3.0.zip
 ```
 
-and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.2.0`. The `[Bots]`
+and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.3.0`. The `[Bots]`
 section there sets the bot program, the caps and the burst limit.
 `scripts/bots-e2e.sh` runs it end to end against a local oss-server with real bots.

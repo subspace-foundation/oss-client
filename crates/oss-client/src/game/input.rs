@@ -530,6 +530,21 @@ pub fn shifted_char(key: KeyCode) -> Option<char> {
 
 /// Whether a binding loses to the chat line while something is being typed.
 /// A Ctrl binding does not: Ctrl and a key put no character on the line.
+/// Whether `key` is one an editing capture takes (lua-client-api 0.17.0):
+/// Enter (either), Delete and the arrows, with any modifiers.
+pub fn edits(key: KeyCode) -> bool {
+    matches!(
+        key,
+        KeyCode::Enter
+            | KeyCode::NumpadEnter
+            | KeyCode::Delete
+            | KeyCode::ArrowUp
+            | KeyCode::ArrowDown
+            | KeyCode::ArrowLeft
+            | KeyCode::ArrowRight
+    )
+}
+
 pub fn yields_to_chat(b: Binding) -> bool {
     b.mods != Mods::Ctrl && types_text(b.key)
 }
@@ -788,6 +803,9 @@ pub struct InputState {
     /// The chat line has something on it, so keys that type characters belong to
     /// it rather than to the game.
     typing: bool,
+    /// A pack holds an editing capture, so Enter, Delete and the arrows are
+    /// its and drive nothing ([`edits`]).
+    editing: bool,
     /// Keys a menu has taken: held, but driving no action until let go.
     taken: HashSet<KeyCode>,
     pad: PadState,
@@ -815,6 +833,7 @@ impl InputState {
             edges: Vec::new(),
             strokes: Vec::new(),
             typing: false,
+            editing: false,
             taken: HashSet::new(),
             pad: PadState::default(),
         }
@@ -830,12 +849,13 @@ impl InputState {
             let fresh = self.held.insert(code);
             if fresh && !stroke.repeat {
                 let (shift, ctrl) = (self.shift(), self.ctrl());
-                let typing = self.typing;
+                let (typing, editing) = (self.typing, self.editing);
                 for a in Action::ALL {
                     if self.bindings.get(a).iter().any(|b| {
                         b.key == code
                             && mods_match(b.mods, shift, ctrl, code)
                             && !(typing && yields_to_chat(*b))
+                            && !(editing && edits(b.key))
                     }) {
                         self.edges.push(a);
                     }
@@ -948,6 +968,13 @@ impl InputState {
         self.typing = typing;
     }
 
+    /// Tells the key table whether a pack holds an editing capture. While it
+    /// does, Enter, Delete and the arrows are the pack's and drive nothing
+    /// (lua-client-api 0.17.0).
+    pub fn set_editing(&mut self, editing: bool) {
+        self.editing = editing;
+    }
+
     /// Takes back the one-shot actions that keys since the last update fired
     /// as keys that type. For when something began taking those keys after
     /// they went down: a pack's text field takes focus as a frame draws,
@@ -989,6 +1016,7 @@ impl InputState {
                 && !self.taken.contains(&b.key)
                 && mods_match(b.mods, shift, ctrl, b.key)
                 && !(self.typing && yields_to_chat(*b))
+                && !(self.editing && edits(b.key))
         }) || self
             .pad_bindings
             .get(action)
@@ -1129,6 +1157,23 @@ mod tests {
             i.action_held(Action::Repel),
             "line sent: the key repels again"
         );
+    }
+
+    /// While a pack holds an editing capture the arrows steer nothing and
+    /// Delete fires nothing (#416); letters and other keys are as before.
+    #[test]
+    fn an_editing_capture_takes_the_arrows_and_delete() {
+        let mut i = InputState::default();
+        i.set_editing(true);
+        i.press(Stroke::press(KeyCode::ArrowLeft));
+        i.press(Stroke::press(KeyCode::Delete));
+        assert!(!i.action_held(Action::Left), "no steering");
+        assert!(!i.take_edges().contains(&Action::Multifire), "no multifire");
+        i.set_editing(false);
+        assert!(i.action_held(Action::Left), "steers again once it ends");
+        i.release(KeyCode::Delete);
+        i.press(Stroke::press(KeyCode::Delete));
+        assert!(i.take_edges().contains(&Action::Multifire));
     }
 
     #[test]

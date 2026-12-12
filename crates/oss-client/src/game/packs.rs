@@ -1094,12 +1094,30 @@ impl Packs {
         (true, out)
     }
 
+    /// Whether a running pack holds an editing capture (lua-client-api
+    /// 0.17.0): Enter, Delete and the arrows are then its, and no game key.
+    pub fn edit_capture_held(&self) -> bool {
+        self.list
+            .iter()
+            .any(|p| p.script.is_running() && p.api.has_edit_capture())
+    }
+
+    /// Whether the capture held now takes the key `name`: letters, digits,
+    /// Backspace and Esc for any capture, and an editing capture's keys
+    /// ([`oss_sandbox::client::is_edit_key`]) while one is held.
+    pub fn captures(&self, name: &str) -> bool {
+        oss_sandbox::client::is_captured_key(name)
+            || (oss_sandbox::client::is_edit_key(name) && self.edit_capture_held())
+    }
+
     /// A key while a pack holds the key capture: letters, digits, Backspace
-    /// and Esc go to that pack alone (down, then up), and Esc then ends the
-    /// capture. Returns whether the pack took the key.
+    /// and Esc go to that pack alone (down, then up), and with an editing
+    /// capture Enter, Delete and the arrows too; Esc then ends the capture.
+    /// Every key it takes restarts the idle time. Returns whether the pack
+    /// took the key.
     pub fn captured_key(&mut self, name: &str) -> (bool, Vec<Request>) {
         let mut out = Vec::new();
-        if !oss_sandbox::client::is_captured_key(name) {
+        if !self.captures(name) {
             return (false, out);
         }
         let now = self.now();
@@ -5292,6 +5310,90 @@ end";
         packs.start(&voice_menu(), 2, reserved());
         packs.arena(Some("Arena One"));
         packs
+    }
+
+    /// A pack whose F8 takes the capture (an editing one when `edit`) and
+    /// that writes every key it gets on the HUD.
+    fn capturing(edit: bool) -> Packs {
+        let source = format!(
+            "local seen = {{}}\n\
+             function on_load() oss.bind_menu_key('F8') end\n\
+             function on_ui_event(ev)\n\
+               if ev.kind == 'key' and ev.down then\n\
+                 if ev.key == 'F8' then oss.capture_keys({{ edit = {edit} }}) end\n\
+                 seen[#seen + 1] = ev.key\n\
+               end\n\
+             end\n\
+             function on_draw_hud(ui) ui.text(0, 0, table.concat(seen, ' ')) end"
+        );
+        let mut packs = Packs::default();
+        packs.start(&script_pack(&source), 2, reserved());
+        packs.arena(Some("Arena One"));
+        packs.key("F8", true);
+        packs.key("F8", false);
+        assert!(packs.capture_held());
+        packs
+    }
+
+    /// Moves the packs' clock on and ticks, as the frames would.
+    fn advance(packs: &mut Packs, ms: u64) {
+        packs.started -= std::time::Duration::from_millis(ms);
+        packs.tick(
+            ms as f64 / 1000.0,
+            None,
+            &[],
+            Shown::default(),
+            Some("Arena One"),
+            &reserved(),
+        );
+    }
+
+    /// #416: an editing capture takes Enter, Delete and the arrows, and
+    /// tells the key table so ([`Packs::edit_capture_held`]).
+    #[test]
+    fn an_editing_capture_gets_enter_delete_and_the_arrows() {
+        let mut packs = capturing(true);
+        assert!(packs.edit_capture_held());
+        for k in ["Enter", "Up", "Down", "Left", "Right", "Delete", "A"] {
+            assert!(packs.captured_key(k).0, "{k}");
+        }
+        assert_eq!(
+            hud_text(&mut packs),
+            vec!["F8 Enter Up Down Left Right Delete A"]
+        );
+        assert!(!packs.captured_key("Space").0, "a key it never takes");
+    }
+
+    /// #416: a plain capture is as before: no Enter, Delete or arrows.
+    #[test]
+    fn a_plain_capture_leaves_enter_and_the_arrows_alone() {
+        let mut packs = capturing(false);
+        assert!(!packs.edit_capture_held());
+        for k in ["Enter", "Up", "Delete"] {
+            assert!(!packs.captures(k), "{k}");
+            assert!(!packs.captured_key(k).0, "{k}");
+        }
+        assert!(packs.captured_key("A").0);
+        assert_eq!(hud_text(&mut packs), vec!["F8 A"]);
+    }
+
+    /// #416 (from the #212 review): Up counts as a captured key for the idle
+    /// seconds, so a player stepping through a form keeps the capture; four
+    /// seconds after the last key it ends as before.
+    #[test]
+    fn up_keeps_an_editing_capture_from_idling() {
+        let mut packs = capturing(true);
+        for _ in 0..3 {
+            advance(&mut packs, 3000);
+            assert!(packs.capture_held(), "3 s after a key");
+            assert!(packs.captured_key("Up").0);
+        }
+        advance(&mut packs, 3000);
+        assert!(packs.capture_held());
+        advance(&mut packs, 1100);
+        assert!(!packs.capture_held(), "four idle seconds end it");
+        assert!(!packs.edit_capture_held());
+        assert!(!packs.captures("Up"), "the arrows steer again");
     }
 
     fn started_bots() -> Packs {

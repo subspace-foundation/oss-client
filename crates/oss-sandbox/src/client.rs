@@ -587,6 +587,14 @@ pub fn is_captured_key(name: &str) -> bool {
         || name == "Esc"
 }
 
+/// The keys an editing capture ([`ClientApi::has_edit_capture`],
+/// `oss.capture_keys{ edit = true }`, lua-client-api 0.17.0) gives the pack
+/// on top of [`is_captured_key`]'s: `Enter` (the host delivers `Numpad
+/// Enter` as `Enter`), `Delete` and the four arrows.
+pub fn is_edit_key(name: &str) -> bool {
+    matches!(name, "Enter" | "Delete" | "Up" | "Down" | "Left" | "Right")
+}
+
 impl ClientState {
     /// The selection as a pack sees it: only a player the client shows.
     pub fn shown_selection(&self) -> Option<i64> {
@@ -623,6 +631,8 @@ struct Inner {
     menu_keys: BTreeSet<String>,
     /// The pack holds the key capture.
     capture: bool,
+    /// The capture held is an editing one (only meaningful while `capture`).
+    capture_edit: bool,
     /// An `oss.configure` request has no answer yet.
     configure_waiting: bool,
     /// The widgets of the `on_draw_hud` call running now (API 2).
@@ -768,6 +778,13 @@ impl ClientApi {
     /// and `Esc` go to it alone ([`is_captured_key`]).
     pub fn has_capture(&self) -> bool {
         self.0.borrow().capture
+    }
+
+    /// Whether the pack holds an editing capture: [`is_edit_key`]'s keys go
+    /// to it alone too, and act as no game key.
+    pub fn has_edit_capture(&self) -> bool {
+        let i = self.0.borrow();
+        i.capture && i.capture_edit
     }
 
     /// The text field of this pack that has focus, by `id`: the host sends
@@ -2026,7 +2043,17 @@ impl Api for ClientApi {
         let (inner, h) = (self.0.clone(), host.clone());
         oss.raw_set(
             "capture_keys",
-            lua.create_function(move |_, ()| {
+            lua.create_function(move |_, opts: Option<mlua::Table>| {
+                // 0.17.0: `{ edit = true }` asks for an editing capture.
+                let edit = match opts.map(|t| t.get::<mlua::Value>("edit")).transpose()? {
+                    None | Some(mlua::Value::Nil) => false,
+                    Some(mlua::Value::Boolean(b)) => b,
+                    Some(_) => {
+                        return Err(mlua::Error::runtime(
+                            "oss.capture_keys: opts.edit must be a boolean",
+                        ));
+                    }
+                };
                 let mut i = inner.borrow_mut();
                 if !i.input_call {
                     return Err(mlua::Error::runtime(
@@ -2037,9 +2064,11 @@ impl Api for ClientApi {
                 if i.focus.is_some() || i.state.focus_elsewhere {
                     return Ok(false);
                 }
-                if !i.capture {
+                // Taken, widened or narrowed: each says which kind it is now.
+                if !i.capture || i.capture_edit != edit {
                     i.capture = true;
-                    h.effect(Effect::CaptureKeys);
+                    i.capture_edit = edit;
+                    h.effect(Effect::CaptureKeys { edit });
                 }
                 Ok(true)
             })?,

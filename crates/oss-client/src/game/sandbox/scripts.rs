@@ -383,13 +383,16 @@ impl Sandbox {
         let mut kept = Vec::with_capacity(strokes.len());
         for stroke in strokes {
             // A pack holding the key capture takes the keys that type, held
-            // repeats included, so none of them reaches the chat line.
+            // repeats included, so none of them reaches the chat line; an
+            // editing capture takes Enter, Delete and the arrows too, so they
+            // neither send the chat line nor steer (lua-client-api 0.17.0).
             if self.pack_host.capture_held()
                 && let Some(key) = stroke.key
-                && oss_sandbox::client::is_captured_key(&key_name(key))
+                && let name = capture_name(key)
+                && self.pack_host.captures(&name)
             {
                 if !stroke.repeat {
-                    let (_, out) = self.pack_host.captured_key(&key_name(key));
+                    let (_, out) = self.pack_host.captured_key(&name);
                     self.pack_requests(out);
                 }
                 continue;
@@ -1226,6 +1229,15 @@ fn pack_command(c: &oss_session::commands::CommandEntry) -> Command {
 /// writing a message: it types a character and the capture does not take it
 /// (Space, a punctuation mark, a character from an IME). Held repeats do not
 /// count; the key that started them did.
+/// A key's name as a capture delivers it: `Numpad Enter` is `Enter`, as an
+/// editing capture says; every other key keeps its own name.
+fn capture_name(key: winit::keyboard::KeyCode) -> String {
+    match key {
+        winit::keyboard::KeyCode::NumpadEnter => "Enter".into(),
+        k => key_name(k),
+    }
+}
+
 fn ends_capture_by_typing(stroke: &Stroke) -> bool {
     let captured = stroke
         .key

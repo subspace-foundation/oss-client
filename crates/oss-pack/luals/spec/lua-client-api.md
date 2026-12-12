@@ -1,7 +1,7 @@
 ---
 id: lua-client-api
 title: Lua client pack API
-version: 0.14.0
+version: 0.17.1
 status: draft
 ops: [run]
 errors: []
@@ -54,6 +54,7 @@ with its own budget. All are optional.
 | `on_commands()` | What `oss.commands()` returns changed. | |
 | `on_settings()` | What [`oss.settings()` or `oss.can_configure()`](#pack-settings) returns changed. | |
 | `on_configured(ok, reason)` | The zone answered the pack's [`oss.configure`](#pack-settings). | `true`, or `false` and a reason |
+| `on_look(changed)` | A value of the pack's [look](#look) changed. | list of keys |
 | `on_goal(ev)` | API 2: a goal was [announced](#events-api-2). | `{ freq, pid }` |
 | `on_flag_victory(ev)` | API 2: a team's flag victory was [announced](#events-api-2). | `{ freq, points }` |
 
@@ -90,7 +91,7 @@ its listed values, is a runtime error.
 | `oss.is_wall(x, y)` | Whether the map stops a ship at a world pixel, or `nil`. |
 | `oss.bind_key(key)` | `true` if the key is now bound to the pack. |
 | `oss.bind_menu_key(key)` | `true` if the key now [opens the pack's menu](#menu-keys-and-key-capture). |
-| `oss.capture_keys()` | `true` if the pack now [holds the keyboard's letters](#menu-keys-and-key-capture). |
+| `oss.capture_keys(opts?)` | `true` if the pack now [holds the keyboard's letters](#menu-keys-and-key-capture); `opts.edit` (since 0.17.0) asks for Enter, Delete and the arrow keys too. |
 | `oss.release_keys()` | `true` if the pack held the capture and gave it back. |
 | `oss.read(asset)` | The text of one of the pack's [data files](#reading-the-packs-files), or `nil`. |
 | `oss.save(key, value)` | `true` if saved, `false` if over the size cap. |
@@ -282,6 +283,7 @@ world context `g` of `on_draw_world`, in world pixels with the game's camera.
 | `ui.from_world(x, y)` | Where world pixel (`x`, `y`) is on this context: two numbers. |
 | `ui.image_size(asset)` | API 2: an image's width and height in pixels, or `nil` ([more options](#more-options)). |
 | `ui.window`, `ui.toggle`, `ui.slider`, `ui.input`, `ui.list` | API 2, HUD context only: [widgets](#widgets-api-2). |
+| `ui.ref(name)` | HUD context only: where a part of the game's own HUD is this frame ([the game's HUD places](#the-games-hud-places)). |
 
 The options, all optional:
 
@@ -320,6 +322,39 @@ There is no circle: an image (a ring, an arrow) is the way to draw one.
   outside 0 to `ui.width` or `ui.height` when the point is off screen; an
   arrow at the screen's edge toward something off screen starts from that.
   On the world context, `g.from_world(x, y)` returns `x, y` unchanged.
+
+### The game's HUD places
+
+Since 0.16.0, in API 1 and API 2. `ui.ref(name)` returns `x, y`: where a
+part of the game's own HUD is this frame, in HUD units, so a pack can place
+something beside it (a bar under the energy bar, a line above the radar)
+rather than guess where the client draws it. For `"energy_below"` it returns
+a third value, `half_width`: half the width of the energy bar as drawn this
+frame, 0 when it is not drawn.
+
+The names are the reference points of LVZ screen objects, and a client
+returns the same point it places those objects by:
+
+| Name | LVZ | Where |
+|---|---|---|
+| `"top_left"` | (none) | The top left corner of the screen. |
+| `"center"` | `C` | The centre of the screen. |
+| `"bottom_right"` | `B` | The bottom right corner of the screen. |
+| `"stat_box"` | `S` | The bottom right corner of the stat box (the player list) as drawn. |
+| `"specials_top"` | `G` | The top right of the item column on the left. |
+| `"specials_bottom"` | `F` | The bottom right of the item column on the left. |
+| `"energy_below"` | `E` | The centre, just below the energy bar. |
+| `"chat_top"` | `T` | The top left of the chat lines. |
+| `"radar"` | `R` | The top left of the radar. |
+| `"radar_text"` | `O` | The top left of the text above the radar. |
+| `"weapons_top"` | `W` | The top left of the weapon column on the right. |
+| `"weapons_bottom"` | `V` | The bottom left of the weapon column on the right. |
+
+These places move with the HUD: the stat box changes size, the chat gains
+lines, the text above the radar changes width. A pack reads them in each
+`on_draw_hud` run rather than keeping them. They describe only the player's
+own screen, never the game. A name not in the table, or a value that is not
+a string, is a runtime error. On the world context, `ref` is `nil`.
 
 ### Colours
 
@@ -1040,12 +1075,36 @@ to `"Z"`, the digits `"0"` to `"9"`, `"Backspace"` and `"Esc"` to the pack
 alone. They do not type in the chat line, run the player's macros or act as
 game keys. Every other key, flying and firing among them, works as usual.
 
+These hold for `oss.capture_keys` with or without `opts`, for every capture:
+
 - It may be called only while the client is delivering the pack's own `key`
   or `click` input to `on_ui_event`, as for [`oss.chat_input`](#the-chat-line).
   Called anywhere else it is a `runtime` error.
 - It returns `false`, and changes nothing, when another pack holds the
   capture, or while a pack's [text field has focus](#focus). Calling it
   again while holding it returns `true`.
+
+**The editing capture** (since 0.17.0). `oss.capture_keys(opts)` takes an
+optional table. With `opts.edit` `true` the pack asks for an editing capture,
+for a form the player fills in from the keyboard: on top of the keys above,
+the client delivers `key` events for `"Enter"`, `"Delete"`, `"Up"`, `"Down"`,
+`"Left"` and `"Right"` to the pack alone, and `"Numpad Enter"` as `"Enter"`.
+While it holds, those keys do not act as game keys either: no steering, no
+thrust, no paging and no chat line. The player's steering waits until the
+capture ends, which it does just as a plain capture's does (below), so a pack
+that does not need these keys SHOULD NOT ask for them: a menu the player uses
+in flight keeps the plain capture.
+
+- `opts` is `nil` or a table, and `opts.edit` `nil` or a boolean; anything
+  else is a `runtime` error. `opts.edit` `false` or absent asks for a plain
+  capture, as `oss.capture_keys()` does.
+- Calling it while the pack holds the capture changes the kind: an editing
+  request widens a plain capture and a plain one narrows an editing capture.
+  Either returns `true`; a call that asks for the kind already held changes
+  nothing.
+- A client implementing an earlier version ignores the argument and gives a
+  plain capture, so the editing keys never arrive. A pack SHOULD keep a way
+  to do everything with the keys of a plain capture (letters and digits).
 
 The capture ends when:
 
@@ -1055,8 +1114,8 @@ The capture ends when:
 3. the player presses `Esc`: the pack receives that key down, then the
    capture ends;
 4. **four seconds** of host time pass without a key down delivered to the
-   pack (only the captured keys count: other keys and clicks do not keep a
-   capture alive);
+   pack (only the captured keys count, those of an editing capture among
+   them: other keys and clicks do not keep a capture alive);
 5. the player presses a key that types and is not captured (`Space`, a
    punctuation mark, a character from an input method): the player is
    writing a message;
@@ -1204,6 +1263,72 @@ in what you write ([versions](pack-settings.md#versions)).
 A client that predates this section has no `oss.settings`: a pack meant to
 run there checks `if oss.settings then` before using it.
 
+## Look
+
+A pack that declares a [look](pack-format.md#look), `[[setting]]` and
+`[[variant]]`, reads it here as values the client has already checked and
+resolved, and redraws when one changes. The zone's staff, or an arena's
+owner, set the look for an arena through the zone; the zone stores each
+value as the setting's `look.<key>` in the pack's [settings](#pack-settings),
+in its [text form](pack-format.md#look-values). A player may override a
+setting with `player = true` for themself, for readability, in the client's
+own page for the pack.
+
+- `oss.look()` returns a new table, key to value, with an entry for every
+  look setting the pack loaded, in these shapes:
+
+  | Type | Lua value |
+  |---|---|
+  | `color` | a string, `"#RRGGBB"` or `"#RRGGBBAA"`, upper case |
+  | `text` | a string |
+  | `int`, `volume` | an integer |
+  | `number`, `scale` | a number |
+  | `bool` | a boolean |
+  | `choice`, `variant` | the id, a string |
+  | `anchor` | a table `{ anchor = "br", dx = -16, dy = 8 }` |
+
+  A `per_team` setting's value is a list of its values, `[1]` for team 0. A
+  pack without look settings, or whose `[[setting]]` was refused, gets an
+  empty table.
+- **Each value is resolved** from the first of these that gives a valid
+  value of the setting, as pack-format's `read_look_value` reads one:
+  1. the player's override, only for a setting with `player = true`;
+  2. `look.<key>` in the pack's settings, when the client holds settings;
+  3. the setting's `default`.
+
+  A value that is not valid is skipped, never an error, so a pack never sees
+  one, whoever wrote it and whichever version of the pack it was written for.
+- `on_look(changed)` is called when what `oss.look()` returns has changed:
+  after settings arrive, after the settings are dropped on leaving the arena
+  (the values fall back to the overrides and defaults), and after the player
+  changes or clears an override. `changed` is a list of the keys whose value
+  changed, in the order of the manifest's `[[setting]]`. It is not called at
+  load: a pack reads `oss.look()` in `on_load`. When settings arrive and
+  `on_settings` is called too, `on_settings` comes first.
+- `oss.variant_path(set, file)` returns the path of `file` in the variant
+  chosen for `set`, for `oss.read`, `ui.image` or `oss.sound`: the variant's
+  `dir`, `/` and `file`, when the pack has that file. Otherwise, the default
+  variant's (the set's first), when the pack has that file; otherwise
+  `nil`. The variant chosen for a set is the value of the first look setting
+  of type `variant` whose `from` is the set, or the set's default when none
+  is. `set` must be a set the pack loaded and `file` a non-empty string, or
+  it is a runtime error; a `file` that is not a [pack
+  path](pack-format.md#paths) gives `nil`.
+- **The player's overrides** are the player's own: the client keeps them on
+  the player's machine, per zone and pack as [saved data](#saved-data) is
+  but apart from its 16 KiB, never sends them, and keeps them across
+  versions of the pack, ignoring one that is no longer a valid value. The
+  client gives the player a page for each pack with a setting with
+  `player = true`, offering only those settings, and a way to clear them all
+  ("Reset to the zone's look").
+
+`look.` keys are the zone's, as `feature.` keys are: the zone refuses an
+`oss.configure` that names one as `"denied"`
+([zone keys](pack-settings.md#zone-keys)).
+
+A client that predates this section has no `oss.look`: a pack meant to run
+there checks `if oss.look then`, and otherwise draws its defaults.
+
 ## Lifecycle
 
 A pack starts when it is loaded (on connect, or after download) and stops when
@@ -1287,6 +1412,7 @@ The [`run`](lua-sandbox.md#operations) operation with `profile` `"client"`.
 | `windows` | Optional, API 2: the window places the client remembers at start, an object of window `id` to `[x, y]`. Absent means none. |
 | `chat_open` | Optional, API 2, default `false`: whether the chat line is open at start. A field's click closes it and `oss.chat_input` opens it. |
 | `settings` | Optional: the [pack settings](#pack-settings) the client holds at start, `{ "revision", "entries", "can_configure" }` with `entries` an object of key to value. Absent or `null` means none held. |
+| `look` | Optional: the pack's [look](#look), `{ "settings", "variants", "files", "overrides" }`. `settings` and `variants` are as pack-format's `load_look` gives them; `files` is the list of the pack's file paths; `overrides` is the player's overrides at start, an object of key to a value in `load_look`'s form of a default. Absent means the pack has no look and no overrides. |
 
 The load step runs the main chunk, then `on_load`, then `on_arena_enter` with
 `arena_name` when that is not `null` ([starting inside an arena](#hooks)); its
@@ -1345,7 +1471,9 @@ besides `print`:
 - `{ "configure": { "base", "changes" } }` when `oss.configure` sends a
   request: the revision held, and an object of key to the new value, or
   `null` for a delete (`false` and `""` alike).
-- `{ "capture_keys": {} }` when `oss.capture_keys` takes the capture, and
+- `{ "capture_keys": {} }` when `oss.capture_keys` takes a plain capture or
+  narrows an editing one, and `{ "capture_keys": { "edit": true } }` when it
+  takes an editing capture or widens a plain one (0.17.0); and
   `{ "release_keys": {} }` when the capture ends by `oss.release_keys`,
   `oss.chat_input` or the `release` game step. A call that changes nothing
   (already held, not held) gives no effect.
@@ -1372,7 +1500,13 @@ on it deliver nothing, when its `alpha` is below 0.05 or it is past half of
 that HUD's area ([the player's way past](#widgets-api-2)).
 
 A drawing context in a step's arguments, `{ "ui": {...} }`, has `width`,
-`height` and `scale`, and for `from_world` `camera_x`, `camera_y` and `zoom`:
+`height` and `scale`, and optionally `refs`: the
+[HUD places](#the-games-hud-places) `ui.ref` returns, an object of name to
+`[x, y]` in HUD units (`[x, y, half_width]` for `"energy_below"`). A name it
+does not give is, for the test host, `[0, 0]`, except `"center"`
+`[floor(width / 2), floor(height / 2)]`, `"bottom_right"` `[width, height]`
+and `"energy_below"` `[floor(width / 2), 28, 240]`. It also has, for
+`from_world`, `camera_x`, `camera_y` and `zoom`:
 the world pixel at the centre of the context, and HUD units per world pixel.
 `from_world(x, y)` on a HUD context returns
 `(x - camera_x) * zoom + width / 2` and `(y - camera_y) * zoom + height / 2`.
@@ -1418,7 +1552,13 @@ effects.
   on. If they are not `null` and differ from what it held (revision,
   entries or `can_configure`), it calls `on_settings`. If they are `null`
   and a request is waiting, it ends the wait and calls
-  `on_configured(false, "unavailable")`. Otherwise nothing is delivered.
+  `on_configured(false, "unavailable")`. Then, if what `oss.look()` returns
+  changed, it calls `on_look`. Otherwise nothing is delivered.
+- `{ "game": "look_override", "data": { "key", "value" } }`: the player
+  set an override of the look setting `key` to `value`, in `load_look`'s
+  form of a default, or cleared it (`null`). The host keeps it, valid or
+  not, and calls `on_look` if what `oss.look()` returns changed; otherwise
+  nothing is delivered.
 - `{ "game": "configured", "data": { "status" } }`: the zone answered the
   request waiting, `status` being `"ok"` or a reason, or `"timeout"`. With a
   request waiting, the host calls `on_configured` (`true`, or `false` and
@@ -1477,6 +1617,10 @@ effects.
   A capture takes only letters, digits, Backspace and Esc, ends on Esc, four
   idle seconds or any other key that types, and is started only by the
   player's own key or click, so a pack cannot make the player stop flying.
+  An editing capture also takes Enter, Delete and the arrow keys, and so the
+  player's steering, but only after the player's own key or click, and it
+  ends the same ways: four seconds after the last key the pack took, at the
+  latest, the player flies again.
   A letter menu key works only while the chat line is empty, one letter per
   pack, only for a pack the player chose, and the player can turn it off.
   A letter menu does take the letters typed after its key: a pack that hands
@@ -1551,6 +1695,10 @@ effects.
 
 ## Changes
 
+- **0.17.1**: Wording only. The functions table marks `opts` optional, `oss.capture_keys(opts?)`, as the page marks optional arguments; the rules on when `oss.capture_keys` may be called and when it returns `false` are listed for every capture, not under the editing capture.
+- **0.17.0**: [The editing capture](#menu-keys-and-key-capture): `oss.capture_keys(opts)` with `opts.edit = true` also gives the pack `Enter` (and `Numpad Enter` as `Enter`), `Delete` and the four arrow keys, which then act as no game key until the capture ends; asking again widens or narrows a held capture; the `edit` member of the `capture_keys` effect. Vectors `capture-edit.json`.
+- **0.16.0**: [The game's HUD places](#the-games-hud-places): `ui.ref(name)` on the HUD context, in API 1 and API 2, with the twelve LVZ reference points and the energy bar's `half_width`; the drawing context's `refs` in tests. Vectors `ui-ref.json`.
+- **0.15.0**: [Look](#look): `oss.look()`, the `on_look` hook and `oss.variant_path`, for the look a pack declares ([pack-format 0.5.0](pack-format.md#look)); each value resolved from the player's override (settings with `player = true` only), the arena's `look.<key>`, then the default, skipping one that is not valid; the player's overrides kept on their machine and never sent. The host's `look`, and the `look_override` game step. Vectors `look.json`.
 - **0.14.0**: [Following a ship](#following-a-ship): the `follow` option places a world or under shape relative to a player's ship every frame, and is a runtime error on the HUD. When the followed player leaves the arena the shape is dropped. [When draw hooks run](#when-draw-hooks-run) (API 2 only; API 1 packs draw as before): after any call to the pack, after anything the client would call a hook for whether or not the pack defines it (arena changes included), on start and reload, after a screen change, and on every tick only while the hook's last run read state the client may change without a call, or failed. A shape without a key keeps its `spin` and `pulse` clock from the run that drew it. Vectors `follow.json`.
 - **0.13.0**: [Sound and music (API 2)](#sound-and-music-api-2): pack audio never drowns out the game's (a "Pack sounds" level under the sound-effects volume, 100 % by default, a "Pack music" level defaulting to 30 %, an "Allow pack music" option, game sounds take voices first); placed sounds, in every pack, are held to the screen; sounds follow pack-format's [sound limits](pack-format.md#sound-limits); `oss.sound(asset, opts)` with `volume`, `x`, `y`, `pitch` and `key` ([sound options](#sound-options)); keyed sounds and `oss.stop_sound`; at most 16 sounds of a pack at once; [music](#music) with `oss.music` (`volume`, `loop`, `fade`, `crossfade`), one track a pack, the most recent heard, 2 changes a second, streamed; `ogg` sounds; the `pitch` and `key` of the `sound` effect and the `stop_sound` and `music` effects.
 - **0.12.0**: [Widgets (API 2)](#widgets-api-2): `ui.window`, `ui.toggle`, `ui.slider`, `ui.input` and `ui.list` on the HUD context, their events (`change`, `submit`, `pick`, `move`, `close`, `collapse`, `focus`), [focus](#focus) and its rules (`focus = true` only after a fresh press of a bound key; `Esc`, `Enter`, `Tab`, `Shift`, `Ctrl` and `Alt` can never be bound), window places (data keys, 64 a pack, held to the screen), the player's way past widgets (transparent widgets, and those past half the HUD, take no clicks; a key or option hides them all), the [widget style](#widget-style) and [limits](#widget-limits); `oss.capture_keys` returns `false` while a field has focus; the host's `windows` and `chat_open`, the widget `ui` effects and the `widget` and `focus` game steps.
