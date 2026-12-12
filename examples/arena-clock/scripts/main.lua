@@ -14,7 +14,6 @@ function on_load()
       break
     end
   end
-  print('Arena Clock: ' .. (KEY and (KEY .. ' hides and shows it') or 'no free key, so it stays shown'))
 end
 
 function on_arena_enter(name)

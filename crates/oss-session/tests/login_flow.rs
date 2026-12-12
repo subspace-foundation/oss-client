@@ -1419,6 +1419,114 @@ fn a_pack_is_downloaded_once_then_comes_from_the_cache() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// A CAPS_ACK listing one pack with this archive hash, required or not.
+fn ack_listing_as(sha256: [u8; 32], required: bool) -> Vec<u8> {
+    use oss_proto::ext::{AckPack, Capabilities, CapsAck, Frame, Message, PackEntry, Via};
+    Frame::control(Message::CapsAck(CapsAck {
+        ext_protocol: 1,
+        caps: Capabilities::default(),
+        packs: vec![AckPack {
+            pack: PackEntry {
+                id: "example.voice-menu".into(),
+                version: [1, 0, 0],
+                sha256,
+            },
+            required,
+            pack_idx: 0,
+        }],
+    }))
+    .encode(Via::DATAGRAM)
+    .unwrap()
+}
+
+/// Plays a session with fetching off against a zone listing one pack the
+/// session also holds in its cache. Returns the zone, whether the
+/// extensions were granted, and the pack events.
+fn visit_fetching_nothing(required: bool) -> (Zone, bool, Vec<SessionEvent>) {
+    let cache =
+        std::env::temp_dir().join(format!("oss-pack-off-{}-{required}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let zip = pack_fixture("voice-menu.zip");
+    let sha = oss_session::pack::sha256(&zip);
+    oss_session::pack::PackCache::new(&cache)
+        .store(&sha, &zip)
+        .unwrap();
+    let mut zone = Zone {
+        caps_ack: Some(ack_listing_as(sha, required)),
+        pack_archives: vec![(sha, zip)],
+        ..Default::default()
+    };
+    let mut now = 1_000u64;
+    let mut server = vie_server();
+    let cfg = SessionConfig {
+        name: "packless".into(),
+        want_lvz: true,
+        ..Default::default()
+    };
+    let mut client = Session::new(cfg, now, 0x9AD);
+    client.set_pack_cache(Some(oss_session::pack::PackCache::new(&cache)));
+    client.set_fetch_packs(false);
+    let (mut playing, mut granted, mut packs) = (false, false, Vec::new());
+    for _ in 0..600 {
+        for ev in step(&mut client, &mut server, &mut zone, &mut now) {
+            match ev {
+                SessionEvent::MapNeeded { .. } => client.download_map(),
+                SessionEvent::Playing => playing = true,
+                SessionEvent::ExtGranted { .. } => granted = true,
+                SessionEvent::PackReady { .. } | SessionEvent::PackFailed { .. } => packs.push(ev),
+                _ => {}
+            }
+        }
+    }
+    assert!(playing);
+    let _ = std::fs::remove_dir_all(&cache);
+    (zone, granted, packs)
+}
+
+/// With fetching off, the CAPS lists no cached pack and asks for no
+/// pack_list (so the zone never counts the session as holding a pack, or
+/// waits for one to arrive), and the session asks for and loads nothing.
+#[test]
+fn a_session_that_fetches_no_packs_offers_none_and_asks_for_none() {
+    let (zone, granted, packs) = visit_fetching_nothing(false);
+    assert!(granted, "the extensions are still granted");
+    let offers: Vec<_> = zone
+        .ext
+        .iter()
+        .filter_map(|f| match &f.message {
+            oss_proto::ext::Message::Caps(c) => Some(c.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(offers.len(), 1);
+    assert!(offers[0].packs.is_empty(), "no cached pack listed");
+    assert!(!offers[0].caps.pack_list, "no pack_list asked for");
+    assert!(
+        offers[0].caps.position_rate.is_some(),
+        "movement still offered"
+    );
+    assert!(zone.pack_wants.is_empty(), "no PACK_WANT");
+    assert!(
+        packs.is_empty(),
+        "an optional pack is skipped quietly: {packs:?}"
+    );
+}
+
+/// A required listing the session won't fetch is reported at once, so the
+/// program can say why an arena that needs it refuses it.
+#[test]
+fn a_session_that_fetches_no_packs_reports_a_required_one() {
+    let (zone, _, packs) = visit_fetching_nothing(true);
+    assert!(zone.pack_wants.is_empty(), "no PACK_WANT");
+    match &packs[..] {
+        [SessionEvent::PackFailed { listing, reason }] => {
+            assert!(listing.required);
+            assert!(reason.contains("runs no packs"), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 /// The pack hashes the client's `CAPS` listed.
 fn listed_packs(zone: &Zone) -> Vec<[u8; 32]> {
     let mut caps = zone.ext.iter().filter_map(|f| match &f.message {

@@ -225,7 +225,53 @@ impl HeldForGame {
     }
 }
 
+/// How far the way into the arena has got, for a loading screen to show.
+///
+/// The browser build tells the page ([`crate::web::loading_stage`]); a native
+/// build keeps it without sending it anywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    /// Opening the connection to the zone.
+    Connect,
+    /// Connected; the login is on its way.
+    SignIn,
+    /// Logged in; entering the arena.
+    Enter,
+    /// The arena's map (and LVZ files) are being fetched or loaded.
+    Download,
+    /// Playing a recording back.
+    Replay,
+}
+
+impl Stage {
+    /// The name the page is given.
+    pub fn key(self) -> &'static str {
+        match self {
+            Stage::Connect => "connect",
+            Stage::SignIn => "signin",
+            Stage::Enter => "enter",
+            Stage::Download => "download",
+            Stage::Replay => "replay",
+        }
+    }
+
+    /// The stage once `ev` has arrived: connected is signing in, logged in is
+    /// entering the arena, and a map wanted is the downloads. A recording stays
+    /// a recording, and other events leave the stage as it is.
+    pub fn after(self, ev: &SessionEvent) -> Stage {
+        match (self, ev) {
+            (Stage::Replay, _) => Stage::Replay,
+            (_, SessionEvent::Connected) => Stage::SignIn,
+            (_, SessionEvent::LoggedIn) => Stage::Enter,
+            (_, SessionEvent::MapNeeded { .. }) => Stage::Download,
+            (stage, _) => stage,
+        }
+    }
+}
+
 pub struct Online {
+    /// How far the way in has got ([`Stage`]).
+    pub stage: Stage,
     pub session: Session,
     source: Source,
     cache: MapCache,
@@ -436,6 +482,7 @@ impl Online {
                 supplied: supplied.clone(),
             }),
             redirects: 0,
+            stage: Stage::Connect,
         })
     }
 
@@ -478,6 +525,7 @@ impl Online {
             server: String::new(),
             reach: None,
             redirects: 0,
+            stage: Stage::Replay,
         })
     }
 
@@ -523,6 +571,7 @@ impl Online {
             server: String::new(),
             reach: None,
             redirects: 0,
+            stage: Stage::Connect,
         }
     }
 
@@ -572,6 +621,7 @@ impl Online {
             let Some(ev) = self.held.offer(ev) else {
                 continue;
             };
+            self.stage = self.stage.after(&ev);
             match &ev {
                 // The zone has sent the player on, and the session has hung up
                 // on it: whatever else it reported goes with it. Followed once
@@ -877,7 +927,13 @@ impl Online {
     /// Sends the zone's registration form ([`Online::registration`]) and goes on
     /// into the arena.
     pub fn send_registration(&mut self, form: &RegistrationForm) {
-        if std::mem::take(&mut self.registration) && self.session.send_registration(form) {
+        if !std::mem::take(&mut self.registration) {
+            return;
+        }
+        // The form answers the zone's question, so the way in moves on to the
+        // arena. (`registration` is set only once the session has asked.)
+        self.stage = Stage::Enter;
+        if self.session.send_registration(form) {
             log::info!("sent the registration form to {}", self.server);
             self.status = "Entering arena...".into();
             self.flush();
@@ -1062,9 +1118,78 @@ mod tests {
     use oss_session::{ClientProfile, LoginForm, Profile, SecurityAnswer, SecurityChallenge};
 
     use super::{
-        Downloads, HeldForGame, Online, ServerOptions, Supplied, redirect_recording, size_text,
+        Downloads, HeldForGame, Online, ServerOptions, Stage, Supplied, redirect_recording,
+        size_text,
     };
-    use oss_session::SessionEvent;
+    use oss_session::{RegistrationForm, Session, SessionConfig, SessionEvent};
+
+    #[test]
+    fn each_stage_has_its_page_name() {
+        let keys: Vec<_> = [
+            Stage::Connect,
+            Stage::SignIn,
+            Stage::Enter,
+            Stage::Download,
+            Stage::Replay,
+        ]
+        .map(Stage::key)
+        .to_vec();
+        assert_eq!(keys, ["connect", "signin", "enter", "download", "replay"]);
+    }
+
+    /// The way in, event by event: connect, then sign in, enter, download.
+    #[test]
+    fn the_stage_follows_the_session() {
+        let map = SessionEvent::MapNeeded {
+            name: "arena.lvl".into(),
+            checksum: 1,
+        };
+        let mut stage = Stage::Connect;
+        for (ev, want) in [
+            (SessionEvent::Connected, Stage::SignIn),
+            (SessionEvent::LoggedIn, Stage::Enter),
+            (map.clone(), Stage::Download),
+            // Something else arriving does not move it back.
+            (SessionEvent::Commands, Stage::Download),
+        ] {
+            stage = stage.after(&ev);
+            assert_eq!(stage, want, "after {ev:?}");
+        }
+        // A recording is a recording throughout.
+        assert_eq!(Stage::Replay.after(&SessionEvent::LoggedIn), Stage::Replay);
+        assert_eq!(Stage::Replay.after(&map), Stage::Replay);
+    }
+
+    /// Sending the zone's registration form moves the way in to the arena;
+    /// with no form asked for, nothing changes.
+    /// A filled-in registration form with invented answers.
+    fn form() -> RegistrationForm {
+        RegistrationForm {
+            real_name: "Ada Vega".into(),
+            email: "ada@example.com".into(),
+            city: "Lyon".into(),
+            state: "France".into(),
+            age: 30,
+            from_home: true,
+            from_work: false,
+            from_school: false,
+            sex: None,
+        }
+    }
+
+    #[test]
+    fn sending_the_registration_form_enters_the_arena() {
+        let session = Session::new(SessionConfig::default(), 0, 1);
+        let mut net = Online::detached(session);
+        assert_eq!(net.stage, Stage::Connect);
+        net.send_registration(&form());
+        assert_eq!(net.stage, Stage::Connect, "no form was asked for");
+        net.stage = Stage::SignIn;
+        net.registration = true;
+        net.send_registration(&form());
+        assert_eq!(net.stage, Stage::Enter);
+        assert!(!net.registration);
+    }
 
     /// A zone's pack data sent during login reaches the game screen, in order and
     /// ahead of anything newer, instead of being dropped by the connecting screen

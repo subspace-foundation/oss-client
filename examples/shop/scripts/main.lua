@@ -4,6 +4,12 @@ local S
 local keys = {}
 local req = 0
 local pending, request_timer, effect_timer, clock_timer, quiet_timer
+-- The notice's lifetime, then its fade: one slot. With it the pack holds at
+-- most all 8 of its timers (this, the request, the effect, the clock, the
+-- loader, the chime, the reward and the catalogue request's), never more:
+-- a one-shot timer is let go before its function runs, so the fade's timer
+-- takes the lifetime's slot.
+local notice_timer
 -- One second from a reward's toast: later rewards join it, and its sound
 -- is not played again.
 local reward_timer
@@ -17,6 +23,64 @@ local dirty, building, cursor = {}, nil, 1
 local SLICE_MS = 80
 -- Per hull, at most this many modifier totals and abilities are kept.
 local MAX_STATS, MAX_ABILITIES = 48, 48
+-- The fade at the end of a notice, in ms. How long one stays is the look's
+-- `notice_secs` (a refusal 2 s more). (Not counted in `on_tick`: an API 2
+-- pack with `on_tick` has its HUD drawn again on every tick.)
+local FADE_MS = 500
+
+-- The pack's look (manifest `[[setting]]`), which the zone's staff set per
+-- arena: the defaults here are the manifest's. `oss.look()` where the client
+-- has it; otherwise the zone's `look.<key>` settings in their text form,
+-- read here with the same rules (a value that isn't one is the default).
+local LOOK = {
+  credits_at = { default = 'radar', choices = { radar = true, top_right = true, under_energy = true, off = true } },
+  notices = { default = true, bool = true },
+  notice_secs = { default = 4, min = 2, max = 15 },
+  style = { default = 'classic', choices = { classic = true, modern = true } },
+  style_locked = { default = false, bool = true },
+}
+
+-- The window's styles, in the order the player's Style line steps through.
+local STYLES = { 'classic', 'modern' }
+
+-- The style the window is drawn in: the zone's `style`, or the player's own
+-- choice (saved in the pack's saved data) unless the zone locks it.
+local function apply_style()
+  local look = S.look
+  S.style_locked = look.style_locked
+  local mine = not look.style_locked and oss.load and oss.load('style') or nil
+  S.style = (mine == 'classic' or mine == 'modern') and mine or look.style
+end
+
+local LOOK_FN = 'look'
+
+local function read_look()
+  local out = {}
+  -- `oss.look` is newer than the editor stubs, so it is read by name.
+  local look_fn = oss[LOOK_FN]
+  local got = type(look_fn) == 'function' and look_fn() or nil
+  if type(got) ~= 'table' then got = nil end
+  local stored = not got and oss.settings and oss.settings() or nil
+  for key, rule in pairs(LOOK) do
+    local v
+    if got then
+      v = got[key]
+    elseif stored then
+      v = stored['look.' .. key]
+      if rule.bool then
+        if v == '1' then v = true elseif v == '0' then v = false else v = nil end
+      elseif rule.min then
+        v = type(v) == 'string' and v:match('^%-?[1-9]%d?$') and tonumber(v) or (v == '0' and 0 or nil)
+      end
+    end
+    local ok
+    if rule.choices then ok = type(v) == 'string' and rule.choices[v]
+    elseif rule.bool then ok = type(v) == 'boolean'
+    else ok = type(v) == 'number' and v == math.floor(v) and v >= rule.min and v <= rule.max end
+    if ok then out[key] = v else out[key] = rule.default end
+  end
+  return out
+end
 
 local function sound(name, volume)
   oss.sound('sounds/' .. name .. '.wav', volume or 0.65)
@@ -29,7 +93,8 @@ local function reset()
   if loader then timer.cancel(loader) end
   if quiet_timer then timer.cancel(quiet_timer) end
   if reward_timer then timer.cancel(reward_timer) end
-  reward_timer = nil
+  if notice_timer then timer.cancel(notice_timer) end
+  reward_timer, notice_timer = nil, nil
   pending, request_timer, effect_timer, clock_timer, loader, quiet_timer = nil, nil, nil, nil, nil, nil
   jobs, dirty, building, cursor = {}, {}, nil, 1
   S = {
@@ -48,7 +113,32 @@ local function reset()
     -- The player's exp, from the newest INVENTORY that carries it (shop
     -- 0.2); nil draws nothing.
     exp = nil,
+    -- The line under the window, and over the HUD while it is closed: a
+    -- trade's answer or a problem, for its lifetime (`notify`).
+    notice = nil, detail = nil, error = false, fading = false, notice_serial = 0,
+    look = read_look(),
+    -- Rows per page of the window's lists, as the style draws them.
+    pages = { items = 3, categories = 7 },
   }
+  apply_style()
+end
+
+-- Shows `text` (and `detail` under it) as the notice, red if `err`, for its
+-- lifetime; a new notice starts its own. `nil` clears it.
+local function notify(text, detail, err)
+  if notice_timer then timer.cancel(notice_timer) end
+  notice_timer = nil
+  S.notice, S.detail, S.error, S.fading = text, detail, err and true or false, false
+  if not text then return end
+  S.notice_serial = S.notice_serial + 1
+  local ms = (S.look.notice_secs + (err and 2 or 0)) * 1000
+  notice_timer = timer.after(ms - FADE_MS, function()
+    S.fading = true
+    notice_timer = timer.after(FADE_MS, function()
+      notice_timer = nil
+      S.notice, S.detail, S.error, S.fading = nil, nil, false, false
+    end)
+  end)
 end
 
 local status = {
@@ -66,9 +156,7 @@ local function reply(m)
   -- A new trade's RESULT ends any earlier trade's wait for its INVENTORY.
   S.traded = false
   S.waiting = false
-  S.notice = status[m.status] or status[11]
-  S.detail = m.message
-  S.error = m.status ~= 0
+  notify(status[m.status] or status[11], m.message, m.status ~= 0)
   if S.error then
     sound('refuse')
   elseif m.action ~= 'use' then
@@ -159,7 +247,7 @@ local function refresh(asked)
   if S.catalog or S.too_large or loading('catalog') then return end
   if not refresh_allowed then
     if asked then
-      S.notice, S.detail, S.error = 'Catalogue requested', 'The exchange has been asked. Try again in a few seconds.', false
+      notify('Catalogue requested', 'The exchange has been asked. Try again in a few seconds.', false)
     end
     return
   end
@@ -175,25 +263,26 @@ local function trade(action, item)
   if not item or not S.catalog or not S.inventory or pending then return end
   local me = oss.me()
   if me and me.ship ~= S.inventory.ship then
-    S.notice, S.detail, S.error = 'Awaiting hull telemetry', nil, true
+    notify('Awaiting hull telemetry', nil, true)
     return
   end
   req = (req + 1) % 65536
   local id = item.item_id
   local msg = wire.request(action, req, id)
   if not msg or not oss.send(msg) then
-    S.notice, S.detail, S.error = 'Request queue full. Try again.', nil, true
+    notify('Request queue full. Try again.', nil, true)
     sound('refuse')
     return
   end
   pending = { req = req, id = id, action = action }
-  S.waiting, S.notice, S.detail = true, nil, nil
+  S.waiting = true
+  notify(nil)
   if request_timer then timer.cancel(request_timer) end
   request_timer = timer.after(4000, function()
     request_timer, pending = nil, nil
     S.traded = false
     S.waiting = false
-    S.notice, S.detail, S.error = 'No exchange reply. Check your inventory before retrying.', nil, true
+    notify('No exchange reply. Check your inventory before retrying.', nil, true)
   end)
 end
 
@@ -349,8 +438,9 @@ local function apply(m, index)
     -- Shop 0.2: the zone says why money or exp changed, before the
     -- INVENTORY with the new totals.
     S.told = true
+    -- The HUD shows credits only, so exp alone is no toast and no sound.
     local label = m.text ~= '' and m.text or reasons[m.reason] or 'other'
-    reward(m.money_delta, m.exp_delta, label)
+    if m.money_delta ~= 0 then reward(m.money_delta, m.exp_delta, label) end
   elseif m.msg == 'cooldown' then
     local id = m.item_id
     -- Only an ability of the catalogue is timed (any id until it arrives,
@@ -448,15 +538,37 @@ end
 
 function on_load()
   reset()
-  -- The on-screen Shop button is the way in. A key is offered only if no
-  -- other pack can hold it: a letter menu key (`X`, for the Exchange) is
-  -- one pack's alone, while F8 to F10 are shared by many packs, so the shop
-  -- binds none of those. Trading and the tabs are clicks.
-  if oss.bind_menu_key('X') then keys.open = 'X' end
+  -- The way in is a letter menu key: the client lists it in its Esc menu
+  -- (Esc, then the letter), and it opens the window in flight with the chat
+  -- line empty. A letter is one pack's alone, so if another pack holds `X`
+  -- (for the Exchange) the shop tries the next; F8 to F10 are shared by
+  -- many packs, so it binds none of those. Only with no letter free does it
+  -- draw a Shop button on the HUD. Trading and the tabs are clicks.
+  for _, k in ipairs({ 'X', 'O', 'K', 'J' }) do
+    if oss.bind_menu_key(k) then keys.open = k break end
+  end
 end
 
 function on_arena_leave()
   reset()
+end
+
+-- The look is read again on entering an arena (the settings of the arena
+-- left are gone by then: no `on_settings` says so), and whenever the
+-- zone's settings or the look change.
+function on_arena_enter()
+  S.look = read_look()
+  apply_style()
+end
+
+function on_settings()
+  S.look = read_look()
+  apply_style()
+end
+
+function on_look()
+  S.look = read_look()
+  apply_style()
 end
 
 function on_ui_event(ev)
@@ -480,9 +592,19 @@ function on_ui_event(ev)
     if ev.id == 'close' then S.open = false
     elseif ev.id == 'shop' or ev.id == 'hangar' then S.tab = ev.id
     elseif ev.id == 'refresh' then refresh(true)
+    elseif ev.id == 'style' then
+      -- The player's own style, kept in the pack's saved data for the next
+      -- visit; not while the zone locks it.
+      if S.style_locked then return end
+      local next = STYLES[1]
+      for i, name in ipairs(STYLES) do
+        if name == S.style then next = STYLES[i % #STYLES + 1] end
+      end
+      if oss.save then oss.save('style', next) end
+      S.style = next
     elseif id == 'catpage' then S.category_page = value
     elseif id == 'category' then S.category, S.page, S.chosen, S.prop_page = value, 1, 1, 1
-    elseif id == 'page' then S.page, S.chosen, S.prop_page = value, (value - 1) * 3 + 1, 1
+    elseif id == 'page' then S.page, S.chosen, S.prop_page = value, (value - 1) * S.pages.items + 1, 1
     elseif id == 'select' then S.chosen, S.prop_page = value, 1
     elseif id == 'prop' then S.prop_page = value
     elseif id == 'hull' then S.hull, S.hold_page, S.stat_page = value, 1, 1

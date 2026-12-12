@@ -8,7 +8,7 @@
 #      stays connected.
 #   2. An empty pack cache downloads the pack once; a reconnect with the same
 #      hash takes it from the cache.
-#   3. A version bump (1.0.1) is downloaded again.
+#   3. A version bump (1.0.2) is downloaded again.
 #
 # An archive that does not match the hash the zone listed stays inactive; a
 # zone cannot be made to send one (oss-server keeps the bytes it hashed), so
@@ -50,11 +50,11 @@ cp -R "$server_src/zone" "$zone"
 mkdir -p "$zone/packs"
 # The zone's port, the pack in its catalog, and logins for anyone.
 sed -i.orig -e "s/^Port = 5000$/Port = $port/" \
-	-e 's/^; Optional = example.voice-menu 1.0.0$/Optional = example.voice-menu 1.0.0/' \
+	-e 's/^; Optional = example.voice-menu 1.0.0$/Optional = example.voice-menu 1.0.1/' \
 	"$zone/conf/global.conf"
-grep -q "^Optional = example.voice-menu 1.0.0$" "$zone/conf/global.conf" ||
+grep -q "^Optional = example.voice-menu 1.0.1$" "$zone/conf/global.conf" ||
 	fail "could not offer the pack in $zone/conf/global.conf"
-cp "$repo/examples/voice-menu.zip" "$zone/packs/example.voice-menu-1.0.0.zip"
+cp "$repo/examples/voice-menu.zip" "$zone/packs/example.voice-menu-1.0.1.zip"
 printf '[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n' >"$zone/conf/passwd.conf"
 
 server_pid=
@@ -93,8 +93,10 @@ sleep 1
 run_bot asker Voice-Asker --pack-cache "$work/cache-b" --key 3:F3 --key 3.5:2 --duration 8
 wait_bots() { for p in $(jobs -p); do [ "$p" = "$server_pid" ] || wait "$p" || true; done; }
 wait_bots
-expect listener "pack example.voice-menu 1.0.0 ready (downloaded)"
-expect asker "Voice Menu: press F3"
+expect listener "pack example.voice-menu 1.0.1 ready (downloaded)"
+# The pack prints no key hint any more (oss-client#423); F3 then 2
+# below playing clip 2 shows the key was bound.
+refuse asker "Voice Menu: press"
 expect asker "pack example.voice-menu plays sounds/clip2.wav"
 expect listener "pack example.voice-menu plays sounds/clip2.wav"
 refuse listener "plays sounds/clip1.wav"
@@ -107,21 +109,21 @@ for b in listener asker classic; do refuse "$b" "panicked"; done
 say "step 2: the same hash comes from the cache on a reconnect"
 run_bot again Voice-Listener --pack-cache "$work/cache-a" --duration 4
 wait_bots
-expect again "pack example.voice-menu 1.0.0 ready (from the cache)"
+expect again "pack example.voice-menu 1.0.1 ready (from the cache)"
 stop_zone
 
 say "step 3: a version bump is downloaded again"
-v2=$work/v101
+v2=$work/v102
 rm -rf "$v2" && mkdir -p "$v2" && (cd "$v2" && unzip -q "$repo/examples/voice-menu.zip")
-sed -i.orig 's/^version = "1.0.0"$/version = "1.0.1"/' "$v2/manifest.toml"
+sed -i.orig 's/^version = "1.0.1"$/version = "1.0.2"/' "$v2/manifest.toml"
 rm "$v2/manifest.toml.orig"
-(cd "$v2" && zip -q -X -r "$zone/packs/example.voice-menu-1.0.1.zip" manifest.toml scripts sounds)
-sed -i.v1 's/^Optional = example.voice-menu 1.0.0$/Optional = example.voice-menu 1.0.1/' \
+(cd "$v2" && zip -q -X -r "$zone/packs/example.voice-menu-1.0.2.zip" manifest.toml scripts sounds)
+sed -i.v1 's/^Optional = example.voice-menu 1.0.1$/Optional = example.voice-menu 1.0.2/' \
 	"$zone/conf/global.conf"
 start_zone 3
 run_bot bumped Voice-Listener --pack-cache "$work/cache-a" --duration 4
 wait_bots
-expect bumped "pack example.voice-menu 1.0.1 ready (downloaded)"
+expect bumped "pack example.voice-menu 1.0.2 ready (downloaded)"
 stop_zone
 
 say "all checks passed (logs in $work)"

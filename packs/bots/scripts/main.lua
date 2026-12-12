@@ -257,7 +257,6 @@ function on_load()
       break
     end
   end
-  print('Bots: ' .. (key and ('press ' .. key) or 'no free key to open the window'))
 end
 
 function on_arena_leave()

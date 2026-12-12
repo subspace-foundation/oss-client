@@ -1,4 +1,4 @@
--- The shop page's DATA messages (spec page `shop` 0.2.1). The streaming
+-- The shop page's DATA messages (spec page `shop` 0.3.0). The streaming
 -- entry point bounds the work done in each sandbox call.
 local wire = {}
 local names = {
@@ -10,7 +10,7 @@ local actions = { 'buy', 'sell', 'use' }
 -- A catalogue item as the pack keeps it: `item.name` reads `item[3]`.
 local slots = {
   item_id = 1, category_id = 2, name = 3, description = 4, buy_price = 5, sell_price = 6,
-  mask = 7, max_count = 8, usable = 9, cooldown = 10, props = 11,
+  mask = 7, max_count = 8, usable = 9, cooldown = 10, props = 11, key = 12,
 }
 local Item = {
   __index = function(t, k)
@@ -98,6 +98,18 @@ function wire.start(payload, server_only, index)
   end
   local phase, left, m
   local ids, categories, last = {}, {}, 0
+  -- The catalogue's items in wire order, for their keys (shop 0.3.0), and
+  -- the keys seen.
+  local order, keys = {}, {}
+  -- The catalogue's items are read: since 0.3.0 each item's key may follow.
+  -- Returns the message when there is nothing more to read.
+  local function items_done()
+    if phase == 'catalog' and pos <= size and #order > 0 then
+      phase, left = 'keys', #order
+      return nil
+    end
+    return m
+  end
   local function step()
     if not m then
       local t = u8()
@@ -172,13 +184,32 @@ function wire.start(payload, server_only, index)
           if pos <= size then m.exp = u32() end
           return m
         end
-        if phase ~= 'categories' then return m end
-        left = u16()
-        check(left <= 4096)
-        phase = 'catalog'
-        if left == 0 then return m end
+        if phase == 'categories' then
+          left = u16()
+          check(left <= 4096)
+          phase = 'catalog'
+          if left == 0 then return m end
+        else
+          local done = items_done()
+          if done then return done end
+        end
       end
-      if phase == 'categories' then
+      if phase == 'keys' then
+        -- One key per item, in wire order: 1-32 of a-z, 0-9, _ and -, or
+        -- empty for none; no two items share one.
+        local key = str(0, 32)
+        local item = order[#order - left + 1]
+        if key ~= '' then
+          check(not key:find('[^a-z0-9_%-]') and not keys[key])
+          keys[key] = true
+          if index then
+            item[12] = key
+            index.cost = index.cost + #key
+          else
+            item.key = key
+          end
+        end
+      elseif phase == 'categories' then
         local id = positive(u8())
         check(not categories[id])
         categories[id] = true
@@ -235,6 +266,7 @@ function wire.start(payload, server_only, index)
           if delta >= 2147483648 then delta = delta - 4294967296 end
           if not index then props[j] = { key = key, delta = delta } end
         end
+        order[#order + 1] = item
         if not index then
           item.props = props
           m.items[#m.items + 1] = item
@@ -261,7 +293,10 @@ function wire.start(payload, server_only, index)
       if pos <= size then m.exp = u32() end
       return m
     end
-    if left == 0 and phase ~= 'categories' then return m end
+    if left == 0 and phase ~= 'categories' then
+      local done = items_done()
+      if done then return done end
+    end
   end
   return function()
     local ok, message, reason = pcall(step)

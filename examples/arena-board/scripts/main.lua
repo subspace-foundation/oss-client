@@ -38,7 +38,6 @@ function on_load()
       break
     end
   end
-  print('Arena Board: ' .. (KEY and (KEY .. ' turns the preview on and off') or 'no free key for the preview'))
 end
 
 function on_tick(dt)
