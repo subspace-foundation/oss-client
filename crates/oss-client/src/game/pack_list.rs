@@ -572,6 +572,7 @@ mod tests {
                 lighting: None,
                 layouts: Vec::new(),
                 layout_problem: None,
+                banners: Vec::new(),
             },
             entry: Some("scripts/main.lua".into()),
             files,

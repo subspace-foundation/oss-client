@@ -24,6 +24,7 @@ use winit::keyboard::KeyCode;
 use super::art::{self, Art};
 use super::balls::{BallAction, BallPlayer, BallRules, Balls};
 use super::banner;
+use super::banner_seq::{self, Place};
 use super::chat::{self, ChatContext, ChatLog, ChatPlayer, Line, Message};
 use super::flags::{Flags, Toucher};
 use super::hud::{self, RadarCache};
@@ -213,6 +214,14 @@ pub struct Sandbox {
     /// This arena has not had your banner yet: it goes once you are a
     /// spectator, the only time a zone takes one.
     banner_due: bool,
+    /// Animated banners: the sequences this arena's zone sent, and where and
+    /// how they show.
+    pub(super) banners: banner_seq::Banners,
+    /// Your own sequence, from `[profile] banner` and `banner_hold`, once read.
+    pub(super) own_banner: Option<banner_seq::Sequence>,
+    /// How long each frame of your banner shows, in 10 ms units
+    /// (`[profile] banner_hold`).
+    pub banner_hold: u8,
     /// Keys the menu used this frame, which then drive nothing until let go.
     keys_taken: Vec<KeyCode>,
     /// `?ignore` and Esc+I: whose lines and which lines are hidden.
@@ -482,10 +491,14 @@ impl Sandbox {
         s.packs_enter_arena();
         for ev in early_chat {
             if let SessionEvent::Chat {
-                kind, name, text, ..
+                kind,
+                pid,
+                name,
+                text,
+                ..
             } = ev
             {
-                s.chat_message(kind, name, text);
+                s.chat_message(kind, pid, name, text);
             }
         }
         s.spectating = spectating;
@@ -640,6 +653,9 @@ impl Sandbox {
             display_changed: false,
             banner_file: None,
             banner_due: false,
+            banners: banner_seq::Banners::default(),
+            own_banner: None,
+            banner_hold: banner_seq::DEFAULT_HOLD,
             keys_taken: Vec::new(),
             chat_filters: chat::Filters::default(),
             centre_note: None,
@@ -1021,10 +1037,17 @@ impl Sandbox {
     }
 
     /// Adds a chat line that arrived (or was echoed) as chat type `kind`.
-    fn chat_message(&mut self, kind: u8, sender: Option<String>, text: impl Into<String>) {
+    fn chat_message(
+        &mut self,
+        kind: u8,
+        pid: i16,
+        sender: Option<String>,
+        text: impl Into<String>,
+    ) {
         let text = text.into();
         log::debug!("message: {text}");
-        self.chat.push(Message::received(kind, sender, text));
+        self.chat
+            .push(Message::received(kind, sender, text).by_player(pid));
     }
 
     /// Reads your banner's file (`[profile] banner`), matches it to the
@@ -1032,8 +1055,8 @@ impl Sandbox {
     /// sentence for the player.
     pub(super) fn send_banner(&mut self) -> Result<(), String> {
         let path = self.banner_file.as_deref().ok_or(
-            "No banner is set: put a 12x8 picture's file in the settings file, \
-             [profile] banner",
+            "No banner is set: put a 12x8 picture's file, or a strip of up to 16 of \
+             them for an animated one, in the settings file, [profile] banner",
         )?;
         let palette = self
             .art
@@ -1041,13 +1064,15 @@ impl Sandbox {
             .as_deref()
             .ok_or("The game's colours (tiles.bm2) are missing, so no banner can be made")?;
         let img = banner::read_file(path)?;
-        let pixels = banner::from_image(&img, palette)?;
+        let frames = banner::frames_from_image(&img, palette)?;
         let net = self
             .net
             .as_mut()
             .filter(|n| !n.is_replay())
             .ok_or("A banner goes to a zone, and there is none here")?;
-        net.session.set_banner(&pixels);
+        // Frame 0 is the classic banner, which every zone takes.
+        net.session.set_banner(&frames[0]);
+        self.own_banner = banner_seq::Sequence::new(self.banner_hold, frames);
         Ok(())
     }
 
@@ -1083,7 +1108,7 @@ impl Sandbox {
         if let Some(from) = chat::private_sender(kind, name.as_deref(), &text) {
             self.chat.saw_private(&from);
         }
-        self.chat_message(kind, name, text);
+        self.chat_message(kind, pid, name, text);
     }
 
     /// A "killed by" line, where `?kill` has put them: the chat area, the
@@ -1841,7 +1866,7 @@ impl Sandbox {
                     self.pack_chat(kind, self.me_id as i16, &text);
                 }
                 if let Some(echo) = echo {
-                    self.chat_message(kind, Some(me_name.clone()), echo);
+                    self.chat_message(kind, self.me_id as i16, Some(me_name.clone()), echo);
                 }
             }
         }
@@ -3524,6 +3549,7 @@ impl Sandbox {
 
     /// Queues the whole frame on the renderer and returns the starfield parameters.
     pub fn draw(&mut self, r: &mut Renderer) -> StarParams {
+        self.banners.player = banner_seq::PlayerOptions::from_display(&self.display);
         self.pacing.drawn(Instant::now());
         let alpha = self.acc.as_secs_f32() / TICK.as_secs_f32();
         let cam = self.camera(alpha);
@@ -3615,6 +3641,7 @@ impl Sandbox {
         if let Some(url) = self.link_prompt.clone() {
             draw_link_prompt(&ui, r, &url);
         }
+        self.banners.end_frame();
         StarParams {
             camera: [cam.0, cam.1],
             scale: c.scale,
@@ -3711,17 +3738,8 @@ impl Sandbox {
             };
             c.rect(r, mx + 1.0, my + 1.0, 5.0, 5.0, colour);
         }
-        if let (Some(palette), Some(net)) = (self.art.banner_palette.as_deref(), self.net.as_ref())
-        {
-            for &(pid, bx, by) in &l.banners {
-                let Some(pixels) = net.session.banner(pid) else {
-                    continue;
-                };
-                for (x, y, len, index) in banner::runs(pixels) {
-                    let colour = banner::colour(palette, index);
-                    c.rect(r, bx + x as f32, by + y as f32, len as f32, 1.0, colour);
-                }
-            }
+        for &(pid, bx, by) in &l.banners {
+            self.draw_banner(c, r, Place::List, pid, bx, by, 1.0, 0.0);
         }
         for t in &l.texts {
             let width = t.text.chars().count() as f32 * 8.0;
@@ -3731,6 +3749,51 @@ impl Sandbox {
                 statbox::Align::Center => (t.x - width / 2.0).floor(),
             };
             c.text(r, x, t.y, t.color, &t.text);
+        }
+    }
+
+    /// Draws `pid`'s banner at `place` with its top left at (`x`, `y`), each
+    /// banner pixel `scale` units: the frame of their sequence this moment,
+    /// or their classic banner. `dist` is how far a name tag is from the
+    /// camera, for the budget of animated banners. Nothing without the
+    /// game's colours or a banner.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_banner(
+        &self,
+        c: &Canvas,
+        r: &mut Renderer,
+        place: Place,
+        pid: i16,
+        x: f32,
+        y: f32,
+        scale: f32,
+        dist: f32,
+    ) {
+        let (Some(palette), Some(net)) = (self.art.banner_palette.as_deref(), self.net.as_ref())
+        else {
+            return;
+        };
+        let t_ms = (f64::from(self.clock) * 1000.0) as u64;
+        let Some(pixels) = self
+            .banners
+            .frame(place, pid, net.session.banner(pid), t_ms)
+        else {
+            return;
+        };
+        self.banners.want(place, pid, dist);
+        for (bx, by, len, index) in banner::runs(pixels) {
+            if index == 0 {
+                continue;
+            }
+            let colour = banner::colour(palette, index);
+            c.rect(
+                r,
+                x + bx as f32 * scale,
+                y + by as f32 * scale,
+                len as f32 * scale,
+                scale,
+                colour,
+            );
         }
     }
 
@@ -3791,8 +3854,9 @@ impl Sandbox {
         }
         // Esc+F5 hides the log (the line being typed stays); the menu shows it
         // anyway, as it puts the whole log on screen.
+        let chat_banners = self.banners.shows(Place::Chat);
         let shown = if self.log_shown() {
-            self.chat.lines(width, rows)
+            self.chat.lines_with_banners(width, rows, chat_banners)
         } else {
             Vec::new()
         };
@@ -3801,6 +3865,13 @@ impl Sandbox {
         for line in shown.iter().rev() {
             if !line.prefix.is_empty() {
                 c.text(r, 4.0, y, line.prefix_color, &line.prefix);
+                // The banner sits 2 pixels before the name, in the slot the
+                // column gained for it.
+                if chat_banners && let Some(pid) = line.pid {
+                    let pad = line.prefix.chars().take_while(|&ch| ch == ' ').count();
+                    let name_x = 4.0 + pad as f32 * 8.0;
+                    self.draw_banner(c, r, Place::Chat, pid, name_x - 14.0, y + 2.0, 1.0, 0.0);
+                }
             }
             let x = 4.0 + line.prefix.chars().count() as f32 * 8.0;
             c.text(r, x, y, line.color, &line.text);

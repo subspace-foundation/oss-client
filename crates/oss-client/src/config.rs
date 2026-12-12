@@ -105,6 +105,14 @@ pub struct Display {
     pub help_ticker: bool,
     /// Where "killed by" lines go (`?kill` steps through them).
     pub kill_messages: KillMessages,
+    /// "Animate banners": `None` follows the system's reduced-motion
+    /// setting (on unless it asks for less motion); off shows every
+    /// banner's first frame.
+    pub animate_banners: Option<bool>,
+    /// "Banners in chat", within what the arena allows.
+    pub chat_banners: bool,
+    /// "Banners over ships", within what the arena allows.
+    pub ship_banners: bool,
 }
 
 /// Where kill notices are shown: `?kill` steps from the chat area to the
@@ -157,6 +165,9 @@ impl Default for Display {
             ignore_macros: false,
             help_ticker: false,
             kill_messages: KillMessages::Chat,
+            animate_banners: None,
+            chat_banners: true,
+            ship_banners: true,
         }
     }
 }
@@ -393,6 +404,16 @@ impl Config {
                 ("display", "engine_sounds") => flag(value).map(|b| c.display.engine_sounds = b),
                 ("display", "ignore_macros") => flag(value).map(|b| c.display.ignore_macros = b),
                 ("display", "help_ticker") => flag(value).map(|b| c.display.help_ticker = b),
+                ("display", "animate_banners") => {
+                    if value.eq_ignore_ascii_case("system") || value.is_empty() {
+                        c.display.animate_banners = None;
+                        Ok(())
+                    } else {
+                        flag(value).map(|b| c.display.animate_banners = Some(b))
+                    }
+                }
+                ("display", "chat_banners") => flag(value).map(|b| c.display.chat_banners = b),
+                ("display", "ship_banners") => flag(value).map(|b| c.display.ship_banners = b),
                 ("profile", "banner") => {
                     c.banner = (!value.is_empty()).then(|| value.to_string());
                     Ok(())
@@ -581,7 +602,10 @@ impl Config {
              statbox_rows = {}   ; 1-100, the stat box's rows (Esc+PgUp/PgDn)\n\
              ignore_macros = {}  ; hide other players' macro messages (Esc+I)\n\
              help_ticker = {}    ; a line of tips above the messages (Esc+F6)\n\
-             kill_messages = {}  ; chat, center or off: where kill notices go (?kill)\n\n",
+             kill_messages = {}  ; chat, center or off: where kill notices go (?kill)\n\
+             animate_banners = {} ; true, false, or system: follow the system's reduced motion\n\
+             chat_banners = {}   ; players' banners before their names in chat\n\
+             ship_banners = {}   ; players' banners after their name tags\n\n",
             self.display.name_tags,
             self.display.radar,
             self.display.messages,
@@ -589,7 +613,12 @@ impl Config {
             self.display.statbox_rows,
             self.display.ignore_macros,
             self.display.help_ticker,
-            self.display.kill_messages.word()
+            self.display.kill_messages.word(),
+            self.display
+                .animate_banners
+                .map_or("system".to_string(), |b| b.to_string()),
+            self.display.chat_banners,
+            self.display.ship_banners
         );
         s += &format!(
             "[profile]\n\
@@ -1000,6 +1029,9 @@ mod tests {
                 ignore_macros: true,
                 help_ticker: true,
                 kill_messages: KillMessages::Center,
+                animate_banners: Some(false),
+                chat_banners: false,
+                ship_banners: true,
             },
             lighting: LightingCaps {
                 light: 70,

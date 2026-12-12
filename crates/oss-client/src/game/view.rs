@@ -5,6 +5,7 @@ use oss_sim::{Pos, ProjectileKind, fixed::ROTATION_UNITS, tile, toggle};
 use oss_proto::objects::layer;
 
 use super::art::{Art, anim_frame, once_frame};
+use super::banner_seq::Place;
 use super::sandbox::{EffectKind, Sandbox};
 use crate::gfx::{Region, Renderer, TextureId};
 
@@ -720,7 +721,8 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
             } else {
                 color::BLUE
             };
-            labels.push((ux, uy, col, label));
+            let dist = (x - c.cam.0).hypot(y - c.cam.1);
+            labels.push((ux, uy, col, label, ship.id as i16, dist));
         }
         c.world_centered_tint(r, region, x, y, [1.0, 1.0, 1.0, alpha_tint]);
     }
@@ -728,8 +730,15 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
     // Not rounded to whole game pixels: the anchor is already on a whole
     // physical pixel, and rounding again would let the name wobble against its
     // ship at scale 2 and above.
-    for (ux, uy, col, label) in labels {
+    let tag_banners = s.banners.shows(Place::OverShip);
+    for (ux, uy, col, label, pid, dist) in labels {
         c.text(r, ux, uy, col, &label);
+        // The banner follows the tag, 2 pixels past its end, level with its
+        // top; hidden with the tags (Esc+F3), as `player_label` is.
+        if tag_banners {
+            let end = ux + label.chars().count() as f32 * 8.0;
+            s.draw_banner(c, r, Place::OverShip, pid, end + 2.0, uy, 1.0, dist);
+        }
     }
 
     // --- Fly-under tiles (drawn over ships) ------------------------------------------------

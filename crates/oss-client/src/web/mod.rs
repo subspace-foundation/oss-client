@@ -166,8 +166,19 @@ pub(crate) fn game_ended(reason: Option<&str>) {
     let _ = js_game_ended(reason.map(str::to_owned));
 }
 
+/// Whether the browser asks for reduced motion (`prefers-reduced-motion`).
+/// A browser without `matchMedia` asks for nothing.
+pub(crate) fn reduced_motion() -> bool {
+    js_match_media("(prefers-reduced-motion: reduce)").is_ok_and(|m| m.matches())
+}
+
 #[wasm_bindgen]
 extern "C" {
+    type MediaQueryList;
+    #[wasm_bindgen(js_namespace = globalThis, js_name = matchMedia, catch)]
+    fn js_match_media(query: &str) -> Result<MediaQueryList, JsValue>;
+    #[wasm_bindgen(method, getter)]
+    fn matches(this: &MediaQueryList) -> bool;
     #[wasm_bindgen(js_namespace = globalThis, js_name = ossGameEnded, catch)]
     fn js_game_ended(reason: Option<String>) -> Result<(), JsValue>;
     #[wasm_bindgen(js_namespace = globalThis, js_name = ossPreviewStats, catch)]

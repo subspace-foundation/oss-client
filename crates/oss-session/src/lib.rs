@@ -9,6 +9,7 @@
 //! your position. Packet handling follows ASSS (server truth) and the nullspace and
 //! mervbot clients.
 
+pub mod banner_pack;
 pub mod client;
 pub mod commands;
 pub mod directory;
