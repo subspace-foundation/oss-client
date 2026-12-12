@@ -150,6 +150,10 @@ pub struct Sandbox {
     test_visuals: std::collections::HashMap<u16, oss_proto::ext::ShipVisual>,
     /// Every ship's drawn roll (spec page `ship-visual`): drawing only.
     rolls: super::roll::Rolls,
+    /// Other players' ships a "dead" position report hid while they were
+    /// alive: where they were and the tick it happened. A Kill that comes
+    /// soon after still explodes there ([`HIDDEN_KILL_TICKS`]).
+    hidden_alive: std::collections::HashMap<u16, (Pos, u32)>,
     /// The packs' scripts, running in the sandbox.
     pack_host: Packs,
     /// Keys packs may not bind: the game's own, and every key that types.
@@ -389,6 +393,10 @@ fn time_seed() -> u32 {
         .map(|d| d.subsec_nanos() ^ d.as_secs() as u32)
         .unwrap_or(1)
 }
+
+/// How long after a "dead" position report hid another player's ship a
+/// Kill for it still shows the explosion: 1 s, in ticks.
+const HIDDEN_KILL_TICKS: u32 = 100;
 
 /// Packs counted towards the next "Packs loaded" chat line.
 #[derive(Debug, Default, Clone, Copy)]
@@ -657,6 +665,7 @@ impl Sandbox {
             #[cfg(test)]
             test_visuals: std::collections::HashMap::new(),
             rolls: super::roll::Rolls::default(),
+            hidden_alive: std::collections::HashMap::new(),
             pack_host: Packs::default(),
             pack_reserved: packs::always_reserved(),
             pack_list: PackList::default(),
@@ -2440,6 +2449,7 @@ impl Sandbox {
                         .retain(|rider, host| *rider != id && *host != id);
                     if pid as u16 != self.me_id {
                         self.playout.forget(pid);
+                        self.hidden_alive.remove(&id);
                         self.world.remove_ship(pid as u16);
                     }
                 }
@@ -2459,6 +2469,7 @@ impl Sandbox {
                         }
                     } else {
                         self.hold_back_reports(pid, now_ticks);
+                        self.hidden_alive.remove(&(pid as u16));
                         self.world.remove_ship(pid as u16);
                         if ship != SPECTATOR {
                             self.world.add_remote_ship(pid as u16, ship, freq as u16);
@@ -2535,8 +2546,22 @@ impl Sandbox {
                     if killed as u16 != self.me_id {
                         // a position held from before the kill would revive it
                         self.hold_back_reports(killed, now_ticks);
+                        let before = sim_events.len();
                         self.world
                             .kill_ship(killed as u16, killer as u16, sim_events);
+                        let hidden = self.hidden_alive.remove(&(killed as u16));
+                        if sim_events.len() == before
+                            && let Some((pos, at)) = hidden
+                            && self.world.tick.wrapping_sub(at) <= HIDDEN_KILL_TICKS
+                        {
+                            // A "dead" report beat the Kill here and hid the
+                            // ship: it still explodes where it was.
+                            sim_events.push(Event::ShipKilled {
+                                ship: killed as u16,
+                                killer: killer as u16,
+                                pos,
+                            });
+                        }
                     }
                 }
                 SessionEvent::Chat {
@@ -2881,12 +2906,15 @@ impl Sandbox {
             if pos.x < 0 || pos.y < 0 {
                 // (-1, -1): dead or not yet spawned.
                 if self.world.ships[i].is_alive() {
+                    self.hidden_alive
+                        .insert(pid as u16, (self.world.ships[i].pos, self.world.tick));
                     self.world.ships[i].state = ShipState::Dead {
                         respawn_tick: self.world.tick,
                     };
                 }
                 continue;
             }
+            self.hidden_alive.remove(&(pid as u16));
             let st = remote_state(&pos);
             let age = full_age(due.age, &pos);
             self.world.set_remote_state(i, &st, age);
@@ -5184,5 +5212,124 @@ mod hidden_tests {
             hidden.update_at(&mut input, t0 + Duration::from_secs(k));
         }
         assert_eq!(speed(&hidden), before, "it coasts");
+    }
+
+    /// A remote ship 8, alive at (8000, 5000), in a sandbox flying ship 0.
+    fn with_remote() -> Sandbox {
+        let (mut s, _) = flying((8192, 5000), (0, 0));
+        let i = s.world.add_remote_ship(8, 0, 1);
+        let at = oss_session::RemotePosition {
+            x: 8000,
+            y: 5000,
+            ..Default::default()
+        };
+        s.world.set_remote_state(i, &super::remote_state(&at), 0);
+        s
+    }
+
+    fn dead_report(s: &mut Sandbox) {
+        let due = super::super::playout::Due {
+            pid: 8,
+            age: 0,
+            item: oss_session::RemotePosition {
+                x: -1,
+                y: -1,
+                ..Default::default()
+            },
+        };
+        s.apply_reports(vec![due], &mut Vec::new());
+    }
+
+    fn kill_8(s: &mut Sandbox) -> Vec<Event> {
+        let kill = SessionEvent::Kill {
+            killer: 9,
+            killed: 8,
+            bounty: 0,
+            green: 0,
+            flags: 0,
+        };
+        let mut ev = Vec::new();
+        let (t, ms) = (s.world.tick, s.world.tick.wrapping_mul(10));
+        s.session_events(vec![kill], t, ms, &mut ev);
+        ev
+    }
+
+    fn explosions(ev: &[Event]) -> Vec<Pos> {
+        ev.iter()
+            .filter_map(|e| match e {
+                Event::ShipKilled { ship: 8, pos, .. } => Some(*pos),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A Kill for a ship that is still shown explodes it, once.
+    #[test]
+    fn a_kill_explodes_a_shown_ship() {
+        let mut s = with_remote();
+        assert_eq!(explosions(&kill_8(&mut s)).len(), 1);
+    }
+
+    /// A "dead" report that beat the Kill hid the ship: the Kill still
+    /// explodes it where it was hidden.
+    #[test]
+    fn a_kill_after_a_dead_report_still_explodes() {
+        let mut s = with_remote();
+        let i = s.world.ship_index(8).unwrap();
+        let at = s.world.ships[i].pos;
+        dead_report(&mut s);
+        assert!(!s.world.ships[i].is_alive(), "hidden by the report");
+        assert_eq!(explosions(&kill_8(&mut s)), vec![at]);
+        assert!(explosions(&kill_8(&mut s)).is_empty(), "only once");
+    }
+
+    /// Hidden too long ago, or hidden and then gone to spectator: no
+    /// explosion.
+    #[test]
+    fn a_late_kill_or_a_spectator_does_not_explode() {
+        let mut s = with_remote();
+        dead_report(&mut s);
+        s.world.tick += super::HIDDEN_KILL_TICKS + 1;
+        assert!(explosions(&kill_8(&mut s)).is_empty(), "too late");
+
+        let mut s = with_remote();
+        dead_report(&mut s);
+        let mut ev = Vec::new();
+        let (t, ms) = (s.world.tick, s.world.tick.wrapping_mul(10));
+        s.session_events(vec![ship_changed(8, SPECTATOR)], t, ms, &mut ev);
+        assert!(explosions(&kill_8(&mut s)).is_empty(), "went to spectator");
+    }
+
+    /// A Kill exactly [`HIDDEN_KILL_TICKS`] (1 s) after the dead report
+    /// still explodes the ship: the window includes its edge.
+    #[test]
+    fn a_kill_at_the_window_edge_still_explodes() {
+        let mut s = with_remote();
+        let i = s.world.ship_index(8).unwrap();
+        let at = s.world.ships[i].pos;
+        dead_report(&mut s);
+        s.world.tick += super::HIDDEN_KILL_TICKS;
+        assert_eq!(explosions(&kill_8(&mut s)), vec![at]);
+    }
+
+    /// Only your own ship rolls: any other ship is drawn level, for the
+    /// world and for packs alike (both use `ship_roll`).
+    #[test]
+    fn other_ships_are_drawn_level() {
+        let (mut s, _) = flying((8192, 5000), (0, 2000));
+        let me = s.me_id;
+        let i = s.me_index();
+        s.world.ships[i].rotation = 10_000;
+        s.world.ships[i].thrusting = 1;
+        let j = enemy(&mut s, 8, (8000, 5000));
+        s.world.ships[j].vel = Vel::from_wire(0, 2000);
+        s.world.ships[j].rotation = 10_000;
+        s.world.ships[j].thrusting = 1;
+        for _ in 0..20 {
+            let me_ship = s.world.ships.iter().find(|x| x.id == me);
+            s.rolls.tick(me_ship);
+        }
+        assert_ne!(s.ship_roll(me), 0, "your ship rolls");
+        assert_eq!(s.ship_roll(8), 0, "another ship stays level");
     }
 }
