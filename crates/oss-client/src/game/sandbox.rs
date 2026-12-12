@@ -155,6 +155,9 @@ pub struct Sandbox {
     pack_reserved: BTreeSet<String>,
     /// `--pack` packs waiting for the first frame, which knows the key table.
     pack_pending: Vec<oss_session::pack::Pack>,
+    /// Packs that arrived since the last "Packs loaded" chat line
+    /// ([`Self::say_packs_loaded`]): one line for them all, not one each.
+    pack_batch: PackBatch,
     /// `--pack-watch`: the `--pack` paths to reload when their files change.
     pack_watch: Option<scripts::PackWatch>,
     /// The browser preview (`start_preview`): when its stats were last
@@ -357,6 +360,15 @@ fn time_seed() -> u32 {
         .duration_since(web_time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos() ^ d.as_secs() as u32)
         .unwrap_or(1)
+}
+
+/// Packs counted towards the next "Packs loaded" chat line.
+#[derive(Debug, Default, Clone, Copy)]
+struct PackBatch {
+    /// Ready and started (or about to start, for a `--pack`).
+    loaded: u32,
+    /// Ready, but off because the player turned them off.
+    off: u32,
 }
 
 impl Sandbox {
@@ -611,6 +623,7 @@ impl Sandbox {
             settings_query: String::new(),
             pointer_at: None,
             pack_pending: Vec::new(),
+            pack_batch: PackBatch::default(),
             pack_watch: None,
             preview: None,
             flags: Flags::new(flag_tiles),
@@ -1223,6 +1236,7 @@ impl Sandbox {
         for pack in std::mem::take(&mut self.pack_pending) {
             self.start_pack(&pack, LOCAL_PACK_IDX);
         }
+        self.say_packs_loaded();
         self.poll_pack_watch();
         self.poll_preview();
         // Esc while a pack holds the key capture closes the pack's menu, not
@@ -2569,24 +2583,20 @@ impl Sandbox {
                     } else {
                         "downloaded"
                     };
-                    self.message(
-                        format!(
-                            "Pack {} {} ready ({from}).",
-                            pack.manifest.name, pack.manifest.version
-                        ),
-                        color::GREEN,
+                    // One "Packs loaded" line for the lot (#405); the
+                    // detail goes to the log.
+                    log::info!(
+                        "pack {} {} ready ({from})",
+                        pack.manifest.name,
+                        pack.manifest.version
                     );
                     self.add_pack_sheets(&pack, listing.pack_idx);
                     if self.pack_list.ready(&listing, &pack, cached) {
+                        self.pack_batch.loaded += 1;
                         self.start_pack(&pack, listing.pack_idx);
                     } else {
-                        self.message(
-                            format!(
-                                "Pack {} is off, as you left it (Esc, then P, turns it on).",
-                                pack.manifest.name
-                            ),
-                            color::YELLOW,
-                        );
+                        self.pack_batch.off += 1;
+                        log::info!("pack {} is off, as the player left it", pack.manifest.name);
                     }
                     self.packs.push(*pack);
                 }
@@ -3189,22 +3199,46 @@ impl Sandbox {
         }
         match loaded {
             Ok(pack) => {
-                self.message(
-                    format!(
-                        "Pack {} {} loaded from {}.",
-                        pack.manifest.name,
-                        pack.manifest.version,
-                        path.display()
-                    ),
-                    color::GREEN,
+                log::info!(
+                    "pack {} {} loaded from {}",
+                    pack.manifest.name,
+                    pack.manifest.version,
+                    path.display()
                 );
                 if self.pack_list.local(&pack, LOCAL_PACK_IDX) {
+                    self.pack_batch.loaded += 1;
                     self.pack_pending.push(pack.clone());
+                } else {
+                    self.pack_batch.off += 1;
                 }
                 self.packs.push(pack);
             }
             Err(e) => self.message(format!("{}: {e}", path.display()), color::RED),
         }
+    }
+
+    /// Once no listed pack is still being fetched, says in one chat line how
+    /// many packs arrived since the last time: `Packs loaded (3).`, or
+    /// `Packs loaded (3, 1 off).` when the player left some off. A pack that
+    /// failed or stopped has its own red line, and isn't counted.
+    fn say_packs_loaded(&mut self) {
+        let PackBatch { loaded, off } = self.pack_batch;
+        if loaded + off == 0
+            || self
+                .pack_list
+                .rows
+                .iter()
+                .any(|r| r.state == crate::game::pack_list::State::Fetching)
+        {
+            return;
+        }
+        self.pack_batch = PackBatch::default();
+        let text = if off == 0 {
+            format!("Packs loaded ({loaded}).")
+        } else {
+            format!("Packs loaded ({loaded}, {off} off).")
+        };
+        self.message(text, color::GREEN);
     }
 
     pub fn load_lvz(&mut self, name: &str, data: &[u8]) {

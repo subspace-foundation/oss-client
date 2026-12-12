@@ -373,6 +373,118 @@ mod tests {
         assert_eq!(detail, "    example.lights: fetching");
     }
 
+    /// The chat lines shown now.
+    fn shown(s: &super::Sandbox) -> Vec<String> {
+        s.chat
+            .lines(400, 100)
+            .iter()
+            .map(|l| l.text.clone())
+            .collect()
+    }
+
+    fn pack_lines(s: &super::Sandbox) -> Vec<String> {
+        shown(s)
+            .into_iter()
+            .filter(|l| l.starts_with("Pack"))
+            .collect()
+    }
+
+    /// #405: `--pack` packs write one "Packs loaded (N)." line between
+    /// them, not a "loaded from <path>" and a "script running" line each.
+    #[test]
+    fn local_packs_say_packs_loaded_once() {
+        use crate::game::input::InputState;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let mut s = super::Sandbox::for_test();
+        for p in ["arena-clock", "name-fx", "voice-menu"] {
+            s.load_local_pack(&examples.join(p));
+        }
+        s.load_local_pack(&examples.join("no-such-pack"));
+        let mut input = InputState::default();
+        s.update(&mut input);
+        s.update(&mut input);
+        assert_eq!(pack_lines(&s), vec!["Packs loaded (3).".to_string()]);
+        assert!(
+            shown(&s).iter().any(|l| l.contains("no-such-pack")),
+            "a bad path keeps its own line: {:?}",
+            shown(&s)
+        );
+    }
+
+    /// #405: a zone's packs wait until none is still being fetched, then
+    /// say one line; one the player left off is counted as off, and a
+    /// failed one keeps its own red line and isn't counted.
+    #[test]
+    fn zone_packs_say_packs_loaded_once_they_have_all_arrived() {
+        use crate::game::input::InputState;
+        use oss_proto::ext::{AckPack, PackEntry};
+        use oss_session::SessionEvent;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let load = |p: &str| {
+            Box::new(oss_session::pack::load_local(&examples.join(p)).expect("example pack"))
+        };
+        let listing = |id: &str, idx: u16| AckPack {
+            pack_idx: idx,
+            required: false,
+            pack: PackEntry {
+                id: id.into(),
+                version: [1, 0, 0],
+                sha256: [7; 32],
+            },
+        };
+        let clock = listing("example.arena-clock", 1);
+        let voice = listing("example.voice-menu", 2);
+        let fx = listing("foundation.name-fx", 3);
+        let bad = listing("example.broken", 4);
+        let mut s = super::Sandbox::for_test();
+        s.pack_list.prefs.off.insert("foundation.name-fx".into());
+        s.pack_list
+            .listed(&[clock.clone(), voice.clone(), fx.clone(), bad.clone()]);
+        let mut input = InputState::default();
+        let mut sim = Vec::new();
+        s.session_events(
+            vec![SessionEvent::PackReady {
+                listing: clock,
+                pack: load("arena-clock"),
+                cached: false,
+            }],
+            0,
+            0,
+            &mut sim,
+        );
+        s.update(&mut input);
+        assert!(pack_lines(&s).is_empty(), "three still fetching");
+        s.session_events(
+            vec![
+                SessionEvent::PackReady {
+                    listing: voice,
+                    pack: load("voice-menu"),
+                    cached: true,
+                },
+                SessionEvent::PackReady {
+                    listing: fx,
+                    pack: load("name-fx"),
+                    cached: true,
+                },
+                SessionEvent::PackFailed {
+                    listing: bad,
+                    reason: "its hash didn't match".into(),
+                },
+            ],
+            0,
+            0,
+            &mut sim,
+        );
+        s.update(&mut input);
+        assert_eq!(
+            pack_lines(&s),
+            vec![
+                "Pack example.broken is off: its hash didn't match".to_string(),
+                "Packs loaded (2, 1 off).".to_string(),
+            ]
+        );
+    }
+
     /// "Show cosmetics" off stops a running cosmetic pack (`examples/name-fx`)
     /// and leaves another (`examples/arena-clock`) running; on starts it again.
     #[test]
