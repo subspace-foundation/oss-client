@@ -1,0 +1,113 @@
+pack_id = "foundation.npc-hud"
+version = "1.0.0"
+api_version = 2
+game_hud = "0.3.0"
+name = "NPC HUD"
+description = "The HUD for computer-controlled ships: name tags, health and boss bars by prominence, attack warnings, damage numbers, dialogue (T to talk, 1-6 to answer), XP and levels, loot rolls, quests, titles and fight music, from game-hud 0.3.0 (API 2)."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[[setting]]
+key = "bar_style"
+type = "choice"
+name = "Bar style"
+group = "Bars"
+choices = [
+  { id = "solid", name = "Solid" },
+  { id = "segmented", name = "Segmented" },
+  { id = "thin", name = "Thin" },
+]
+
+[[setting]]
+key = "bar_anchor"
+type = "anchor"
+name = "Boss bar place"
+group = "Bars"
+help = "Top centre with no offset puts it under the energy bar, at the energy bar's width."
+default = { anchor = "tc", dx = 0, dy = 0 }
+
+[[setting]]
+key = "hostile"
+type = "color"
+name = "Hostile"
+group = "Colours"
+player = true
+default = "#FF5A5A"
+
+[[setting]]
+key = "neutral"
+type = "color"
+name = "Neutral"
+group = "Colours"
+player = true
+default = "#F2C94C"
+
+[[setting]]
+key = "friendly"
+type = "color"
+name = "Friendly"
+group = "Colours"
+player = true
+default = "#5EF0A0"
+
+[[setting]]
+key = "elite"
+type = "color"
+name = "Elite frame"
+group = "Colours"
+player = true
+default = "#E8C040"
+
+[[setting]]
+key = "numbers"
+type = "bool"
+name = "Damage numbers"
+group = "Show"
+player = true
+default = true
+
+[[setting]]
+key = "tags"
+type = "bool"
+name = "Name tags"
+group = "Show"
+player = true
+default = true
+
+[[setting]]
+key = "xp_bar"
+type = "bool"
+name = "XP bar"
+group = "Show"
+player = true
+default = true
+
+[[setting]]
+key = "music"
+type = "bool"
+name = "Fight music"
+group = "Sound"
+player = true
+default = true
+
+[files]
+"assets/fonts/display.png" = "e1238fbcc4e35c65274cf6a4d1e6c780eaf00a73f72f0d2a8fcad69dbb7eb890"
+"assets/img/spark.png" = "f09641e016163d57b1e7a1f842f89ccb5ff51b6f6a23402bae440571a7eb2083"
+"scripts/decode.lua" = "6c47a1eef814c39be1441dc5a0b18f37c0bffa0f7ee1bca280e0179db4bfa443"
+"scripts/hud.lua" = "36c1efb19ba8b67b845ae2293f6d995daeb8b0be5d3e694373377408faab481b"
+"scripts/look.lua" = "5b4dc2a600530473a93a7c32e36ab474172a1341d7a08e03c7910ca9c71d4c3c"
+"scripts/main.lua" = "4f0dfd75c904a93a9d9ab2792cc58f5ef2ffdfe59d29ca122f0fd628e4b72961"
+"scripts/place.lua" = "f5ac27c582bb2a664b998a8b61d442e65a476974d78829448df5604cde06f351"
+"scripts/preview.lua" = "7f366a8dfba3e5d1490c5d4b082b0e562f42f8712a7b2daa6fefc7763f28c000"
+"scripts/world.lua" = "1876d30c1d9e6ba683e292d4da78ebc56dc67b73749760c2b877f36d6d73fc4f"
+"sounds/alert.wav" = "5b7ac8d4efa03d230e8de1bbce9d0002adffd358d5e6da8eb811163fb4d5fe74"
+"sounds/boss.wav" = "2ade4849086de792e8a3325215c5d2587feabb3a3da5743d09a57cc9f0875ce2"
+"sounds/dialog.wav" = "84560842eabc83645765bbb8410aeed21332beb642a3c6ee45918ef945321ab4"
+"sounds/engage.wav" = "2d5356485217623bdeb73bc12a6299f5002009c4bf87f9652facc1c6761cd674"
+"sounds/levelup.wav" = "47752d1f039452b5f54c3212c07af5c0d4100f1b478cf972990508db2e125fcc"
+"sounds/loot.wav" = "93341c6fb9e2d41e023a91f91daf15da5c3c66cdc1b378c05684edf877307964"
+"sounds/music/boss.ogg" = "6db374609d85ae538461f0fa7cf1c1791f891034276838de874b67a57222eff3"
+"sounds/music/elite.ogg" = "b23b4d8dc4cd962de6066409b18609b2ccd58f2aab50828cff89043c94347dd9"
+"sounds/quest.wav" = "34ab76d551233871c5cbc2114e74847ad6c5c044b3e78376b7dc65f5e4fb4133"
+"sounds/weak.wav" = "fbd2853bd860e368da128d6a94b8442260227e2a2d35071ddb977668ec45a0cd"
+"sounds/xp.wav" = "f2fce4b38e9f3f3672cae5812b5eda70687d3bd7b0a120b7e1ee27d57d0cd2a4"

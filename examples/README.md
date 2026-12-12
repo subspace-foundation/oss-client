@@ -28,6 +28,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.1.1 | `105020759e2e4d2708ff721c7c6538866f66258209b873f60437c32e512d3982` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.2 | `f3c80fc845752d5a5b29e9bfbd19ce07140ff9b96372045c22b5b3a4bbbbceb7` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
+| [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `542dc30f89349688d24e291f985569237a5c342d4e56e3b8a6ac3959de3c7773` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -296,8 +297,41 @@ nothing is copied. They need a client that supports API 2.
     It draws no images.
   - **Needs:** a zone running oss-server's `matchmaking` module that speaks the page.
 
-All twenty are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
-Name Effects, Escort HUD, Orbital Exchange and Matchmaking need nothing from a zone but to be offered (Zone Commands shows an empty list without command
+- **NPC HUD** (`game_hud = "0.3.0"`, API 2): the HUD for computer-controlled ships (NPCs),
+  drawn from the game-hud page at 0.3.0 and the earlier messages. A zone that runs NPCs
+  sends it what to show; the pack only draws, plays sounds and sends `DIALOG_PICK`.
+  - **Prominence** decides how much a unit shows: 1 a name tag (`name - Lv n`, in its
+    attitude's colour) and a marker (`!`, `?` or `$`); 2 also a bar over its ship (56 units,
+    64 at prominence 4, a gold frame for elites); 3 also a compact bar under the energy bar
+    while it fights you; 4 the boss bar under the energy bar, at its width: the name,
+    title and level, phase pips, notches where the phases change, a trail of recent damage,
+    the shield and the enrage clock. A `boss` banner shows the name large, then shrinks
+    into the bar.
+  - **Telegraphs**, red for where not to be and green for where to be, fill until the
+    attack lands. **Hits** make a spark, and the damage rises and fades as a number.
+  - **Dialogue** opens in a window with the unit's line and a list of answers: keys 1-6 or
+    a click answer, and T talks to the nearest unit with a marker (a function key, F8, F7
+    or F6, when the zone requires the pack and so may not have a letter).
+  - The **XP bar** and level sit at the bottom centre, with a "+XP" floater and a LEVEL UP
+    toast; a **loot** roll opens a window with each drop and its roll; the **quest
+    tracker** on the right shows up to five goals, "???" for a hidden one, and the
+    quest's clocks; a player's **title** shows under their name.
+  - **Music** plays while a unit at prominence 3 or 4 fights you: the pack's own track for
+    that unit when it has one (`sounds/music/<name>.ogg`), otherwise its boss or elite track.
+  - **Look settings** (`[[setting]]`): the bar style, the colours, damage numbers, name
+    tags, the XP bar, music, and where the boss bar goes. A client without `oss.look`
+    reads the zone's `look.` settings itself.
+  - **Needs:** a zone that runs NPCs and sends the game-hud messages at 0.3.0.
+
+  Every position is in one module, `scripts/place.lua`. The boss bar uses `ui.ref` where
+  the client has it, and otherwise the place this client draws the energy bar. A key (the
+  first free of F9, F10 and F11) plays a preview from made-up messages. Its font, spark,
+  tones and music are made by [scripts/example-npc-hud.py](../scripts/example-npc-hud.py)
+  with the helpers of `example-art.py`, `example-tones.py` and `example-music.py`; nothing
+  is copied.
+
+All twenty-three are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
+Name Effects, Escort HUD, Orbital Exchange, Matchmaking and NPC HUD need nothing from a zone but to be offered (Zone Commands shows an empty list without command
 discovery). `scripts/playtest.sh` offers those but Hill to its local zone as optional
 packs, so the Packs menu (Esc, then P) can turn each one off. Hill needs a zone running
 oss-server's `hill` module with an arena that sets `[Hill] Radius` (its
