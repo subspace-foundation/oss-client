@@ -130,8 +130,9 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   on other players' names, chosen in the zone: 1 flames, 2 sparkles, 3 smoke, 4 electric
   arcs, 5 frost, and 6 stars and a comet in orbit. The flames are a band of fire standing on
   the name, its base on the letters' tops and rising about two letters' height, drawn pixel for
-  pixel from an 8-frame PixelLab strip (`flames.png`; where it comes from is in
-  `name-fx.ART.md`): pieces of the strip fill each name's width, never scaled, in narrow bands
+  pixel from an 8-frame PixelLab strip (`flames.png`; where it comes from, and its
+  GPL-2.0-or-later or CC BY 4.0 licence, is in `name-fx.ART.md`): pieces of the strip fill
+  each name's width, never scaled, in narrow bands
   that each flicker on their own frame, some mirrored, so the fire never moves in step. The zone says who wears which in `DATA`
   (spec page `name-effects`); oss-server's `nameeffects` module does that from
   `[NameEffects]` in global.conf, staff grant earned ones with `?grant name-effect`, and
