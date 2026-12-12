@@ -334,6 +334,20 @@ local function unit_pos(u, players)
   return nil
 end
 
+-- A title goes when its player leaves the arena. The stat box's list is the
+-- one record of who is in it (it is empty while the box is hidden, and then
+-- the titles wait).
+local function prune_titles()
+  if next(S.titles) == nil then return end
+  local list = oss.players and oss.players() or {}
+  if #list == 0 then return end
+  local here = {}
+  for _, p in ipairs(list) do here[p.pid] = true end
+  for pid in pairs(S.titles) do
+    if not here[pid] then S.titles[pid] = nil end
+  end
+end
+
 step = function(dt)
   S.clock = S.clock + dt
   local c = S.clock
@@ -350,6 +364,7 @@ step = function(dt)
   for _, p in ipairs(S.points) do if c - p.at < 1.5 then pts[#pts + 1] = p end end
   S.points = pts
   if S.banner and c - S.banner.at > S.banner.ms / 1000 + 0.6 then S.banner = nil end
+  prune_titles()
   if S.xp_float and c - S.xp_float.at > 2.2 then S.xp_float = nil end
   if S.toast and c - S.toast.at > 3.5 then S.toast = nil end
   if S.hint and c > S.hint.until_ then S.hint = nil end

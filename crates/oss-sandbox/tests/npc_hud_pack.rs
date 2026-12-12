@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use oss_sandbox::client::{ClientApi, ClientState, PackSettings, Player, Screen, UiEvent};
+use oss_sandbox::client::{ClientApi, ClientState, Listed, PackSettings, Player, Screen, UiEvent};
 use oss_sandbox::widgets::{Action, Kind};
 use oss_sandbox::{DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
 
@@ -386,6 +386,17 @@ fn telegraph(id: u8, shape: u8, safe: bool, size: u16, size2: u16) -> Vec<u8> {
     p.extend(size2.to_le_bytes());
     p.extend(900u16.to_le_bytes());
     p.extend(300u16.to_le_bytes());
+    p
+}
+
+/// A 0.2.0 zone MARKER: a ring of `radius` round (x, y), for no team.
+fn zone_marker(id: u8, x: u16, y: u16, radius: u16) -> Vec<u8> {
+    let mut p = vec![0x04, id, 2];
+    p.extend(0xffffu16.to_le_bytes());
+    p.extend(x.to_le_bytes());
+    p.extend(y.to_le_bytes());
+    p.push(2);
+    p.extend(radius.to_le_bytes());
     p
 }
 
@@ -1278,4 +1289,88 @@ fn the_preview_plays_without_a_zone() {
     assert!(r.sent().is_empty());
     r.run(25_000);
     assert!(texts(&r.hud()).is_empty());
+}
+
+/// The spec allows 16 telegraphs and 16 markers at once. However many there
+/// are, of whatever shape, the under hook stays within its 1000 drawing
+/// calls and still draws every one of them (each has its origin square).
+#[test]
+fn sixteen_telegraphs_of_any_shape_fit_the_draw_limit() {
+    // shape, width (size2): line, lane, circle, ring, a wide cone
+    for (shape, size2) in [(1, 300), (2, 300), (3, 0), (4, 500), (5, 300)] {
+        for markers in [false, true] {
+            let mut r = Run::new();
+            for id in 0..16u8 {
+                r.ext(&telegraph(id, shape, id % 2 == 0, 1000, size2));
+                if markers {
+                    r.ext(&zone_marker(id, 8000 + u16::from(id) * 20, 8100, 400));
+                }
+            }
+            r.run(500);
+            let under = r.under();
+            assert!(
+                under.len() <= 900,
+                "shape {shape}, markers {markers}: {}",
+                under.len()
+            );
+            assert_eq!(
+                rects_of_width(&under, 6.0).len(),
+                16,
+                "shape {shape}, markers {markers}: every telegraph is drawn"
+            );
+            if markers {
+                // each marker's diamond: four lines, the last keyed
+                assert!(lines(&under) >= 16 * 4 + 16, "shape {shape}");
+            }
+        }
+    }
+}
+
+/// A mix of shapes as a zone might send them, landing and replaced while
+/// they draw: the hook never errs, and a lone telegraph keeps its detail.
+#[test]
+fn telegraph_detail_drops_only_as_the_count_grows() {
+    let mut r = Run::new();
+    r.ext(&telegraph(0, 3, false, 600, 0));
+    let one = lines(&r.under());
+    assert!(one >= 100, "a lone circle has its full fill: {one}");
+    for id in 1..16u8 {
+        let shape = 1 + id % 5;
+        let size2 = [0, 200, 200, 0, 400, 160][usize::from(shape)];
+        r.ext(&telegraph(id, shape, false, 900, size2));
+    }
+    let many = r.under();
+    assert!(many.len() <= 900, "{}", many.len());
+    assert_eq!(rects_of_width(&many, 6.0).len(), 16);
+    // they land and go; the detail comes back with the room
+    r.run(2_000);
+    r.ext(&telegraph(0, 3, false, 600, 0));
+    assert_eq!(lines(&r.under()), one);
+}
+
+/// A title goes when its player leaves the arena (the stat box's list no
+/// longer has them); while the box is hidden (an empty list) titles stay.
+#[test]
+fn a_title_goes_when_its_player_leaves_the_arena() {
+    let listed = |pid: i64| Listed {
+        pid,
+        name: format!("Ship{pid}"),
+        ..Listed::default()
+    };
+    let mut r = Run::new();
+    r.script
+        .api()
+        .update(|s| s.players = vec![listed(ME), listed(130)]);
+    r.ext(&vector(TITLE));
+    r.run(1_500);
+    assert!(has(&r.world(), "Lanternkeeper"));
+    r.script.api().update(|s| s.players.clear());
+    r.run(1_500);
+    assert!(
+        has(&r.world(), "Lanternkeeper"),
+        "a hidden stat box drops nothing"
+    );
+    r.script.api().update(|s| s.players = vec![listed(ME)]);
+    r.run(1_500);
+    assert!(!has(&r.world(), "Lanternkeeper"), "130 left");
 }

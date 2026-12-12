@@ -28,7 +28,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.1.1 | `105020759e2e4d2708ff721c7c6538866f66258209b873f60437c32e512d3982` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.2 | `f3c80fc845752d5a5b29e9bfbd19ce07140ff9b96372045c22b5b3a4bbbbceb7` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
-| [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `542dc30f89349688d24e291f985569237a5c342d4e56e3b8a6ac3959de3c7773` |
+| [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `fb8658ad1ef5c1a74c06852a9ec959df9d80179600860073bd6df56599ccec27` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -326,9 +326,8 @@ nothing is copied. They need a client that supports API 2.
   Every position is in one module, `scripts/place.lua`. The boss bar uses `ui.ref` where
   the client has it, and otherwise the place this client draws the energy bar. A key (the
   first free of F9, F10 and F11) plays a preview from made-up messages. Its font, spark,
-  tones and music are made by [scripts/example-npc-hud.py](../scripts/example-npc-hud.py)
-  with the helpers of `example-art.py`, `example-tones.py` and `example-music.py`; nothing
-  is copied.
+  tones and music are made by [scripts/example-npc-hud.py](../scripts/example-npc-hud.py).
+  See [NPC HUD's art and sounds](#npc-huds-art-and-sounds).
 
 All twenty-three are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
 Name Effects, Escort HUD, Orbital Exchange, Matchmaking and NPC HUD need nothing from a zone but to be offered (Zone Commands shows an empty list without command
@@ -419,3 +418,22 @@ display font is Round HUD's, copied from `escort-hud/` (drawn by
 coding assistant for the project's maintainer and contributed with the pack
 (oss-client#313) under the repository's licence (GPL-2.0-or-later), as are the images and
 sounds it makes.
+
+## NPC HUD's art and sounds
+
+Every image and sound in `npc-hud/` is made by
+[scripts/example-npc-hud.py](../scripts/example-npc-hud.py), with the helpers of
+[example-art.py](../scripts/example-art.py), [example-tones.py](../scripts/example-tones.py)
+and [example-music.py](../scripts/example-music.py). Nothing was recorded, copied, or made
+by an image, sound or music generation model:
+
+- the display font (example-art.py's 5 by 7 grid font) and the spark's soft glow are
+  drawn pixel by pixel in plain Python, which writes the PNGs itself;
+- the sounds (engaging, a boss's name, a weak point, a dialogue, a quest, experience, a
+  level-up, loot and an alert) are made from sine waves and noise;
+- the boss and elite music are written as short scores, synthesized the same way and
+  encoded to Ogg Vorbis by ffmpeg.
+
+The script was written with an AI coding assistant for the project's maintainer and
+contributed with the pack (oss-client#412) under the repository's licence
+(GPL-2.0-or-later), as are the images and sounds it makes.

@@ -17,6 +17,9 @@ local DIM = '#20242C'
 local MARKS = { offer = '!', turn_in = '?', shop = '$' }
 local MARK_COLORS = { offer = '#FFD84D', turn_in = '#FFD84D', shop = '#7FD0FF' }
 
+-- At most this many players' titles are drawn in one frame.
+local MAX_TITLES = 64
+
 local function rad(rotation) return rotation * math.pi / 20 end
 
 -- A direction's unit vector: rotation 0 points up (north), clockwise.
@@ -34,9 +37,23 @@ local function arc(g, x, y, r, a0, a1, n, opts)
   end
 end
 
--- One telegraph: its outline, and a fill that grows until it lands, then
--- holds bright.
-local function telegraph(g, t, clock, key)
+-- How much detail the telegraphs get, richest first: segments in a whole
+-- outline and in a fill ring, how many fill rings, and at most how many
+-- stripes fill a line. The spec allows 16 telegraphs and 16 markers at
+-- once, and a hook may draw 1000 times, so `M.under` takes the richest level
+-- whose drawing fits in BUDGET; the last fits any legal count.
+local LEVELS = {
+  { edge = 32, soft = 24, rings = 4, stripes = 16 },
+  { edge = 24, soft = 16, rings = 2, stripes = 8 },
+  { edge = 16, soft = 12, rings = 1, stripes = 4 },
+  { edge = 12, soft = 8, rings = 1, stripes = 2 },
+  { edge = 8, soft = 0, rings = 0, stripes = 0 },
+}
+local BUDGET = 900
+
+-- One telegraph at detail level `L`: its outline, and a fill that grows
+-- until it lands, then holds bright.
+local function telegraph(g, t, clock, key, L)
   local col = t.safe and SAFE or DANGER
   local since = clock - t.at
   local fill = t.ms > 0 and math.min(1, since / (t.ms / 1000)) or 1
@@ -60,8 +77,14 @@ local function telegraph(g, t, clock, key)
     g.line(cx, cy, dx, dy, edge)
     g.line(dx, dy, ax, ay, edge)
     -- the fill: stripes along it, as far as the attack has charged
-    local n = math.max(2, math.min(16, math.floor(t.size2 / 10)))
-    for k = 0, n do
+    -- (at the least detail, one stripe down the middle)
+    local n = math.min(L.stripes, math.max(2, math.floor(t.size2 / 10)))
+    if n == 0 then
+      local px, py = at(0, 0)
+      local qx, qy = at(fill, 0)
+      g.line(px, py, qx, qy, soft)
+    end
+    for k = 0, n > 0 and n or -1 do
       local s = -half + t.size2 * k / n
       local px, py = at(0, s)
       local qx, qy = at(fill, s)
@@ -78,46 +101,104 @@ local function telegraph(g, t, clock, key)
   elseif t.shape == 'cone' then
     local span = t.size2 * math.pi / 180
     local a0, a1 = a - span / 2, a + span / 2
-    local n = math.max(4, math.min(24, math.floor(t.size2 / 8)))
+    local n = math.max(3, math.min(math.floor(L.edge * 3 / 4), math.floor(t.size2 / 8)))
     local lx, ly = dir(a0)
     local rx, ry = dir(a1)
     g.line(t.x, t.y, t.x + lx * t.size, t.y + ly * t.size, edge)
     g.line(t.x, t.y, t.x + rx * t.size, t.y + ry * t.size, edge)
     arc(g, t.x, t.y, t.size, a0, a1, n, edge)
-    for k = 1, 4 do arc(g, t.x, t.y, t.size * fill * k / 4, a0, a1, n, soft) end
+    for k = 1, L.rings do arc(g, t.x, t.y, t.size * fill * k / L.rings, a0, a1, n, soft) end
   elseif t.shape == 'circle' then
-    arc(g, t.x, t.y, t.size, 0, 2 * math.pi, 32, edge)
-    for k = 1, 4 do arc(g, t.x, t.y, t.size * fill * k / 4, 0, 2 * math.pi, 24, soft) end
+    arc(g, t.x, t.y, t.size, 0, 2 * math.pi, L.edge, edge)
+    for k = 1, L.rings do
+      arc(g, t.x, t.y, t.size * fill * k / L.rings, 0, 2 * math.pi, L.soft, soft)
+    end
   elseif t.shape == 'ring' then
-    arc(g, t.x, t.y, t.size, 0, 2 * math.pi, 32, edge)
-    arc(g, t.x, t.y, t.size2, 0, 2 * math.pi, 32, edge)
+    arc(g, t.x, t.y, t.size, 0, 2 * math.pi, L.edge, edge)
+    arc(g, t.x, t.y, t.size2, 0, 2 * math.pi, L.edge, edge)
     local w = t.size - t.size2
-    for k = 1, 3 do
-      arc(g, t.x, t.y, t.size2 + w * fill * k / 3, 0, 2 * math.pi, 24, soft)
+    local rings = math.min(3, L.rings)
+    for k = 1, rings do
+      arc(g, t.x, t.y, t.size2 + w * fill * k / rings, 0, 2 * math.pi, L.soft, soft)
     end
   end
   -- where it comes from
   g.rect(t.x - 3, t.y - 3, 6, 6, { color = col, fill = true, key = key, pulse = { rate = 4, alpha = 0.3 } })
 end
 
-function M.under(g, S)
-  local ids = {}
-  for id in pairs(S.telegraphs) do ids[#ids + 1] = id end
-  table.sort(ids)
-  for _, id in ipairs(ids) do telegraph(g, S.telegraphs[id], S.clock, 'tg' .. id) end
-  -- 0.2.0 markers: a ring for a zone, a diamond for an object or waypoint
-  for id, m in pairs(S.markers) do
-    local col = m.state == 'contested' and DANGER or '#7FD0FF'
-    if m.radius > 0 then
-      arc(g, m.x, m.y, m.radius, 0, 2 * math.pi, 24, { color = col, alpha = 0.6, width = 2 })
-    end
-    local s = m.kind == 'waypoint' and 8 or 6
-    g.line(m.x, m.y - s, m.x + s, m.y, { color = col, width = 2 })
-    g.line(m.x + s, m.y, m.x, m.y + s, { color = col, width = 2 })
-    g.line(m.x, m.y + s, m.x - s, m.y, { color = col, width = 2 })
-    g.line(m.x - s, m.y, m.x, m.y - s, { color = col, width = 2, key = 'mm' .. id })
+-- A 0.2.0 marker at detail level `L`: a ring for a zone, a diamond for an
+-- object or waypoint.
+local function marker(g, id, m, L)
+  local col = m.state == 'contested' and DANGER or '#7FD0FF'
+  if m.radius > 0 then
+    arc(g, m.x, m.y, m.radius, 0, 2 * math.pi, math.max(8, L.soft), { color = col, alpha = 0.6, width = 2 })
   end
+  local s = m.kind == 'waypoint' and 8 or 6
+  g.line(m.x, m.y - s, m.x + s, m.y, { color = col, width = 2 })
+  g.line(m.x + s, m.y, m.x, m.y + s, { color = col, width = 2 })
+  g.line(m.x, m.y + s, m.x - s, m.y, { color = col, width = 2 })
+  g.line(m.x - s, m.y, m.x, m.y - s, { color = col, width = 2, key = 'mm' .. id })
 end
+
+local function sorted_ids(t)
+  local ids = {}
+  for id in pairs(t) do ids[#ids + 1] = id end
+  table.sort(ids)
+  return ids
+end
+
+local function draw_all(g, S, L)
+  for _, id in ipairs(sorted_ids(S.telegraphs)) do
+    telegraph(g, S.telegraphs[id], S.clock, 'tg' .. id, L)
+  end
+  for _, id in ipairs(sorted_ids(S.markers)) do marker(g, id, S.markers[id], L) end
+end
+
+-- What decides the drawing's size: which telegraphs and markers there are,
+-- their shapes and widths (not their fill, which moves every frame).
+local function signature(S)
+  local parts = {}
+  for _, id in ipairs(sorted_ids(S.telegraphs)) do
+    local t = S.telegraphs[id]
+    parts[#parts + 1] = id .. t.shape .. ':' .. t.size2
+  end
+  for _, id in ipairs(sorted_ids(S.markers)) do
+    parts[#parts + 1] = 'm' .. id .. (S.markers[id].radius > 0 and 'r' or '')
+  end
+  return table.concat(parts, ',')
+end
+
+-- The richest level whose drawing fits the budget, counted by drawing into a
+-- counter (and remembered until the set of shapes changes).
+local chosen = { sig = nil, level = LEVELS[1] }
+local function level_for(S)
+  local sig = signature(S)
+  if sig == chosen.sig then return chosen.level end
+  local n = 0
+  local count = { line = function() n = n + 1 end, rect = function() n = n + 1 end }
+  local pick = LEVELS[#LEVELS]
+  for _, L in ipairs(LEVELS) do
+    n = 0
+    draw_all(count, S, L)
+    if n <= BUDGET then pick = L break end
+  end
+  chosen.sig, chosen.level = sig, pick
+  return pick
+end
+
+function M.under(g, S)
+  -- and should a later change outgrow even the last level, stop at the
+  -- budget rather than let the hook fail and lose every warning
+  local n = 0
+  local guard = {
+    line = function(...) n = n + 1; if n <= BUDGET then g.line(...) end end,
+    rect = function(...) n = n + 1; if n <= BUDGET then g.rect(...) end end,
+  }
+  draw_all(guard, S, level_for(S))
+end
+
+-- Exposed for the tests.
+M.LEVELS, M.BUDGET = LEVELS, BUDGET
 
 -- A shape's place: the ship's (`follow`) or the unit's own point.
 local function at(u, dx, dy, opts)
@@ -200,7 +281,11 @@ function M.over(g, S)
     })
   end
   -- titles under the players' names
+  -- (at most MAX_TITLES of them, whatever the zone sends)
+  local shown = 0
   for pid, title in pairs(S.titles) do
+    shown = shown + 1
+    if shown > MAX_TITLES then break end
     g.text(0, 40, title, { color = '#C8B4FF', align = 'center', follow = pid })
   end
 end
