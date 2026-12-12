@@ -427,7 +427,6 @@ function on_load()
       break
     end
   end
-  print('CTF HUD: ' .. (KEY and (KEY .. ' plays a preview') or 'no free key for the preview'))
 end
 
 function on_ui_event(ev)

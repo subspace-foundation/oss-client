@@ -69,7 +69,6 @@ function on_load()
       break
     end
   end
-  print('Control Deck: ' .. (KEY and (KEY .. ' opens and closes the window') or 'no free key'))
 end
 
 local CLOCK = 0

@@ -66,7 +66,7 @@ fn pack_output_loads_with_matching_hashes() {
     for (path, data) in &back.files {
         assert_eq!(listed[path], pack::hex(&pack::sha256(data)), "{path}");
     }
-    assert_eq!(zip_name(&back), "x-1.0.0.zip");
+    assert_eq!(zip_name(&back), "x-1.0.1.zip");
 
     std::fs::write(dir.join("manifest.toml"), &packed.manifest).unwrap();
     assert_eq!(validate(&dir).unwrap().manifest.files, Some(listed));
@@ -335,7 +335,6 @@ fn an_offline_run_drives_the_voice_menu() {
     assert!(run_offline(&pack, &script, |_, l| lines.push(l)));
     for want in [
         "starts scripts/main.lua",
-        "prints: Voice Menu: press F3",
         "key F3",
         "key 2",
         "sends the zone DATA 01 02",
@@ -345,6 +344,8 @@ fn an_offline_run_drives_the_voice_menu() {
     ] {
         assert!(lines.iter().any(|l| l == want), "{want:?} in {lines:?}");
     }
+    // No key hint is printed (oss-client#423): "key F3" working shows it.
+    assert!(!lines.iter().any(|l| l.starts_with("prints:")), "{lines:?}");
 }
 
 /// A script that fails is reported, and the run says it did not go well.

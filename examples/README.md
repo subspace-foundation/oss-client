@@ -6,26 +6,26 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 
 | Pack | pack_id | Version | SHA-256 of the zip (its identity) |
 |---|---|---|---|
-| [Voice Menu](voice-menu) | `example.voice-menu` | 1.0.0 | `3948b4939a6787ccf7b11f19b5022bdc174db387e8c436f910aaa55ae6417e1a` |
-| [Arena Clock](arena-clock) | `example.arena-clock` | 1.0.0 | `a4fbd9fdc2dbc44022ebaeadb3025a58b7555eb7b52d79760505b1e41c4a21ba` |
-| [Chimes](chimes) | `example.chimes` | 1.0.0 | `e19145ece77f17f40b266deade950190cfecb2e2a51a2e848207900a73650c8c` |
+| [Voice Menu](voice-menu) | `example.voice-menu` | 1.0.1 | `1d61bd3802d54b7a538da4982f5588799eb07efcbd9f55a4d0750fbd4b6805a7` |
+| [Arena Clock](arena-clock) | `example.arena-clock` | 1.0.1 | `792c53fff024d8e52e48ce76d91005d5382640f79f3fbc1d9b646331d438eaf9` |
+| [Chimes](chimes) | `example.chimes` | 1.0.1 | `e35ba88c7559d881ce4ec0731788931a9a0438447c158011138af8fcc732f57c` |
 | [Kill Streak](kill-streak) | `example.kill-streak` | 1.0.0 | `1de9a4d6f7a768d216b737a61fc520c9581c984effe1296f85ff3f9038393a7e` |
 | [Big Ship](big-ship) | `example.big-ship` | 1.0.0 | `ca081921b7af909b87b43a91469e163faa42cd0a34620bb50eb1bb5af5d0e52d` |
-| [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.0 | `751b8331799e15a58bdfe7c5fdad43eb130b77aee668be02d79c1bd2650f1d84` |
+| [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.1 | `3bca5c3b3bdd13dc3919805fc9cf4fad9aa4dcd8ad57577498758d25330dd588` |
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
 | [Skins](skins) | `example.skins` | 1.0.0 | `dd4a2567cce42e5d50d97634d41db5e3a1afa5a69b5bb3bfb44826fd0402901c` |
 | [Time Trial](time-trial) | `foundation.time-trial` | 1.4.0 | `c2467f3f0aa57f5708b62fe5f917975b293e8292474d197e4934384d07e0ebc8` |
 | [Hill](hill) | `foundation.hill` | 1.1.0 | `5ae2edd570a3da4b474e2c29b75f0409af877b93015f6c53626356c2b2fcf967` |
-| [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.1 | `352bcef8db24534d7948a6990b31bd9e989c7ea2e03dac91c495d072f921348d` |
+| [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.2 | `87c17dedc4d592a59387c6e3d44792e5b00cf0cda2fef1d7cce91d4eaf4e96be` |
 | [Name Effects](name-fx) | `foundation.name-fx` | 1.4.1 | `a548d1c3bf1589472027b56a00fdaff46482665cf70e3546db295203b41e6dc5` |
-| [Control Deck](control-deck) | `foundation.control-deck` | 1.0.0 | `5a3ab58ca0b3450641b0b1dbae4820f0e1cdafad8ea6a59ba657372514d1cf5d` |
-| [Arena Board](arena-board) | `foundation.arena-board` | 1.0.1 | `4aa8f1be1d312ec27b79657ed7ae932c8b62c617430873f0e1419218865f06ad` |
-| [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `3106d5f02a1e68b84a18ecf2953738ac1da04b7c333f308b0f38ef82249399dc` |
-| [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.0 | `351807e51f79a30d8919662ecec0bf02540f2d0b1e45f1e5ccc08070f19f8da9` |
-| [Round HUD](round-hud) | `foundation.round-hud` | 1.1.0 | `60c9c90a21b240a1b07580f8a1b8a926cf5e568f1b4ba390e8d3f65d062cdd82` |
-| [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.1.0 | `bf4620b33e040f05d5beac92237d337d14a190cf4112ae440c43cee663c44880` |
-| [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.2 | `463a96bb2e8228b645e55f89d3e1b0d290510142ab1f5207639dfe7b66955d0e` |
-| [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.1.1 | `105020759e2e4d2708ff721c7c6538866f66258209b873f60437c32e512d3982` |
+| [Control Deck](control-deck) | `foundation.control-deck` | 1.0.1 | `0e0b406e3e5d653eb568ce329ba5c0c8af47b23aa16f0d798e9462c5b2371a4d` |
+| [Arena Board](arena-board) | `foundation.arena-board` | 1.0.2 | `717d07faa7cb6b73b4d9c6baa6253ba2580365264778aa00048a41b843889f6b` |
+| [Fireworks](fireworks) | `foundation.fireworks` | 1.0.1 | `02ccd5c6875ff2594b47b8c07ba9e619eb1f3ddadf36ff2247a0412d26f827c1` |
+| [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.1 | `4a208dbd23146d5dfa725d42f1ce843540392101eeee6e92ce16c7cad1fae9e6` |
+| [Round HUD](round-hud) | `foundation.round-hud` | 1.1.1 | `6fcd165e5a7c80f20b71463393c3948dbbf782d9c20f0e4077d6ba8e55d388f8` |
+| [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.1.1 | `e24328d719d828efebd82dc34929241e323dcf31fffdb7096480cbaeb130e5d0` |
+| [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.3 | `bb6c57cb3623b0e69667842e7f57671dca339d8eda3fe645ef225dfe8266ead9` |
+| [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.1.2 | `9896b36b6c4161f11118cc570e6da060a0c228cae28e554e4c29c34a244d7df6` |
 | [Orbital Exchange](shop) | `example.shop` | 0.2.2 | `f3c80fc845752d5a5b29e9bfbd19ce07140ff9b96372045c22b5b3a4bbbbceb7` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
 | [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `fb8658ad1ef5c1a74c06852a9ec959df9d80179600860073bd6df56599ccec27` |

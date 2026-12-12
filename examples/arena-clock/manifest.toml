@@ -1,5 +1,5 @@
 pack_id = "example.arena-clock"
-version = "1.0.0"
+version = "1.0.1"
 api_version = 1
 name = "Arena Clock"
 description = "A small HUD panel: how long you have been in this arena, and how many players are in view."
@@ -7,4 +7,4 @@ authors = ["Open SubSpace contributors"]
 license = "GPL-2.0-or-later"
 
 [files]
-"scripts/main.lua" = "90c0150c620fedc628fc6af00d731f6e21d6fa3dd994dd2100d2bc100b3ebc01"
+"scripts/main.lua" = "a8218935deaf95f567efea9d5eb83204d27a8235fb96b3c50bf8911daaaad14a"

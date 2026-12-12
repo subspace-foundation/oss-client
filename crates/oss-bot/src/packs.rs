@@ -520,9 +520,10 @@ mod tests {
     fn a_bot_drives_the_voice_menu() {
         let mut packs = BotPacks::default();
         let out = packs.start(&example(), 5);
+        // No key hint is printed (oss-client#423): F3 then 2 below shows
+        // the key was bound.
         assert!(
-            out.iter()
-                .any(|o| matches!(o, Out::Print { line, .. } if line == "Voice Menu: press F3")),
+            !out.iter().any(|o| matches!(o, Out::Print { .. })),
             "{out:?}"
         );
         assert!(packs.key("2").is_empty(), "digits wait for the menu");
@@ -712,10 +713,9 @@ mod tests {
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/zone-commands");
         let pack = oss_session::pack::load_local(&dir).expect("the example loads");
         let mut packs = BotPacks::default();
-        assert_eq!(
-            printed(&packs.start(&pack, 1)),
-            ["Zone Commands: press F10"]
-        );
+        // No key hint is printed (oss-client#423); F10 opening it below
+        // shows the key was bound.
+        assert!(printed(&packs.start(&pack, 1)).is_empty());
         let drawn = |packs: &mut BotPacks| -> String {
             let ops: Vec<String> = packs
                 .draw()

@@ -1,5 +1,5 @@
 pack_id = "foundation.bots"
-version = "2.2.0"
+version = "2.2.1"
 api_version = 1
 name = "Bots"
 description = "B opens a window listing the arena's bots; staff add a bot (ship, behaviour, team, priority, skill, senses, name, and a route or region), change its team, priority, skill and senses (human or machine), set team match sizes, or remove them, and the zone starts and stops them."
@@ -7,4 +7,4 @@ authors = ["Open SubSpace contributors"]
 license = "GPL-2.0-or-later"
 
 [files]
-"scripts/main.lua" = "10636d719b73d9ae5178298118a4fa0468099825e1b7e4bd5ebc13340d109933"
+"scripts/main.lua" = "9f5f0fdcaec2912b67d2bb115511e8d5d8a76e01fdb31f4a3f237a61c252c1f8"
