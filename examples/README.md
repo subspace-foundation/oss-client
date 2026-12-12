@@ -17,7 +17,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Time Trial](time-trial) | `foundation.time-trial` | 1.4.0 | `c2467f3f0aa57f5708b62fe5f917975b293e8292474d197e4934384d07e0ebc8` |
 | [Hill](hill) | `foundation.hill` | 1.1.0 | `5ae2edd570a3da4b474e2c29b75f0409af877b93015f6c53626356c2b2fcf967` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.1 | `352bcef8db24534d7948a6990b31bd9e989c7ea2e03dac91c495d072f921348d` |
-| [Name Effects](name-fx) | `foundation.name-fx` | 1.2.0 | `aea6c45c259daa4249bd9f5f22341ea97d40a8671533b599d2c06d08d5c51222` |
+| [Name Effects](name-fx) | `foundation.name-fx` | 1.3.0 | `e38cfd26f79f8654de90b4dfad459c38ca1f1f7a70bb02eebf4157b52e6f6352` |
 | [Control Deck](control-deck) | `foundation.control-deck` | 1.0.0 | `5a3ab58ca0b3450641b0b1dbae4820f0e1cdafad8ea6a59ba657372514d1cf5d` |
 | [Arena Board](arena-board) | `foundation.arena-board` | 1.0.1 | `4aa8f1be1d312ec27b79657ed7ae932c8b62c617430873f0e1419218865f06ad` |
 | [Fireworks](fireworks) | `foundation.fireworks` | 1.0.0 | `3106d5f02a1e68b84a18ecf2953738ac1da04b7c333f308b0f38ef82249399dc` |
@@ -129,7 +129,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 - **Name Effects** (a showcase pack, `api_version = 2`, `cosmetic = true`): animated effects
   on other players' names, chosen in the zone: 1 flames, 2 sparkles, 3 smoke, 4 electric
   arcs, 5 frost, and 6 stars and a comet in orbit. The flames are a band of fire standing on
-  the name, its base on the letters' tops and rising about a letter's height, drawn pixel for
+  the name, its base on the letters' tops and rising about two letters' height, drawn pixel for
   pixel from an 8-frame PixelLab strip (`flames.png`; where it comes from, and its
   GPL-2.0-or-later or CC BY 4.0 licence, is in `name-fx.ART.md`): pieces of the strip fill
   each name's width, never scaled, in narrow bands

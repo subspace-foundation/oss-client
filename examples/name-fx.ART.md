@@ -6,8 +6,8 @@
   bottom, sharp jagged irregular flame tips of different heights, strong contrast between dark red
   edges and glowing core, side view, game sprite, transparent background"), then 8 animation
   frames from it ("flames flickering and rolling, flame tongues rise, sway left and right and fall
-  back, looping fire"). The sheet is those 8 frames, one under another, each cropped to rows 21 to
-  36 (the bright base and the tongues above it, 16 rows), never scaled; and
+  back, looping fire"). The sheet is those 8 frames, one under another, each cropped to rows 10 to
+  36 (the bright base and the whole tongues above it, tips and all, 27 rows), never scaled; and
   beside them the same 8 frames mirrored, so the sheet is 512 wide. The steps between shades were softened a little: each
   pixel inside the flames moved 35% of the way towards the mean of its solid neighbours, while
   the pixels at the flames' edges and the darkest reds kept their colour.
