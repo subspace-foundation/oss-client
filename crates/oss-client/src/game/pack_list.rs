@@ -77,15 +77,39 @@ impl Row {
         !self.required && matches!(self.state, State::On | State::Off | State::Stopped(_))
     }
 
-    /// The state in a few words, for the row.
+    /// The state in a few words: the state word, then the reason when there
+    /// is one. The menu shows the two apart ([`Self::state_word`] in the
+    /// row, [`Self::reason`] under the list); the tests read them together.
+    #[cfg(test)]
     pub fn state_text(&self) -> String {
         match &self.state {
-            State::Fetching => "fetching".into(),
-            State::On => "on".into(),
-            State::Off => "off".into(),
             State::Held => "off: Show cosmetics is off (Settings)".into(),
             State::Stopped(why) => format!("stopped: {why}"),
             State::Failed(why) => format!("failed: {why}"),
+            _ => self.state_word().into(),
+        }
+    }
+
+    /// The state in one word, for the menu's state column.
+    pub fn state_word(&self) -> &'static str {
+        match self.state {
+            State::Fetching => "fetching",
+            State::On => "on",
+            State::Off => "off",
+            State::Held => "held",
+            State::Stopped(_) => "stopped",
+            State::Failed(_) => "failed",
+        }
+    }
+
+    /// Why the pack isn't running, when there is more to say than its state
+    /// word: a failure or stop reason, or the setting holding it back.
+    pub fn reason(&self) -> Option<String> {
+        match &self.state {
+            State::Held => Some("held back: Show cosmetics is off (Settings)".into()),
+            State::Stopped(why) => Some(format!("stopped: {why}")),
+            State::Failed(why) => Some(format!("failed: {why}")),
+            _ => None,
         }
     }
 
@@ -415,10 +439,30 @@ impl PackList {
 
     /// Up or down the list, staying on it.
     pub fn select(&mut self, step: isize) {
-        let last = self.rows.len().saturating_sub(1) as isize;
-        self.selected = (self.selected as isize + step).clamp(0, last) as usize;
+        let order = self.display_order();
+        let at = order.iter().position(|&i| i == self.selected).unwrap_or(0) as isize;
+        let last = order.len().saturating_sub(1) as isize;
+        self.selected = order
+            .get((at + step).clamp(0, last) as usize)
+            .copied()
+            .unwrap_or(0);
         self.clear_armed = false;
         self.clear_data_armed = false;
+    }
+
+    /// The rows in the order the Packs menu draws them: the packs the zone
+    /// requires, then the optional ones (`--pack` packs among them), each in
+    /// list order. Up and Down walk this order.
+    pub fn display_order(&self) -> Vec<usize> {
+        let (mut order, optional): (Vec<usize>, Vec<usize>) =
+            (0..self.rows.len()).partition(|&i| self.rows[i].required);
+        order.extend(optional);
+        order
+    }
+
+    /// Puts the selection on the first row the menu draws.
+    pub fn select_first(&mut self) {
+        self.selected = self.display_order().first().copied().unwrap_or(0);
     }
 
     /// On or off for the selected pack, if it may be switched. The choice

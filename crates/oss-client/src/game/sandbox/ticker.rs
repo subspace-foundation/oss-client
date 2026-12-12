@@ -186,6 +186,24 @@ mod tests {
         assert!(left.iter().all(|t| !t.contains("drops a bomb")), "{left:?}");
     }
 
+    /// The spectator's keys are told in the ticker (there is no line on
+    /// screen for them): following names the player's own gun key.
+    #[test]
+    fn the_ticker_tells_a_spectator_how_to_follow() {
+        use crate::game::input::Action;
+        let mut bindings = Bindings::default();
+        let gun = bindings.label(Action::Gun);
+        let follow = |b: &Bindings| {
+            tips(b)
+                .into_iter()
+                .find(|t| t.starts_with("While spectating") && t.contains("follows"))
+        };
+        let tip = follow(&bindings).expect("a tip on following");
+        assert!(tip.contains(&gun), "{tip:?} names {gun}");
+        bindings.set(Action::Gun, Vec::new());
+        assert_eq!(follow(&bindings), None, "no gun key, no tip");
+    }
+
     /// Every tip names only keys the client knows, and with the default keys
     /// fits on the log's line at 640 wide, so it can be read whole.
     #[test]

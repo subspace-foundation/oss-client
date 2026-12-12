@@ -4220,16 +4220,9 @@ impl Sandbox {
             }
             let x = ((c.view_w - line.len() as f32 * 8.0) / 2.0).floor();
             c.text(r, x, hint_y, color::YELLOW, &line);
-        } else if self.spectating {
-            let msg = "Spectating: arrows move, Ctrl follows the stat box selection";
-            c.text(
-                r,
-                ((c.view_w - msg.len() as f32 * 8.0) / 2.0).floor(),
-                hint_y,
-                color::YELLOW,
-                msg,
-            );
         }
+        // Spectating freely shows nothing here, as in the original; how to
+        // move and follow is in the help ticker (Esc+F6) and the help page.
     }
 
     /// The zone's news, as a page over the game. Continuum opens it in a window of

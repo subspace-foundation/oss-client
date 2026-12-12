@@ -13,6 +13,8 @@ Start a line with :: to answer the last private message
 Type ?go and an arena's name to change arena
 Esc then A lists the zone's arenas
 Esc then 1 to 8 picks a ship; Esc then S spectates
+While spectating, the flying keys move the view
+While spectating, %KB_BULLET follows the player ticked in the list
 Esc then F3 hides or shows the names beside ships
 Esc then F5 hides the chat; it still shows while the menu is up
 Esc then PgUp or PgDn makes the player list shorter or longer
