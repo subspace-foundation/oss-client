@@ -435,7 +435,6 @@ function on_load()
       break
     end
   end
-  print('Escort HUD: ' .. (KEY and (KEY .. ' plays a preview') or 'no free key for the preview'))
   read_layout()
 end
 

@@ -45,8 +45,7 @@ oss-bot --server 127.0.0.1:5000 --new-user --pack-cache /tmp/packs --key 2:F3 --
 ```
 
 ```
-[oss-bot] pack example.voice-menu 1.0.0 ready (downloaded)
-[oss-bot] [example.voice-menu] Voice Menu: press F3
+[oss-bot] pack example.voice-menu 1.0.1 ready (downloaded)
 [oss-bot] key F3
 [oss-bot] key 2
 [oss-bot] pack example.voice-menu plays sounds/clip2.wav

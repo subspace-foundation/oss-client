@@ -47,11 +47,11 @@ rm -rf "$zone"
 cp -R "$server_src/zone" "$zone"
 mkdir -p "$zone/packs"
 sed -i.orig -e "s/^Port = 5000$/Port = $port/" \
-	-e 's/^; Optional = example.voice-menu 1.0.0$/Optional = foundation.voice-menu 1.0.0/' \
+	-e 's/^; Optional = example.voice-menu 1.0.0$/Optional = foundation.voice-menu 1.0.1/' \
 	"$zone/conf/global.conf"
-grep -q "^Optional = foundation.voice-menu 1.0.0$" "$zone/conf/global.conf" ||
+grep -q "^Optional = foundation.voice-menu 1.0.1$" "$zone/conf/global.conf" ||
 	fail "could not offer the pack in $zone/conf/global.conf"
-cp "$repo/packs/voice-menu.zip" "$zone/packs/foundation.voice-menu-1.0.0.zip"
+cp "$repo/packs/voice-menu.zip" "$zone/packs/foundation.voice-menu-1.0.1.zip"
 printf '[General]\nAllowUnknown = yes\nAllowAnyLogin = yes\n' >"$zone/conf/passwd.conf"
 
 "$server" --zone "$zone" >"$work/zone.log" 2>&1 &
@@ -83,7 +83,8 @@ run_bot speaker Voice-Speaker --duration 11 \
 	--key 8:V --key 8.2:S --key 8.4:Space
 for p in $(jobs -p); do [ "$p" = "$server_pid" ] || wait "$p" || true; done
 
-expect speaker "Voice Menu: press V"
+# No key hint any more (oss-client#423): V G H working shows V was bound.
+refuse speaker "Voice Menu: press"
 for b in speaker mate enemy classic; do expect "$b" "Voice-Speaker> Hi!"; done
 for b in speaker mate enemy; do expect "$b" "plays sounds/voice1/gh.wav"; done
 refuse classic "foundation.voice-menu"

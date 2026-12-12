@@ -72,7 +72,6 @@ function on_load()
     end
   end
   if MUSIC then apply_music(2.5, 0) end
-  print('Soundtrack: ' .. (KEY and (KEY .. ' plays a pretend run of events') or 'no free key for the preview'))
 end
 
 local function play(file, opts)

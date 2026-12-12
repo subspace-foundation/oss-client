@@ -19,7 +19,7 @@
 #   --pack-dev           Also load a copy of examples/voice-menu into the
 #                        client with --pack-watch: edit its Lua in the work
 #                        directory and the client reloads it as you save
-#   --pack-version <v>   Serve the Voice Menu as version <v> (default 1.0.0);
+#   --pack-version <v>   Serve the Voice Menu as version <v> (default 1.0.1);
 #                        a new version is downloaded again, the same one comes
 #                        from the cache
 #   --no-client          No window: run the zone and the bots for --seconds,
@@ -43,7 +43,7 @@ usage() { sed -n '2,/^set -euo/p' "$0" | sed -e '$d' -e 's/^# \{0,1\}//'; }
 
 classic=
 pack_dev=
-pack_version=1.0.0
+pack_version=1.0.1
 no_client=
 seconds=20
 work=
@@ -83,7 +83,7 @@ done
 case $pack_version in
 [0-9]*.[0-9]*.[0-9]*) ;;
 *)
-	echo "--pack-version: expected a version like 1.0.1, not $pack_version" >&2
+	echo "--pack-version: expected a version like 1.0.2, not $pack_version" >&2
 	exit 2
 	;;
 esac
@@ -173,7 +173,7 @@ grep -q "^Optional = $offered$" "$zone/conf/global.conf" ||
 grep -q "^PositionsExt = 1$" "$zone/conf/global.conf" ||
 	fail "could not turn on positions_ext in $zone/conf/global.conf"
 pack_zip=$zone/packs/example.voice-menu-$pack_version.zip
-if [ "$pack_version" = 1.0.0 ]; then
+if [ "$pack_version" = 1.0.1 ]; then
 	cp "$repo/examples/voice-menu.zip" "$pack_zip"
 else
 	# The same pack under another version: unzip, change the manifest, zip.
@@ -182,7 +182,7 @@ else
 	fi
 	v=$work/voice-menu-$pack_version
 	rm -rf "$v" && mkdir -p "$v" && (cd "$v" && unzip -q "$repo/examples/voice-menu.zip")
-	sed -i.orig "s/^version = \"1.0.0\"$/version = \"$pack_version\"/" "$v/manifest.toml"
+	sed -i.orig "s/^version = \"1.0.1\"$/version = \"$pack_version\"/" "$v/manifest.toml"
 	rm "$v/manifest.toml.orig"
 	grep -q "^version = \"$pack_version\"$" "$v/manifest.toml" ||
 		fail "could not set the version in $v/manifest.toml"
@@ -312,8 +312,8 @@ $([ -n "$classic" ] && echo "Classic run: the client offers no extensions, so it
   Chat         Enter, type, Enter. :Bot-Alpha:hi sends privately.
   Pack cache   $pack_cache
                (this run's own; a re-run takes the pack from it)
-  New version  scripts/playtest.sh --pack-version 1.0.1
-               the zone serves 1.0.1 and the client downloads it again.
+  New version  scripts/playtest.sh --pack-version 1.0.2
+               the zone serves 1.0.2 and the client downloads it again.
 EOF
 if [ -n "$pack_dev" ]; then
 	cat <<EOF

@@ -60,10 +60,18 @@ pub(super) struct ConsoleLine {
 }
 
 /// What pack scripts printed and the errors they raised, newest last.
+///
+/// Only errors and the host's own notes (a reload) are drawn at the top of
+/// the screen. What a script prints goes to the log and is kept here, but
+/// never shown: a pack tells the player things in its own UI, and its keys
+/// are in the Esc menu, so load-time hints ("press B") were noise.
 #[derive(Default)]
 pub(super) struct Console {
+    /// Every line, prints included.
     lines: VecDeque<ConsoleLine>,
-    /// Host time of the newest line.
+    /// The lines the overlay draws: everything but prints.
+    shown: VecDeque<ConsoleLine>,
+    /// Host time of the newest shown line.
     last: Option<u64>,
 }
 
@@ -71,6 +79,16 @@ impl Console {
     /// Adds `text` from the pack called `pack`. A print keeps its first line;
     /// an error keeps up to [`ERROR_LINES`] lines (message and traceback).
     fn push(&mut self, pack: &str, text: &str, error: bool, now: u64) {
+        self.add(pack, text, error, true, now);
+    }
+
+    /// Adds a line the script printed: kept (and logged by the caller), not
+    /// drawn.
+    fn print(&mut self, pack: &str, text: &str, now: u64) {
+        self.add(pack, text, false, false, now);
+    }
+
+    fn add(&mut self, pack: &str, text: &str, error: bool, shown: bool, now: u64) {
         let keep = if error { ERROR_LINES } else { 1 };
         let lines = text
             .lines()
@@ -82,26 +100,39 @@ impl Console {
             } else {
                 format!("    {}", line.trim_start())
             };
-            self.lines.push_back(ConsoleLine {
+            let line = ConsoleLine {
                 text: oss_sandbox::truncate(text, CONSOLE_LINE_BYTES),
                 error,
-            });
-            if self.lines.len() > CONSOLE_LINES {
-                self.lines.pop_front();
+            };
+            for (list, add) in [(&mut self.shown, shown), (&mut self.lines, true)] {
+                if add {
+                    list.push_back(line.clone());
+                    if list.len() > CONSOLE_LINES {
+                        list.pop_front();
+                    }
+                }
             }
         }
-        self.last = Some(now);
+        if shown {
+            self.last = Some(now);
+        }
     }
 
-    /// The lines, oldest first.
+    /// Every line, prints included, oldest first.
+    #[cfg(all(test, feature = "scripts"))]
     pub fn lines(&self) -> impl Iterator<Item = &ConsoleLine> {
         self.lines.iter()
+    }
+
+    /// The lines the overlay draws, oldest first.
+    pub fn shown(&self) -> impl Iterator<Item = &ConsoleLine> {
+        self.shown.iter()
     }
 
     /// Whether the overlay is up at host time `now`.
     pub fn visible(&self, now: u64) -> bool {
         self.last
-            .is_some_and(|t| !self.lines.is_empty() && now.saturating_sub(t) < CONSOLE_SHOW_MS)
+            .is_some_and(|t| !self.shown.is_empty() && now.saturating_sub(t) < CONSOLE_SHOW_MS)
     }
 }
 
@@ -879,7 +910,7 @@ impl Packs {
         if !self.console.visible(self.now()) {
             return;
         }
-        let lines: Vec<&ConsoleLine> = self.console.lines().collect();
+        let lines: Vec<&ConsoleLine> = self.console.shown().collect();
         let w = (ui.view_w * 0.7).clamp(240.0, 960.0).min(ui.view_w - 16.0);
         let x = ((ui.view_w - w) / 2.0).floor();
         let y = 24.0;
@@ -890,6 +921,12 @@ impl Packs {
             let c = if line.error { color::RED } else { color::WHITE };
             ui.text(r, x + 4.0, y + 4.0 + i as f32 * 12.0, c, &text);
         }
+    }
+
+    /// Whether the console overlay is up now (for tests).
+    #[cfg(all(test, feature = "scripts"))]
+    pub(crate) fn is_console_visible(&self) -> bool {
+        self.console.visible(self.now())
     }
 
     /// The console's lines (for tests).
@@ -2204,7 +2241,7 @@ impl Running {
             match e {
                 Effect::Print(line) => {
                     log::info!("[{}] {line}", self.pack_id);
-                    console.push(&self.name, line, false, now);
+                    console.print(&self.name, line, now);
                 }
                 // What a call asked for before it ran out of budget or memory
                 // is dropped: a runaway call does nothing.
@@ -2430,11 +2467,11 @@ mod tests {
         let out = packs.start(&example(), 9, reserved());
         let said = messages(&out);
         assert!(packs.is_running("example.voice-menu"), "{said:?}");
+        // No key hint (oss-client#423): F8 opening the menu below shows
+        // which key it bound.
         let console = packs.console_text();
-        assert!(
-            console.iter().any(|m| m.contains("press F8")),
-            "{console:?}"
-        );
+        assert!(!console.iter().any(|m| m.contains("press")), "{console:?}");
+        assert!(!packs.is_console_visible(), "nothing at the top");
         assert!(!packs.key("F3", true).0, "F3 stays the game's");
 
         packs.draw_hooks(Layer::Hud, SCREEN);
@@ -3729,8 +3766,9 @@ end",
     fn the_arena_clock_counts_time_and_players() {
         let mut packs = Packs::default();
         packs.start(&load_example("arena-clock"), 4, reserved());
+        // No key hint (oss-client#423): F9 hiding it below shows the key.
         assert!(
-            packs.console_text().iter().any(|m| m.contains("F9 hides")),
+            packs.console_text().is_empty(),
             "{:?}",
             packs.console_text()
         );
@@ -4873,13 +4911,35 @@ end";
     fn the_console_keeps_its_newest_lines_for_a_while() {
         let mut c = super::Console::default();
         for i in 0..30 {
-            c.push("P", &format!("line {i}"), false, 100);
+            c.push("P", &format!("line {i}"), true, 100);
         }
-        let lines: Vec<String> = c.lines().map(|l| l.text.clone()).collect();
+        let lines: Vec<String> = c.shown().map(|l| l.text.clone()).collect();
         assert_eq!(lines.len(), super::CONSOLE_LINES);
         assert_eq!(lines.last().unwrap(), "[P] line 29");
         assert!(c.visible(100 + super::CONSOLE_SHOW_MS - 1));
         assert!(!c.visible(100 + super::CONSOLE_SHOW_MS));
+    }
+
+    /// What a script prints is kept but never drawn: no overlay at the top
+    /// of the screen for "press B". An error still shows, and later prints
+    /// don't push it out of the overlay.
+    #[test]
+    fn prints_are_kept_but_not_shown() {
+        let mut c = super::Console::default();
+        c.print("Bots", "Bots: press B", 100);
+        assert!(!c.visible(100), "a print alone shows nothing");
+        assert_eq!(c.lines().count(), 1, "but it is kept");
+        c.push("Bots", "error: main:3: oops", true, 200);
+        for i in 0..30 {
+            c.print("Bots", &format!("status {i}"), 300);
+        }
+        let shown: Vec<String> = c.shown().map(|l| l.text.clone()).collect();
+        assert_eq!(shown, vec!["[Bots] error: main:3: oops".to_string()]);
+        assert!(c.visible(200 + super::CONSOLE_SHOW_MS - 1));
+        assert!(
+            !c.visible(200 + super::CONSOLE_SHOW_MS),
+            "prints don't keep it up"
+        );
     }
 
     /// Flies `packs` at an uncapped frame rate on the test clock: `fps`

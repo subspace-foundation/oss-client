@@ -43,10 +43,10 @@ play the clip. Zones turn it on in `[VoiceMenu]` and offer the pack with `Option
 Offer it in a zone:
 
 ```
-cp packs/voice-menu.zip <zone>/packs/foundation.voice-menu-1.0.0.zip
+cp packs/voice-menu.zip <zone>/packs/foundation.voice-menu-1.0.1.zip
 ```
 
-and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.voice-menu 1.0.0`.
+and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.voice-menu 1.0.1`.
 
 ### Licence and where the clips come from
 
@@ -113,9 +113,9 @@ click on any key takes them again.
 Offer it in a zone that loads the `bots` module:
 
 ```
-cp packs/bots.zip <zone>/packs/foundation.bots-2.2.0.zip
+cp packs/bots.zip <zone>/packs/foundation.bots-2.2.1.zip
 ```
 
-and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.2.0`. The `[Bots]`
+and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.2.1`. The `[Bots]`
 section there sets the bot program, the caps and the burst limit.
 `scripts/bots-e2e.sh` runs it end to end against a local oss-server with real bots.
