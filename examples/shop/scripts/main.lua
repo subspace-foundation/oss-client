@@ -23,10 +23,50 @@ local dirty, building, cursor = {}, nil, 1
 local SLICE_MS = 80
 -- Per hull, at most this many modifier totals and abilities are kept.
 local MAX_STATS, MAX_ABILITIES = 48, 48
--- How long a notice stays, in ms: a confirmation, an error, and the fade
--- at the end of either. (Not counted in `on_tick`: an API 2 pack with
--- `on_tick` has its HUD drawn again on every tick.)
-local NOTICE_MS, ERROR_MS, FADE_MS = 4000, 6000, 500
+-- The fade at the end of a notice, in ms. How long one stays is the look's
+-- `notice_secs` (a refusal 2 s more). (Not counted in `on_tick`: an API 2
+-- pack with `on_tick` has its HUD drawn again on every tick.)
+local FADE_MS = 500
+
+-- The pack's look (manifest `[[setting]]`), which the zone's staff set per
+-- arena: the defaults here are the manifest's. `oss.look()` where the client
+-- has it; otherwise the zone's `look.<key>` settings in their text form,
+-- read here with the same rules (a value that isn't one is the default).
+local LOOK = {
+  credits_at = { default = 'radar', choices = { radar = true, top_right = true, under_energy = true, off = true } },
+  notices = { default = true, bool = true },
+  notice_secs = { default = 4, min = 2, max = 15 },
+}
+
+local LOOK_FN = 'look'
+
+local function read_look()
+  local out = {}
+  -- `oss.look` is newer than the editor stubs, so it is read by name.
+  local look_fn = oss[LOOK_FN]
+  local got = type(look_fn) == 'function' and look_fn() or nil
+  if type(got) ~= 'table' then got = nil end
+  local stored = not got and oss.settings and oss.settings() or nil
+  for key, rule in pairs(LOOK) do
+    local v
+    if got then
+      v = got[key]
+    elseif stored then
+      v = stored['look.' .. key]
+      if rule.bool then
+        if v == '1' then v = true elseif v == '0' then v = false else v = nil end
+      elseif rule.min then
+        v = type(v) == 'string' and v:match('^%-?[1-9]%d?$') and tonumber(v) or (v == '0' and 0 or nil)
+      end
+    end
+    local ok
+    if rule.choices then ok = type(v) == 'string' and rule.choices[v]
+    elseif rule.bool then ok = type(v) == 'boolean'
+    else ok = type(v) == 'number' and v == math.floor(v) and v >= rule.min and v <= rule.max end
+    if ok then out[key] = v else out[key] = rule.default end
+  end
+  return out
+end
 
 local function sound(name, volume)
   oss.sound('sounds/' .. name .. '.wav', volume or 0.65)
@@ -62,6 +102,7 @@ local function reset()
     -- The line under the window, and over the HUD while it is closed: a
     -- trade's answer or a problem, for its lifetime (`notify`).
     notice = nil, detail = nil, error = false, fading = false, notice_serial = 0,
+    look = read_look(),
   }
 end
 
@@ -73,7 +114,8 @@ local function notify(text, detail, err)
   S.notice, S.detail, S.error, S.fading = text, detail, err and true or false, false
   if not text then return end
   S.notice_serial = S.notice_serial + 1
-  notice_timer = timer.after((err and ERROR_MS or NOTICE_MS) - FADE_MS, function()
+  local ms = (S.look.notice_secs + (err and 2 or 0)) * 1000
+  notice_timer = timer.after(ms - FADE_MS, function()
     S.fading = true
     notice_timer = timer.after(FADE_MS, function()
       notice_timer = nil
@@ -379,8 +421,9 @@ local function apply(m, index)
     -- Shop 0.2: the zone says why money or exp changed, before the
     -- INVENTORY with the new totals.
     S.told = true
+    -- The HUD shows credits only, so exp alone is no toast and no sound.
     local label = m.text ~= '' and m.text or reasons[m.reason] or 'other'
-    reward(m.money_delta, m.exp_delta, label)
+    if m.money_delta ~= 0 then reward(m.money_delta, m.exp_delta, label) end
   elseif m.msg == 'cooldown' then
     local id = m.item_id
     -- Only an ability of the catalogue is timed (any id until it arrives,
@@ -478,15 +521,34 @@ end
 
 function on_load()
   reset()
-  -- The on-screen Shop button is the way in. A key is offered only if no
-  -- other pack can hold it: a letter menu key (`X`, for the Exchange) is
-  -- one pack's alone, while F8 to F10 are shared by many packs, so the shop
-  -- binds none of those. Trading and the tabs are clicks.
-  if oss.bind_menu_key('X') then keys.open = 'X' end
+  -- The way in is a letter menu key: the client lists it in its Esc menu
+  -- (Esc, then the letter), and it opens the window in flight with the chat
+  -- line empty. A letter is one pack's alone, so if another pack holds `X`
+  -- (for the Exchange) the shop tries the next; F8 to F10 are shared by
+  -- many packs, so it binds none of those. Only with no letter free does it
+  -- draw a Shop button on the HUD. Trading and the tabs are clicks.
+  for _, k in ipairs({ 'X', 'O', 'K', 'J' }) do
+    if oss.bind_menu_key(k) then keys.open = k break end
+  end
 end
 
 function on_arena_leave()
   reset()
+end
+
+-- The look is read again on entering an arena (the settings of the arena
+-- left are gone by then: no `on_settings` says so), and whenever the
+-- zone's settings or the look change.
+function on_arena_enter()
+  S.look = read_look()
+end
+
+function on_settings()
+  S.look = read_look()
+end
+
+function on_look()
+  S.look = read_look()
 end
 
 function on_ui_event(ev)

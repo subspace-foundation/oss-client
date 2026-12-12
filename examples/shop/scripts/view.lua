@@ -106,11 +106,23 @@ local function canvas(ui, ox, oy, scale)
       C.image(file, x, y, w, h)
       return
     end
-    local sx, sw, dx, dw = { 0, k, iw - k }, { k, iw - 2 * k, k }, { 0, k, w - k }, { k, w - 2 * k, k }
-    local sy, sh, dy, dh = { 0, k, ih - k }, { k, ih - 2 * k, k }, { 0, k, h - k }, { k, h - 2 * k, k }
+    -- The slices' edges on the screen, each on a whole pixel (HUD units times
+    -- `ui.scale`), so that at a fractional scale neighbours still meet
+    -- exactly: no seam, and no overlap.
+    local px = ui.scale > 0 and ui.scale or 1
+    local function snap(v)
+      return math.floor(v * px + 0.5) / px
+    end
+    local xs = { snap(ox + x * scale), snap(ox + (x + k) * scale), snap(ox + (x + w - k) * scale), snap(ox + (x + w) * scale) }
+    local ys = { snap(oy + y * scale), snap(oy + (y + k) * scale), snap(oy + (y + h - k) * scale), snap(oy + (y + h) * scale) }
+    local sx, sw = { 0, k, iw - k }, { k, iw - 2 * k, k }
+    local sy, sh = { 0, k, ih - k }, { k, ih - 2 * k, k }
+    local asset = 'assets/' .. file .. '.png'
     for row = 1, 3 do
       for col = 1, 3 do
-        C.image(file, x + dx[col], y + dy[row], dw[col], dh[row], { src = { sx[col], sy[row], sw[col], sh[row] } })
+        ui.image(asset, xs[col], ys[row], xs[col + 1] - xs[col], ys[row + 1] - ys[row], {
+          src = { sx[col], sy[row], sw[col], sh[row] },
+        })
       end
     end
   end
@@ -301,129 +313,143 @@ local function hangar(C, S)
   C.text(555, 395, hull.more and ('First ' .. #hull.stat_keys .. ' modifiers shown') or 'Actual ship stats unavailable', 0.8, muted, 199)
 end
 
--- Where the wallet strip hangs from: the radar's right edge, and just
--- above the line of text over the radar. Read each run, since the HUD moves.
+-- `ui.ref(name)` (lua-client-api 0.16.0): where a part of the client's own
+-- HUD is, or nil where the client hasn't it or doesn't say. It is newer
+-- than the editor stubs, so it is read by name.
+local REF = 'ref'
+local function ref(ui, name)
+  local f = ui[REF]
+  if type(f) ~= 'function' then return nil end
+  local ok, x, y = pcall(f, name)
+  if ok and type(x) == 'number' and type(y) == 'number' then return x, y end
+  return nil
+end
+
+-- Where the credits hang from: the radar's right edge, and just above the
+-- line of text over the radar. Read each run, since the HUD moves.
 -- A client with `ui.ref` (lua-client-api 0.16.0) says where that text is;
 -- otherwise it is where the client draws it: the radar is a square
 -- `floor(width / 24) * 4` across, 6 in from the bottom right corner, with
 -- its text line 16 above it.
 local function above_radar(ui)
   local top
-  if ui.ref then
-    local _, y = ui.ref('radar_text')
-    top = y
-  else
-    top = ui.height - math.floor(ui.width / 24) * 4 - 6 - 16
-  end
+  local _, y = ref(ui, 'radar_text')
+  if y then top = y end
+  top = top or ui.height - math.floor(ui.width / 24) * 4 - 6 - 16
   return ui.width - 6, top - 4
+end
+
+-- The client's weapon and toggle column down the right edge (guns, bombs,
+-- stealth, cloak, x-radar, antiwarp): its left edge and its bottom. From
+-- `ui.ref("weapons_bottom")` where the client has it; otherwise as the
+-- client lays it out: 26 wide, six rows of 25 from its top.
+local function weapon_column(ui)
+  local x, y = ref(ui, 'weapons_bottom')
+  if x then return x, y end
+  local top = math.floor(ui.height * 0.57 + 1 - 100) - 20
+  return ui.width - 26, top + 6 * 25
+end
+
+-- Where the credits line sits, by the look's `credits_at`: the place it
+-- hangs from, `x, y`, how it aligns there, and which way the lines after it
+-- (a reward, a notice) stack, -1 up or 1 down. From `ui.ref` where the
+-- client has it; otherwise from the client's own layout (`game/hud.rs`).
+local function anchor(ui, at)
+  if at == 'top_right' then
+    -- Under the energy number at the top right, 24 high.
+    return ui.width - 4, 28, 'right', 1
+  elseif at == 'under_energy' then
+    local x, y = ref(ui, 'energy_below')
+    if x then return x, y + 4, 'center', 1 end
+    -- The energy bar's frame is 28 high, centred at the top.
+    return ui.width / 2, 32, 'center', 1
+  end
+  -- Above the radar: on the line over the text above it, at its right edge.
+  local right, base = above_radar(ui)
+  return right, base + 4 - 14, 'right', -1
+end
+
+-- The HUD, quiet: no panels. The credits are one line of the client's own
+-- text ("1,000 cr"), where the look puts it; a trade's change, a reward and
+-- a notice sit beside it and fade.
+local function quiet(ui, S)
+  local look = S.look or {}
+  local inv = S.inventory
+  local L = canvas(ui, 0, 0, 1)
+  local x0, y0, align, dir = anchor(ui, look.credits_at)
+  local column_x, column_bottom = weapon_column(ui)
+  -- Line n from the credits (0), and its x: clear of the weapon column on
+  -- the right where a right-aligned line is beside it.
+  local function line(n)
+    local y = y0 + dir * 14 * n
+    local x = x0
+    if align == 'right' and y < column_bottom + 2 and y + 12 > column_bottom - 150 then
+      x = math.min(x, column_x - 4)
+    end
+    return x, y
+  end
+  if look.credits_at ~= 'off' then
+    local x, y = line(0)
+    local text = (inv and credits(inv.money) or '---') .. ' cr'
+    L.text(x, y, text, 1, 'white', 300, {
+      align = align, key = 'wallet' .. (S.money_serial or 0), ease = 0.4, from = { alpha = 0.25 },
+    })
+    if S.money_delta then
+      -- Beside the number: left of it, or right of it when it is centred.
+      local width = ui.text_width(text)
+      local dx = align == 'right' and -(width + 10) or width / 2 + 10
+      L.text(x + dx, y, signed(S.money_delta), 1, S.money_delta > 0 and 'green' or 'red', 80, {
+        align = align == 'right' and 'right' or 'left',
+        key = 'delta' .. S.money_serial, alpha = 0, ease = 1.35, from = { alpha = 1 },
+      })
+    end
+    -- A reward in credits rises from them and fades out over 1.5 s.
+    local toast = S.toast
+    if toast and toast.money ~= 0 then
+      local parts = { signed_credits(toast.money) .. ' cr' }
+      if toast.label then parts[2] = toast.label end
+      local x2, y2 = line(1)
+      L.text(x2, y2, table.concat(parts, '  '), 1, toast.money > 0 and 'yellow' or 'red', 300, {
+        align = align, key = 'reward' .. toast.serial, alpha = 0, ease = 1.5, from = { alpha = 1, y = y },
+      })
+    end
+  end
+  -- A notice, with the window closed: two quiet lines, fading at the end.
+  if S.notice and not S.open and look.notices ~= false then
+    local alpha = S.fading and 0 or 1
+    local first = look.credits_at == 'off' and 0 or 2
+    local nx, ny = line(dir < 0 and first + 1 or first)
+    L.text(nx, ny, S.notice, 1, S.error and 'red' or 'green', 300, {
+      align = align, key = 'notice' .. S.notice_serial, alpha = alpha, ease = 0.5,
+    })
+    if S.detail then
+      local dx, dy = line(dir < 0 and first or first + 1)
+      L.text(dx, dy, S.detail, 1, 'white', 300, {
+        align = align, key = 'detail' .. S.notice_serial, alpha = alpha, ease = 0.5,
+      })
+    end
+  end
+  -- No letter was free for the shop's menu key: then, and only then, a
+  -- quiet Shop button, just past the credits line.
+  if not S.keys.open and not S.open then
+    local bx, by = line(look.credits_at == 'off' and 0 or 1)
+    if align == 'center' then bx = bx - 28 elseif align == 'right' then bx = bx - 56 end
+    ui.button(bx, by - 1, 56, 14, 'Shop', { id = 'open' })
+  end
 end
 
 function view.draw(ui, S)
   local scale = math.min(1, (ui.width - 20) / 792, (ui.height - 72) / 604)
   if scale <= 0 then return end
-  local right, bottom = above_radar(ui)
-  local left = math.max(4, right - 320 * scale)
-  local hud = canvas(ui, left, bottom - 57 * scale, scale)
-  hud.plate('detail', 0, 0, 320, 57)
-  hud.text(13, 9, 'CREDITS', 1, mint)
+  quiet(ui, S)
+  if not S.open then return end
   local inv = S.inventory
-  hud.text(13, 24, inv and credits(inv.money) or '---', 1.55, gold, 132, {
-    key = 'wallet' .. (S.money_serial or 0), ease = 0.4, from = { alpha = 0.25, scale = 1 },
-  })
-  if S.money_delta then
-    hud.text(199, 25, signed(S.money_delta), 1, S.money_delta > 0 and mint or red, 65, {
-      align = 'right', key = 'delta' .. S.money_serial, alpha = 0, ease = 1.35, from = { alpha = 1 },
-    })
-  end
-  if inv then
-    hud.text(13, 42, 'Session ' .. signed_credits(S.earned), 0.85, muted, 120)
-    -- Experience: drawn only once the zone sends it.
-    if type(S.exp) == 'number' then
-      hud.text(199, 42, 'EXP ' .. credits(S.exp), 0.85, mint, 75, { align = 'right' })
-    end
-  end
-  -- A reward rises from beside the credits and fades out over 1.5 s.
-  local toast = S.toast
-  if toast and (toast.money ~= 0 or toast.exp ~= 0) then
-    local parts = {}
-    if toast.money ~= 0 then parts[#parts + 1] = signed_credits(toast.money) end
-    if toast.exp ~= 0 then parts[#parts + 1] = signed_credits(toast.exp) .. ' EXP' end
-    local color = mint
-    if toast.money ~= 0 then
-      color = toast.money > 0 and gold or red
-    elseif toast.exp < 0 then
-      color = red
-    end
-    -- The amounts, and under them the zone's reason or text, centred in the
-    -- space left of the Shop button.
-    local _, start = hud.at(0, 20)
-    hud.text(140, 2, table.concat(parts, '  '), 1.1, color, 136, {
-      align = 'center', key = 'reward' .. toast.serial, alpha = 0, ease = 1.5, from = { alpha = 1, y = start },
-    })
-    if toast.label then
-      local _, below = hud.at(0, 34)
-      hud.text(140, 16, toast.label, 0.85, muted, 136, {
-        align = 'center', key = 'why' .. toast.serial, alpha = 0, ease = 1.5, from = { alpha = 1, y = below },
-      })
-    end
-  end
-  hud.button(211, 14, 96, 28, S.keys.open and ('Shop  ' .. S.keys.open) or 'Shop', 'open')
-
-  -- The ability bar, when the catalogue has abilities at all.
-  if inv and S.catalog and S.catalog.abilities then
-    local abilities = inv.ready and inv.abilities or {}
-    local ap = math.min(S.ability_page, math.max(1, math.ceil(#abilities / 3)))
-    local bar = canvas(ui, left, bottom - 118 * scale, scale)
-    bar.plate('detail', 0, 0, 320, 55)
-    bar.text(12, 8, 'ABILITIES', 1, mint)
-    if #abilities == 0 then
-      bar.text(12, 27, 'No abilities on this hull', 0.98, muted)
-    end
-    local start, finish = (ap - 1) * 3 + 1, math.min(#abilities, ap * 3)
-    local width = math.floor(300 / math.max(1, finish - start + 1))
-    for i = start, finish do
-      local item = abilities[i]
-      local x = 10 + (i - start) * width
-      local left = math.max(0, (S.cooldowns[item.item_id] or 0) - S.clock)
-      bar.plate(S.activation == item.item_id and 'active' or 'button', x, 21, width - 4, 28)
-      item_art(bar, item, x + 1, 21, 28)
-      bar.text(x + 31, 23, item.name, 0.94, ink, width - 39)
-      bar.text(x + 31, 36, left > 0 and string.format('%.1fs', math.ceil(left / 10) / 10) or 'READY', 0.85,
-        left > 0 and gold or mint, width - 39)
-      if left > 0 and item.cooldown > 0 then
-        bar.rect(x + 3, 47, (width - 10) * math.min(1, left / item.cooldown), 1, gold)
-      end
-      if S.activation == item.item_id then
-        bar.image('flare', x - 6, 11, width + 8, 47, {
-          key = 'activate' .. S.serial, blend = 'add', alpha = 0, ease = 0.58, from = { alpha = 1, scale = 0.75 },
-        })
-      end
-      if not S.waiting then bar.hit(x, 21, width - 4, 28, 'use:' .. item.item_id) end
-    end
-    if #abilities > 3 then
-      pager(bar, 226, -4, 88, 'abilitypage', ap, math.ceil(#abilities / 3))
-    end
-  end
-  if not S.open then
-    if S.notice then
-      -- It fades out over its last half second (`S.fading`).
-      local alpha = S.fading and 0 or 1
-      hud.text(160, -92, S.notice, 1, S.error and red or mint, 300, {
-        align = 'center', key = 'notice' .. S.notice_serial, alpha = alpha, ease = 0.5,
-      })
-      if S.detail then
-        hud.text(160, -77, S.detail, 0.9, ink, 300, {
-          align = 'center', key = 'detail' .. S.notice_serial, alpha = alpha, ease = 0.5,
-        })
-      end
-    end
-    return
-  end
 
   local C = canvas(ui, (ui.width - 784 * scale) / 2, (ui.height - 620 * scale - 58) / 2, scale)
   C.image('frame', 0, 0, 784, 446)
   C.text(24, 20, 'ORBITAL EXCHANGE', 2.4, ink)
   C.text(26, 55, inv and (inv.ship < 8 and hull_names[inv.ship + 1] or 'Spectating') or 'Awaiting arena telemetry', 1, muted, 280)
+  if inv then C.text(306, 55, 'This visit ' .. signed_credits(S.earned) .. ' cr', 1, muted, 180) end
   C.button(24, 78, 112, 26, 'Market', 'shop', S.tab == 'shop')
   C.button(144, 78, 112, 26, 'Hangar', 'hangar', S.tab == 'hangar')
   C.button(725, 18, 34, 28, 'X', 'close')

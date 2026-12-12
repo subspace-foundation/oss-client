@@ -26,7 +26,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.1.0 | `bf4620b33e040f05d5beac92237d337d14a190cf4112ae440c43cee663c44880` |
 | [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.2 | `463a96bb2e8228b645e55f89d3e1b0d290510142ab1f5207639dfe7b66955d0e` |
 | [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.1.1 | `105020759e2e4d2708ff721c7c6538866f66258209b873f60437c32e512d3982` |
-| [Orbital Exchange](shop) | `example.shop` | 0.2.3 | `e1b10a54f814c0ac149bbb026d255d3ed596a32a01bf4c744a4f57e2eb04c0e4` |
+| [Orbital Exchange](shop) | `example.shop` | 0.2.3 | `2cfe6c0bf8a85889fb01eb2a0804c5f32ad4df1c0d29c8c23f22eb89fcfa624b` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
 | [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `fb8658ad1ef5c1a74c06852a9ec959df9d80179600860073bd6df56599ccec27` |
 
@@ -242,20 +242,37 @@ nothing is copied. They need a client that supports API 2.
   and the objective); any other value draws `classic`. Needs a zone running oss-server's `hold-base` module
   with the pack set as its HUD pack. See [Hold Base HUD's art and sounds](#hold-base-huds-art-and-sounds).
 - **Orbital Exchange** (a shop): the client side of the [`shop`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/shop.md)
-  page. The Shop button on the credits panel opens a market of the zone's catalogue by
-  category, with Buy and Sell buttons, and a hangar of what each hull carries. Its one key
-  is the letter X, as a menu key no other pack can hold; without it (another pack has X, or
-  the zone requires the pack) there is no key, since the function keys packs can bind are
-  shared, and the button is the way in. Trading is always a click. Every
-  refusal the zone can send shows as a plain sentence, and a reply that never comes is
-  reported; a trade's message stays 4 seconds (a refusal 6), then fades. The credits panel
-  sits just above the radar, at its right edge, with the ability bar over it. Usable items get an ability bar with their cooldowns. It speaks shop 0.2:
-  a zone's `REWARD` (money or exp, with why: a kill, time online, an objective, or the
-  zone's own text) rises from the credits as a toast, joined by any more within a second,
-  with one quiet sound, and the panel counts the session's earnings since entering the
-  arena. The player's exp shows when the zone's `INVENTORY` carries it. From a 0.1 zone,
-  which never says why, a money change outside the player's own trade is toasted the same
-  way, and the inventory after a trade never is. Needs a zone running
+  page. Its HUD is quiet: the player's credits are one line of the client's own HUD text
+  (`1,000 cr`), just above the radar by default, and a trade's message or a reward shows as
+  plain lines beside it that fade (a trade's message after 4 seconds, a refusal's after 6).
+  There are no panels or buttons on the HUD. The way in is the letter X, a menu key no other
+  pack can hold, so the client's Esc menu lists it. If another pack has X, the shop takes O,
+  K or J. Only with none of them free does the HUD show a small Shop button. Function keys
+  aren't used, because packs share them. The window holds a market of the zone's catalogue
+  by category, with Buy and Sell buttons, and a hangar of what each hull carries. Trading is
+  always a click. Every refusal the zone can send shows as a plain sentence, and a reply that
+  never comes is reported.
+
+  Its look (`[[setting]]`, spec pack-format "Look") lets a zone's staff choose, per arena:
+  - where the credits sit: above the radar, top right under the energy number, under the
+    energy bar, or hidden;
+  - whether trade messages show on the HUD;
+  - how long they stay (2 to 15 seconds).
+
+  The pack reads these with `oss.look()` where the client has it, and otherwise from the
+  zone's `look.` pack settings.
+
+  It speaks shop 0.2: a zone's `REWARD` (with why: a kill, time online, an objective, or the
+  zone's own text) rises from the credits, joined by any more within a second, with one
+  quiet sound. The window counts this visit's earnings since entering the arena. Exp is read
+  but not shown: nothing uses it yet. From a 0.1 zone, which never says why, a money change
+  outside the player's own trade is shown the same way; the inventory after a trade never is.
+
+  Usable items (abilities) are used through the pack, but it draws no ability bar: they'll
+  take the client's own item slots (subspace-extensions#213). Until then a player uses one
+  with `?use`.
+
+  Needs a zone running
   oss-server's `items` module with a catalogue (its `zone/conf/items.conf` is a sample).
   Its art and sounds are drawn procedurally by
   [scripts/example-shop-art.py](../scripts/example-shop-art.py); no image-generation model
@@ -354,7 +371,7 @@ the seven images as committed. Only the PNGs' compressed bytes differ, by zlib b
 | File | What it is | How the script makes it |
 |---|---|---|
 | `shop/assets/frame.png` | 784 x 446 window frame | `plate`: a vertical gradient with a glow, scanline noise, a rounded edge, rules and hatching |
-| `shop/assets/detail.png` | 320 x 294 detail and credits panel | `plate`: gradient, glow, noise and a rounded edge |
+| `shop/assets/detail.png` | 320 x 294 detail panel and cards | `plate`: gradient, glow, noise and a rounded edge |
 | `shop/assets/button.png` | 248 x 68 button | `plate` |
 | `shop/assets/active.png` | 248 x 68 selected button | `plate`, brighter |
 | `shop/assets/flare.png` | 160 x 70 activation flare | a radial alpha falloff |

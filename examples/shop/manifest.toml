@@ -6,6 +6,42 @@ description = "An in-arena shop, hull inventory and ability console."
 authors = ["Open SubSpace contributors"]
 license = "GPL-2.0-or-later"
 
+
+# The HUD's look: the zone's staff (or an arena's owner) set these per arena,
+# as `look.<key>` pack settings (spec pack-format, "Look").
+[[setting]]
+key = "credits_at"
+type = "choice"
+name = "Credits"
+group = "HUD"
+help = "Where the player's credits show: one line of HUD text, like \"1,000 cr\"."
+choices = [
+  { id = "radar", name = "Above the radar" },
+  { id = "top_right", name = "Top right, under the energy number" },
+  { id = "under_energy", name = "Under the energy bar" },
+  { id = "off", name = "Hidden" },
+]
+
+[[setting]]
+key = "notices"
+type = "bool"
+name = "Trade messages"
+group = "HUD"
+help = "Show a trade's answer (bought, sold, refused) on the HUD while the shop is closed."
+default = true
+
+[[setting]]
+key = "notice_secs"
+type = "int"
+name = "Message time"
+group = "HUD"
+help = "How long a trade's message stays. A refusal stays 2 seconds longer."
+min = 2
+max = 15
+unit = "s"
+default = 4
+show_if = { key = "notices", equals = true }
+
 [files]
 "assets/active.png" = "979df4abce31a5d0b5d98df3348e433e6fd56dc58609e5bc0c989dd72926827b"
 "assets/button.png" = "1781974a334066f77afee82289e7b7ed7f2cf248db7296ae15a5919eac5491ff"
@@ -14,8 +50,8 @@ license = "GPL-2.0-or-later"
 "assets/flare.png" = "f137154b61c82fd079c4d88bec0fecd15ee59332243dce86c56592e36061fe1e"
 "assets/frame.png" = "2212daba0aaab0ccc4bd13944d42a6fdee1686991db30ad511686e10e3fdd4ca"
 "assets/hulls.png" = "f588d9181de0ea60a6c67398db9bdcd95d20edb9c91c9cb7d8d48c8231de5854"
-"scripts/main.lua" = "7842f9b7e954c34a4ad855c007cbca96e32504a9992ad5a4a1ab028242a14bd5"
-"scripts/view.lua" = "0efa231b409a42a19d80cd618fca5572f5610dc7210b24f756038ae13b599bcc"
+"scripts/main.lua" = "b28b8b73fa037852dfc635034f422578d43f75c38f84aeaf64845370f1ed461b"
+"scripts/view.lua" = "a10c44a2e57d9e727d72af8e94f6ba9ca02ce113154b84c0bad4ea430911a3aa"
 "scripts/wire.lua" = "a816eecc4838190ad46138a8ede90592334da6dd92b86baf90fa7b26e44a5b38"
 "sounds/buy.wav" = "e812d19fd7da65ca8d5ff7ea5bf94e6c1f4edfc34ed87abb0558e9bb525928b3"
 "sounds/ready.wav" = "603c4b5863363e586eda18f0acf666dcd8f5d1d5c444ca2f699b1c5ad574edde"
