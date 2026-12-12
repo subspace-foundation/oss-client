@@ -332,11 +332,16 @@ struct Connecting {
     atlas: TextureId,
     /// The form to go back to if the connection fails.
     login: Option<Login>,
-    /// A question the zone has asked, drawn over the progress lines while it
-    /// waits for an answer.
+    /// A question the zone has asked, drawn over the warp while it waits for
+    /// an answer.
     prompt: Option<Prompt>,
     /// What the browser page was last told about the way in.
     told: Told,
+    /// When the screen opened, which its animation runs from.
+    since: web_time::Instant,
+    /// The warp through the stars the screen shows
+    /// ([`crate::game::connect_screen`]).
+    warp: crate::game::connect_screen::Warp,
 }
 
 /// Where the way into the arena has got, as the browser page is told it
@@ -420,6 +425,9 @@ struct Running {
     /// The lobby's pictures, made for this window's size and kept between
     /// visits to the start-up screen (see [`crate::game::lobby`]).
     lobby: crate::game::lobby::Lobby,
+    /// The connecting screen's type, kept between ways in and freed in the
+    /// arena.
+    lettering: crate::game::connect_screen::Lettering,
 }
 
 struct App {
@@ -882,6 +890,8 @@ impl App {
                     login: None,
                     prompt: None,
                     told: Told::default(),
+                    since: web_time::Instant::now(),
+                    warp: Default::default(),
                 }))
             }
             Mode::Replay(path) => {
@@ -900,6 +910,8 @@ impl App {
                     login: None,
                     prompt: None,
                     told: Told::default(),
+                    since: web_time::Instant::now(),
+                    warp: Default::default(),
                 }))
             }
             Mode::Login(z) => {
@@ -955,6 +967,7 @@ impl App {
             last_run: web_time::Instant::now(),
             intro,
             lobby: crate::game::lobby::Lobby::new(),
+            lettering: Default::default(),
         });
         if on_front_end {
             self.start_music();
@@ -1555,6 +1568,8 @@ impl App {
                                 login: Some(login),
                                 prompt: None,
                                 told: Told::default(),
+                                since: web_time::Instant::now(),
+                                warp: Default::default(),
                             }));
                         }
                         Err(e) => ls.login.error = Some(e),
@@ -1711,6 +1726,7 @@ impl App {
                     s.banner_file = self.options.banner.clone();
                     s.banner_hold = self.options.banner_hold;
                     run.screen = Screen::Game(Box::new(s));
+                    run.lettering.release(&mut run.renderer);
                     // In: the page can take its loading screen down.
                     #[cfg(target_arch = "wasm32")]
                     crate::web::loading_stage("playing", "", 100);
@@ -1845,10 +1861,11 @@ impl App {
                     run.scale,
                     (0.0, 0.0),
                 );
+                let t = conn.since.elapsed().as_secs_f32();
+                conn.warp
+                    .draw(&c, &mut run.renderer, &mut run.lettering, &conn.net, t);
                 if let Some(prompt) = conn.prompt.as_mut() {
                     prompt.draw(&c, &mut run.renderer, cursor);
-                } else {
-                    draw_progress(&c, &mut run.renderer, &conn.net);
                 }
                 None
             }
@@ -2132,39 +2149,6 @@ fn utc_stamp(secs: u64) -> String {
         rem / 60 % 60,
         rem % 60
     )
-}
-
-/// The connecting screen while nothing is being asked: where the connection has
-/// got to, how to give up, and a bar for the arena's downloads.
-fn draw_progress(c: &Canvas, r: &mut Renderer, net: &Online) {
-    let lines = [net.status.as_str(), "", "Esc to give up"];
-    for (i, line) in lines.iter().enumerate() {
-        let x = ((c.view_w - line.len() as f32 * 8.0) / 2.0).floor();
-        let y = (c.view_h / 2.0 - 20.0 + i as f32 * 14.0).floor();
-        c.text(
-            r,
-            x,
-            y,
-            if i == 0 { color::GREEN } else { color::WHITE },
-            line,
-        );
-    }
-    // The bar, in the gap under the status line, filled by how much of the
-    // arena's content has arrived (counted in bytes).
-    if let Some(done) = net.progress {
-        let w = (c.view_w * 0.5).clamp(80.0, 320.0).floor();
-        let x = ((c.view_w - w) / 2.0).floor();
-        let y = (c.view_h / 2.0 - 20.0 + 14.0 + 3.0).floor();
-        c.rect(r, x, y, w, 6.0, [0.15, 0.15, 0.2, 1.0]);
-        c.rect(
-            r,
-            x,
-            y,
-            (w * done.clamp(0.0, 1.0)).floor(),
-            6.0,
-            [0.25, 0.8, 0.35, 1.0],
-        );
-    }
 }
 
 /// The parts of a connection that come from the settings file rather than from the
