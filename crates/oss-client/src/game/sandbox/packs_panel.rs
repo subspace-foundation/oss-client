@@ -242,7 +242,9 @@ impl Sandbox {
             .position(|l| *l == Line::Pack(list.selected))
             .unwrap_or(0);
         let first = first_shown(picked_line, visible, lines.len());
-        let name_w = name_width(list);
+        // The rows end four columns before the ^ and v markers.
+        let room = row_room(c.view_w);
+        let name_w = name_width(list, room);
         let mut y = top;
         for line in lines.iter().skip(first).take(visible) {
             match *line {
@@ -251,20 +253,22 @@ impl Sandbox {
                 Line::Pack(i) => {
                     let row = &list.rows[i];
                     let chosen = i == list.selected;
-                    let head = row_line(row, chosen, name_w);
+                    let head = truncate(&row_line(row, chosen, name_w), room);
                     let colour = if chosen { color::YELLOW } else { color::WHITE };
-                    c.text(r, 16.0, y, colour, &truncate(&head, width));
-                    let x = 16.0 + head.chars().count() as f32 * 8.0;
-                    c.text(r, x, y, state_colour(&row.state), row.state_word());
+                    c.text(r, 16.0, y, colour, &head);
+                    let used = head.chars().count();
+                    let word = truncate(row.state_word(), room.saturating_sub(used));
+                    let x = 16.0 + used as f32 * 8.0;
+                    c.text(r, x, y, state_colour(&row.state), &word);
                 }
             }
             y += 12.0;
         }
         if first > 0 {
-            c.text(r, c.view_w - 40.0, top, color::WHITE, "^");
+            c.text(r, marker_x(c.view_w), top, color::WHITE, "^");
         }
         if first + visible < lines.len() {
-            c.text(r, c.view_w - 40.0, bottom - 12.0, color::WHITE, "v");
+            c.text(r, marker_x(c.view_w), bottom - 12.0, color::WHITE, "v");
         }
 
         let selected = list.rows.get(list.selected);
@@ -307,16 +311,7 @@ impl Sandbox {
         };
         c.text(r, 16.0, y, colour, &truncate(&text, width));
         y += 12.0;
-        c.text(
-            r,
-            16.0,
-            y,
-            color::WHITE,
-            &truncate(
-                "Up/Down = pick  Enter = on/off  M = mute  K = letter key  D = clear saved data  C = clear cache",
-                width,
-            ),
-        );
+        c.text(r, 16.0, y, color::WHITE, &truncate(FOOT_KEYS, width));
     }
 }
 
@@ -362,14 +357,44 @@ fn first_shown(picked: usize, visible: usize, total: usize) -> usize {
     }
 }
 
-/// The name column's width: the longest name, between 8 and 28 characters.
-fn name_width(list: &PackList) -> usize {
-    list.rows
+/// The longest version a row shows: a longer one is cut.
+const VERSION_W: usize = 9;
+
+/// The menu's key line. 69 characters, so it is whole at 640 wide (76).
+const FOOT_KEYS: &str = "Up/Down pick  Enter on/off  M mute  K letter  D clear data  C clear cache";
+
+/// Where the ^ and v scroll markers are drawn across a view this wide.
+fn marker_x(view_w: f32) -> f32 {
+    view_w - 40.0
+}
+
+/// Columns between a row's end and the scroll markers.
+const MARKER_GAP: usize = 4;
+
+/// How many characters a pack's row may take in a view this wide: from the
+/// rows' left edge (16) to [`MARKER_GAP`] columns before the markers.
+fn row_room(view_w: f32) -> usize {
+    let to_marker = ((marker_x(view_w) - 16.0) / 8.0).max(0.0) as usize;
+    to_marker.saturating_sub(MARKER_GAP)
+}
+/// The longest state word ("fetching").
+const STATE_W: usize = 8;
+/// A row's characters besides the name: the marker and its spaces, the gap,
+/// the version column and the space before the state word.
+const ROW_FIXED: usize = 2 + 1 + 2 + 2 + VERSION_W + 1;
+
+/// The name column's width: the longest name, between 8 and 28 characters,
+/// and no more than leaves room for the version and the longest state word
+/// in a row `room` characters wide (at least one character, however narrow).
+fn name_width(list: &PackList, room: usize) -> usize {
+    let longest = list
+        .rows
         .iter()
         .map(|r| r.name.chars().count())
         .max()
         .unwrap_or(0)
-        .clamp(8, 28)
+        .clamp(8, 28);
+    longest.min(room.saturating_sub(ROW_FIXED + STATE_W)).max(1)
 }
 
 /// A pack's line, up to its state word: the marker, the name in its column
@@ -378,7 +403,8 @@ fn name_width(list: &PackList) -> usize {
 fn row_line(row: &Row, chosen: bool, name_w: usize) -> String {
     let mark = if chosen { '>' } else { ' ' };
     let name: String = row.name.chars().take(name_w).collect();
-    format!("  {mark}  {name:<name_w$}  {:<9} ", row.version)
+    let version: String = row.version.chars().take(VERSION_W).collect();
+    format!("  {mark}  {name:<name_w$}  {version:<VERSION_W$} ")
 }
 
 /// The picked pack's details, for the line above the keys: its id, authors,
@@ -418,7 +444,10 @@ fn truncate(s: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Line, detail_line, first_shown, menu_lines, row_line};
+    use super::{
+        FOOT_KEYS, Line, MARKER_GAP, ROW_FIXED, STATE_W, detail_line, first_shown, marker_x,
+        menu_lines, name_width, row_line, row_room,
+    };
     use crate::game::pack_list::{PackList, Row, Source, State};
 
     fn row(id: &str, name: &str, required: bool, state: State) -> Row {
@@ -778,5 +807,66 @@ mod tests {
         s.set_cosmetics(c);
         assert!(running(&s, "foundation.name-fx"), "running again");
         assert!(running(&s, "example.arena-clock"));
+    }
+
+    /// #428: a long version is cut to its column, so the state word after
+    /// it stays where the other rows have theirs.
+    #[test]
+    fn a_long_version_is_cut_to_its_column() {
+        let mut long = row("example.long", "Long", false, State::On);
+        long.version = "1.2.3-beta.4+build.567".into();
+        let short = row("example.short", "Short", false, State::On);
+        let a = row_line(&long, false, 8);
+        let b = row_line(&short, false, 8);
+        assert_eq!(a.chars().count(), b.chars().count(), "{a:?} / {b:?}");
+        assert!(a.contains("1.2.3-bet "), "{a:?}");
+    }
+
+    /// #428: in a narrow window the name column gives way, so a row and its
+    /// longest state word end before the scroll markers.
+    #[test]
+    fn a_narrow_window_narrows_the_name_column() {
+        let mut list = PackList::default();
+        list.rows = vec![row(
+            "example.long",
+            "A pack with a very long name indeed",
+            false,
+            State::Fetching,
+        )];
+        // Wide: the name gets its usual 28 at most.
+        assert_eq!(name_width(&list, 120), 28);
+        // 640 pixels wide: 73 columns before the markers, 69 for a row.
+        let room = row_room(640.0);
+        assert_eq!(room, 69);
+        let w = name_width(&list, room);
+        assert!(w + ROW_FIXED + STATE_W <= room, "{w}");
+        let line = row_line(&list.rows[0], true, w);
+        assert!(line.chars().count() + "fetching".len() <= room);
+        // Narrower still: shrinks, but never below one character.
+        let w = name_width(&list, 30);
+        assert_eq!(w + ROW_FIXED + STATE_W, 30);
+        assert_eq!(name_width(&list, 10), 1);
+    }
+
+    /// #428: a row, the longest state word included, ends four columns
+    /// before the ^ and v markers, at any width.
+    #[test]
+    fn rows_end_four_columns_before_the_markers() {
+        for view_w in [320.0, 480.0, 640.0, 800.0, 1920.0] {
+            let end = 16.0 + row_room(view_w) as f32 * 8.0;
+            assert_eq!(end + MARKER_GAP as f32 * 8.0, marker_x(view_w), "{view_w}");
+        }
+    }
+
+    /// #428: the key line at the foot is whole at 640 wide.
+    #[test]
+    fn the_key_line_fits_640_wide() {
+        let width = ((640.0 - 32.0) / 8.0) as usize;
+        assert!(
+            FOOT_KEYS.chars().count() <= width,
+            "{}",
+            FOOT_KEYS.chars().count()
+        );
+        assert!(FOOT_KEYS.contains("D clear data") && FOOT_KEYS.contains("C clear cache"));
     }
 }
