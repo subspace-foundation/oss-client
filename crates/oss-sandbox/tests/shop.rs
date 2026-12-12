@@ -339,7 +339,22 @@ struct Run {
     /// The text and buttons of the last HUD run.
     texts: Vec<String>,
     buttons: Vec<String>,
+    /// The last HUD run's images and buttons, with where they were drawn.
+    images: Vec<Drawn>,
+    button_boxes: Vec<(String, [f64; 4])>,
+    /// The last HUD run's texts with their alpha (`None`: not given).
+    alphas: Vec<(String, Option<f64>)>,
+    /// The HUD's size in HUD units.
+    screen: (f64, f64),
     hud_runs: usize,
+}
+
+/// One `ui.image` of a HUD run: the asset, `x, y, w, h`, and its `src`.
+#[derive(Clone, Debug)]
+struct Drawn {
+    asset: String,
+    at: [f64; 4],
+    src: Option<[f64; 4]>,
 }
 
 impl Run {
@@ -393,6 +408,10 @@ impl Run {
             sounds: Vec::new(),
             texts: Vec::new(),
             buttons: Vec::new(),
+            images: Vec::new(),
+            button_boxes: Vec::new(),
+            alphas: Vec::new(),
+            screen: (1024.0, 768.0),
             hud_runs: 0,
         };
         run.take(&load);
@@ -429,18 +448,42 @@ impl Run {
     }
 
     fn hud(&mut self) {
-        let o = self
-            .script
-            .draw(Layer::Hud, Screen::new(1024.0, 768.0, 1.0), self.now);
+        let o = self.script.draw(
+            Layer::Hud,
+            Screen::new(self.screen.0, self.screen.1, 1.0),
+            self.now,
+        );
         self.take(&o);
         self.hud_runs += 1;
         self.texts.clear();
         self.buttons.clear();
+        self.images.clear();
+        self.button_boxes.clear();
+        self.alphas.clear();
         for e in &o.effects {
-            if let Effect::Draw { op, .. } = e {
+            if let Effect::Draw { op, style, .. } = e {
                 match op {
-                    DrawOp::Text { text, .. } => self.texts.push(text.clone()),
-                    DrawOp::Button { id: Some(id), .. } => self.buttons.push(id.clone()),
+                    DrawOp::Text { text, .. } => {
+                        self.texts.push(text.clone());
+                        self.alphas
+                            .push((text.clone(), style.as_ref().and_then(|s| s.alpha)));
+                    }
+                    DrawOp::Button {
+                        id: Some(id),
+                        x,
+                        y,
+                        w,
+                        h,
+                        ..
+                    } => {
+                        self.buttons.push(id.clone());
+                        self.button_boxes.push((id.clone(), [*x, *y, *w, *h]));
+                    }
+                    DrawOp::Image { asset, x, y, w, h } => self.images.push(Drawn {
+                        asset: asset.clone(),
+                        at: [*x, *y, w.unwrap_or(0.0), h.unwrap_or(0.0)],
+                        src: style.as_ref().and_then(|s| s.src),
+                    }),
                     _ => {}
                 }
             }
@@ -457,6 +500,13 @@ impl Run {
         self.take(&o);
         // Long messages are read in slices on timers.
         self.run(200);
+    }
+
+    /// [`Run::ext`] without the time after it: what is read in slices is
+    /// still being read.
+    fn ext_now(&mut self, payload: &[u8]) {
+        let o = self.script.ext(payload, self.now);
+        self.take(&o);
     }
 
     fn click(&mut self, id: &str) {
@@ -504,7 +554,13 @@ fn buy(req: u16, item: u16) -> Vec<u8> {
 /// A pack in an arena with the shop: the zone sends the catalogue and the
 /// inventory on entry, unasked, and the pack shows the player's money.
 fn in_shop() -> Run {
+    in_shop_at((1024.0, 768.0))
+}
+
+/// [`in_shop`] on a HUD `screen` units large.
+fn in_shop_at(screen: (f64, f64)) -> Run {
     let mut r = Run::new();
+    r.screen = screen;
     r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
     assert!(r.sent().is_empty(), "the zone sends the catalogue on entry");
     r.ext(&shop_catalog());
@@ -1443,4 +1499,241 @@ fn a_lost_trade_inventory_lapses_behind_a_second_trade() {
         assert!(r.shows("Session +40"), "refused {refused}: {:?}", r.texts);
         assert_eq!(plays(&r, "sounds/reward.wav"), 1, "refused {refused}");
     }
+}
+
+// ---- placement, frames and notices (0.2.3) ------------------------------------
+
+/// Where the client draws the text over the radar, on a HUD `w` by `h`
+/// units large: its top, and the radar's right edge (`game/hud.rs`).
+fn radar_text_top(w: f64, h: f64) -> (f64, f64) {
+    let side = (w / 24.0).floor() * 4.0;
+    (h - side - 6.0 - 16.0, w - 6.0)
+}
+
+/// A plate's corner slices in a HUD run: `(top left, bottom right)` boxes
+/// of every `asset` drawn in nine slices, sorted top to bottom.
+fn plates(r: &Run, asset: &str, size: (f64, f64)) -> Vec<([f64; 4], [f64; 4])> {
+    let k = 10.0;
+    let corner = |src: [f64; 4]| {
+        r.images
+            .iter()
+            .filter(|d| d.asset == asset && d.src == Some(src))
+            .map(|d| d.at)
+            .collect::<Vec<_>>()
+    };
+    let tl = corner([0.0, 0.0, k, k]);
+    let br = corner([size.0 - k, size.1 - k, k, k]);
+    assert_eq!(tl.len(), br.len(), "{:?}", r.images);
+    let mut both: Vec<_> = tl.into_iter().zip(br).collect();
+    both.sort_by(|a, b| a.0[1].total_cmp(&b.0[1]));
+    both
+}
+
+/// The wallet strip and the ability bar hang from the radar's right edge,
+/// just above the text over the radar, the bar on top; nothing of the
+/// pack's is drawn over the radar or its text.
+#[test]
+fn the_wallet_sits_just_above_the_radar() {
+    for screen in [(1024.0, 768.0), (1440.0, 900.0), (1280.0, 800.0)] {
+        let r = in_shop_at(screen);
+        assert!(r.shows("ABILITIES"), "{:?}", r.texts);
+        let (top, right) = radar_text_top(screen.0, screen.1);
+        let panels = plates(&r, "assets/detail.png", (320.0, 294.0));
+        assert_eq!(panels.len(), 2, "the bar and the strip: {panels:?}");
+        let (bar, strip) = (panels[0], panels[1]);
+        let bottom = |b: [f64; 4]| b[1] + b[3];
+        let edge = |b: [f64; 4]| b[0] + b[2];
+        assert_eq!(edge(strip.1), right, "{screen:?}");
+        assert_eq!(bottom(strip.1), top - 4.0, "{screen:?}");
+        assert_eq!(edge(bar.1), right, "{screen:?}");
+        assert_eq!(bottom(bar.1), strip.0[1] - 6.0, "{screen:?}");
+        let (_, open) = r
+            .button_boxes
+            .iter()
+            .find(|(id, _)| id == "open")
+            .expect("the Shop button");
+        assert!(open[1] >= strip.0[1] && open[1] + open[3] <= bottom(strip.1));
+        assert!(open[0] + open[2] <= right);
+        for d in &r.images {
+            assert!(
+                d.at[1] + d.at[3] <= top,
+                "{screen:?}: {d:?} is over the radar"
+            );
+        }
+    }
+}
+
+/// Every plate (the panels and buttons) drawn at another size than its
+/// image's is drawn in nine slices, with its corners and edges at their own
+/// thickness, so the outline stays whole: on the HUD, the market and the
+/// hangar.
+#[test]
+fn plates_keep_their_borders_at_any_size() {
+    let sizes = [
+        ("assets/detail.png", (320.0, 294.0)),
+        ("assets/button.png", (248.0, 68.0)),
+        ("assets/active.png", (248.0, 68.0)),
+    ];
+    let check = |r: &Run, what: &str| {
+        let mut sliced = 0;
+        for d in &r.images {
+            let Some(&(_, (iw, ih))) = sizes.iter().find(|(a, _)| *a == d.asset) else {
+                continue;
+            };
+            match d.src {
+                None => assert_eq!(
+                    (d.at[2], d.at[3]),
+                    (iw, ih),
+                    "{what}: a plate squashed whole: {d:?}"
+                ),
+                Some([_, _, sw, sh]) => {
+                    sliced += 1;
+                    if sw == 10.0 {
+                        assert_eq!(d.at[2], 10.0, "{what}: {d:?}");
+                    }
+                    if sh == 10.0 {
+                        assert_eq!(d.at[3], 10.0, "{what}: {d:?}");
+                    }
+                }
+            }
+        }
+        assert!(sliced > 0, "{what}: no plates drawn");
+    };
+    let mut r = in_shop();
+    check(&r, "HUD");
+    // The strip and the bar: 9 slices each, and the Shop button's.
+    assert_eq!(plates(&r, "assets/detail.png", (320.0, 294.0)).len(), 2);
+    r.click("open");
+    check(&r, "market");
+    r.click("hangar");
+    check(&r, "hangar");
+    assert!(r.shows("Active hull"), "{:?}", r.texts);
+}
+
+fn alpha_of(r: &Run, text: &str) -> Option<f64> {
+    r.alphas
+        .iter()
+        .find(|(t, _)| t.contains(text))
+        .and_then(|(_, a)| *a)
+}
+
+/// A trade's answer stays 4 s, fading over its last half second, then goes;
+/// with the window closed too.
+#[test]
+fn a_confirmation_goes_away_after_four_seconds() {
+    let mut r = in_shop();
+    r.click("open");
+    r.click("buy:1");
+    r.sent();
+    r.ext(&result(1, 1, 0, 1, "Bought 1 x Capacitor Bank for 400."));
+    r.ext(&inventory(600, 0, &[(1, 1)]));
+    r.click("close");
+    // 410 ms since the answer.
+    assert!(
+        r.shows("Confirmed") && r.shows("Bought 1 x"),
+        "{:?}",
+        r.texts
+    );
+    assert_eq!(alpha_of(&r, "Confirmed"), Some(1.0));
+    r.run(3000);
+    assert!(r.shows("Confirmed"), "{:?}", r.texts);
+    r.run(400);
+    assert_eq!(alpha_of(&r, "Confirmed"), Some(0.0), "fading");
+    r.run(300);
+    assert!(
+        !r.shows("Confirmed") && !r.shows("Bought 1 x"),
+        "{:?}",
+        r.texts
+    );
+}
+
+/// A refusal stays 6 s.
+#[test]
+fn a_refusal_goes_away_after_six_seconds() {
+    let mut r = in_shop();
+    r.click("open");
+    r.click("buy:1");
+    r.sent();
+    r.ext(&result(1, 1, 6, 1, "You have 1000; it costs 4000."));
+    r.click("close");
+    r.run(5000);
+    assert!(r.shows("Insufficient credits"), "{:?}", r.texts);
+    r.run(1000);
+    assert!(
+        !r.shows("Insufficient credits") && !r.shows("it costs"),
+        "{:?}",
+        r.texts
+    );
+}
+
+/// A second trade's answer gets its own 4 s: the first's lifetime does not
+/// cut it short.
+#[test]
+fn a_new_notice_starts_its_own_lifetime() {
+    let mut r = in_shop();
+    r.click("open");
+    r.click("buy:1");
+    r.sent();
+    r.ext(&result(1, 1, 0, 1, "First."));
+    r.run(3000);
+    r.click("buy:1");
+    r.sent();
+    r.ext(&result(2, 1, 0, 1, "Second."));
+    r.run(2000);
+    assert!(r.shows("Second."), "{:?}", r.texts);
+    r.run(2000);
+    assert!(
+        !r.shows("Second.") && !r.shows("Confirmed"),
+        "{:?}",
+        r.texts
+    );
+}
+
+/// The lost reply's message goes too, after 6 s.
+#[test]
+fn a_lost_reply_message_goes_away() {
+    let mut r = in_shop();
+    r.click("open");
+    r.click("buy:1");
+    r.sent();
+    r.run(4000);
+    assert!(r.shows("No exchange reply"), "{:?}", r.texts);
+    r.run(5000);
+    assert!(r.shows("No exchange reply"), "{:?}", r.texts);
+    r.run(1100);
+    assert!(!r.shows("No exchange reply"), "{:?}", r.texts);
+}
+
+/// Every timer the pack has, running at once, with the notice's: within
+/// the sandbox's 8, so nothing fails. (The catalogue request's, an ability's
+/// flash, its cooldown clock, the ready chime, a reward toast, a trade's
+/// request, the notice, and the reader of a long inventory.)
+#[test]
+fn every_timer_at_once_fits() {
+    let mut r = Run::new();
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    r.run(100);
+    r.click("open");
+    assert_eq!(r.sent(), [vec![0x01]], "CATALOG_REQ");
+    r.ext(&shop_catalog());
+    r.ext(&inventory(1000, 0, &[(1, 1), (9, 1)]));
+    r.run(500);
+    assert!(r.shows("Burst Drive"), "{:?}", r.texts);
+    r.click("use:9");
+    r.sent();
+    r.ext_now(&result(1, 3, 0, 9, "Used Burst Drive."));
+    r.ext_now(&cooldown(9, 1500));
+    r.run(30);
+    r.ext_now(&cooldown(9, 0));
+    r.ext_now(&reward(40, 0, 1, ""));
+    r.click("buy:1");
+    assert_eq!(r.sent(), [buy(2, 1)]);
+    r.ext_now(&result(2, 1, 0, 1, "Bought."));
+    let many: Vec<(u16, u16)> = (1000..1400).map(|id| (id, 1)).collect();
+    r.ext_now(&inventory(600, 0, &many));
+    r.run(10);
+    assert!(r.shows("Confirmed"), "{:?}", r.texts);
+    // Every hook and timer ran without error (`take` checks), to the end.
+    r.run(12_000);
+    assert!(!r.shows("Confirmed"), "{:?}", r.texts);
 }

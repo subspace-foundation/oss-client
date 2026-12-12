@@ -4,6 +4,12 @@ local S
 local keys = {}
 local req = 0
 local pending, request_timer, effect_timer, clock_timer, quiet_timer
+-- The notice's lifetime, then its fade: one slot. With it the pack holds at
+-- most all 8 of its timers (this, the request, the effect, the clock, the
+-- loader, the chime, the reward and the catalogue request's), never more:
+-- a one-shot timer is let go before its function runs, so the fade's timer
+-- takes the lifetime's slot.
+local notice_timer
 -- One second from a reward's toast: later rewards join it, and its sound
 -- is not played again.
 local reward_timer
@@ -17,6 +23,10 @@ local dirty, building, cursor = {}, nil, 1
 local SLICE_MS = 80
 -- Per hull, at most this many modifier totals and abilities are kept.
 local MAX_STATS, MAX_ABILITIES = 48, 48
+-- How long a notice stays, in ms: a confirmation, an error, and the fade
+-- at the end of either. (Not counted in `on_tick`: an API 2 pack with
+-- `on_tick` has its HUD drawn again on every tick.)
+local NOTICE_MS, ERROR_MS, FADE_MS = 4000, 6000, 500
 
 local function sound(name, volume)
   oss.sound('sounds/' .. name .. '.wav', volume or 0.65)
@@ -29,7 +39,8 @@ local function reset()
   if loader then timer.cancel(loader) end
   if quiet_timer then timer.cancel(quiet_timer) end
   if reward_timer then timer.cancel(reward_timer) end
-  reward_timer = nil
+  if notice_timer then timer.cancel(notice_timer) end
+  reward_timer, notice_timer = nil, nil
   pending, request_timer, effect_timer, clock_timer, loader, quiet_timer = nil, nil, nil, nil, nil, nil
   jobs, dirty, building, cursor = {}, {}, nil, 1
   S = {
@@ -48,7 +59,27 @@ local function reset()
     -- The player's exp, from the newest INVENTORY that carries it (shop
     -- 0.2); nil draws nothing.
     exp = nil,
+    -- The line under the window, and over the HUD while it is closed: a
+    -- trade's answer or a problem, for its lifetime (`notify`).
+    notice = nil, detail = nil, error = false, fading = false, notice_serial = 0,
   }
+end
+
+-- Shows `text` (and `detail` under it) as the notice, red if `err`, for its
+-- lifetime; a new notice starts its own. `nil` clears it.
+local function notify(text, detail, err)
+  if notice_timer then timer.cancel(notice_timer) end
+  notice_timer = nil
+  S.notice, S.detail, S.error, S.fading = text, detail, err and true or false, false
+  if not text then return end
+  S.notice_serial = S.notice_serial + 1
+  notice_timer = timer.after((err and ERROR_MS or NOTICE_MS) - FADE_MS, function()
+    S.fading = true
+    notice_timer = timer.after(FADE_MS, function()
+      notice_timer = nil
+      S.notice, S.detail, S.error, S.fading = nil, nil, false, false
+    end)
+  end)
 end
 
 local status = {
@@ -66,9 +97,7 @@ local function reply(m)
   -- A new trade's RESULT ends any earlier trade's wait for its INVENTORY.
   S.traded = false
   S.waiting = false
-  S.notice = status[m.status] or status[11]
-  S.detail = m.message
-  S.error = m.status ~= 0
+  notify(status[m.status] or status[11], m.message, m.status ~= 0)
   if S.error then
     sound('refuse')
   elseif m.action ~= 'use' then
@@ -159,7 +188,7 @@ local function refresh(asked)
   if S.catalog or S.too_large or loading('catalog') then return end
   if not refresh_allowed then
     if asked then
-      S.notice, S.detail, S.error = 'Catalogue requested', 'The exchange has been asked. Try again in a few seconds.', false
+      notify('Catalogue requested', 'The exchange has been asked. Try again in a few seconds.', false)
     end
     return
   end
@@ -175,25 +204,26 @@ local function trade(action, item)
   if not item or not S.catalog or not S.inventory or pending then return end
   local me = oss.me()
   if me and me.ship ~= S.inventory.ship then
-    S.notice, S.detail, S.error = 'Awaiting hull telemetry', nil, true
+    notify('Awaiting hull telemetry', nil, true)
     return
   end
   req = (req + 1) % 65536
   local id = item.item_id
   local msg = wire.request(action, req, id)
   if not msg or not oss.send(msg) then
-    S.notice, S.detail, S.error = 'Request queue full. Try again.', nil, true
+    notify('Request queue full. Try again.', nil, true)
     sound('refuse')
     return
   end
   pending = { req = req, id = id, action = action }
-  S.waiting, S.notice, S.detail = true, nil, nil
+  S.waiting = true
+  notify(nil)
   if request_timer then timer.cancel(request_timer) end
   request_timer = timer.after(4000, function()
     request_timer, pending = nil, nil
     S.traded = false
     S.waiting = false
-    S.notice, S.detail, S.error = 'No exchange reply. Check your inventory before retrying.', nil, true
+    notify('No exchange reply. Check your inventory before retrying.', nil, true)
   end)
 end
 
