@@ -130,7 +130,6 @@ oss-pack run my-menu --key 1:F3 --key 1.5:2 --ext 2:02020700
 
 ```
 [  0.00s] starts scripts/main.lua
-[  0.00s] prints: Voice Menu: press F3
 [  1.00s] key F3
 [  1.50s] key 2
 [  1.50s] sends the zone DATA 01 02
