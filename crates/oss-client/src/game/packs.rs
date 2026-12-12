@@ -1015,6 +1015,30 @@ impl Packs {
             .any(|p| p.script.is_running() && p.api.has_capture())
     }
 
+    /// Running packs that bound a menu key, as `(name, key)`, in the order
+    /// they started: the Esc menu lists them (#407).
+    pub fn menu_entries(&self) -> Vec<(String, String)> {
+        self.list
+            .iter()
+            .filter(|p| p.script.is_running())
+            .filter_map(|p| {
+                let key = p.api.menu_keys().into_iter().next()?;
+                Some((p.name.clone(), key))
+            })
+            .collect()
+    }
+
+    /// The Esc menu's row for a pack: its menu key, pressed and released, as
+    /// if the player had pressed it in flight.
+    pub fn open_menu(&mut self, key: &str) -> Vec<Request> {
+        if oss_sandbox::client::is_letter_key(key) {
+            return self.menu_key(key).1;
+        }
+        let (_, mut out) = self.key(key, true);
+        out.extend(self.key(key, false).1);
+        out
+    }
+
     /// A letter key pressed with the chat line empty: if a running pack holds
     /// it as its menu key, and no pack holds the capture, the pack gets it
     /// (down, then up) instead of the chat line. Returns whether one did.

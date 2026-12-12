@@ -151,7 +151,15 @@ impl Sandbox {
     /// One of the menu's own keys, or `false` for "any other key".
     fn menu_key(&mut self, ch: char) -> bool {
         let Some(choice) = menu_choice(ch, !self.news.is_empty(), self.online()) else {
-            return false;
+            // A pack's row (#407): its menu key, as if pressed in flight.
+            let rows = self.pack_rows();
+            let ch = ch.to_ascii_lowercase();
+            let Some((_, _, key)) = rows.into_iter().find(|(c, _, _)| *c == ch) else {
+                return false;
+            };
+            let out = self.pack_host.open_menu(&key);
+            self.pack_requests(out);
+            return true;
         };
         match choice {
             MenuChoice::Quit => self.request_leave(),
@@ -188,6 +196,16 @@ impl Sandbox {
             }
         }
         true
+    }
+
+    /// The menu's rows for running packs with a menu key: each pack's letter
+    /// in the menu, its name and the key it bound ([`pack_rows`]).
+    fn pack_rows(&self) -> Vec<(char, String, String)> {
+        pack_rows(
+            &self.pack_host.menu_entries(),
+            !self.news.is_empty(),
+            self.online(),
+        )
     }
 
     /// The digit keys the menu's eight ships answer to, in order, so a click on
@@ -228,7 +246,8 @@ impl Sandbox {
             "7 = Lancaster",
             "8 = Shark",
         ];
-        let keys = menu_keys(&self.display, self.online(), !self.news.is_empty());
+        let packs = self.pack_rows();
+        let keys = menu_keys(&self.display, self.online(), !self.news.is_empty(), &packs);
         self.menu_spots.clear();
         // Spectator is a row under the eight ships, and it is there whether or
         // not there is a zone: "there's no spectator mode anywhere in the game
@@ -303,6 +322,7 @@ fn menu_keys(
     display: &crate::config::Display,
     online: bool,
     has_news: bool,
+    packs: &[(char, String, String)],
 ) -> Vec<(String, Stroke)> {
     let mut keys: Vec<(String, Stroke)> = vec![
         ("Q  = Quit".into(), Stroke::press(KeyCode::KeyQ).typing('q')),
@@ -342,8 +362,8 @@ fn menu_keys(
         ));
     }
     keys.push((
-        " B = Set banner".into(),
-        Stroke::press(KeyCode::KeyB).typing('b'),
+        " E = Set banner".into(),
+        Stroke::press(KeyCode::KeyE).typing('e'),
     ));
     keys.push((
         on_off(" I = Ignore macros", display.ignore_macros),
@@ -358,7 +378,85 @@ fn menu_keys(
         Stroke::press(KeyCode::KeyP).typing('p'),
     ));
     keys.push(("F12= Frame rate".into(), Stroke::press(KeyCode::F12)));
+    // The packs' own menus (#407), under the client's rows.
+    for (c, name, _) in packs {
+        let name: String = name.chars().take(20).collect();
+        keys.push((
+            format!(" {} = {name}", c.to_ascii_uppercase()),
+            Stroke::press(letter_key(*c)).typing(*c),
+        ));
+    }
     keys
+}
+
+/// Each running pack's letter in the Esc menu (#407), given its `(name,
+/// key)` ([`crate::game::packs::Packs::menu_entries`]): the pack's own letter
+/// key when the menu doesn't use that letter, else (and for a key that isn't
+/// a letter, F7 say) the first letter neither the menu nor another pack
+/// uses. A pack is left out only when no letter is free.
+fn pack_rows(
+    entries: &[(String, String)],
+    has_news: bool,
+    online: bool,
+) -> Vec<(char, String, String)> {
+    let menu_free = |c: char| menu_choice(c, has_news, online).is_none();
+    let own = |key: &str| -> Option<char> {
+        let mut chars = key.chars();
+        let c = chars.next()?.to_ascii_lowercase();
+        (chars.next().is_none() && c.is_ascii_lowercase()).then_some(c)
+    };
+    let mut letters: Vec<Option<char>> = vec![None; entries.len()];
+    let mut taken: Vec<char> = Vec::new();
+    for (i, (_, key)) in entries.iter().enumerate() {
+        if let Some(c) = own(key).filter(|c| menu_free(*c) && !taken.contains(c)) {
+            letters[i] = Some(c);
+            taken.push(c);
+        }
+    }
+    for slot in letters.iter_mut().filter(|l| l.is_none()) {
+        if let Some(c) = ('a'..='z').find(|c| menu_free(*c) && !taken.contains(c)) {
+            *slot = Some(c);
+            taken.push(c);
+        }
+    }
+    entries
+        .iter()
+        .zip(letters)
+        .filter_map(|((name, key), c)| Some((c?, name.clone(), key.clone())))
+        .collect()
+}
+
+/// The key code of a lower-case letter, for a pack row's click.
+fn letter_key(c: char) -> KeyCode {
+    const KEYS: [KeyCode; 26] = [
+        KeyCode::KeyA,
+        KeyCode::KeyB,
+        KeyCode::KeyC,
+        KeyCode::KeyD,
+        KeyCode::KeyE,
+        KeyCode::KeyF,
+        KeyCode::KeyG,
+        KeyCode::KeyH,
+        KeyCode::KeyI,
+        KeyCode::KeyJ,
+        KeyCode::KeyK,
+        KeyCode::KeyL,
+        KeyCode::KeyM,
+        KeyCode::KeyN,
+        KeyCode::KeyO,
+        KeyCode::KeyP,
+        KeyCode::KeyQ,
+        KeyCode::KeyR,
+        KeyCode::KeyS,
+        KeyCode::KeyT,
+        KeyCode::KeyU,
+        KeyCode::KeyV,
+        KeyCode::KeyW,
+        KeyCode::KeyX,
+        KeyCode::KeyY,
+        KeyCode::KeyZ,
+    ];
+    KEYS[(c as u8).saturating_sub(b'a').min(25) as usize]
 }
 
 /// The menu box's height for `rows` rows of keys: the title, the rows, the
@@ -415,7 +513,8 @@ enum MenuChoice {
     Packs,
     /// Esc then I: other players' macro messages hidden or shown.
     IgnoreMacros,
-    /// Esc then B: your banner sent again, from its file.
+    /// Esc then E: your banner sent again, from its file. (It was B, which
+    /// is the Bots pack's key: #407.)
     Banner,
 }
 
@@ -437,7 +536,7 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
         'a' if online => Some(MenuChoice::Arenas),
         'p' => Some(MenuChoice::Packs),
         'i' => Some(MenuChoice::IgnoreMacros),
-        'b' => Some(MenuChoice::Banner),
+        'e' => Some(MenuChoice::Banner),
         d @ '1'..='8' => Some(MenuChoice::Ship(d as u8 - b'1')),
         _ => None,
     }
@@ -445,7 +544,9 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MenuChoice, flip_display, may_leave, menu_choice, menu_height, menu_keys, on_off};
+    use super::{
+        MenuChoice, flip_display, may_leave, menu_choice, menu_height, menu_keys, on_off, pack_rows,
+    };
     use crate::config::Display;
     use crate::game::input::{Action, InputState, Stroke};
     use crate::game::sandbox::Sandbox;
@@ -519,7 +620,7 @@ mod tests {
     /// below it.
     #[test]
     fn the_menu_fits_a_640_by_480_view() {
-        let keys = menu_keys(&Display::default(), true, true);
+        let keys = menu_keys(&Display::default(), true, true, &[]);
         // The ship column is eight ships, its heading and Spectator.
         let rows = keys.len().max(10);
         assert!(
@@ -646,12 +747,80 @@ mod tests {
             .collect()
     }
 
-    /// Esc+B with no banner set says where to set one, and puts the menu
+    /// #407: a pack keeps its own letter in the Esc menu when the menu
+    /// doesn't use it; otherwise, or for a key that isn't a letter, it gets
+    /// the first free letter.
+    #[test]
+    fn packs_get_their_own_letter_or_the_first_free_one() {
+        let e = |name: &str, key: &str| (name.to_string(), key.to_string());
+        let rows = pack_rows(
+            &[
+                e("Bots", "B"),
+                e("Voice Menu", "V"),
+                e("Quiz", "Q"),
+                e("Clock", "F7"),
+                e("Other bots", "B"),
+            ],
+            false,
+            true,
+        );
+        let letters: Vec<(char, &str)> = rows.iter().map(|(c, n, _)| (*c, n.as_str())).collect();
+        // Q is Quit, and B is the first pack's: those two get the first free
+        // letters (A is the arena list in a zone; B, C ... ).
+        assert_eq!(
+            letters,
+            vec![
+                ('b', "Bots"),
+                ('v', "Voice Menu"),
+                ('c', "Quiz"),
+                ('d', "Clock"),
+                ('g', "Other bots"),
+            ]
+        );
+        assert_eq!(rows[3].2, "F7", "the key the pack bound is kept");
+        // Offline, A is free.
+        assert_eq!(pack_rows(&[e("Clock", "F7")], false, false)[0].0, 'a');
+    }
+
+    /// #407: with the Bots pack running, the Esc menu lists "B = Bots", and
+    /// Esc then B opens its window (the pack takes the key capture) instead of
+    /// typing a b or sending a banner.
+    #[test]
+    fn esc_then_b_opens_the_bots_pack() {
+        let bots = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/bots");
+        let mut s = Sandbox::for_test();
+        s.load_local_pack(&bots);
+        let mut input = InputState::default();
+        s.update(&mut input);
+        assert!(s.pack_host.is_running("foundation.bots"));
+        let packs = s.pack_rows();
+        assert_eq!(packs, vec![('b', "Bots".to_string(), "B".to_string())]);
+        let rows = menu_keys(&s.display, false, false, &packs);
+        assert!(rows.iter().any(|(t, _)| t == " B = Bots"), "{rows:?}");
+        assert!(rows.iter().any(|(t, _)| t == " E = Set banner"));
+
+        input.press(Stroke::press(KeyCode::Escape));
+        s.update(&mut input);
+        input.release(KeyCode::Escape);
+        assert!(s.menu);
+        input.press(Stroke::press(KeyCode::KeyB).typing('b'));
+        s.update(&mut input);
+        assert!(!s.menu, "the menu is put away");
+        assert!(s.chat.input.is_empty(), "no b typed");
+        assert!(s.pack_host.capture_held(), "the Bots window has the keys");
+        assert!(
+            !shown(&s).iter().any(|l| l.contains("banner")),
+            "{:?}",
+            shown(&s)
+        );
+    }
+
+    /// Esc+E with no banner set says where to set one, and puts the menu
     /// away like the other letter rows.
     #[test]
-    fn esc_b_without_a_banner_says_where_to_set_one() {
+    fn esc_e_without_a_banner_says_where_to_set_one() {
         let (mut s, mut input) = menu_up();
-        input.press(Stroke::press(KeyCode::KeyB).typing('b'));
+        input.press(Stroke::press(KeyCode::KeyE).typing('e'));
         s.update(&mut input);
         assert!(!s.menu);
         assert!(
@@ -737,13 +906,13 @@ mod tests {
         got
     }
 
-    /// Esc+B sends the file's pixels, matched to the palette, as C2S `0x19`.
+    /// Esc+E sends the file's pixels, matched to the palette, as C2S `0x19`.
     #[test]
     fn esc_b_sends_the_files_pixels() {
         let (mut s, mut server, dir) = with_session_and_banner();
         let mut input = InputState::default();
         s.menu = true;
-        input.press(Stroke::press(KeyCode::KeyB).typing('b'));
+        input.press(Stroke::press(KeyCode::KeyE).typing('e'));
         s.update(&mut input);
         assert!(
             shown(&s).iter().any(|l| l.contains("Banner sent")),
@@ -913,7 +1082,8 @@ mod tests {
             Some(MenuChoice::IgnoreMacros)
         );
         assert_eq!(menu_choice('P', true, true), Some(MenuChoice::Packs));
-        assert_eq!(menu_choice('b', false, true), Some(MenuChoice::Banner));
+        assert_eq!(menu_choice('e', false, true), Some(MenuChoice::Banner));
+        assert_eq!(menu_choice('b', false, true), None, "B is free for packs");
         assert_eq!(
             menu_choice('9', false, false),
             None,

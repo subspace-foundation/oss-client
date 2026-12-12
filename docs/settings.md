@@ -114,7 +114,7 @@ It's a 12x8 PNG or BMP, under 64 KiB. A relative path is read from beside the se
 Each pixel is matched to the nearest of the game's 256 colours, and a see-through pixel becomes
 colour 0. A zone only takes a banner from a spectator, so the client sends yours to each arena
 while you're one: on entering if you come in as a spectator, otherwise the first time you switch
-to spectator there. Esc then B sends it again and says in the chat whether it went. A zone shows
+to spectator there. Esc then E sends it again and says in the chat whether it went. A zone shows
 your banner once you're in a ship, and may set rules on who can have one. There's no banner
 editor: draw the picture in any paint program.
 
@@ -136,7 +136,7 @@ a zone a few seconds after you enter an arena, unless the zone already holds it,
 keeps your banner under your name. A zone may keep fewer pictures than you sent (its
 `MaxFrames`, 8 unless it says otherwise): it then shows the first ones, and the client says so
 once. It keeps your whole strip for zones that allow more. A zone may also limit how often you
-change your banner. With Esc then B, the client offers it again.
+change your banner. With Esc then E, the client offers it again.
 
 In such a zone, banners can show in more places than the stat box: before a player's name on
 their chat lines, and after the name tag beside their ship. The zone says which places it
