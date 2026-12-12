@@ -166,6 +166,16 @@ pub(crate) fn game_ended(reason: Option<&str>) {
     let _ = js_game_ended(reason.map(str::to_owned));
 }
 
+/// Tells the page how far the way into the arena has got, for a loading
+/// screen of its own over the game's canvas: `stage` is `connect`, `signin`,
+/// `enter`, `download`, `prompt` (the zone waits on a question) or `playing`,
+/// `detail` the connecting screen's status line, and `percent` the downloads'
+/// progress, 0 to 100, or -1 when there is none to give. A page without the
+/// hook (`globalThis.ossLoadingStage`) is fine: nothing happens.
+pub(crate) fn loading_stage(stage: &str, detail: &str, percent: i32) {
+    let _ = js_loading_stage(stage.to_owned(), detail.to_owned(), percent);
+}
+
 /// Whether the browser asks for reduced motion (`prefers-reduced-motion`).
 /// A browser without `matchMedia` asks for nothing.
 pub(crate) fn reduced_motion() -> bool {
@@ -181,6 +191,8 @@ extern "C" {
     fn matches(this: &MediaQueryList) -> bool;
     #[wasm_bindgen(js_namespace = globalThis, js_name = ossGameEnded, catch)]
     fn js_game_ended(reason: Option<String>) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_namespace = globalThis, js_name = ossLoadingStage, catch)]
+    fn js_loading_stage(stage: String, detail: String, percent: i32) -> Result<(), JsValue>;
     #[wasm_bindgen(js_namespace = globalThis, js_name = ossPreviewStats, catch)]
     fn js_preview_stats(json: String) -> Result<(), JsValue>;
 }
