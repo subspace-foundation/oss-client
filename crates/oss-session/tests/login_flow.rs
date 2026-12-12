@@ -1419,6 +1419,51 @@ fn a_pack_is_downloaded_once_then_comes_from_the_cache() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// With fetching off, a session takes the grant but asks for no listed pack
+/// and loads none from the cache, even one it holds, and still flies.
+#[test]
+fn a_session_that_fetches_no_packs_asks_for_none_and_flies() {
+    let cache = std::env::temp_dir().join(format!("oss-pack-off-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let zip = pack_fixture("voice-menu.zip");
+    let sha = oss_session::pack::sha256(&zip);
+    oss_session::pack::PackCache::new(&cache)
+        .store(&sha, &zip)
+        .unwrap();
+    let mut zone = Zone {
+        caps_ack: Some(ack_listing(sha)),
+        pack_archives: vec![(sha, zip)],
+        ..Default::default()
+    };
+    let mut now = 1_000u64;
+    let mut server = vie_server();
+    let cfg = SessionConfig {
+        name: "packless".into(),
+        want_lvz: true,
+        ..Default::default()
+    };
+    let mut client = Session::new(cfg, now, 0x9AD);
+    client.set_pack_cache(Some(oss_session::pack::PackCache::new(&cache)));
+    client.set_fetch_packs(false);
+    let (mut playing, mut granted, mut packs) = (false, false, 0);
+    for _ in 0..600 {
+        for ev in step(&mut client, &mut server, &mut zone, &mut now) {
+            match ev {
+                SessionEvent::MapNeeded { .. } => client.download_map(),
+                SessionEvent::Playing => playing = true,
+                SessionEvent::ExtGranted { .. } => granted = true,
+                SessionEvent::PackReady { .. } | SessionEvent::PackFailed { .. } => packs += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(granted, "the extensions are still granted");
+    assert!(playing);
+    assert!(zone.pack_wants.is_empty(), "no PACK_WANT");
+    assert_eq!(packs, 0, "no pack loaded, cached or not");
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
 /// The pack hashes the client's `CAPS` listed.
 fn listed_packs(zone: &Zone) -> Vec<[u8; 32]> {
     let mut caps = zone.ext.iter().filter_map(|f| match &f.message {

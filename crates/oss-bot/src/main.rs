@@ -91,6 +91,10 @@ Options:
   --no-pack-list         Offer extensions without pack_list, as a client from
                          before it: the zone lists only the packs that fit in
                          its CAPS_ACK
+  --no-packs             Offer the extensions (faster position updates, larger
+                         datagrams) but download and run none of the zone's
+                         packs. An arena that requires a pack refuses the bot,
+                         as it refuses a classic client
   --duration <secs>      Disconnect after this long (default: run until Ctrl+C)
   --map-cache <dir>      Where downloaded maps are kept
   --pack-cache <dir>     Where downloaded packs are kept; a pack found there
@@ -210,6 +214,7 @@ struct Options {
     no_client_features: bool,
     no_extensions: bool,
     no_pack_list: bool,
+    no_packs: bool,
     manoeuvre: Option<Manoeuvre>,
     /// `--chase`, `--patrol` or `--guard`.
     behaviour: Option<Behaviour>,
@@ -302,6 +307,7 @@ fn parse_args(
         no_client_features: false,
         no_extensions: false,
         no_pack_list: false,
+        no_packs: false,
         manoeuvre: None,
         behaviour: None,
         fire_every: 0,
@@ -334,6 +340,7 @@ fn parse_args(
             "--no-client-features" => o.no_client_features = true,
             "--no-extensions" => o.no_extensions = true,
             "--no-pack-list" => o.no_pack_list = true,
+            "--no-packs" => o.no_packs = true,
             "--ship" => {
                 let v = value("--ship")?;
                 o.ship = if v.eq_ignore_ascii_case("spec") {
@@ -492,6 +499,9 @@ fn parse_args(
     }
     if o.server.is_empty() {
         return Err("--server is required".into());
+    }
+    if o.no_packs && !o.packs.is_empty() {
+        return Err("--pack does not go with --no-packs".into());
     }
     if o.behaviour.is_some() && o.manoeuvre.is_some() {
         return Err("--manoeuvre does not go with --chase, --patrol or --guard".into());
@@ -1508,6 +1518,7 @@ fn main() {
             session.trace_positions(true);
         }
         session.set_pack_cache(opts.pack_cache.clone().map(PackCache::new));
+        session.set_fetch_packs(!opts.no_packs);
         bots.push(Bot {
             label: name,
             session,
@@ -1776,6 +1787,20 @@ mod tests {
                 .no_pack_list
         );
         assert!(usage(&MechanismRegistry::builtin()).contains("\n  --no-pack-list "));
+    }
+
+    /// `--no-packs` keeps the extensions but runs no pack, so it refuses a
+    /// `--pack` to run.
+    #[test]
+    fn packs_can_be_switched_off_without_the_extensions() {
+        let o = parse("--server x:1 --no-packs").unwrap().unwrap();
+        assert!(o.no_packs && !o.no_extensions && !o.no_pack_list);
+        assert!(!parse("--server x:1").unwrap().unwrap().no_packs);
+        assert!(usage(&MechanismRegistry::builtin()).contains("\n  --no-packs "));
+        match parse("--server x:1 --no-packs --pack mine") {
+            Err(e) => assert!(e.contains("--no-packs"), "{e}"),
+            Ok(_) => panic!("--pack with --no-packs was taken"),
+        }
     }
 
     /// `--version` is the version, wherever it comes on the line, as `--help`

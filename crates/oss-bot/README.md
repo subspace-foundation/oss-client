@@ -48,6 +48,7 @@ takes every option below, and the list it prints is the one to trust. The main o
 | `--pack-cache <dir>` | keep downloaded packs here; a pack already there is not downloaded again |
 | `--key <secs>:<key>` | press a key for the packs' scripts that long after entering the arena (repeatable) |
 | `--no-extensions` | stay a classic client: ask for no packs |
+| `--no-packs` | keep the extensions (faster position updates, as players get) but download and run none of the zone's packs; an arena that requires a pack refuses the bot, as it refuses a classic client |
 | `--version` | print the program's name and version, and leave |
 
 `--chase`, `--patrol` and `--guard` (one at a time) fly the ship as a player would, by the arena's

@@ -964,6 +964,8 @@ pub struct Session {
     pack_settings: pack_settings::State,
     /// Where downloaded packs are kept ([`Session::set_pack_cache`]).
     pack_cache: Option<pack::PackCache>,
+    /// Whether the packs the zone lists are fetched ([`Session::set_fetch_packs`]).
+    fetch_packs: bool,
     /// Hashes asked for with `PACK_WANT` and not yet answered, with when
     /// they were asked for (ms, the session's clock), for the download time
     /// the session logs.
@@ -1105,6 +1107,7 @@ impl Session {
             commands: Default::default(),
             pack_settings: Default::default(),
             pack_cache: None,
+            fetch_packs: true,
             packs_wanted: Default::default(),
             packs_failed: Default::default(),
         }
@@ -2666,6 +2669,17 @@ impl Session {
         self.pack_cache = cache;
     }
 
+    /// Whether to fetch the packs the zone lists (the default). Off, the
+    /// session asks for no pack and loads none from the cache, so it raises
+    /// no [`SessionEvent::PackReady`]: for a program that wants the
+    /// extensions' movement (`position_rate`, `POS_EXT`, `max_datagram`)
+    /// without running the zone's packs, such as a bot. The zone still lists
+    /// its packs, and an arena that requires one refuses this session, as it
+    /// refuses a classic client. Set it before connecting.
+    pub fn set_fetch_packs(&mut self, on: bool) {
+        self.fetch_packs = on;
+    }
+
     /// After a grant: every listed pack, required ones first, comes from the
     /// cache when a checked copy is there and this session's `CAPS` listed
     /// it, and is asked for with one `PACK_WANT` otherwise. A cached pack that
@@ -2682,6 +2696,9 @@ impl Session {
 
     /// [`Session::fetch_packs`] for some of the listed packs.
     fn fetch_listed(&mut self, mut listed: Vec<ext::AckPack>) {
+        if !self.fetch_packs {
+            return;
+        }
         let offered: std::collections::BTreeSet<[u8; 32]> = self
             .ext_offer
             .as_ref()
