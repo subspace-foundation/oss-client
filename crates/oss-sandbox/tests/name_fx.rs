@@ -638,24 +638,23 @@ fn the_decoder_passes_the_spec_vectors() {
     assert_eq!(n, 19, "decode cases");
 }
 
-/// A short name's flames send up fewer embers, so its few pixels of fire
-/// aren't lost among sparks; a long name's send the most, 6 a burst.
+/// Flames are just the fire: no embers fly up from them, on a short name or
+/// a long one; the other effects keep their particles.
 #[test]
-fn a_short_names_flames_send_fewer_embers() {
-    for (w, most) in [(24.0, 1u32), (60.0, 3), (200.0, 6)] {
+fn flames_send_up_no_embers() {
+    for w in [24.0, 60.0, 200.0] {
         let mut r = Run::new(vec![pilot_w(2, 0.0, 0.0, w)]);
         r.ext(&entries(ALL, &[(2, 1)]));
         r.run(3000);
-        assert!(!r.burst_counts.is_empty(), "embers for a {w}-wide name");
+        assert!(r.drawn().contains(&2), "the flames are drawn");
         assert!(
-            r.burst_counts.iter().all(|&n| n >= 1 && n <= most),
-            "a {w}-wide name: {:?}",
-            r.burst_counts
-        );
-        assert!(
-            r.burst_counts.contains(&most),
-            "a {w}-wide name: {:?}",
+            r.bursts.is_empty(),
+            "no embers for a {w}-wide name: {:?}",
             r.burst_counts
         );
     }
+    let mut r = Run::new(vec![pilot_w(2, 0.0, 0.0, 60.0)]);
+    r.ext(&entries(ALL, &[(2, 2)]));
+    r.run(3000);
+    assert!(!r.bursts.is_empty(), "sparkles keep their glints");
 }

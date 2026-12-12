@@ -276,14 +276,8 @@ local function hash(a, b, c)
   return h - math.floor(h)
 end
 
+-- Flames (1) have none: just the fire, no embers flying above it.
 local BURSTS = {
-  [1] = function(b, k) -- embers rising from the flames
-    return { x = b.x + b.w * hash(k, CLOCK, 1), y = b.y - FLAME_RISE * 0.5, image = IMG.spark,
-      -- fewer on a short name, so its few pixels of fire aren't lost in sparks
-      count = math.max(1, math.min(6, math.floor(b.w / 18))), speed = { 25, 60 },
-      angle = { -2.1, -1.0 }, life = { 0.5, 1.0 },
-      scale = { 0.8, 0.2 }, color = '#ffb347', blend = 'add', gravity = -40 }
-  end,
   [2] = function(b, k) -- glints
     return { x = b.x + b.w * hash(k, CLOCK, 2), y = b.y + b.h * hash(k, CLOCK, 3),
       image = IMG.spark, count = 5, speed = { 10, 30 }, life = { 0.3, 0.7 },
@@ -366,7 +360,6 @@ local FLAME_BAND = { 8, 16 } -- a narrow band's width
 -- fire rises from the foot of the name and descenders hang below it. The band is drawn beneath
 -- the name, so the letters stay in front of the fire.
 local FLAME_BASE = 10
-FLAME_RISE = FLAME_H - FLAME_BASE -- how far it reaches above the label (a global, for the embers)
 -- How tall the flames stand at each column of the strip, 0 to 9: the mean
 -- over the 8 frames of the flames' height there (from the base to the
 -- topmost pixel), scaled from the strip's lowest column to its tallest

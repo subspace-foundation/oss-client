@@ -271,6 +271,11 @@ impl PackList {
                 cosmetic: false,
             };
             match self.row_mut(&p.pack.id) {
+                // The same version listed again after it failed: the session
+                // doesn't fetch a failed archive twice, so the row would sit
+                // at "fetching" for good. It stays failed.
+                Some(old)
+                    if matches!(old.state, State::Failed(_)) && old.version == row.version => {}
                 Some(old) => *old = row,
                 None => self.rows.push(row),
             }
@@ -544,6 +549,23 @@ mod tests {
                 sha256: [7; 32],
             },
         }
+    }
+
+    /// #409 review: the same version listed again after it failed stays
+    /// failed. The session won't fetch it again, so "fetching" would never end.
+    #[test]
+    fn a_failed_pack_listed_again_stays_failed() {
+        let mut list = PackList::default();
+        let l = listing("example.a", false, 1);
+        list.listed(std::slice::from_ref(&l));
+        list.failed(&l, "its hash didn't match");
+        list.listed(std::slice::from_ref(&l));
+        assert!(matches!(list.rows[0].state, State::Failed(_)));
+        // A new version is a new download.
+        let mut newer = l.clone();
+        newer.pack.version = [1, 3, 0];
+        list.listed(&[newer]);
+        assert_eq!(list.rows[0].state, State::Fetching);
     }
 
     fn pack(id: &str) -> Pack {
