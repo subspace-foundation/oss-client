@@ -335,6 +335,40 @@ struct Connecting {
     /// A question the zone has asked, drawn over the progress lines while it
     /// waits for an answer.
     prompt: Option<Prompt>,
+    /// What the browser page was last told about the way in.
+    told: Told,
+}
+
+/// Where the way into the arena has got, as the browser page is told it
+/// ([`crate::web::loading_stage`]): the stage's name (`prompt` while the zone
+/// waits on a question), the status line, and the downloads' progress as 0 to
+/// 100, or -1 when there is none to give.
+type LoadingNote = (&'static str, String, i32);
+
+fn loading_note(net: &Online, prompt_up: bool) -> LoadingNote {
+    let stage = if prompt_up { "prompt" } else { net.stage.key() };
+    let percent = net
+        .progress
+        .map_or(-1, |p| (p.clamp(0.0, 1.0) * 100.0).round() as i32);
+    (stage, net.status.clone(), percent)
+}
+
+/// The last [`LoadingNote`] the page was given, so each change is told once.
+#[derive(Default)]
+struct Told(Option<LoadingNote>);
+
+impl Told {
+    /// Tells the page `note` unless it is what the page was last told; whether
+    /// it was new. A native build has no page, and only keeps it.
+    fn tell(&mut self, note: LoadingNote) -> bool {
+        if self.0.as_ref() == Some(&note) {
+            return false;
+        }
+        #[cfg(target_arch = "wasm32")]
+        crate::web::loading_stage(note.0, &note.1, note.2);
+        self.0 = Some(note);
+        true
+    }
 }
 
 struct LoginScreen {
@@ -847,6 +881,7 @@ impl App {
                     atlas,
                     login: None,
                     prompt: None,
+                    told: Told::default(),
                 }))
             }
             Mode::Replay(path) => {
@@ -864,6 +899,7 @@ impl App {
                     atlas,
                     login: None,
                     prompt: None,
+                    told: Told::default(),
                 }))
             }
             Mode::Login(z) => {
@@ -1518,6 +1554,7 @@ impl App {
                                 atlas,
                                 login: Some(login),
                                 prompt: None,
+                                told: Told::default(),
                             }));
                         }
                         Err(e) => ls.login.error = Some(e),
@@ -1541,6 +1578,9 @@ impl App {
             if conn.prompt.is_none() && conn.net.registration {
                 conn.prompt = Some(Prompt::registration());
             }
+            // The browser page's loading screen follows the way in.
+            conn.told
+                .tell(loading_note(&conn.net, conn.prompt.is_some()));
             let strokes = self.input.take_strokes();
             self.input.take_edges();
             let clicked = std::mem::take(&mut self.clicked);
@@ -1671,6 +1711,9 @@ impl App {
                     s.banner_file = self.options.banner.clone();
                     s.banner_hold = self.options.banner_hold;
                     run.screen = Screen::Game(Box::new(s));
+                    // In: the page can take its loading screen down.
+                    #[cfg(target_arch = "wasm32")]
+                    crate::web::loading_stage("playing", "", 100);
                 }
                 Err(e) => return self.fail(event_loop, e),
             }
@@ -2164,6 +2207,39 @@ fn known_servers_path(o: &Options) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The page is told the stage, the status line and the download's percent,
+    /// `prompt` while the zone waits on a question, and each change once.
+    #[test]
+    fn the_page_hears_each_change_of_the_way_in_once() {
+        use crate::game::online::Stage;
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        let mut net = Online::detached(session);
+        let mut told = Told::default();
+        net.status = "Connecting...".into();
+        assert!(told.tell(loading_note(&net, false)));
+        assert_eq!(told.0, Some(("connect", "Connecting...".to_string(), -1)));
+        assert!(!told.tell(loading_note(&net, false)), "no repeats");
+
+        net.stage = Stage::SignIn;
+        assert!(told.tell(loading_note(&net, false)));
+        assert_eq!(told.0.as_ref().map(|n| n.0), Some("signin"));
+
+        // The zone offers to create the name: the box is up.
+        assert!(told.tell(loading_note(&net, true)));
+        assert_eq!(told.0.as_ref().map(|n| n.0), Some("prompt"));
+
+        net.stage = Stage::Download;
+        for (progress, percent) in [(0.0, 0), (0.416, 42), (1.0, 100)] {
+            net.progress = Some(progress);
+            assert!(told.tell(loading_note(&net, false)));
+            assert_eq!(
+                told.0.as_ref().map(|n| (n.0, n.2)),
+                Some(("download", percent))
+            );
+        }
+        assert!(!told.tell(loading_note(&net, false)), "no repeats");
+    }
 
     /// Between a browser's frames the game runs again once 4 ms have passed
     /// since it last ran, drawn or not, and sleeps until then otherwise.
