@@ -9,9 +9,8 @@ use oss_session::pack::Pack;
 use winit::keyboard::KeyCode;
 
 use super::Sandbox;
-use crate::game::chat;
 use crate::game::input::Stroke;
-use crate::game::pack_list::{Choice, Row, State, size_text};
+use crate::game::pack_list::{Choice, PackList, Row, State, size_text};
 use crate::game::view::{Canvas, color};
 use crate::gfx::Renderer;
 
@@ -93,6 +92,7 @@ impl Sandbox {
     pub(super) fn open_packs(&mut self) {
         self.sync_pack_zone();
         self.pack_list.open = true;
+        self.pack_list.select_first();
         self.pack_list.clear_armed = false;
         self.pack_list.clear_data_armed = false;
         self.pack_list.cache = crate::game::online::pack_cache().usage();
@@ -222,54 +222,85 @@ impl Sandbox {
             [0.0, 0.0, 0.0, 0.9],
         );
         c.text(r, 16.0, 16.0, color::YELLOW, "Packs (Esc closes)");
-        let mut y = 36.0;
-        let line = |r: &mut Renderer, y: &mut f32, colour: u32, text: &str| {
-            for part in chat::wrap(text, width, true) {
-                c.text(r, 16.0, *y, colour, &part);
-                *y += 12.0;
-            }
-        };
-        if self.pack_list.rows.is_empty() {
-            line(r, &mut y, color::WHITE, "This zone offers no packs.");
-        }
+        let list = &self.pack_list;
+        let top = 36.0;
+        // Three lines at the foot: the picked pack's details, its reason or
+        // the cache, and the keys.
         let bottom = c.view_h - 16.0 - 4.0 * 12.0;
-        for (i, row) in self.pack_list.rows.iter().enumerate() {
-            if y > bottom {
-                break;
+        if list.rows.is_empty() {
+            c.text(r, 16.0, top, color::WHITE, "This zone offers no packs.");
+        }
+        let lines = menu_lines(list);
+        let visible = (((bottom - top) / 12.0).max(1.0)) as usize;
+        let picked_line = lines
+            .iter()
+            .position(|l| *l == Line::Pack(list.selected))
+            .unwrap_or(0);
+        let first = first_shown(picked_line, visible, lines.len());
+        let name_w = name_width(list);
+        let mut y = top;
+        for line in lines.iter().skip(first).take(visible) {
+            match *line {
+                Line::Heading(text) => c.text(r, 16.0, y, color::DARK_RED, text),
+                Line::Gap => {}
+                Line::Pack(i) => {
+                    let row = &list.rows[i];
+                    let chosen = i == list.selected;
+                    let head = row_line(row, chosen, name_w);
+                    let colour = if chosen { color::YELLOW } else { color::WHITE };
+                    c.text(r, 16.0, y, colour, &truncate(&head, width));
+                    let x = 16.0 + head.chars().count() as f32 * 8.0;
+                    c.text(r, x, y, state_colour(&row.state), row.state_word());
+                }
             }
-            let chosen = i == self.pack_list.selected;
-            let saved = self.pack_host.saved_size(&row.pack_id) as u64;
-            let (head, mut detail) = row_lines(row, chosen);
-            if saved > 0 {
-                detail.push_str(&format!(", saved data {}", size_text(saved)));
-            }
-            line(
-                r,
-                &mut y,
-                if chosen { color::YELLOW } else { color::WHITE },
-                &head,
-            );
-            line(r, &mut y, state_colour(&row.state), &detail);
-            y += 4.0;
+            y += 12.0;
+        }
+        if first > 0 {
+            c.text(r, c.view_w - 40.0, top, color::WHITE, "^");
+        }
+        if first + visible < lines.len() {
+            c.text(r, c.view_w - 40.0, bottom - 12.0, color::WHITE, "v");
         }
 
-        let (n, bytes) = self.pack_list.cache;
-        let selected = self.pack_list.rows.get(self.pack_list.selected);
-        let cache = if let Some(row) = selected.filter(|_| self.pack_list.clear_data_armed) {
-            format!(
-                "Press D again to delete {}'s saved data for this zone.",
-                row.name
+        let selected = list.rows.get(list.selected);
+        let mut y = c.view_h - 16.0 - 3.0 * 12.0;
+        if let Some(row) = selected {
+            let saved = self.pack_host.saved_size(&row.pack_id) as u64;
+            c.text(
+                r,
+                16.0,
+                y,
+                color::WHITE,
+                &truncate(&detail_line(row, saved), width),
+            );
+        }
+        y += 12.0;
+        let (n, bytes) = list.cache;
+        let (colour, text) = if let Some(row) = selected.filter(|_| list.clear_data_armed) {
+            (
+                color::YELLOW,
+                format!(
+                    "Press D again to delete {}'s saved data for this zone.",
+                    row.name
+                ),
             )
-        } else if self.pack_list.clear_armed {
-            format!(
-                "Press C again to remove {n} cached pack(s) ({}). Packs in use keep running.",
-                size_text(bytes)
+        } else if list.clear_armed {
+            (
+                color::YELLOW,
+                format!(
+                    "Press C again to remove {n} cached pack(s) ({}). Packs in use keep running.",
+                    size_text(bytes)
+                ),
             )
+        } else if let Some(why) = selected.and_then(Row::reason) {
+            (color::RED, why)
         } else {
-            format!("Cache: {n} pack(s), {}.", size_text(bytes))
+            (
+                color::YELLOW,
+                format!("Cache: {n} pack(s), {}.", size_text(bytes)),
+            )
         };
-        let mut y = c.view_h - 16.0 - 2.0 * 12.0;
-        c.text(r, 16.0, y, color::YELLOW, &truncate(&cache, width));
+        c.text(r, 16.0, y, colour, &truncate(&text, width));
         y += 12.0;
         c.text(
             r,
@@ -284,39 +315,88 @@ impl Sandbox {
     }
 }
 
-/// A row's two lines: name, version, required or optional, size and where it
-/// came from; then its id, authors, mute and state.
-fn row_lines(row: &Row, chosen: bool) -> (String, String) {
+/// One line of the list: a group heading, the gap between groups, or a pack
+/// (its index in [`PackList::rows`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Line {
+    Heading(&'static str),
+    Gap,
+    Pack(usize),
+}
+
+/// The list as the menu draws it: "Required by this zone" and its packs,
+/// then "Optional" and its packs. A group with no packs has no heading.
+fn menu_lines(list: &PackList) -> Vec<Line> {
+    let order = list.display_order();
+    let (required, optional): (Vec<usize>, Vec<usize>) =
+        order.into_iter().partition(|&i| list.rows[i].required);
+    let mut lines = Vec::new();
+    if !required.is_empty() {
+        lines.push(Line::Heading("Required by this zone"));
+        lines.extend(required.into_iter().map(Line::Pack));
+    }
+    if !optional.is_empty() {
+        if !lines.is_empty() {
+            lines.push(Line::Gap);
+        }
+        lines.push(Line::Heading("Optional"));
+        lines.extend(optional.into_iter().map(Line::Pack));
+    }
+    lines
+}
+
+/// The first line to draw so that line `picked` shows in a window of
+/// `visible` lines out of `total`: the top, until the pick would fall off
+/// the bottom; then the pick on the last line shown.
+fn first_shown(picked: usize, visible: usize, total: usize) -> usize {
+    let visible = visible.max(1);
+    if total <= visible || picked < visible {
+        0
+    } else {
+        (picked + 1 - visible).min(total - visible)
+    }
+}
+
+/// The name column's width: the longest name, between 8 and 28 characters.
+fn name_width(list: &PackList) -> usize {
+    list.rows
+        .iter()
+        .map(|r| r.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .clamp(8, 28)
+}
+
+/// A pack's line, up to its state word: the marker, the name in its column
+/// (cut to fit) and the version. The state word is drawn after it in its
+/// own colour.
+fn row_line(row: &Row, chosen: bool, name_w: usize) -> String {
     let mark = if chosen { '>' } else { ' ' };
-    let kind = if row.required { "required" } else { "optional" };
-    let size = if row.size > 0 {
-        format!(", {}", size_text(row.size))
-    } else {
-        String::new()
-    };
-    let head = format!(
-        "{mark} {} {} ({kind}, {}{size})",
-        row.name,
-        row.version,
-        row.source_text()
-    );
-    let by = if row.authors.is_empty() {
-        String::new()
-    } else {
-        format!(" by {}", row.authors)
-    };
-    let muted = if row.muted { ", muted" } else { "" };
-    let letter = if row.letter_off {
-        ", no letter key"
-    } else {
-        ""
-    };
-    let detail = format!(
-        "    {}{by}: {}{muted}{letter}",
-        row.pack_id,
-        row.state_text()
-    );
-    (head, detail)
+    let name: String = row.name.chars().take(name_w).collect();
+    format!("  {mark}  {name:<name_w$}  {:<9} ", row.version)
+}
+
+/// The picked pack's details, for the line above the keys: its id, authors,
+/// size and source, and the player's switches when they are set.
+fn detail_line(row: &Row, saved: u64) -> String {
+    let mut parts = vec![row.pack_id.clone()];
+    if !row.authors.is_empty() {
+        parts.push(format!("by {}", row.authors));
+    }
+    if row.size > 0 {
+        parts.push(size_text(row.size));
+    }
+    parts.push(row.source_text().to_string());
+    if row.muted {
+        parts.push("muted".into());
+    }
+    if row.letter_off {
+        parts.push("no letter key".into());
+    }
+    if saved > 0 {
+        parts.push(format!("saved data {}", size_text(saved)));
+    }
+    format!("{}: {}", row.name, parts.join(", "))
 }
 
 fn state_colour(state: &State) -> u32 {
@@ -333,44 +413,118 @@ fn truncate(s: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::row_lines;
-    use crate::game::pack_list::{Row, Source, State};
+    use super::{Line, detail_line, first_shown, menu_lines, row_line};
+    use crate::game::pack_list::{PackList, Row, Source, State};
 
-    #[test]
-    fn a_row_says_what_the_pack_is_and_what_it_is_doing() {
-        let row = Row {
-            pack_id: "example.lights".into(),
+    fn row(id: &str, name: &str, required: bool, state: State) -> Row {
+        Row {
+            pack_id: id.into(),
             version: "0.2.1".into(),
-            name: "Lights".into(),
+            name: name.into(),
             authors: "A. Author".into(),
             size: 40 * 1024,
-            required: false,
+            required,
             pack_idx: 2,
             source: Source::Downloaded,
-            state: State::Off,
-            muted: true,
-            letter_off: false,
-            cosmetic: false,
-        };
-        let (head, detail) = row_lines(&row, true);
-        assert_eq!(head, "> Lights 0.2.1 (optional, downloaded, 40 KB)");
-        assert_eq!(detail, "    example.lights by A. Author: off, muted");
-
-        let fetching = Row {
-            name: "example.voice".into(),
-            authors: String::new(),
-            size: 0,
-            required: true,
-            source: Source::Zone,
-            state: State::Fetching,
+            state,
             muted: false,
             letter_off: false,
             cosmetic: false,
-            ..row
-        };
-        let (head, detail) = row_lines(&fetching, false);
-        assert_eq!(head, "  example.voice 0.2.1 (required, zone)");
-        assert_eq!(detail, "    example.lights: fetching");
+        }
+    }
+
+    /// #406: a pack is one line: name, version, then its state word.
+    #[test]
+    fn a_pack_is_one_line_of_name_version_and_state() {
+        let r = row("example.lights", "Lights", false, State::Off);
+        assert_eq!(row_line(&r, true, 8), "  >  Lights    0.2.1     ");
+        assert_eq!(r.state_word(), "off");
+        let long = row(
+            "x.y",
+            "A very long pack name indeed, too long",
+            false,
+            State::On,
+        );
+        assert_eq!(row_line(&long, false, 12), "     A very long   0.2.1     ");
+        for (state, word) in [
+            (State::Fetching, "fetching"),
+            (State::On, "on"),
+            (State::Off, "off"),
+            (State::Held, "held"),
+            (State::Stopped("x".into()), "stopped"),
+            (State::Failed("x".into()), "failed"),
+        ] {
+            assert_eq!(row("a", "A", false, state).state_word(), word);
+        }
+    }
+
+    /// #406: the details move to one line for the picked pack.
+    #[test]
+    fn the_picked_pack_has_one_detail_line() {
+        let mut r = row("example.lights", "Lights", false, State::Off);
+        assert_eq!(
+            detail_line(&r, 0),
+            "Lights: example.lights, by A. Author, 40 KB, downloaded"
+        );
+        r.muted = true;
+        r.letter_off = true;
+        r.authors.clear();
+        assert_eq!(
+            detail_line(&r, 4096),
+            "Lights: example.lights, 40 KB, downloaded, muted, no letter key, saved data 4.0 KB"
+        );
+        assert_eq!(r.reason(), None);
+        let failed = row("a", "A", true, State::Failed("hash mismatch".into()));
+        assert_eq!(failed.reason().as_deref(), Some("failed: hash mismatch"));
+    }
+
+    /// #406: required packs, then optional, under their headings; a group
+    /// with no packs has none, and Up/Down walk the drawn order.
+    #[test]
+    fn packs_are_grouped_and_up_down_follow_the_groups() {
+        let mut list = PackList::default();
+        list.rows = vec![
+            row("opt.a", "Opt A", false, State::On),
+            row("req.a", "Req A", true, State::On),
+            row("opt.b", "Opt B", false, State::Off),
+        ];
+        assert_eq!(
+            menu_lines(&list),
+            vec![
+                Line::Heading("Required by this zone"),
+                Line::Pack(1),
+                Line::Gap,
+                Line::Heading("Optional"),
+                Line::Pack(0),
+                Line::Pack(2),
+            ]
+        );
+        list.select_first();
+        assert_eq!(list.selected, 1, "the first drawn row");
+        list.select(1);
+        assert_eq!(list.selected, 0);
+        list.select(1);
+        assert_eq!(list.selected, 2);
+        list.select(1);
+        assert_eq!(list.selected, 2, "stays on the last");
+        list.select(-5);
+        assert_eq!(list.selected, 1);
+
+        list.rows.retain(|r| !r.required);
+        assert_eq!(
+            menu_lines(&list),
+            vec![Line::Heading("Optional"), Line::Pack(0), Line::Pack(1)]
+        );
+    }
+
+    /// #406: a list longer than the screen scrolls to keep the pick shown.
+    #[test]
+    fn a_long_list_scrolls_with_the_pick() {
+        assert_eq!(first_shown(3, 10, 30), 0);
+        assert_eq!(first_shown(9, 10, 30), 0);
+        assert_eq!(first_shown(10, 10, 30), 1);
+        assert_eq!(first_shown(29, 10, 30), 20);
+        assert_eq!(first_shown(5, 10, 6), 0, "all of it fits");
     }
 
     /// The chat lines shown now.
