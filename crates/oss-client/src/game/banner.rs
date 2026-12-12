@@ -43,7 +43,8 @@ pub fn runs(pixels: &[u8; BANNER_BYTES]) -> impl Iterator<Item = (usize, usize, 
 pub const MAX_FILE_BYTES: u64 = 64 * 1024;
 
 /// Reads a banner file, at most [`MAX_FILE_BYTES`] of it, and checks it is
-/// a PNG or BMP of 12x8 from its header before decoding it.
+/// a PNG or BMP of 12x8 from its header before decoding it, or a strip of
+/// up to 16 such frames side by side for an animated banner.
 pub fn read_file(path: &std::path::Path) -> Result<Image, String> {
     use std::io::Read;
     let shown = path.display();
@@ -61,9 +62,9 @@ pub fn read_file(path: &std::path::Path) -> Result<Image, String> {
     }
     let (w, h) = header_size(&data)
         .ok_or_else(|| format!("The banner {shown} isn't a PNG or BMP picture"))?;
-    if (w as usize, h as usize) != (BANNER_WIDTH, BANNER_HEIGHT) {
+    if frame_count(w, h).is_none() {
         return Err(format!(
-            "a banner is {BANNER_WIDTH}x{BANNER_HEIGHT} pixels; this picture is {w}x{h}"
+            "a banner is {BANNER_WIDTH}x{BANNER_HEIGHT} pixels, or up to 16 of them side by side; this picture is {w}x{h}"
         ));
     }
     oss_assets::decode_image(&data).map_err(|e| format!("The banner {shown} isn't a picture: {e}"))
@@ -83,27 +84,47 @@ fn header_size(data: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// The player's picture as a banner: it must be exactly 12×8, and each
-/// pixel becomes the nearest palette colour (a see-through pixel, index 0).
-pub fn from_image(img: &Image, palette: &Palette) -> Result<[u8; BANNER_BYTES], String> {
-    if (img.width as usize, img.height as usize) != (BANNER_WIDTH, BANNER_HEIGHT) {
-        return Err(format!(
-            "a banner is {BANNER_WIDTH}x{BANNER_HEIGHT} pixels; this picture is {}x{}",
+/// How many frames a `w`×`h` picture holds: 1 to [`banner_seq::MAX_FRAMES`]
+/// 12×8 frames side by side, or `None`.
+///
+/// [`banner_seq::MAX_FRAMES`]: super::banner_seq::MAX_FRAMES
+pub fn frame_count(w: u32, h: u32) -> Option<usize> {
+    let (w, h) = (w as usize, h as usize);
+    let n = w / BANNER_WIDTH;
+    (h == BANNER_HEIGHT
+        && w % BANNER_WIDTH == 0
+        && (1..=super::banner_seq::MAX_FRAMES).contains(&n))
+    .then_some(n)
+}
+
+/// The player's picture as banner frames: a 12×8 picture is one frame, a
+/// strip of them side by side is one frame each, left to right. Each pixel
+/// becomes the nearest palette colour (a see-through pixel, index 0).
+pub fn frames_from_image(
+    img: &Image,
+    palette: &Palette,
+) -> Result<Vec<[u8; BANNER_BYTES]>, String> {
+    let n = frame_count(img.width, img.height).ok_or_else(|| {
+        format!(
+            "a banner is {BANNER_WIDTH}x{BANNER_HEIGHT} pixels, or up to 16 of them side by side; this picture is {}x{}",
             img.width, img.height
-        ));
-    }
-    let mut out = [0u8; BANNER_BYTES];
-    for (i, px) in out.iter_mut().enumerate() {
-        let [r, g, b, a] = img
-            .pixel((i % BANNER_WIDTH) as u32, (i / BANNER_WIDTH) as u32)
-            .unwrap_or([0; 4]);
-        *px = if a < 128 {
-            0
-        } else {
-            nearest(palette, [r, g, b])
-        };
-    }
-    Ok(out)
+        )
+    })?;
+    Ok((0..n)
+        .map(|f| {
+            let mut out = [0u8; BANNER_BYTES];
+            for (i, px) in out.iter_mut().enumerate() {
+                let x = (f * BANNER_WIDTH + i % BANNER_WIDTH) as u32;
+                let [r, g, b, a] = img.pixel(x, (i / BANNER_WIDTH) as u32).unwrap_or([0; 4]);
+                *px = if a < 128 {
+                    0
+                } else {
+                    nearest(palette, [r, g, b])
+                };
+            }
+            out
+        })
+        .collect())
 }
 
 /// The palette index closest to `rgb`, the lowest on a tie.
@@ -151,12 +172,21 @@ mod tests {
             let [r, g, b] = p[(y * 12 + x + 10) as usize];
             [r, g, b, if (x, y) == (0, 0) { 0 } else { 255 }]
         });
-        let banner = from_image(&img, &p).unwrap();
+        let banner = frames_from_image(&img, &p).unwrap()[0];
         assert_eq!(banner[0], 0, "see-through");
         for (i, &px) in banner.iter().enumerate().skip(1) {
             assert_eq!(px as usize, i + 10, "pixel {i}");
         }
-        assert!(from_image(&picture(16, 16, |_, _| [0; 4]), &p).is_err());
+        assert!(frames_from_image(&picture(16, 16, |_, _| [0; 4]), &p).is_err());
+        assert!(
+            frames_from_image(&picture(204, 8, |_, _| [0; 4]), &p).is_err(),
+            "17 frames"
+        );
+        let strip = picture(36, 8, |x, _| [(x / 12) as u8 * 100, 0, 0, 255]);
+        let frames = frames_from_image(&strip, &p).unwrap();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[1][0], nearest(&p, [100, 0, 0]));
+        assert_eq!(frames[2][95], nearest(&p, [200, 0, 0]));
     }
 
     /// The bundled classic graphics carry the game's 256 colours, so a

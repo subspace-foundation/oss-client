@@ -24,6 +24,7 @@ use winit::keyboard::KeyCode;
 use super::art::{self, Art};
 use super::balls::{BallAction, BallPlayer, BallRules, Balls};
 use super::banner;
+use super::banner_seq::{self, Place};
 use super::chat::{self, ChatContext, ChatLog, ChatPlayer, Line, Message};
 use super::flags::{Flags, Toucher};
 use super::hud::{self, RadarCache};
@@ -219,6 +220,30 @@ pub struct Sandbox {
     /// This arena has not had your banner yet: it goes once you are a
     /// spectator, the only time a zone takes one.
     banner_due: bool,
+    /// Animated banners: the sequences this arena's zone sent, and where and
+    /// how they show.
+    pub(super) banners: banner_seq::Banners,
+    /// Your own sequence, from `[profile] banner` and `banner_hold`, once read.
+    pub(super) own_banner: Option<banner_seq::Sequence>,
+    /// How long each frame of your banner shows, in 10 ms units
+    /// (`[profile] banner_hold`).
+    pub banner_hold: u8,
+    /// The banners of each ready banner pack, by `pack_idx`, for form-2
+    /// sequences (spec page `banners`, "Banner packs").
+    pack_banners: std::collections::HashMap<
+        u16,
+        std::collections::BTreeMap<u16, oss_session::banner_pack::PackBanner>,
+    >,
+    /// Your own sequence is to be offered to the zone (`BANNER_SEQ_SET`)
+    /// once the zone has had time to send back the copy it holds.
+    own_seq_wait: bool,
+    /// When to compare your sequence with the zone's copy, in ms.
+    own_seq_due: Option<u32>,
+    /// Your sequence went to this zone without your asking (once a zone, so
+    /// a zone that refuses it is not asked again in every arena).
+    own_seq_sent: bool,
+    /// The player was told that this zone shows only part of their banner.
+    banner_cut_noted: bool,
     /// Keys the menu used this frame, which then drive nothing until let go.
     keys_taken: Vec<KeyCode>,
     /// `?ignore` and Esc+I: whose lines and which lines are hidden.
@@ -506,10 +531,14 @@ impl Sandbox {
         s.packs_enter_arena();
         for ev in early_chat {
             if let SessionEvent::Chat {
-                kind, name, text, ..
+                kind,
+                pid,
+                name,
+                text,
+                ..
             } = ev
             {
-                s.chat_message(kind, name, text);
+                s.chat_message(kind, pid, name, text);
             }
         }
         s.spectating = spectating;
@@ -666,6 +695,14 @@ impl Sandbox {
             display_changed: false,
             banner_file: None,
             banner_due: false,
+            banners: banner_seq::Banners::default(),
+            own_banner: None,
+            banner_hold: banner_seq::DEFAULT_HOLD,
+            pack_banners: std::collections::HashMap::new(),
+            own_seq_wait: false,
+            own_seq_due: None,
+            own_seq_sent: false,
+            banner_cut_noted: false,
             keys_taken: Vec::new(),
             chat_filters: chat::Filters::default(),
             centre_note: None,
@@ -731,6 +768,36 @@ impl Sandbox {
 
     pub(super) fn me(&self) -> &Ship {
         &self.world.ships[self.me_index()]
+    }
+
+    /// Keeps a ready pack's banners for form-2 sequences, and draws them for
+    /// players who already wear one.
+    fn add_pack_banners(&mut self, pack: &oss_session::pack::Pack, pack_idx: u16) {
+        let banners = pack.banners();
+        if banners.is_empty() {
+            return;
+        }
+        self.pack_banners.insert(pack_idx, banners);
+        let wearing: Vec<i16> = self
+            .net
+            .as_ref()
+            .map(|n| {
+                n.session
+                    .players()
+                    .map(|p| p.pid)
+                    .filter(|&pid| {
+                        matches!(
+                            n.session.banner_seq(pid),
+                            Some(oss_proto::ext::banners::Shown::Pack { pack_idx: i, .. })
+                                if u16::from(*i) == pack_idx
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        for pid in wearing {
+            self.refresh_banner(pid);
+        }
     }
 
     /// Decodes a ready pack's usable ship sheets for the atlas (spec page
@@ -1047,10 +1114,17 @@ impl Sandbox {
     }
 
     /// Adds a chat line that arrived (or was echoed) as chat type `kind`.
-    fn chat_message(&mut self, kind: u8, sender: Option<String>, text: impl Into<String>) {
+    fn chat_message(
+        &mut self,
+        kind: u8,
+        pid: i16,
+        sender: Option<String>,
+        text: impl Into<String>,
+    ) {
         let text = text.into();
         log::debug!("message: {text}");
-        self.chat.push(Message::received(kind, sender, text));
+        self.chat
+            .push(Message::received(kind, sender, text).by_player(pid));
     }
 
     /// Reads your banner's file (`[profile] banner`), matches it to the
@@ -1058,8 +1132,8 @@ impl Sandbox {
     /// sentence for the player.
     pub(super) fn send_banner(&mut self) -> Result<(), String> {
         let path = self.banner_file.as_deref().ok_or(
-            "No banner is set: put a 12x8 picture's file in the settings file, \
-             [profile] banner",
+            "No banner is set: put a 12x8 picture's file, or a strip of up to 16 of \
+             them for an animated one, in the settings file, [profile] banner",
         )?;
         let palette = self
             .art
@@ -1067,13 +1141,22 @@ impl Sandbox {
             .as_deref()
             .ok_or("The game's colours (tiles.bm2) are missing, so no banner can be made")?;
         let img = banner::read_file(path)?;
-        let pixels = banner::from_image(&img, palette)?;
+        let frames = banner::frames_from_image(&img, palette)?;
         let net = self
             .net
             .as_mut()
             .filter(|n| !n.is_replay())
             .ok_or("A banner goes to a zone, and there is none here")?;
-        net.session.set_banner(&pixels);
+        if net.session.animated_banners() {
+            // The whole sequence goes as BANNER_SEQ_SET, once the zone's own
+            // copy has had time to arrive. Not C2S 0x19 as well: a zone
+            // takes that as a still banner in place of the sequence.
+            self.own_seq_wait = true;
+        } else {
+            // Frame 0 is the classic banner, which every zone takes.
+            net.session.set_banner(&frames[0]);
+        }
+        self.own_banner = banner_seq::Sequence::new(self.banner_hold, frames);
         Ok(())
     }
 
@@ -1088,6 +1171,87 @@ impl Sandbox {
         self.banner_due = false;
         if let Err(e) = self.send_banner() {
             log::warn!("banner not sent: {e}");
+        }
+    }
+
+    /// How long after entering an arena (or choosing a banner) your sequence
+    /// waits for the zone's copy before it is offered: the zone sends the
+    /// arena's sequences, nearest players first, at up to 8 KiB a second.
+    const OWN_BANNER_WAIT_MS: u32 = 3000;
+
+    /// Draws `pid`'s banner from what the zone sent for them (`BANNER_SEQ`):
+    /// their sequence, a pack's banner, or (form 0, or a pack banner while
+    /// cosmetics are hidden or the pack is not here) their classic banner.
+    fn refresh_banner(&mut self, pid: i16) {
+        let shown = self.net.as_ref().and_then(|n| n.session.banner_seq(pid));
+        let seq = banner_seq::resolve(shown, self.cosmetics.hidden, |idx, id| {
+            self.pack_banners
+                .get(&idx)
+                .and_then(|b| b.get(&id))
+                .map(|b| (b.hold, b.frames.as_slice()))
+        });
+        self.banners.set(pid, seq);
+    }
+
+    /// [`Sandbox::refresh_banner`] for every player in the arena and every
+    /// banner drawn, as when "Show cosmetics" changes and pack banners show
+    /// or hide.
+    pub(super) fn refresh_banners(&mut self) {
+        let mut pids: BTreeSet<i16> = self.banners.pids().collect();
+        if let Some(n) = self.net.as_ref() {
+            pids.extend(n.session.players().map(|p| p.pid));
+        }
+        for pid in pids {
+            self.refresh_banner(pid);
+        }
+    }
+
+    /// Offers your sequence to the zone unless it already holds it (spec page
+    /// `banners`, "A player's own sequence in other zones"): its copy is your
+    /// sequence, or your sequence cut to its `MaxFrames`, or you wear one of
+    /// its banners. Where the zone sends no sequences (its options say not
+    /// animated), frame 0 goes as the classic banner (C2S `0x19`) instead, as
+    /// to a zone without the capability.
+    fn offer_own_banner(&mut self) {
+        let me = self.me_id as i16;
+        let (Some(own), Some(net)) = (self.own_banner.as_ref(), self.net.as_mut()) else {
+            return;
+        };
+        if !net.session.animated_banners() {
+            return;
+        }
+        if net.session.banner_options().is_some_and(|o| !o.animated) {
+            net.session.set_banner(&own.frames[0]);
+            return;
+        }
+        if !self.own_seq_sent
+            && banner_seq::should_offer(
+                own,
+                net.session.banner_seq(me),
+                net.session.banner_options(),
+            )
+            && net.session.set_banner_seq(own.hold, &own.frames)
+        {
+            self.own_seq_sent = true;
+        }
+    }
+
+    /// The zone's copy of your sequence came back: if it is cut short, tells
+    /// you once in this zone. Your full sequence is kept for other zones.
+    fn note_own_banner_cut(&mut self) {
+        if self.banner_cut_noted {
+            return;
+        }
+        let me = self.me_id as i16;
+        let (Some(own), Some(net)) = (self.own_banner.as_ref(), self.net.as_ref()) else {
+            return;
+        };
+        if let Some(n) = banner_seq::cut_to(own, net.session.banner_seq(me)) {
+            self.banner_cut_noted = true;
+            self.message(
+                format!("This zone shows the first {n} frames of your banner."),
+                color::YELLOW,
+            );
         }
     }
 
@@ -1109,7 +1273,7 @@ impl Sandbox {
         if let Some(from) = chat::private_sender(kind, name.as_deref(), &text) {
             self.chat.saw_private(&from);
         }
-        self.chat_message(kind, name, text);
+        self.chat_message(kind, pid, name, text);
     }
 
     /// A "killed by" line, where `?kill` has put them: the chat area, the
@@ -1869,7 +2033,7 @@ impl Sandbox {
                     self.pack_chat(kind, self.me_id as i16, &text);
                 }
                 if let Some(echo) = echo {
-                    self.chat_message(kind, Some(me_name.clone()), echo);
+                    self.chat_message(kind, self.me_id as i16, Some(me_name.clone()), echo);
                 }
             }
         }
@@ -2211,9 +2375,36 @@ impl Sandbox {
         now_ms: u32,
         sim_events: &mut Vec<Event>,
     ) {
+        if std::mem::take(&mut self.own_seq_wait) {
+            self.own_seq_due = Some(now_ms.wrapping_add(Self::OWN_BANNER_WAIT_MS));
+        }
+        if self
+            .own_seq_due
+            .is_some_and(|due| now_ms.wrapping_sub(due) < u32::MAX / 2)
+        {
+            self.own_seq_due = None;
+            self.offer_own_banner();
+        }
         for ev in events {
             match ev {
-                SessionEvent::EnteredArena { pid } => self.leave_arena(pid),
+                SessionEvent::EnteredArena { pid } => {
+                    self.banners.clear();
+                    self.leave_arena(pid);
+                }
+                SessionEvent::BannerOptions(o) => {
+                    self.banners.set_zone(banner_seq::ZoneOptions {
+                        animated: o.animated,
+                        chat: o.chat,
+                        over_ship: o.over_ship,
+                        max_frames: o.max_frames,
+                    });
+                }
+                SessionEvent::BannerSeqChanged(pid) => {
+                    self.refresh_banner(pid);
+                    if pid as u16 == self.me_id {
+                        self.note_own_banner_cut();
+                    }
+                }
                 SessionEvent::Playing if self.arena_change => {
                     self.arena_change = false;
                     self.enter_arena();
@@ -2238,6 +2429,7 @@ impl Sandbox {
                     }
                 }
                 SessionEvent::PlayerLeft(pid) => {
+                    self.banners.remove(pid);
                     let id = pid as u16;
                     self.pack_host.player_left(id);
                     self.attachments
@@ -2607,6 +2799,7 @@ impl Sandbox {
                         pack.manifest.version
                     );
                     self.add_pack_sheets(&pack, listing.pack_idx);
+                    self.add_pack_banners(&pack, listing.pack_idx);
                     if self.pack_list.ready(&listing, &pack, cached) {
                         self.start_pack(&pack, listing.pack_idx);
                         self.count_started(&pack.manifest.pack_id);
@@ -3621,6 +3814,7 @@ impl Sandbox {
 
     /// Queues the whole frame on the renderer and returns the starfield parameters.
     pub fn draw(&mut self, r: &mut Renderer) -> StarParams {
+        self.banners.player = banner_seq::PlayerOptions::from_display(&self.display);
         self.pacing.drawn(Instant::now());
         let alpha = self.acc.as_secs_f32() / TICK.as_secs_f32();
         let cam = self.camera(alpha);
@@ -3712,6 +3906,7 @@ impl Sandbox {
         if let Some(url) = self.link_prompt.clone() {
             draw_link_prompt(&ui, r, &url);
         }
+        self.banners.end_frame();
         StarParams {
             camera: [cam.0, cam.1],
             scale: c.scale,
@@ -3818,17 +4013,8 @@ impl Sandbox {
             };
             c.rect(r, mx + 1.0, my + 1.0, 5.0, 5.0, colour);
         }
-        if let (Some(palette), Some(net)) = (self.art.banner_palette.as_deref(), self.net.as_ref())
-        {
-            for &(pid, bx, by) in &l.banners {
-                let Some(pixels) = net.session.banner(pid) else {
-                    continue;
-                };
-                for (x, y, len, index) in banner::runs(pixels) {
-                    let colour = banner::colour(palette, index);
-                    c.rect(r, bx + x as f32, by + y as f32, len as f32, 1.0, colour);
-                }
-            }
+        for &(pid, bx, by) in &l.banners {
+            self.draw_banner(c, r, Place::List, pid, bx, by, 1.0, 0.0);
         }
         for t in &l.texts {
             let width = t.text.chars().count() as f32 * 8.0;
@@ -3838,6 +4024,51 @@ impl Sandbox {
                 statbox::Align::Center => (t.x - width / 2.0).floor(),
             };
             c.text(r, x, t.y, t.color, &t.text);
+        }
+    }
+
+    /// Draws `pid`'s banner at `place` with its top left at (`x`, `y`), each
+    /// banner pixel `scale` units: the frame of their sequence this moment,
+    /// or their classic banner. `dist` is how far a name tag is from the
+    /// camera, for the budget of animated banners. Nothing without the
+    /// game's colours or a banner.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw_banner(
+        &self,
+        c: &Canvas,
+        r: &mut Renderer,
+        place: Place,
+        pid: i16,
+        x: f32,
+        y: f32,
+        scale: f32,
+        dist: f32,
+    ) {
+        let (Some(palette), Some(net)) = (self.art.banner_palette.as_deref(), self.net.as_ref())
+        else {
+            return;
+        };
+        let t_ms = (f64::from(self.clock) * 1000.0) as u64;
+        let Some(pixels) = self
+            .banners
+            .frame(place, pid, net.session.banner(pid), t_ms)
+        else {
+            return;
+        };
+        self.banners.want(place, pid, dist);
+        for (bx, by, len, index) in banner::runs(pixels) {
+            if index == 0 {
+                continue;
+            }
+            let colour = banner::colour(palette, index);
+            c.rect(
+                r,
+                x + bx as f32 * scale,
+                y + by as f32 * scale,
+                len as f32 * scale,
+                scale,
+                colour,
+            );
         }
     }
 
@@ -3898,8 +4129,9 @@ impl Sandbox {
         }
         // Esc+F5 hides the log (the line being typed stays); the menu shows it
         // anyway, as it puts the whole log on screen.
+        let chat_banners = self.banners.shows(Place::Chat);
         let shown = if self.log_shown() {
-            self.chat.lines(width, rows)
+            self.chat.lines_with_banners(width, rows, chat_banners)
         } else {
             Vec::new()
         };
@@ -3908,6 +4140,13 @@ impl Sandbox {
         for line in shown.iter().rev() {
             if !line.prefix.is_empty() {
                 c.text(r, 4.0, y, line.prefix_color, &line.prefix);
+                // The banner sits 2 pixels before the name, in the slot the
+                // column gained for it.
+                if chat_banners && let Some(pid) = line.pid {
+                    let pad = line.prefix.chars().take_while(|&ch| ch == ' ').count();
+                    let name_x = 4.0 + pad as f32 * 8.0;
+                    self.draw_banner(c, r, Place::Chat, pid, name_x - 14.0, y + 2.0, 1.0, 0.0);
+                }
             }
             let x = 4.0 + line.prefix.chars().count() as f32 * 8.0;
             c.text(r, x, y, line.color, &line.text);
@@ -4351,6 +4590,28 @@ mod tests {
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
         s.cosmetics.hidden = true;
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
+    }
+
+    /// Changing "Show cosmetics" re-reads every player's banner from what the
+    /// zone sent, so a pack banner shows or hides at once; setting the same
+    /// value again changes nothing.
+    #[test]
+    fn show_cosmetics_refreshes_every_banner() {
+        let mut s = super::Sandbox::for_test();
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        s.net = Some(crate::game::online::Online::detached(session));
+        // A banner drawn before the change: this zone sent nothing for pid 4,
+        // so once re-read it is gone.
+        let stale = super::banner_seq::Sequence::new(20, vec![[7; 96]; 2]);
+        s.banners.set(4, stale.clone());
+        let same = s.cosmetics;
+        s.set_cosmetics(same);
+        assert_eq!(s.banners.get(4), stale.as_ref(), "no change, no refresh");
+        s.set_cosmetics(crate::config::Cosmetics {
+            hidden: !same.hidden,
+            ..same
+        });
+        assert_eq!(s.banners.get(4), None);
     }
 
     /// A one-shot key (portal, warp, a toggle) pressed in an update that runs
