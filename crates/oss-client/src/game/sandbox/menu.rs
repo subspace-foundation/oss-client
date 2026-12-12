@@ -362,8 +362,8 @@ fn menu_keys(
         ));
     }
     keys.push((
-        " E = Set banner".into(),
-        Stroke::press(KeyCode::KeyE).typing('e'),
+        " B = Set banner".into(),
+        Stroke::press(KeyCode::KeyB).typing('b'),
     ));
     keys.push((
         on_off(" I = Ignore macros", display.ignore_macros),
@@ -392,8 +392,10 @@ fn menu_keys(
 /// Each running pack's letter in the Esc menu (#407), given its `(name,
 /// key)` ([`crate::game::packs::Packs::menu_entries`]): the pack's own letter
 /// key when the menu doesn't use that letter, else (and for a key that isn't
-/// a letter, F7 say) the first letter neither the menu nor another pack
-/// uses. A pack is left out only when no letter is free.
+/// a letter, F7 say) the first letter, from E on ([`FREE_LETTERS`]), that
+/// neither the menu nor another pack uses. So the Bots pack, whose B is the
+/// menu's banner, is Esc then E. A pack is left out only when no letter is
+/// free.
 fn pack_rows(
     entries: &[(String, String)],
     has_news: bool,
@@ -414,7 +416,10 @@ fn pack_rows(
         }
     }
     for slot in letters.iter_mut().filter(|l| l.is_none()) {
-        if let Some(c) = ('a'..='z').find(|c| menu_free(*c) && !taken.contains(c)) {
+        if let Some(c) = FREE_LETTERS
+            .chars()
+            .find(|c| menu_free(*c) && !taken.contains(c))
+        {
             *slot = Some(c);
             taken.push(c);
         }
@@ -425,6 +430,11 @@ fn pack_rows(
         .filter_map(|((name, key), c)| Some((c?, name.clone(), key.clone())))
         .collect()
 }
+
+/// The order [`pack_rows`] hands out letters in when a pack can't have its
+/// own: from E, so the Bots pack (B, taken by the banner) lands on E, the
+/// maintainer's choice; A to D last.
+const FREE_LETTERS: &str = "efghjklmnrtuvwxyzabcd";
 
 /// The key code of a lower-case letter, for a pack row's click.
 fn letter_key(c: char) -> KeyCode {
@@ -513,8 +523,7 @@ enum MenuChoice {
     Packs,
     /// Esc then I: other players' macro messages hidden or shown.
     IgnoreMacros,
-    /// Esc then E: your banner sent again, from its file. (It was B, which
-    /// is the Bots pack's key: #407.)
+    /// Esc then B: your banner sent again, from its file.
     Banner,
 }
 
@@ -536,7 +545,7 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
         'a' if online => Some(MenuChoice::Arenas),
         'p' => Some(MenuChoice::Packs),
         'i' => Some(MenuChoice::IgnoreMacros),
-        'e' => Some(MenuChoice::Banner),
+        'b' => Some(MenuChoice::Banner),
         d @ '1'..='8' => Some(MenuChoice::Ship(d as u8 - b'1')),
         _ => None,
     }
@@ -765,28 +774,28 @@ mod tests {
             true,
         );
         let letters: Vec<(char, &str)> = rows.iter().map(|(c, n, _)| (*c, n.as_str())).collect();
-        // Q is Quit, and B is the first pack's: those two get the first free
-        // letters (A is the arena list in a zone; B, C ... ).
+        // B is the banner and Q is Quit: those packs, and the one whose key
+        // isn't a letter, get free letters from E on (F is the frame rate,
+        // I the macros).
         assert_eq!(
             letters,
             vec![
-                ('b', "Bots"),
+                ('e', "Bots"),
                 ('v', "Voice Menu"),
-                ('c', "Quiz"),
-                ('d', "Clock"),
-                ('g', "Other bots"),
+                ('g', "Quiz"),
+                ('h', "Clock"),
+                ('j', "Other bots"),
             ]
         );
         assert_eq!(rows[3].2, "F7", "the key the pack bound is kept");
-        // Offline, A is free.
-        assert_eq!(pack_rows(&[e("Clock", "F7")], false, false)[0].0, 'a');
+        assert_eq!(rows[0].2, "B", "Esc then E sends Bots its own B");
     }
 
-    /// #407: with the Bots pack running, the Esc menu lists "B = Bots", and
-    /// Esc then B opens its window (the pack takes the key capture) instead of
-    /// typing a b or sending a banner.
+    /// #407: with the Bots pack running, the Esc menu lists "E = Bots" (B
+    /// stays the banner), and Esc then E opens its window: the pack takes the
+    /// key capture, and nothing is typed or sent.
     #[test]
-    fn esc_then_b_opens_the_bots_pack() {
+    fn esc_then_e_opens_the_bots_pack() {
         let bots = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/bots");
         let mut s = Sandbox::for_test();
         s.load_local_pack(&bots);
@@ -794,19 +803,19 @@ mod tests {
         s.update(&mut input);
         assert!(s.pack_host.is_running("foundation.bots"));
         let packs = s.pack_rows();
-        assert_eq!(packs, vec![('b', "Bots".to_string(), "B".to_string())]);
+        assert_eq!(packs, vec![('e', "Bots".to_string(), "B".to_string())]);
         let rows = menu_keys(&s.display, false, false, &packs);
-        assert!(rows.iter().any(|(t, _)| t == " B = Bots"), "{rows:?}");
-        assert!(rows.iter().any(|(t, _)| t == " E = Set banner"));
+        assert!(rows.iter().any(|(t, _)| t == " E = Bots"), "{rows:?}");
+        assert!(rows.iter().any(|(t, _)| t == " B = Set banner"));
 
         input.press(Stroke::press(KeyCode::Escape));
         s.update(&mut input);
         input.release(KeyCode::Escape);
         assert!(s.menu);
-        input.press(Stroke::press(KeyCode::KeyB).typing('b'));
+        input.press(Stroke::press(KeyCode::KeyE).typing('e'));
         s.update(&mut input);
         assert!(!s.menu, "the menu is put away");
-        assert!(s.chat.input.is_empty(), "no b typed");
+        assert!(s.chat.input.is_empty(), "no e typed");
         assert!(s.pack_host.capture_held(), "the Bots window has the keys");
         assert!(
             !shown(&s).iter().any(|l| l.contains("banner")),
@@ -815,12 +824,12 @@ mod tests {
         );
     }
 
-    /// Esc+E with no banner set says where to set one, and puts the menu
+    /// Esc+B with no banner set says where to set one, and puts the menu
     /// away like the other letter rows.
     #[test]
-    fn esc_e_without_a_banner_says_where_to_set_one() {
+    fn esc_b_without_a_banner_says_where_to_set_one() {
         let (mut s, mut input) = menu_up();
-        input.press(Stroke::press(KeyCode::KeyE).typing('e'));
+        input.press(Stroke::press(KeyCode::KeyB).typing('b'));
         s.update(&mut input);
         assert!(!s.menu);
         assert!(
@@ -906,13 +915,13 @@ mod tests {
         got
     }
 
-    /// Esc+E sends the file's pixels, matched to the palette, as C2S `0x19`.
+    /// Esc+B sends the file's pixels, matched to the palette, as C2S `0x19`.
     #[test]
     fn esc_b_sends_the_files_pixels() {
         let (mut s, mut server, dir) = with_session_and_banner();
         let mut input = InputState::default();
         s.menu = true;
-        input.press(Stroke::press(KeyCode::KeyE).typing('e'));
+        input.press(Stroke::press(KeyCode::KeyB).typing('b'));
         s.update(&mut input);
         assert!(
             shown(&s).iter().any(|l| l.contains("Banner sent")),
@@ -1082,8 +1091,8 @@ mod tests {
             Some(MenuChoice::IgnoreMacros)
         );
         assert_eq!(menu_choice('P', true, true), Some(MenuChoice::Packs));
-        assert_eq!(menu_choice('e', false, true), Some(MenuChoice::Banner));
-        assert_eq!(menu_choice('b', false, true), None, "B is free for packs");
+        assert_eq!(menu_choice('b', false, true), Some(MenuChoice::Banner));
+        assert_eq!(menu_choice('e', false, true), None, "E is free for packs");
         assert_eq!(
             menu_choice('9', false, false),
             None,

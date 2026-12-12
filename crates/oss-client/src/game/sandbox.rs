@@ -215,7 +215,7 @@ pub struct Sandbox {
     /// A display switch was flipped; the app saves them.
     pub display_changed: bool,
     /// Your banner's file (`[profile] banner`), sent to each arena you enter
-    /// and with Esc+E.
+    /// and with Esc+B.
     pub banner_file: Option<std::path::PathBuf>,
     /// This arena has not had your banner yet: it goes once you are a
     /// spectator, the only time a zone takes one.
@@ -1163,7 +1163,7 @@ impl Sandbox {
     /// Sends your banner to this arena if it has not had it and you are a
     /// spectator: a zone refuses a banner from a player in a ship, so one
     /// who enters in a ship sends it on first going to spectator. Tried once
-    /// an arena; a failure goes to the log (Esc+E says it to the player).
+    /// an arena; a failure goes to the log (Esc+B says it to the player).
     pub(super) fn send_banner_if_due(&mut self) {
         if !self.banner_due || !self.spectating {
             return;
