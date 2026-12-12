@@ -175,13 +175,17 @@ impl Sandbox {
                 };
                 self.message(reply, color::GREEN);
             }
-            MenuChoice::Banner => match self.send_banner() {
-                Ok(()) => self.message(
-                    "Banner sent. A zone shows it once you are in a ship, if it allows banners",
-                    color::GREEN,
-                ),
-                Err(e) => self.message(e, color::GREEN),
-            },
+            MenuChoice::Banner => {
+                // Chosen now, so offered to this zone even if one went before.
+                self.own_seq_sent = false;
+                match self.send_banner() {
+                    Ok(()) => self.message(
+                        "Banner sent. A zone shows it once you are in a ship, if it allows banners",
+                        color::GREEN,
+                    ),
+                    Err(e) => self.message(e, color::GREEN),
+                }
+            }
         }
         true
     }

@@ -32,7 +32,12 @@ impl Sandbox {
     /// cosmetic packs that arrive later don't start); turning it on starts
     /// them again, except those the player turned off one by one.
     pub fn set_cosmetics(&mut self, cosmetics: crate::config::Cosmetics) {
+        let was_hidden = self.cosmetics.hidden;
         self.cosmetics = cosmetics;
+        if cosmetics.hidden != was_hidden {
+            // Pack banners (form 2) show only with cosmetics on.
+            self.refresh_banners();
+        }
         if cosmetics.hidden == self.pack_list.cosmetics_hidden {
             return;
         }

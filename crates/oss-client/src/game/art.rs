@@ -58,6 +58,9 @@ pub struct Art {
     pub rocket: Region,
     /// Powerball: normal, phased and trail frames, a third each.
     pub powerb: Region,
+    /// `spectate.bm2`: the 8×8 marks before a row of the stat box (the
+    /// selection arrow, a spectator's S, and both together first).
+    pub spectate: Region,
     /// Per-ship replacement sheets (`ship1`..`ship8` from LVZ files): region,
     /// and the width and height of its 40 frames, which need not be square.
     pub ship_sheets: [Option<(Region, u32, u32)>; 8],
@@ -358,6 +361,7 @@ pub fn load_full(
     art.empburst = sheet("empburst", false)?;
     art.rocket = sheet("rocket", false)?;
     art.powerb = sheet("powerb", false)?;
+    art.spectate = sheet("spectate", false)?;
     drop(sheet);
     for (k, slot) in art.ship_sheets.iter_mut().enumerate() {
         if let Some(img) = overrides.get(&format!("ship{}", k + 1))
@@ -449,6 +453,32 @@ mod tests {
         assert_eq!(lvz_ship_frame(1440, 36), Some((36, 36)));
         assert_eq!(lvz_ship_frame(4, 2), None);
         assert_eq!(lvz_ship_frame(0, 0), None);
+    }
+
+    /// The stat box's marks come from the bundled `spectate.bm2`, which
+    /// has a tile for each of them.
+    #[test]
+    fn the_stat_box_marks_are_in_the_atlas() {
+        use crate::game::statbox::{MARKER_TILE, Marker};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dirs = AssetDirs::locate(&oss_assets::AssetSearch {
+            dev_dir: Some(root.join("assets/classic")),
+            ..Default::default()
+        })
+        .expect("the bundled assets");
+        let (art, _, _) = load(&dirs, None).expect("atlas");
+        let tiles = art.spectate.frame_count(MARKER_TILE, MARKER_TILE);
+        for m in [
+            Marker::Selected,
+            Marker::Spectator,
+            Marker::SelectedSpectator,
+        ] {
+            assert!(m.tile() < tiles, "{m:?} has a tile");
+        }
+        assert_eq!(
+            art.spectate.frame(MARKER_TILE, MARKER_TILE, 0).w,
+            MARKER_TILE
+        );
     }
 
     /// The example Big Ship pack's sheet goes into the atlas under its
