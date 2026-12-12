@@ -257,7 +257,7 @@ impl Sandbox {
             "7 = Lancaster",
             "8 = Shark",
         ];
-        let m = self.lay_out_menu(c.view_w);
+        let m = self.lay_out_menu(c.view_w, c.view_h);
         let (x, y, w) = (m.x, m.y, m.w);
         c.panel(r, x, y, w, m.h);
         c.text_center(r, x + w / 2.0, y + 1.0, color::GREEN, "-= Menu =-");
@@ -268,8 +268,10 @@ impl Sandbox {
         }
         // The ships sit at column 26 of the box, where the original puts them, with
         // their heading in dark red and spectator under the eighth.
+        // A view too short for the whole ship column shows its first rows
+        // (the keys still work).
         let ship_x = x + 2.0 + MENU_HALF;
-        for (i, line) in ships.iter().enumerate() {
+        for (i, line) in ships.iter().enumerate().take(m.ships) {
             let colour = if i == 0 {
                 color::DARK_RED
             } else {
@@ -277,7 +279,13 @@ impl Sandbox {
             };
             c.text(r, ship_x, row_y(i), colour, line);
         }
-        c.text(r, ship_x, row_y(ships.len()), color::WHITE, "S = Spectator");
+        if m.ships == SHIP_ROWS {
+            c.text(r, ship_x, row_y(ships.len()), color::WHITE, "S = Spectator");
+        }
+        // Rows the key column has no room for, under Spectator (#428).
+        for (i, line) in m.more.iter().enumerate() {
+            c.text(r, ship_x, row_y(m.ships + i), color::WHITE, line);
+        }
         c.text(
             r,
             x + 2.0,
@@ -297,21 +305,24 @@ impl Sandbox {
     /// Where the menu goes in a view this wide, its key column, and where
     /// each row answers a click: fills `menu_spots`, so a row can never be
     /// somewhere other than where it is drawn.
-    fn lay_out_menu(&mut self, view_w: f32) -> MenuBox {
+    fn lay_out_menu(&mut self, view_w: f32, view_h: f32) -> MenuBox {
         let packs = self.pack_rows();
         let keys = menu_keys(&self.display, self.online(), !self.news.is_empty(), &packs);
+        let y = 4.0;
+        let fit = menu_rows_fit(view_h - y);
+        let (keys, more) = menu_columns(keys, fit);
         // Spectator is a row under the eight ships, and it is there whether or
         // not there is a zone: "there's no spectator mode anywhere in the game
         // options menu" was the row being hidden offline, which is where the
-        // lead was.
-        let rows = keys.len().max(10);
+        // lead was. Only a view too short for the ship column cuts it.
+        let ships = SHIP_ROWS.min(fit);
+        let rows = keys.len().max(ships + more.len());
         // 40 characters across, as the original's longest line is, and up at the
         // top of the screen: the menu puts the whole message log on screen beneath
         // it, which is the point of it being out of the way (nullspace keeps the
         // same `(centred, y = 3)`).
         let w = 40.0 * 8.0;
         let x = ((view_w - w) / 2.0).floor();
-        let y = 4.0;
         let row_y = |i: usize| menu_row_y(y, i);
         self.menu_spots.clear();
         for (i, (_, spot)) in keys.iter().enumerate() {
@@ -321,19 +332,33 @@ impl Sandbox {
         // The eight ships, by the digit the menu already answers to, and
         // spectator under them.
         let ship_x = x + 2.0 + MENU_HALF;
-        for (i, key) in Self::SHIP_DIGITS.iter().enumerate() {
+        for (i, key) in Self::SHIP_DIGITS
+            .iter()
+            .enumerate()
+            .take(ships.saturating_sub(1))
+        {
             let digit = char::from_digit(i as u32 + 1, 10).unwrap_or('1');
             self.menu_spots.push((
                 Rect::new(ship_x - 2.0, row_y(i + 1) - 1.0, w - MENU_HALF, 12.0),
                 Spot::Key(Stroke::press(*key).typing(digit)),
             ));
         }
-        self.menu_spots.push((
-            Rect::new(ship_x - 2.0, row_y(9) - 1.0, w - MENU_HALF, 12.0),
-            Spot::Key(Stroke::press(KeyCode::KeyS).typing('s')),
-        ));
+        if ships == SHIP_ROWS {
+            self.menu_spots.push((
+                Rect::new(ship_x - 2.0, row_y(9) - 1.0, w - MENU_HALF, 12.0),
+                Spot::Key(Stroke::press(KeyCode::KeyS).typing('s')),
+            ));
+        }
+        for (i, (_, spot)) in more.iter().enumerate() {
+            self.menu_spots.push((
+                Rect::new(ship_x - 2.0, row_y(ships + i) - 1.0, w - MENU_HALF, 12.0),
+                spot.clone(),
+            ));
+        }
         MenuBox {
             keys: keys.into_iter().map(|(t, _)| t).collect(),
+            more: more.into_iter().map(|(t, _)| t).collect(),
+            ships,
             rows,
             x,
             y,
@@ -424,9 +449,82 @@ pub(super) enum Spot {
     Pack(String),
 }
 
+/// The rows the ship column uses: its heading, the eight ships and
+/// Spectator.
+const SHIP_ROWS: usize = 10;
+
+/// How many characters a row under Spectator has: the ship column's width.
+const SHIP_COLUMN: usize = 14;
+
+/// How many rows of keys a menu box this high has room for, with its title,
+/// its two lines at the foot and the bottom edge; at least one. (The client
+/// sets no smallest view: at scale 8 a 1080-pixel screen is a 135-pixel view.)
+fn menu_rows_fit(height: f32) -> usize {
+    let mut rows = 1;
+    while menu_height(rows + 1) <= height {
+        rows += 1;
+    }
+    rows
+}
+
+/// A menu row: its text and what a click on it does.
+pub(super) type MenuRow = (String, Spot);
+
+/// The key column and the rows under Spectator (#428), for a box with room
+/// for `fit` rows. The key column keeps the client's own rows, then packs,
+/// down to the box's foot; what is past them goes under the ship column (as
+/// much of it as `fit` leaves), its text cut to that column. When even that
+/// runs out, the last row says how many more there are: P opens the packs
+/// menu, where every pack is, and F1 the help, where every key is, when a
+/// row of the client's own is hidden too. That row is under Spectator, or the
+/// key column's last when nothing fits there, so the box never runs past
+/// `fit` rows and a hidden row is never hidden silently.
+fn menu_columns(keys: Vec<MenuRow>, fit: usize) -> (Vec<MenuRow>, Vec<MenuRow>) {
+    let fit = fit.max(1);
+    let mut left = keys;
+    if left.len() <= fit {
+        return (left, Vec::new());
+    }
+    let mut over = left.split_off(fit);
+    let room = fit - SHIP_ROWS.min(fit);
+    let cut = |t: &str| t.chars().take(SHIP_COLUMN).collect::<String>();
+    if over.len() <= room {
+        return (left, over.into_iter().map(|(t, s)| (cut(&t), s)).collect());
+    }
+    let mut right: Vec<MenuRow> = Vec::new();
+    if room > 0 {
+        let rest = over.split_off(room - 1);
+        right = over.into_iter().map(|(t, s)| (cut(&t), s)).collect();
+        over = rest;
+    } else if let Some(last) = left.pop() {
+        over.insert(0, last);
+    }
+    let packs_only = over.iter().all(|(_, s)| matches!(s, Spot::Pack(_)));
+    let (label, stroke) = if packs_only {
+        ("P", Stroke::press(KeyCode::KeyP).typing('p'))
+    } else {
+        ("F1", Stroke::press(KeyCode::F1))
+    };
+    let more = (
+        cut(&format!("+{} more ({label})", over.len())),
+        Spot::Key(stroke),
+    );
+    if room > 0 {
+        right.push(more);
+    } else {
+        left.push(more);
+    }
+    (left, right)
+}
+
 /// The menu as [`Sandbox::lay_out_menu`] placed it.
 struct MenuBox {
     keys: Vec<String>,
+    /// Rows under Spectator, when the key column is full.
+    more: Vec<String>,
+    /// How many of the ship column's rows (heading, eight ships, Spectator)
+    /// the view has room for.
+    ships: usize,
     rows: usize,
     x: f32,
     y: f32,
@@ -586,8 +684,9 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FREE_LETTERS, MenuChoice, PackRow, Spot, flip_display, may_leave, menu_choice, menu_height,
-        menu_keys, on_off, pack_rows,
+        FREE_LETTERS, MENU_HALF, MenuChoice, MenuRow, PackRow, SHIP_COLUMN, SHIP_ROWS, Spot,
+        flip_display, may_leave, menu_choice, menu_columns, menu_height, menu_keys, menu_row_y,
+        menu_rows_fit, on_off, pack_rows,
     };
     use crate::config::Display;
     use crate::game::input::{Action, InputState, Stroke};
@@ -669,6 +768,106 @@ mod tests {
             4.0 + menu_height(rows) <= 480.0 / 2.0,
             "{rows} rows are {} high",
             menu_height(rows)
+        );
+    }
+
+    /// `n` pack rows, as [`menu_keys`] makes them.
+    fn many_packs(n: usize) -> Vec<PackRow> {
+        let entries: Vec<_> = (0..n)
+            .map(|i| {
+                entry(
+                    &format!("example.p{i:02}"),
+                    &format!("Pack number {i:02}"),
+                    "F7",
+                )
+            })
+            .collect();
+        pack_rows(&entries)
+    }
+
+    /// #428: with a few packs nothing moves: they stay in the key column.
+    #[test]
+    fn a_few_packs_stay_in_the_key_column() {
+        let keys = menu_keys(&Display::default(), true, true, &many_packs(3));
+        let n = keys.len();
+        let (left, more) = fits(keys, 480.0);
+        assert_eq!((left.len(), more.len()), (n, 0));
+    }
+
+    /// Checks one layout of `keys` in a view `h` high: the box fits, rows
+    /// under Spectator fit their column, and every row is drawn or counted
+    /// by a last "+N more" row, which names P when only packs are hidden.
+    fn fits(keys: Vec<MenuRow>, h: f32) -> (Vec<MenuRow>, Vec<MenuRow>) {
+        let all = keys.clone();
+        let fit = menu_rows_fit(h - 4.0);
+        let (left, more) = menu_columns(keys, fit);
+        let rows = left.len().max(SHIP_ROWS.min(fit) + more.len());
+        assert!(rows <= fit, "{h}: {rows} rows, room for {fit}");
+        assert!(4.0 + menu_height(rows) <= h, "{h}: {rows} rows");
+        assert!(more.iter().all(|(t, _)| t.chars().count() <= SHIP_COLUMN));
+        let rest: Vec<_> = left
+            .iter()
+            .chain(&more)
+            .filter(|(t, _)| t.starts_with('+'))
+            .collect();
+        let shown: Vec<&Spot> = left
+            .iter()
+            .chain(&more)
+            .filter(|(t, _)| !t.starts_with('+'))
+            .map(|(_, spot)| spot)
+            .collect();
+        let hidden: Vec<&(String, Spot)> = all
+            .iter()
+            .filter(|(_, spot)| !shown.contains(&spot))
+            .collect();
+        match rest.as_slice() {
+            [] => assert!(hidden.is_empty(), "{h}: {hidden:?} hidden silently"),
+            [(t, spot)] => {
+                let packs = hidden.iter().all(|(_, spot)| matches!(spot, Spot::Pack(_)));
+                let (key, stroke) = if packs {
+                    ("P", Stroke::press(KeyCode::KeyP).typing('p'))
+                } else {
+                    ("F1", Stroke::press(KeyCode::F1))
+                };
+                let want: String = format!("+{} more ({key})", hidden.len())
+                    .chars()
+                    .take(SHIP_COLUMN)
+                    .collect();
+                assert_eq!(*t, want, "{h}");
+                assert_eq!(*spot, Spot::Key(stroke));
+            }
+            more => panic!("{h}: {more:?}"),
+        }
+        (left, more)
+    }
+
+    /// #428: however many packs there are, the menu fits the view, down to
+    /// one row high (the client sets no smallest view; 135 is a 1080-pixel
+    /// screen at scale 8): the key column stops at the box's foot, the rest
+    /// go under Spectator, and a hidden row is always counted by a last
+    /// "+N more" row, never dropped.
+    #[test]
+    fn the_menu_fits_any_view_with_many_packs() {
+        for h in [480.0, 400.0, 240.0, 170.0, 168.0, 135.0, 100.0, 60.0] {
+            for n in [0, 8, 21, 22, 40, 60] {
+                for (online, news) in [(true, true), (false, false)] {
+                    let keys = menu_keys(&Display::default(), online, news, &many_packs(n));
+                    fits(keys, h);
+                }
+            }
+        }
+    }
+
+    /// #428: at 640x480 only packs go past the key column, and "+N more"
+    /// opens the packs menu.
+    #[test]
+    fn the_menu_fits_a_640_by_480_view_with_many_packs() {
+        let keys = menu_keys(&Display::default(), true, true, &many_packs(60));
+        let (left, more) = fits(keys, 480.0);
+        assert!(left.iter().all(|(t, _)| !t.starts_with('+')));
+        assert!(
+            more.last().is_some_and(|(t, _)| t.ends_with("more (P)")),
+            "{more:?}"
         );
     }
 
@@ -963,7 +1162,7 @@ mod tests {
     #[test]
     fn a_click_on_a_pack_row_opens_that_pack() {
         let (mut s, _input) = bots_menu_up();
-        s.lay_out_menu(640.0);
+        s.lay_out_menu(640.0, 480.0);
         let rect = s
             .menu_spots
             .iter()
@@ -973,6 +1172,128 @@ mod tests {
         assert_eq!(s.click(rect.x + 4.0, rect.y + rect.h / 2.0), None);
         assert!(!s.menu, "the menu is put away");
         assert!(s.pack_host.capture_held(), "the Bots window has the keys");
+    }
+
+    /// `n` running packs, `example.p00` up, each printing which it is when
+    /// its menu key reaches it, and the Esc menu up.
+    fn crowded_menu_up(n: usize) -> (Sandbox, InputState) {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/bots");
+        let base = oss_session::pack::load_local(&dir).expect("a pack to start from");
+        let mut s = Sandbox::for_test();
+        for i in 0..n {
+            let id = format!("example.p{i:02}");
+            let source = format!(
+                "function on_load() oss.bind_menu_key('F7') end\n\
+                 function on_ui_event(ev)\n\
+                   if ev.kind == 'key' and ev.down then print('opened {id}') end\n\
+                 end"
+            );
+            let mut pack = base.clone();
+            pack.manifest.pack_id = id;
+            pack.manifest.name = format!("Pack number {i:02}");
+            pack.files = std::collections::BTreeMap::from([(
+                "scripts/main.lua".to_string(),
+                source.into_bytes(),
+            )]);
+            pack.entry = Some("scripts/main.lua".into());
+            s.pack_host.start(&pack, 10 + i as u16, Default::default());
+        }
+        let mut input = InputState::default();
+        s.update(&mut input);
+        assert_eq!(s.pack_rows().len(), n, "every pack has a menu");
+        input.press(Stroke::press(KeyCode::Escape));
+        s.update(&mut input);
+        input.release(KeyCode::Escape);
+        assert!(s.menu);
+        (s, input)
+    }
+
+    fn opened(s: &Sandbox) -> Vec<String> {
+        s.pack_host
+            .console_text()
+            .into_iter()
+            .filter(|l| l.contains("opened"))
+            .collect()
+    }
+
+    /// The middle of the row drawn under Spectator whose text starts with
+    /// `text`, in a 640x240 view: 13 rows of the client's own, three packs in
+    /// the key column, five under Spectator and "+4 more (P)". Found from
+    /// where [`Sandbox::draw_menu`] draws it, so a click there tests that the
+    /// clickable rows match the drawn ones.
+    fn drawn_at(s: &mut Sandbox, text: &str) -> (f32, f32) {
+        let m = s.lay_out_menu(640.0, 240.0);
+        let i = m
+            .more
+            .iter()
+            .position(|t| t.starts_with(text))
+            .unwrap_or_else(|| panic!("no row {text:?} under Spectator: {:?}", m.more));
+        let x = m.x + 2.0 + MENU_HALF + 4.0;
+        (x, menu_row_y(m.y, m.ships + i) + 6.0)
+    }
+
+    /// #428: a pack moved under Spectator still opens by a click on its row
+    /// and by its letter.
+    #[test]
+    fn a_pack_under_spectator_opens_by_click_and_by_key() {
+        let (mut s, mut input) = crowded_menu_up(12);
+        let (x, y) = drawn_at(&mut s, " K = Pack");
+        assert_eq!(s.click(x, y), None);
+        assert!(!s.menu, "the menu is put away");
+        s.update(&mut input);
+        assert!(
+            opened(&s).iter().any(|l| l.ends_with("opened example.p04")),
+            "{:?}",
+            opened(&s)
+        );
+
+        // By its letter: the fifth free one, k.
+        let (mut s, mut input) = crowded_menu_up(12);
+        let rows = s.pack_rows();
+        let letter = rows
+            .iter()
+            .find(|p| p.id == "example.p04")
+            .and_then(|p| p.letter);
+        assert_eq!(letter, Some('k'));
+        input.press(Stroke::press(KeyCode::KeyK).typing('k'));
+        s.update(&mut input);
+        input.release(KeyCode::KeyK);
+        s.update(&mut input);
+        assert!(!s.menu);
+        assert!(
+            opened(&s).iter().any(|l| l.ends_with("opened example.p04")),
+            "{:?}",
+            opened(&s)
+        );
+    }
+
+    /// #428: "+N more (P)" opens the packs menu, by a click and by P, and
+    /// no pack hears it.
+    #[test]
+    fn plus_more_opens_the_packs_menu_by_click_and_by_key() {
+        let p = Spot::Key(Stroke::press(KeyCode::KeyP).typing('p'));
+        let (mut s, mut input) = crowded_menu_up(12);
+        let m = s.lay_out_menu(640.0, 240.0);
+        assert_eq!(
+            m.more.last().map(String::as_str),
+            Some("+4 more (P)"),
+            "{:?}",
+            m.more
+        );
+        let (x, y) = drawn_at(&mut s, "+4 more");
+        // A click on a key row is that keystroke, for the input queue.
+        let stroke = s.click(x, y).expect("the row is a keystroke");
+        assert_eq!(Spot::Key(stroke), p);
+        input.press(stroke);
+        s.update(&mut input);
+        assert!(s.pack_list.open, "the packs menu is up");
+        assert!(opened(&s).is_empty(), "{:?}", opened(&s));
+
+        let (mut s, mut input) = crowded_menu_up(12);
+        input.press(Stroke::press(KeyCode::KeyP).typing('p'));
+        s.update(&mut input);
+        assert!(s.pack_list.open, "the packs menu is up");
+        assert!(opened(&s).is_empty(), "{:?}", opened(&s));
     }
 
     /// Esc+B with no banner set says where to set one, and puts the menu
