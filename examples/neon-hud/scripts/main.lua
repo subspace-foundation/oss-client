@@ -55,7 +55,6 @@ function on_load()
       break
     end
   end
-  print('Neon HUD: ' .. (KEY and (KEY .. ' plays a pretend kill') or 'no free key for the preview'))
   timer.every(STEP * 1000, step)
 end
 

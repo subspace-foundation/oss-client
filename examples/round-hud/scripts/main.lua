@@ -178,7 +178,6 @@ function on_load()
       break
     end
   end
-  print('Round HUD: ' .. (KEY and (KEY .. ' starts a preview round') or 'no free key for the preview'))
 end
 
 local function my_freq()

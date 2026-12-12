@@ -24,7 +24,6 @@ function on_load()
       break
     end
   end
-  print('Zone Commands: ' .. (KEY and ('press ' .. KEY) or 'no free key to open it'))
 end
 
 -- The byte just past the first n characters of s, or nil if s is no longer

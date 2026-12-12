@@ -43,7 +43,6 @@ function on_load()
       break
     end
   end
-  print('Fireworks: ' .. (KEY and (KEY .. ' sends up a show') or 'no free key for the preview'))
 end
 
 function on_arena_enter()
