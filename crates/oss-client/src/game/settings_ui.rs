@@ -149,6 +149,12 @@ enum Row {
     PackMusicAllowed,
     Palette,
     InterfaceSize,
+    /// "Animate banners" (spec page `banners`, Options).
+    AnimateBanners,
+    /// "Banners in chat".
+    ChatBanners,
+    /// "Banners over ships".
+    ShipBanners,
     Key(Action),
     RestoreKeys,
     Pad(Action),
@@ -207,6 +213,9 @@ impl Row {
             | Row::ShowCosmetics
             | Row::EnginePitch
             | Row::PackMusicAllowed
+            | Row::AnimateBanners
+            | Row::ChatBanners
+            | Row::ShipBanners
             | Row::Mute => Kind::Toggle,
             Row::Palette => Kind::Choice,
             Row::Key(_) | Row::Pad(_) | Row::Macro(_) => Kind::Parts,
@@ -420,7 +429,13 @@ impl SettingsUi {
                 .chain(Category::ALL.into_iter().map(Row::Mix))
                 .chain([Row::PackMusicAllowed, Row::EnginePitch])
                 .collect(),
-            Section::Accessibility => vec![Row::Palette, Row::InterfaceSize],
+            Section::Accessibility => vec![
+                Row::Palette,
+                Row::InterfaceSize,
+                Row::AnimateBanners,
+                Row::ChatBanners,
+                Row::ShipBanners,
+            ],
             Section::Keys => Action::ALL
                 .into_iter()
                 .map(Row::Key)
@@ -647,6 +662,11 @@ impl SettingsUi {
                 self.cfg.cosmetics.engine_pitch = !self.cfg.cosmetics.engine_pitch;
             }
             Row::Mute => self.cfg.mute = !self.cfg.mute,
+            Row::AnimateBanners => {
+                self.cfg.display.animate_banners = Some(!animate_banners(&self.cfg));
+            }
+            Row::ChatBanners => self.cfg.display.chat_banners = !self.cfg.display.chat_banners,
+            Row::ShipBanners => self.cfg.display.ship_banners = !self.cfg.display.ship_banners,
             Row::PackMusicAllowed => {
                 self.cfg.mix.pack_music_allowed = !self.cfg.mix.pack_music_allowed;
             }
@@ -784,6 +804,9 @@ impl SettingsUi {
             Row::PackMusicAllowed => "Allow pack music".into(),
             Row::Palette => "Colour palette".into(),
             Row::InterfaceSize => "Interface size".into(),
+            Row::AnimateBanners => "Animate banners".into(),
+            Row::ChatBanners => "Banners in chat".into(),
+            Row::ShipBanners => "Banners over ships".into(),
             Row::Key(a) | Row::Pad(a) => action_title(a),
             Row::Macro(i) => self
                 .cfg
@@ -809,6 +832,9 @@ impl SettingsUi {
             Row::Trails => on(self.cfg.cosmetics.trails),
             Row::RadarView => on(self.cfg.cosmetics.radar_view),
             Row::ShowCosmetics => on(!self.cfg.cosmetics.hidden),
+            Row::AnimateBanners => on(animate_banners(&self.cfg)),
+            Row::ChatBanners => on(self.cfg.display.chat_banners),
+            Row::ShipBanners => on(self.cfg.display.ship_banners),
             Row::EnginePitch => on(self.cfg.cosmetics.engine_pitch),
             Row::Mute => on(self.cfg.mute),
             Row::Volume => self.cfg.volume.to_string(),
@@ -902,6 +928,17 @@ impl SettingsUi {
             }
             .into(),
             Row::InterfaceSize => "Draws chat, the HUD and menus larger than the world.".into(),
+            Row::AnimateBanners => {
+                "Off: every player's banner holds still on its first picture. Starts off when your system asks for less motion."
+                    .into()
+            }
+            Row::ChatBanners => {
+                "Players' banners before their names in chat, where the arena allows it.".into()
+            }
+            Row::ShipBanners => {
+                "Players' banners after their names beside ships, where the arena allows it."
+                    .into()
+            }
             Row::Key(_) | Row::Pad(_) => format!("{}: {}", self.label(row), self.value(row)),
             Row::RestoreKeys => "Puts every key back as Continuum has it.".into(),
             Row::RestorePad => "Puts every button back to the default layout.".into(),
@@ -1226,6 +1263,12 @@ pub fn window_scale(screen: (u32, u32), base: u32, extra: u32) -> u32 {
     s
 }
 const MAX_LINES: usize = 18;
+
+/// Whether banners animate under `cfg`: its "Animate banners", or, when
+/// that follows the system, on unless the system asks for reduced motion.
+pub fn animate_banners(cfg: &Config) -> bool {
+    super::banner_seq::PlayerOptions::from_display(&cfg.display).animate
+}
 
 #[cfg(test)]
 mod tests {

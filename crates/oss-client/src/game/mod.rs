@@ -5,6 +5,7 @@ pub mod arena_settings;
 pub mod art;
 pub mod balls;
 pub mod banner;
+pub mod banner_seq;
 pub mod chat;
 pub mod default_map;
 pub mod flags;

@@ -9,6 +9,7 @@
 //! your position. Packet handling follows ASSS (server truth) and the nullspace and
 //! mervbot clients.
 
+pub mod banner_pack;
 pub mod client;
 pub mod commands;
 pub mod directory;
@@ -319,6 +320,7 @@ impl Default for SessionConfig {
                 commands: true,
                 pack_list: true,
                 pack_settings: true,
+                animated_banners: true,
                 ..ext::Capabilities::default()
             }),
         }
@@ -699,6 +701,14 @@ pub enum SessionEvent {
     /// A player's banner arrived or changed (S2C `0x1F`); see
     /// [`Session::banner`].
     BannerChanged(i16),
+    /// A player's banner sequence (`BANNER_SEQ`, spec page `banners`) is
+    /// complete, or changed to a pack banner or back to the still one; see
+    /// [`Session::banner_seq`]. Only reported when `animated_banners` was
+    /// granted.
+    BannerSeqChanged(i16),
+    /// The arena's banner options (`BANNER_SEQ` form 3); see
+    /// [`Session::banner_options`].
+    BannerOptions(ext::banners::Options),
     /// A prize from the server: `count` copies of `prize` (negative = bad).
     PrizeReceived {
         count: i16,
@@ -914,6 +924,11 @@ pub struct Session {
     weapons_seen: BTreeMap<i16, VecDeque<(u32, WeaponInfo)>>,
     /// Each player's banner (S2C `0x1F`), until they leave the arena.
     banners: BTreeMap<i16, [u8; BANNER_BYTES]>,
+    /// Each player's banner sequence and the arena's banner options
+    /// (`BANNER_SEQ`), until they leave or the arena changes.
+    banner_seqs: ext::banners::Assembler,
+    /// The version of the last `BANNER_SEQ_SET` sent.
+    banner_seq_version: u8,
     /// Each player's `SHIP_VISUAL`, kept beside `players`.
     visuals: visual::ShipVisuals,
     buf: Vec<u8>,
@@ -1071,6 +1086,8 @@ impl Session {
             position_trace: None,
             weapons_seen: BTreeMap::new(),
             banners: BTreeMap::new(),
+            banner_seqs: ext::banners::Assembler::default(),
+            banner_seq_version: 0,
             visuals: visual::ShipVisuals::default(),
             buf: Vec::with_capacity(512),
             recorder: None,
@@ -1205,6 +1222,67 @@ impl Session {
     /// arrives, and again once they leave.
     pub fn banner(&self, pid: i16) -> Option<&[u8; BANNER_BYTES]> {
         self.banners.get(&pid)
+    }
+
+    /// What `pid` shows as their banner sequence (`BANNER_SEQ`), once the zone
+    /// has sent one for them in this arena. A [`ext::banners::Shown::Pack`]
+    /// names a banner of the pack at that `pack_idx`.
+    pub fn banner_seq(&self, pid: i16) -> Option<&ext::banners::Shown> {
+        self.banner_seqs.shown(pid as u16)
+    }
+
+    /// The arena's banner options (`BANNER_SEQ` form 3), once they came.
+    pub fn banner_options(&self) -> Option<ext::banners::Options> {
+        self.banner_seqs.options()
+    }
+
+    /// Whether the zone granted `animated_banners` on this connection.
+    pub fn animated_banners(&self) -> bool {
+        self.ext_grant
+            .as_ref()
+            .is_some_and(|g| g.grant.caps.animated_banners)
+    }
+
+    /// Sends your own banner sequence (`BANNER_SEQ_SET`, in parts of at most
+    /// four frames), or clears it with no frames. Nothing is sent, and
+    /// `false` is returned, without a grant of `animated_banners`, or when
+    /// `hold` or the frame count (at most 16) is out of range.
+    pub fn set_banner_seq(&mut self, hold: u8, frames: &[[u8; BANNER_BYTES]]) -> bool {
+        if !self.animated_banners() || self.playback {
+            return false;
+        }
+        let version = self.banner_seq_version.wrapping_add(1);
+        let bodies = if frames.is_empty() {
+            ext::banners::BannerSeqSet::None { version }
+                .encode()
+                .map(|b| vec![b])
+        } else {
+            ext::banners::split(0, version, hold, frames).and_then(|parts| {
+                parts
+                    .into_iter()
+                    .map(|p| ext::banners::BannerSeqSet::Part(p).encode())
+                    .collect()
+            })
+        };
+        let bodies = match bodies {
+            Ok(b) => b,
+            Err(e) => {
+                log::debug!("BANNER_SEQ_SET not sent: {e}");
+                return false;
+            }
+        };
+        self.banner_seq_version = version;
+        for body in bodies {
+            let frame = ext::Frame::control(ext::Message::BannerSeqSet(body));
+            match frame.encode(ext::Via::DATAGRAM) {
+                Ok(bytes) => self.send_bytes(&bytes, true),
+                Err(e) => {
+                    log::debug!("BANNER_SEQ_SET not sent: {e}");
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     /// The `SHIP_VISUAL` that applies to `pid` now (spec page `ship-visual`):
@@ -1691,6 +1769,7 @@ impl Session {
                 self.jitter.clear();
                 self.weapons_seen.clear();
                 self.banners.clear();
+                self.banner_seqs.clear();
                 self.visuals.clear();
                 self.entering_done = false;
                 self.last_position_ticks = None;
@@ -1731,6 +1810,7 @@ impl Session {
                 self.jitter.forget(p.pid);
                 self.weapons_seen.remove(&p.pid);
                 self.banners.remove(&p.pid);
+                self.banner_seqs.remove(p.pid as u16);
                 self.events.push_back(SessionEvent::PlayerLeft(p.pid));
             }
             S2CPacket::MapFilename(m) => {
@@ -2224,6 +2304,12 @@ impl Session {
                     _ => return,
                 }
             }
+            ext::Message::BannerSeq(body) if granted.grant.caps.animated_banners => {
+                match self.on_banner_seq(&body) {
+                    Some(event) => event,
+                    None => return,
+                }
+            }
             ext::Message::TileLayer(bytes) if granted.grant.caps.tile_layer => {
                 SessionEvent::TileLayer(bytes)
             }
@@ -2244,6 +2330,44 @@ impl Session {
             }
         };
         self.events.push_back(event);
+    }
+
+    /// `BANNER_SEQ`, after a grant of `animated_banners`: assembles it (spec
+    /// page `banners`, "Assembling a sequence"). The event, when there is one:
+    /// new options, or a player whose shown banner changed. A part of an
+    /// unfinished sequence changes nothing shown, so it has none; nor does a
+    /// message for a player not in the arena, which is dropped.
+    fn on_banner_seq(&mut self, body: &[u8]) -> Option<SessionEvent> {
+        let m = match ext::banners::BannerSeq::decode(body) {
+            Ok(m) => m,
+            Err(e) => {
+                log::debug!("dropped: {e}");
+                return None;
+            }
+        };
+        let pid = match &m {
+            ext::banners::BannerSeq::Options(o) => {
+                self.banner_seqs.push(&m).ok()?;
+                return Some(SessionEvent::BannerOptions(*o));
+            }
+            ext::banners::BannerSeq::None { pid, .. }
+            | ext::banners::BannerSeq::Pack { pid, .. } => *pid,
+            ext::banners::BannerSeq::Part(p) => p.pid,
+        };
+        // Only players in the arena are kept, so the assembler holds at most
+        // one entry per player and forgets them when they leave.
+        if !self.players.contains_key(&(pid as i16)) {
+            log::debug!("BANNER_SEQ for player {pid} not in the arena ignored");
+            return None;
+        }
+        let none = ext::banners::Shown::None;
+        let before = self.banner_seqs.shown(pid).unwrap_or(&none).clone();
+        if let Err(e) = self.banner_seqs.push(&m) {
+            log::debug!("dropped BANNER_SEQ: {e}");
+            return None;
+        }
+        (self.banner_seqs.shown(pid).unwrap_or(&none) != &before)
+            .then_some(SessionEvent::BannerSeqChanged(pid as i16))
     }
 
     /// `POS_EXT`, after a grant of `positions_ext`: each record moves its
@@ -5985,6 +6109,124 @@ mod tests {
         assert!(drained(&mut s).is_empty());
     }
 
+    fn banner_seq_frame(m: ext::banners::BannerSeq) -> Vec<u8> {
+        ext::Frame::control(ext::Message::BannerSeq(m.encode().unwrap()))
+            .encode(ext::Via::DATAGRAM)
+            .unwrap()
+    }
+
+    /// After a grant of `animated_banners`: the options and each player's
+    /// assembled sequence arrive as events, a part of an unfinished one
+    /// does not, a player not in the arena is ignored, a player who leaves
+    /// is forgotten, and a new arena forgets everything. Your own sequence
+    /// goes out as `BANNER_SEQ_SET` parts.
+    #[test]
+    fn banner_sequences_assemble_and_are_forgotten() {
+        use ext::banners::{BannerSeq, BannerSeqSet, Options, Shown};
+        let mut s = granted(ext::Capabilities {
+            animated_banners: true,
+            ..Default::default()
+        });
+        assert!(s.animated_banners());
+        enter_player(&mut s, 5, 0);
+        enter_player(&mut s, 9, 0);
+        drained(&mut s);
+        let options = Options {
+            max_frames: 8,
+            animated: true,
+            chat: true,
+            over_ship: false,
+        };
+        let frames: Vec<[u8; BANNER_BYTES]> = (1..=6).map(|i| [i; BANNER_BYTES]).collect();
+        let parts = ext::banners::split(5, 1, 12, &frames).unwrap();
+        s.handle_packet(0, &banner_seq_frame(BannerSeq::Options(options)));
+        s.handle_packet(0, &banner_seq_frame(BannerSeq::Part(parts[1].clone())));
+        assert_eq!(drained(&mut s), [SessionEvent::BannerOptions(options)]);
+        assert_eq!(s.banner_seq(5), Some(&Shown::None));
+        s.handle_packet(0, &banner_seq_frame(BannerSeq::Part(parts[0].clone())));
+        s.handle_packet(
+            0,
+            &banner_seq_frame(BannerSeq::Pack {
+                pid: 9,
+                version: 1,
+                pack_idx: 2,
+                banner_id: 40,
+            }),
+        );
+        // Not in the arena.
+        s.handle_packet(
+            0,
+            &banner_seq_frame(BannerSeq::None {
+                pid: 77,
+                version: 1,
+            }),
+        );
+        assert_eq!(
+            drained(&mut s),
+            [
+                SessionEvent::BannerSeqChanged(5),
+                SessionEvent::BannerSeqChanged(9)
+            ]
+        );
+        assert_eq!(
+            s.banner_seq(5),
+            Some(&Shown::Frames {
+                hold: 12,
+                frames: frames.clone()
+            })
+        );
+        assert_eq!(s.banner_seq(77), None);
+        assert_eq!(s.banner_options(), Some(options));
+
+        let mut leave = Vec::new();
+        oss_proto::s2c::PlayerLeaving { pid: 9 }.encode(&mut leave);
+        s.handle_packet(0, &leave);
+        assert_eq!(s.banner_seq(9), None);
+        let mut arena = Vec::new();
+        oss_proto::s2c::PlayerId {
+            pid: 3,
+            arena: None,
+        }
+        .encode(&mut arena);
+        s.handle_packet(0, &arena);
+        assert_eq!(s.banner_seq(5), None);
+        assert_eq!(s.banner_options(), None);
+
+        sent(&mut s);
+        assert!(s.set_banner_seq(20, &frames));
+        let sets: Vec<BannerSeqSet> = sent(&mut s)
+            .iter()
+            .filter_map(|d| ext::Frame::decode(d, ext::Via::DATAGRAM).ok())
+            .filter_map(|f| match f.message {
+                ext::Message::BannerSeqSet(b) => BannerSeqSet::decode(&b).ok(),
+                _ => None,
+            })
+            .collect();
+        let want: Vec<BannerSeqSet> = ext::banners::split(0, 1, 20, &frames)
+            .unwrap()
+            .into_iter()
+            .map(BannerSeqSet::Part)
+            .collect();
+        assert_eq!(sets, want);
+        assert!(!s.set_banner_seq(9, &frames), "hold out of range");
+        assert!(s.set_banner_seq(0, &[]));
+    }
+
+    /// Without the grant, no sequence is kept and none is sent.
+    #[test]
+    fn banner_sequences_need_the_grant() {
+        let mut s = granted(ext::Capabilities::default());
+        enter_player(&mut s, 5, 0);
+        drained(&mut s);
+        s.handle_packet(
+            0,
+            &banner_seq_frame(ext::banners::BannerSeq::None { pid: 5, version: 1 }),
+        );
+        assert!(drained(&mut s).is_empty());
+        assert_eq!(s.banner_seq(5), None);
+        assert!(!s.set_banner_seq(20, &[[1; BANNER_BYTES]]));
+    }
+
     /// Spec vectors fed through the session after a grant of tile layers and
     /// ship visuals: each known message becomes its event.
     #[test]
@@ -6330,6 +6572,7 @@ mod tests {
                 commands: true,
                 pack_list: true,
                 pack_settings: true,
+                animated_banners: true,
                 ..Default::default()
             },
             "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands, pack_list and pack_settings, which the session implements"
