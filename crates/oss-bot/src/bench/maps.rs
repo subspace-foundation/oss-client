@@ -9,8 +9,12 @@ const WALL: u8 = 1;
 /// The map's centre, in tiles.
 const C: i32 = 512;
 
-/// The built-in maps, by name.
+/// The built-in maps the ladder fights on, by name.
 pub const NAMES: [&str; 4] = ["open", "pillars", "corridors", "bounce"];
+/// Built-in maps for one scenario each, not fought on by the ladder.
+pub const SCENARIOS: [&str; 1] = ["safe"];
+/// The safe patch in the `safe` map: tiles this far from the centre each way.
+pub const SAFE_HALF: i32 = 6;
 
 /// A built-in map: the tiles, and where ships spawn (centre and radius, in tiles).
 pub struct Built {
@@ -25,12 +29,14 @@ pub struct Built {
 /// - `corridors`: the room split by walls across it every 16 tiles, each with an 8-tile gap
 ///   at alternate ends, so ships meet in lanes and turn corners;
 /// - `bounce`: a room 48 tiles across with an open cross in the middle, where ships and shots
-///   meet the walls all the time.
+///   meet the walls all the time;
+/// - `safe`: the `open` room with a safe zone 12 tiles across in the middle (a pilot placed
+///   there with `at=512:512` rests where it can't be hurt), for bots and safe zones.
 pub fn built(name: &str) -> Option<Built> {
     let mut map = TileMap::empty();
     let half = match name {
         "bounce" => 24,
-        "open" | "pillars" | "corridors" => 64,
+        "open" | "pillars" | "corridors" | "safe" => 64,
         _ => return None,
     };
     room(&mut map, half);
@@ -65,6 +71,13 @@ pub fn built(name: &str) -> Option<Built> {
             fill(&mut map, C, C - 12, C, C - 4);
             fill(&mut map, C, C + 4, C, C + 12);
         }
+        "safe" => {
+            for y in C - SAFE_HALF..C + SAFE_HALF {
+                for x in C - SAFE_HALF..C + SAFE_HALF {
+                    map.set(x, y, oss_sim::tile::SAFE);
+                }
+            }
+        }
         _ => {}
     }
     let spawn = if name == "bounce" { 14 } else { 24 };
@@ -97,7 +110,7 @@ mod tests {
 
     #[test]
     fn every_map_is_a_closed_room_with_a_clear_spawn() {
-        for name in NAMES {
+        for name in NAMES.iter().chain(&SCENARIOS) {
             let b = built(name).expect(name);
             let ((cx, cy), r) = b.spawn;
             assert!(!b.map.is_solid(cx, cy), "{name}: the centre is clear");
@@ -113,6 +126,9 @@ mod tests {
             assert!(r > 0);
         }
         assert!(built("moon").is_none());
+        let safe = built("safe").unwrap().map;
+        assert_eq!(safe.get(C, C), oss_sim::tile::SAFE);
+        assert_eq!(safe.get(C + SAFE_HALF, C), 0, "the zone ends");
     }
 
     #[test]

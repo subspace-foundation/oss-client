@@ -12,4 +12,5 @@ pub mod packs;
 pub mod path;
 pub mod perception;
 pub mod probe;
+pub mod safety;
 pub mod skill;
