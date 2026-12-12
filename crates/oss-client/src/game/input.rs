@@ -528,8 +528,6 @@ pub fn shifted_char(key: KeyCode) -> Option<char> {
     Some(ch)
 }
 
-/// Whether a binding loses to the chat line while something is being typed.
-/// A Ctrl binding does not: Ctrl and a key put no character on the line.
 /// Whether `key` is one an editing capture takes (lua-client-api 0.17.0):
 /// Enter (either), Delete and the arrows, with any modifiers.
 pub fn edits(key: KeyCode) -> bool {
@@ -545,6 +543,8 @@ pub fn edits(key: KeyCode) -> bool {
     )
 }
 
+/// Whether a binding loses to the chat line while something is being typed.
+/// A Ctrl binding does not: Ctrl and a key put no character on the line.
 pub fn yields_to_chat(b: Binding) -> bool {
     b.mods != Mods::Ctrl && types_text(b.key)
 }

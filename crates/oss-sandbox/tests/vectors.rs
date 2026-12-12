@@ -521,6 +521,7 @@ fn client_api(host: &Json) -> ClientApi {
         ),
         chat_open: host["chat_open"].as_bool().unwrap_or(false),
         focus_elsewhere: false,
+        capture_elsewhere: false,
     })
 }
 

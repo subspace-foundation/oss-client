@@ -939,14 +939,28 @@ function on_draw_hud(ui)
   local list, foot = lines(), keys()
   local tip = hint()
   if tip then list[#list + 1] = { tip, 'green' } end
-  local w = ui.text_width(string.rep('M', COLUMNS)) + 12
+  -- As wide as its longest line (a list with senses is), so the Set and
+  -- Remove buttons sit after a row rather than over it.
+  local tw = ui.text_width(string.rep('M', COLUMNS))
+  for _, l in ipairs(list) do tw = math.max(tw, ui.text_width(l[1])) end
+  local w = tw + 12
   local rm_w = ui.text_width('Remove') + 8
   local set_w = ui.text_width('Set') + 8
   local has_rm = manage and view == 'list' and #bots > 0
   if has_rm then w = w + rm_w + set_w + 8 end
   local bh = LINE_H + 4
+  -- The foot buttons, in as many rows as the window's width needs.
+  local rows, bx = { {} }, 0
+  for _, k in ipairs(foot) do
+    local bw = ui.text_width(k[1]) + 8
+    if bx > 0 and bx + bw > w - 12 then
+      rows[#rows + 1], bx = {}, 0
+    end
+    table.insert(rows[#rows], { k[1], k[2], bx, bw })
+    bx = bx + bw + 4
+  end
   local show_status = status and clock < status_until
-  local h = #list * LINE_H + (show_status and LINE_H or 0) + bh + 16
+  local h = #list * LINE_H + (show_status and LINE_H or 0) + #rows * (bh + 2) + 14
   local x = math.floor((ui.width - w) / 2)
   local y = math.floor(math.max(8, ui.height * 0.18))
   ui.panel(x, y, w, h)
@@ -967,10 +981,9 @@ function on_draw_hud(ui)
     ui.text(x + 6, fy, status, { color = status_color })
     fy = fy + LINE_H
   end
-  local bx = x + 6
-  for _, k in ipairs(foot) do
-    local bw = ui.text_width(k[1]) + 8
-    ui.button(bx, fy + 4, bw, bh, k[1], { id = k[2] })
-    bx = bx + bw + 4
+  for r, row in ipairs(rows) do
+    for _, b in ipairs(row) do
+      ui.button(x + 6 + b[3], fy + 4 + (r - 1) * (bh + 2), b[4], bh, b[1], { id = b[2] })
+    end
   end
 end

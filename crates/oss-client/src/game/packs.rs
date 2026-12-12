@@ -980,7 +980,11 @@ impl Packs {
         let mut out = Vec::new();
         let mut taken = false;
         let held = self.capture_held();
-        for p in &mut self.list {
+        for i in 0..self.list.len() {
+            // Each pack learns whether another holds the capture just before
+            // its key: one earlier in this loop may have taken it.
+            self.mark_capture_elsewhere();
+            let p = &mut self.list[i];
             let menu = !oss_sandbox::client::is_letter_key(name)
                 && p.api.menu_keys().iter().any(|k| k == name);
             if p.script.is_running() && (p.api.is_bound(name) || menu) {
@@ -1039,6 +1043,7 @@ impl Packs {
         if held {
             return out;
         }
+        self.mark_capture_elsewhere();
         let now = self.now();
         let Some(p) = self
             .list
@@ -1077,6 +1082,7 @@ impl Packs {
         if self.capture_held() {
             return (false, out);
         }
+        self.mark_capture_elsewhere();
         let now = self.now();
         let Some(p) = self
             .list
@@ -1094,12 +1100,35 @@ impl Packs {
         (true, out)
     }
 
-    /// Whether a running pack holds an editing capture (lua-client-api
-    /// 0.17.0): Enter, Delete and the arrows are then its, and no game key.
-    pub fn edit_capture_held(&self) -> bool {
+    /// Tells every pack whether another running pack holds the key capture,
+    /// so `oss.capture_keys` refuses while one does (lua-client-api: it
+    /// "returns false, and changes nothing, when another pack holds the
+    /// capture"). Called before each input a pack may answer by capturing.
+    fn mark_capture_elsewhere(&self) {
+        let held: Vec<bool> = self
+            .list
+            .iter()
+            .map(|p| p.script.is_running() && p.api.has_capture())
+            .collect();
+        for (i, p) in self.list.iter().enumerate() {
+            let elsewhere = held.iter().enumerate().any(|(k, h)| *h && k != i);
+            p.api.update(|s| s.capture_elsewhere = elsewhere);
+        }
+    }
+
+    /// The running pack that holds the key capture, if one does.
+    fn capture_holder(&self) -> Option<&Running> {
         self.list
             .iter()
-            .any(|p| p.script.is_running() && p.api.has_edit_capture())
+            .find(|p| p.script.is_running() && p.api.has_capture())
+    }
+
+    /// Whether the pack holding the key capture holds an editing one
+    /// (lua-client-api 0.17.0): Enter, Delete and the arrows are then its,
+    /// and no game key.
+    pub fn edit_capture_held(&self) -> bool {
+        self.capture_holder()
+            .is_some_and(|p| p.api.has_edit_capture())
     }
 
     /// Whether the capture held now takes the key `name`: letters, digits,
@@ -1173,6 +1202,7 @@ impl Packs {
     /// A digit typed while a pack's panel is on screen goes to that pack (the
     /// last one to draw a panel). Returns whether one took it.
     pub fn digit(&mut self, digit: char) -> (bool, Vec<Request>) {
+        self.mark_capture_elsewhere();
         let now = self.now();
         let mut out = Vec::new();
         let Some(p) = self.list.iter_mut().rev().find(|p| {
@@ -1196,6 +1226,7 @@ impl Packs {
 
     /// A click at a UI position: a pack button there gets a click event.
     pub fn click(&mut self, x: f32, y: f32) -> (bool, Vec<Request>) {
+        self.mark_capture_elsewhere();
         let now = self.now();
         let held = self.capture_held();
         let mut out = Vec::new();
@@ -5333,6 +5364,85 @@ end";
         packs.key("F8", false);
         assert!(packs.capture_held());
         packs
+    }
+
+    /// A pack `id` whose `key` asks for a capture (an editing one when
+    /// `edit`) and prints whether it got it, and prints every other key.
+    fn asking(id: &str, key: &str, edit: bool) -> Pack {
+        named_pack(
+            id,
+            &format!(
+                "function on_load() oss.bind_menu_key('{key}') end\n\
+                 function on_ui_event(ev)\n\
+                   if ev.kind == 'key' and ev.down then\n\
+                     if ev.key == '{key}' then\n\
+                       print('{id} took ' .. tostring(oss.capture_keys({{ edit = {edit} }})))\n\
+                     else print('{id} got ' .. ev.key) end\n\
+                   end\n\
+                 end"
+            ),
+        )
+    }
+
+    fn press(packs: &mut Packs, key: &str) {
+        packs.key(key, true);
+        packs.key(key, false);
+    }
+
+    /// #416 review: while one pack holds the capture another cannot take
+    /// one, plain or editing, so its keys never go to the wrong pack and an
+    /// editing capture asked for by another pack masks nothing.
+    #[test]
+    fn a_pack_cannot_take_the_capture_another_holds() {
+        let mut packs = Packs::default();
+        packs.start(&asking("test.plain", "F8", false), 2, reserved());
+        packs.start(&asking("test.edit", "F9", true), 3, reserved());
+        packs.arena(Some("Arena One"));
+
+        // The plain capture first: the editing one is refused.
+        press(&mut packs, "F8");
+        press(&mut packs, "F9");
+        let log = packs.console_text();
+        assert!(
+            log.iter().any(|l| l.ends_with("test.plain took true")),
+            "{log:?}"
+        );
+        assert!(
+            log.iter().any(|l| l.ends_with("test.edit took false")),
+            "{log:?}"
+        );
+        assert!(!packs.edit_capture_held(), "nothing masks the arrows");
+        assert!(!packs.captures("Enter") && !packs.captures("Up"));
+        assert!(!packs.captured_key("Enter").0);
+        assert!(packs.captured_key("X").0);
+        let log = packs.console_text();
+        assert!(
+            log.iter().any(|l| l.ends_with("test.plain got X")),
+            "{log:?}"
+        );
+        assert!(!log.iter().any(|l| l.contains("test.edit got")), "{log:?}");
+
+        // Once it is given back, the editing capture is taken, and a plain
+        // one is then refused in turn.
+        packs.release_capture();
+        press(&mut packs, "F9");
+        press(&mut packs, "F8");
+        let log = packs.console_text();
+        assert!(
+            log.iter().any(|l| l.ends_with("test.edit took true")),
+            "{log:?}"
+        );
+        assert!(
+            log.iter().any(|l| l.ends_with("test.plain took false")),
+            "{log:?}"
+        );
+        assert!(packs.edit_capture_held());
+        assert!(packs.captured_key("Up").0);
+        let log = packs.console_text();
+        assert!(
+            log.iter().any(|l| l.ends_with("test.edit got Up")),
+            "{log:?}"
+        );
     }
 
     /// Moves the packs' clock on and ticks, as the frames would.

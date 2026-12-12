@@ -552,6 +552,9 @@ pub struct ClientState {
     /// Another pack's text field has focus: `oss.capture_keys` returns
     /// false.
     pub focus_elsewhere: bool,
+    /// Another pack holds the key capture: `oss.capture_keys` returns false
+    /// and changes nothing. The host sets it before each input it delivers.
+    pub capture_elsewhere: bool,
 }
 
 impl ClientState {
@@ -2060,8 +2063,8 @@ impl Api for ClientApi {
                         "oss.capture_keys: only while the pack handles the player's own key or click",
                     ));
                 }
-                // A text field has the keys.
-                if i.focus.is_some() || i.state.focus_elsewhere {
+                // A text field, or another pack's capture, has the keys.
+                if i.focus.is_some() || i.state.focus_elsewhere || i.state.capture_elsewhere {
                     return Ok(false);
                 }
                 // Taken, widened or narrowed: each says which kind it is now.

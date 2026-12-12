@@ -1225,10 +1225,6 @@ fn pack_command(c: &oss_session::commands::CommandEntry) -> Command {
     }
 }
 
-/// Whether a key, while a pack holds the key capture, means the player is
-/// writing a message: it types a character and the capture does not take it
-/// (Space, a punctuation mark, a character from an IME). Held repeats do not
-/// count; the key that started them did.
 /// A key's name as a capture delivers it: `Numpad Enter` is `Enter`, as an
 /// editing capture says; every other key keeps its own name.
 fn capture_name(key: winit::keyboard::KeyCode) -> String {
@@ -1238,6 +1234,10 @@ fn capture_name(key: winit::keyboard::KeyCode) -> String {
     }
 }
 
+/// Whether a key, while a pack holds the key capture, means the player is
+/// writing a message: it types a character and the capture does not take it
+/// (Space, a punctuation mark, a character from an IME). Held repeats do not
+/// count; the key that started them did.
 fn ends_capture_by_typing(stroke: &Stroke) -> bool {
     let captured = stroke
         .key

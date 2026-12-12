@@ -544,3 +544,79 @@ fn a_view_only_list_takes_no_edits() {
     assert!(r.shows("Bots in"), "{:?}", r.texts);
     assert!(r.shows("Esc close"), "{:?}", r.texts);
 }
+
+/// Every button drawn at 640x400, as (button, panel) rectangles.
+fn boxes_at_640(r: &mut Run) -> Vec<([f64; 4], [f64; 4])> {
+    let o = r
+        .script
+        .draw(Layer::Hud, Screen::new(640.0, 400.0, 1.0), r.now);
+    let mut panel = [0.0; 4];
+    let mut out = Vec::new();
+    for e in &o.effects {
+        if let Effect::Draw { op, .. } = e {
+            match op {
+                DrawOp::Panel { x, y, w, h, .. } => panel = [*x, *y, *w, *h],
+                DrawOp::Button { x, y, w, h, .. } => out.push(([*x, *y, *w, *h], panel)),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// #416: at 640 wide the new-bot form's nine foot buttons wrap onto a
+/// second row inside the window instead of running off its right edge.
+#[test]
+fn the_foot_buttons_stay_inside_the_window_at_640() {
+    let mut r = open_with(&list(&["Ann"], &[]));
+    for view in [None, Some("A"), Some("Esc"), Some("M")] {
+        if let Some(k) = view {
+            r.key(k);
+        }
+        let boxes = boxes_at_640(&mut r);
+        assert!(!boxes.is_empty());
+        for ([x, y, w, h], [px, py, pw, ph]) in boxes {
+            assert!(
+                x >= px && x + w <= px + pw && y >= py && y + h <= py + ph,
+                "{view:?}: button {:?} outside the window {:?}",
+                [x, y, w, h],
+                [px, py, pw, ph]
+            );
+        }
+    }
+}
+
+/// #416: with the zone's senses shown, a list row is longer than the
+/// window's usual width; the window widens, so no row runs under its Set
+/// and Remove buttons.
+#[test]
+fn the_set_and_remove_buttons_never_cover_a_row() {
+    let mut r = open_with(&list4(1, &["Kestrel", "Sparrow"], &[0x00], 0));
+    let o = r
+        .script
+        .draw(Layer::Hud, Screen::new(640.0, 400.0, 1.0), r.now);
+    let mut rows = Vec::new();
+    let mut sets = Vec::new();
+    for e in &o.effects {
+        if let Effect::Draw { op, .. } = e {
+            match op {
+                DrawOp::Text { x, y, text, .. }
+                    if text.contains("Javelin") || text.contains("Spider") =>
+                {
+                    rows.push((*x, *y, text.clone()))
+                }
+                DrawOp::Button { x, label, .. } if label == "Set" => sets.push(*x),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!((rows.len(), sets.len()), (2, 2), "{rows:?} {sets:?}");
+    // The sandbox's text is 8 pixels a character.
+    for (x, _, text) in &rows {
+        let end = x + 8.0 * text.chars().count() as f64;
+        assert!(
+            sets.iter().all(|s| end <= *s),
+            "{text:?} ends at {end}, Set at {sets:?}"
+        );
+    }
+}
