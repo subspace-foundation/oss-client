@@ -217,7 +217,7 @@ impl Sandbox {
             self.pack_list.stopped(&id, why);
         }
 
-        let width = ((c.view_w - 32.0) / 8.0).max(16.0) as usize;
+        let width = foot_width(c.view_w);
         c.rect(
             r,
             8.0,
@@ -271,48 +271,62 @@ impl Sandbox {
             c.text(r, marker_x(c.view_w), bottom - 12.0, color::WHITE, "v");
         }
 
-        let selected = list.rows.get(list.selected);
+        let saved = list
+            .rows
+            .get(list.selected)
+            .map(|row| self.pack_host.saved_size(&row.pack_id) as u64);
         let mut y = c.view_h - 16.0 - 3.0 * 12.0;
-        if let Some(row) = selected {
-            let saved = self.pack_host.saved_size(&row.pack_id) as u64;
-            c.text(
-                r,
-                16.0,
-                y,
-                color::WHITE,
-                &truncate(&detail_line(row, saved), width),
-            );
+        for (colour, text) in foot_lines(list, saved, width) {
+            c.text(r, 16.0, y, colour, &text);
+            y += 12.0;
         }
-        y += 12.0;
-        let (n, bytes) = list.cache;
-        let (colour, text) = if let Some(row) = selected.filter(|_| list.clear_data_armed) {
-            (
-                color::YELLOW,
-                format!(
-                    "Press D again to delete {}'s saved data for this zone.",
-                    row.name
-                ),
-            )
-        } else if list.clear_armed {
-            (
-                color::YELLOW,
-                format!(
-                    "Press C again to remove {n} cached pack(s) ({}). Packs in use keep running.",
-                    size_text(bytes)
-                ),
-            )
-        } else if let Some(why) = selected.and_then(Row::reason) {
-            (color::RED, why)
-        } else {
-            (
-                color::YELLOW,
-                format!("Cache: {n} pack(s), {}.", size_text(bytes)),
-            )
-        };
-        c.text(r, 16.0, y, colour, &truncate(&text, width));
-        y += 12.0;
-        c.text(r, 16.0, y, color::WHITE, &truncate(FOOT_KEYS, width));
     }
+}
+
+/// Columns of text across the panel at `view_w` pixels.
+fn foot_width(view_w: f32) -> usize {
+    ((view_w - 32.0) / 8.0).max(16.0) as usize
+}
+
+/// The three lines at the panel's foot, each with its colour and cut to
+/// `width` columns: the picked pack's details (empty with none picked; `saved`
+/// is its saved data in bytes), its reason or the cache (or a pending clear's
+/// question), and the keys.
+fn foot_lines(list: &PackList, saved: Option<u64>, width: usize) -> [(u32, String); 3] {
+    let selected = list.rows.get(list.selected);
+    let detail = selected
+        .map(|row| truncate(&detail_line(row, saved.unwrap_or(0)), width))
+        .unwrap_or_default();
+    let (n, bytes) = list.cache;
+    let (colour, text) = if let Some(row) = selected.filter(|_| list.clear_data_armed) {
+        (
+            color::YELLOW,
+            format!(
+                "Press D again to delete {}'s saved data for this zone.",
+                row.name
+            ),
+        )
+    } else if list.clear_armed {
+        (
+            color::YELLOW,
+            format!(
+                "Press C again to remove {n} cached pack(s) ({}). Packs in use keep running.",
+                size_text(bytes)
+            ),
+        )
+    } else if let Some(why) = selected.and_then(Row::reason) {
+        (color::RED, why)
+    } else {
+        (
+            color::YELLOW,
+            format!("Cache: {n} pack(s), {}.", size_text(bytes)),
+        )
+    };
+    [
+        (color::WHITE, detail),
+        (colour, truncate(&text, width)),
+        (color::WHITE, truncate(FOOT_KEYS, width)),
+    ]
 }
 
 /// One line of the list: a group heading, the gap between groups, or a pack
@@ -445,8 +459,8 @@ fn truncate(s: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        FOOT_KEYS, Line, MARKER_GAP, ROW_FIXED, STATE_W, detail_line, first_shown, marker_x,
-        menu_lines, name_width, row_line, row_room,
+        FOOT_KEYS, Line, MARKER_GAP, ROW_FIXED, STATE_W, detail_line, first_shown, foot_lines,
+        foot_width, marker_x, menu_lines, name_width, row_line, row_room,
     };
     use crate::game::pack_list::{PackList, Row, Source, State};
 
@@ -858,15 +872,16 @@ mod tests {
         }
     }
 
-    /// #428: the key line at the foot is whole at 640 wide.
+    /// #428, #443: the key line the panel draws at 640 wide is whole and
+    /// names D and C.
     #[test]
     fn the_key_line_fits_640_wide() {
-        let width = ((640.0 - 32.0) / 8.0) as usize;
+        let list = PackList::default();
+        let [_, _, (_, keys)] = foot_lines(&list, None, foot_width(640.0));
+        assert_eq!(keys, FOOT_KEYS, "whole, not cut");
         assert!(
-            FOOT_KEYS.chars().count() <= width,
-            "{}",
-            FOOT_KEYS.chars().count()
+            keys.contains("D clear data") && keys.contains("C clear cache"),
+            "{keys}"
         );
-        assert!(FOOT_KEYS.contains("D clear data") && FOOT_KEYS.contains("C clear cache"));
     }
 }
