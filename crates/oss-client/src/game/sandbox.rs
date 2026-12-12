@@ -1621,7 +1621,11 @@ impl Sandbox {
             self.report(&events);
             self.spawn_exhaust();
             self.spawn_trails();
-            self.rolls.tick(&self.world.ships);
+            let me = self
+                .world
+                .ship_index(self.me_id)
+                .map(|i| &self.world.ships[i]);
+            self.rolls.tick(me);
             let bricks = self.world.bricks().count();
             if bricks != self.brick_count {
                 self.brick_count = bricks;
