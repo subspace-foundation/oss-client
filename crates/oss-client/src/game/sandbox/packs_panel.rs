@@ -242,7 +242,9 @@ impl Sandbox {
             .position(|l| *l == Line::Pack(list.selected))
             .unwrap_or(0);
         let first = first_shown(picked_line, visible, lines.len());
-        let name_w = name_width(list);
+        // The rows end before the ^ and v markers' column, four from the edge.
+        let room = width.saturating_sub(4);
+        let name_w = name_width(list, room);
         let mut y = top;
         for line in lines.iter().skip(first).take(visible) {
             match *line {
@@ -251,11 +253,13 @@ impl Sandbox {
                 Line::Pack(i) => {
                     let row = &list.rows[i];
                     let chosen = i == list.selected;
-                    let head = row_line(row, chosen, name_w);
+                    let head = truncate(&row_line(row, chosen, name_w), room);
                     let colour = if chosen { color::YELLOW } else { color::WHITE };
-                    c.text(r, 16.0, y, colour, &truncate(&head, width));
-                    let x = 16.0 + head.chars().count() as f32 * 8.0;
-                    c.text(r, x, y, state_colour(&row.state), row.state_word());
+                    c.text(r, 16.0, y, colour, &head);
+                    let used = head.chars().count();
+                    let word = truncate(row.state_word(), room.saturating_sub(used));
+                    let x = 16.0 + used as f32 * 8.0;
+                    c.text(r, x, y, state_colour(&row.state), &word);
                 }
             }
             y += 12.0;
@@ -362,14 +366,26 @@ fn first_shown(picked: usize, visible: usize, total: usize) -> usize {
     }
 }
 
-/// The name column's width: the longest name, between 8 and 28 characters.
-fn name_width(list: &PackList) -> usize {
-    list.rows
+/// The longest version a row shows: a longer one is cut.
+const VERSION_W: usize = 9;
+/// The longest state word ("fetching").
+const STATE_W: usize = 8;
+/// A row's characters besides the name: the marker and its spaces, the gap,
+/// the version column and the space before the state word.
+const ROW_FIXED: usize = 2 + 1 + 2 + 2 + VERSION_W + 1;
+
+/// The name column's width: the longest name, between 8 and 28 characters,
+/// and no more than leaves room for the version and the longest state word
+/// in a row `room` characters wide (at least one character, however narrow).
+fn name_width(list: &PackList, room: usize) -> usize {
+    let longest = list
+        .rows
         .iter()
         .map(|r| r.name.chars().count())
         .max()
         .unwrap_or(0)
-        .clamp(8, 28)
+        .clamp(8, 28);
+    longest.min(room.saturating_sub(ROW_FIXED + STATE_W)).max(1)
 }
 
 /// A pack's line, up to its state word: the marker, the name in its column
@@ -378,7 +394,8 @@ fn name_width(list: &PackList) -> usize {
 fn row_line(row: &Row, chosen: bool, name_w: usize) -> String {
     let mark = if chosen { '>' } else { ' ' };
     let name: String = row.name.chars().take(name_w).collect();
-    format!("  {mark}  {name:<name_w$}  {:<9} ", row.version)
+    let version: String = row.version.chars().take(VERSION_W).collect();
+    format!("  {mark}  {name:<name_w$}  {version:<VERSION_W$} ")
 }
 
 /// The picked pack's details, for the line above the keys: its id, authors,
@@ -418,7 +435,9 @@ fn truncate(s: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Line, detail_line, first_shown, menu_lines, row_line};
+    use super::{
+        Line, ROW_FIXED, STATE_W, detail_line, first_shown, menu_lines, name_width, row_line,
+    };
     use crate::game::pack_list::{PackList, Row, Source, State};
 
     fn row(id: &str, name: &str, required: bool, state: State) -> Row {
@@ -778,5 +797,43 @@ mod tests {
         s.set_cosmetics(c);
         assert!(running(&s, "foundation.name-fx"), "running again");
         assert!(running(&s, "example.arena-clock"));
+    }
+
+    /// #428: a long version is cut to its column, so the state word after
+    /// it stays where the other rows have theirs.
+    #[test]
+    fn a_long_version_is_cut_to_its_column() {
+        let mut long = row("example.long", "Long", false, State::On);
+        long.version = "1.2.3-beta.4+build.567".into();
+        let short = row("example.short", "Short", false, State::On);
+        let a = row_line(&long, false, 8);
+        let b = row_line(&short, false, 8);
+        assert_eq!(a.chars().count(), b.chars().count(), "{a:?} / {b:?}");
+        assert!(a.contains("1.2.3-bet "), "{a:?}");
+    }
+
+    /// #428: in a narrow window the name column gives way, so a row and its
+    /// longest state word end before the scroll markers.
+    #[test]
+    fn a_narrow_window_narrows_the_name_column() {
+        let mut list = PackList::default();
+        list.rows = vec![row(
+            "example.long",
+            "A pack with a very long name indeed",
+            false,
+            State::Fetching,
+        )];
+        // Wide: the name gets its usual 28 at most.
+        assert_eq!(name_width(&list, 120), 28);
+        // 640 pixels wide is 76 characters, 72 before the markers.
+        let room = 72;
+        let w = name_width(&list, room);
+        assert!(w + ROW_FIXED + STATE_W <= room, "{w}");
+        let line = row_line(&list.rows[0], true, w);
+        assert!(line.chars().count() + "fetching".len() <= room);
+        // Narrower still: shrinks, but never below one character.
+        let w = name_width(&list, 30);
+        assert_eq!(w + ROW_FIXED + STATE_W, 30);
+        assert_eq!(name_width(&list, 10), 1);
     }
 }
