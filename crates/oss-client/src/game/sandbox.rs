@@ -1180,7 +1180,6 @@ impl Sandbox {
     /// sequence, or your sequence cut to its `MaxFrames`, or you wear one of
     /// its banners. Not where the zone sends no sequences.
     fn offer_own_banner(&mut self) {
-        use oss_proto::ext::banners::Shown;
         if self.own_seq_sent {
             return;
         }
@@ -1188,17 +1187,14 @@ impl Sandbox {
         let (Some(own), Some(net)) = (self.own_banner.as_ref(), self.net.as_mut()) else {
             return;
         };
-        if !net.session.animated_banners()
-            || net.session.banner_options().is_some_and(|o| !o.animated)
+        if net.session.animated_banners()
+            && banner_seq::should_offer(
+                own,
+                net.session.banner_seq(me),
+                net.session.banner_options(),
+            )
+            && net.session.set_banner_seq(own.hold, &own.frames)
         {
-            return;
-        }
-        let held = match net.session.banner_seq(me) {
-            Some(Shown::Frames { hold, frames }) => banner_seq::holds(own, *hold, frames),
-            Some(Shown::Pack { .. }) => true,
-            _ => false,
-        };
-        if !held && net.session.set_banner_seq(own.hold, &own.frames) {
             self.own_seq_sent = true;
         }
     }
@@ -1206,7 +1202,6 @@ impl Sandbox {
     /// The zone's copy of your sequence came back: if it is cut short, tells
     /// you once in this zone. Your full sequence is kept for other zones.
     fn note_own_banner_cut(&mut self) {
-        use oss_proto::ext::banners::Shown;
         if self.banner_cut_noted {
             return;
         }
@@ -1214,16 +1209,10 @@ impl Sandbox {
         let (Some(own), Some(net)) = (self.own_banner.as_ref(), self.net.as_ref()) else {
             return;
         };
-        let Some(Shown::Frames { hold, frames }) = net.session.banner_seq(me) else {
-            return;
-        };
-        if frames.len() < own.frames.len() && banner_seq::holds(own, *hold, frames) {
+        if let Some(n) = banner_seq::cut_to(own, net.session.banner_seq(me)) {
             self.banner_cut_noted = true;
             self.message(
-                format!(
-                    "This zone shows the first {} frames of your banner.",
-                    frames.len()
-                ),
+                format!("This zone shows the first {n} frames of your banner."),
                 color::YELLOW,
             );
         }

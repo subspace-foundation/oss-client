@@ -1274,6 +1274,35 @@ mod tests {
         assert_eq!(wrap("   hi", 4, true), vec!["hi"]);
     }
 
+    /// While chat banners are on, every player line has the banner slot
+    /// before its name, banner or not, so names line up; a line with no
+    /// sender gets none. Each line keeps its player for the banner.
+    #[test]
+    fn chat_banners_give_every_player_line_the_slot() {
+        let mut log = ChatLog::default();
+        log.push(Message::received(chat_type::PUBLIC, Some("Bob".into()), "hi").by_player(4));
+        log.push(Message::received(chat_type::PUBLIC, Some("Ann".into()), "yo").by_player(9));
+        log.push(Message::received(chat_type::ARENA, None, "Welcome"));
+        let off = log.lines_with_banners(40, 4, false);
+        let on = log.lines_with_banners(40, 4, true);
+        assert_eq!(off[0].prefix, "       Bob> ");
+        assert_eq!(
+            on[0].prefix,
+            format!("{}       Bob> ", " ".repeat(BANNER_SLOT))
+        );
+        assert_eq!(
+            on[1].prefix,
+            format!("{}       Ann> ", " ".repeat(BANNER_SLOT))
+        );
+        assert_eq!(on[2].prefix, "");
+        assert_eq!(
+            on.iter().map(|l| l.pid).collect::<Vec<_>>(),
+            [Some(4), Some(9), None]
+        );
+        // The slot comes out of the text's width, not the name column's.
+        assert_eq!(on[0].prefix.len(), off[0].prefix.len() + BANNER_SLOT);
+    }
+
     #[test]
     fn sender_column_and_colours() {
         let mut log = ChatLog::default();

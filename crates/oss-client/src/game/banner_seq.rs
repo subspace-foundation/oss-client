@@ -63,6 +63,39 @@ pub fn holds(own: &Sequence, hold: u8, frames: &[Frame]) -> bool {
     hold == own.hold && !frames.is_empty() && own.frames.starts_with(frames)
 }
 
+/// Whether to send your sequence to the zone (`BANNER_SEQ_SET`), given what
+/// it sent back for you (`shown`) and its options: not when it sends no
+/// sequences, and not when it holds yours already or you wear one of its
+/// banners.
+pub fn should_offer(
+    own: &Sequence,
+    shown: Option<&oss_proto::ext::banners::Shown>,
+    options: Option<oss_proto::ext::banners::Options>,
+) -> bool {
+    use oss_proto::ext::banners::Shown;
+    if options.is_some_and(|o| !o.animated) {
+        return false;
+    }
+    match shown {
+        Some(Shown::Frames { hold, frames }) => !holds(own, *hold, frames),
+        Some(Shown::Pack { .. }) => false,
+        Some(Shown::None) | None => true,
+    }
+}
+
+/// How many frames the zone shows of your sequence when it cut it to its
+/// `MaxFrames`; `None` when it shows all of it, or something else.
+pub fn cut_to(own: &Sequence, shown: Option<&oss_proto::ext::banners::Shown>) -> Option<usize> {
+    match shown {
+        Some(oss_proto::ext::banners::Shown::Frames { hold, frames })
+            if frames.len() < own.frames.len() && holds(own, *hold, frames) =>
+        {
+            Some(frames.len())
+        }
+        _ => None,
+    }
+}
+
 /// What the zone allows in this arena (the spec's form 3). Until it arrives,
 /// banners show only in the player list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,6 +296,49 @@ mod tests {
 
     fn frame(v: u8) -> Frame {
         [v; BANNER_BYTES]
+    }
+
+    /// Your sequence goes to a zone that sends sequences unless it already
+    /// holds it, cut or not, or you wear one of its banners; a cut copy
+    /// says how many frames show.
+    #[test]
+    fn your_sequence_is_offered_only_where_the_zone_lacks_it() {
+        use oss_proto::ext::banners::{Options, Shown};
+        let own = seq(6, 12);
+        let frames = |n: usize| Shown::Frames {
+            hold: 12,
+            frames: own.frames[..n].to_vec(),
+        };
+        let on = Options {
+            max_frames: 4,
+            animated: true,
+            chat: true,
+            over_ship: true,
+        };
+        let off = Options {
+            animated: false,
+            ..on
+        };
+        assert!(should_offer(&own, None, None));
+        assert!(should_offer(&own, Some(&Shown::None), Some(on)));
+        assert!(!should_offer(&own, None, Some(off)));
+        assert!(!should_offer(&own, Some(&frames(6)), Some(on)));
+        assert!(!should_offer(&own, Some(&frames(4)), Some(on)));
+        let older = Shown::Frames {
+            hold: 30,
+            frames: own.frames.clone(),
+        };
+        assert!(should_offer(&own, Some(&older), Some(on)));
+        let pack = Shown::Pack {
+            pack_idx: 1,
+            banner_id: 7,
+        };
+        assert!(!should_offer(&own, Some(&pack), Some(on)));
+
+        assert_eq!(cut_to(&own, Some(&frames(4))), Some(4));
+        assert_eq!(cut_to(&own, Some(&frames(6))), None);
+        assert_eq!(cut_to(&own, Some(&older)), None);
+        assert_eq!(cut_to(&own, None), None);
     }
 
     /// The zone holds your sequence when its copy is the same, or the same
