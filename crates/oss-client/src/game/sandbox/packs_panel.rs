@@ -373,6 +373,220 @@ mod tests {
         assert_eq!(detail, "    example.lights: fetching");
     }
 
+    /// The chat lines shown now.
+    fn shown(s: &super::Sandbox) -> Vec<String> {
+        s.chat
+            .lines(400, 100)
+            .iter()
+            .map(|l| l.text.clone())
+            .collect()
+    }
+
+    fn pack_lines(s: &super::Sandbox) -> Vec<String> {
+        shown(s)
+            .into_iter()
+            .filter(|l| l.starts_with("Pack"))
+            .collect()
+    }
+
+    /// #405: `--pack` packs write one "Packs loaded (N)." line between
+    /// them, not a "loaded from <path>" and a "script running" line each.
+    #[test]
+    fn local_packs_say_packs_loaded_once() {
+        use crate::game::input::InputState;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let mut s = super::Sandbox::for_test();
+        for p in ["arena-clock", "name-fx", "voice-menu"] {
+            s.load_local_pack(&examples.join(p));
+        }
+        s.load_local_pack(&examples.join("no-such-pack"));
+        let mut input = InputState::default();
+        s.update(&mut input);
+        s.update(&mut input);
+        assert_eq!(pack_lines(&s), vec!["Packs loaded (3).".to_string()]);
+        assert!(
+            shown(&s).iter().any(|l| l.contains("no-such-pack")),
+            "a bad path keeps its own line: {:?}",
+            shown(&s)
+        );
+    }
+
+    /// #405: a zone's packs wait until none is still being fetched, then
+    /// say one line; one the player left off is counted as off, and a
+    /// failed one keeps its own red line and isn't counted.
+    #[test]
+    fn zone_packs_say_packs_loaded_once_they_have_all_arrived() {
+        use crate::game::input::InputState;
+        use oss_proto::ext::{AckPack, PackEntry};
+        use oss_session::SessionEvent;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let load = |p: &str| {
+            Box::new(oss_session::pack::load_local(&examples.join(p)).expect("example pack"))
+        };
+        let listing = |id: &str, idx: u16| AckPack {
+            pack_idx: idx,
+            required: false,
+            pack: PackEntry {
+                id: id.into(),
+                version: [1, 0, 0],
+                sha256: [7; 32],
+            },
+        };
+        let clock = listing("example.arena-clock", 1);
+        let voice = listing("example.voice-menu", 2);
+        let fx = listing("foundation.name-fx", 3);
+        let bad = listing("example.broken", 4);
+        let mut s = super::Sandbox::for_test();
+        s.pack_list.prefs.off.insert("foundation.name-fx".into());
+        s.pack_list
+            .listed(&[clock.clone(), voice.clone(), fx.clone(), bad.clone()]);
+        let mut input = InputState::default();
+        let mut sim = Vec::new();
+        s.session_events(
+            vec![SessionEvent::PackReady {
+                listing: clock,
+                pack: load("arena-clock"),
+                cached: false,
+            }],
+            0,
+            0,
+            &mut sim,
+        );
+        s.update(&mut input);
+        assert!(pack_lines(&s).is_empty(), "three still fetching");
+        s.session_events(
+            vec![
+                SessionEvent::PackReady {
+                    listing: voice,
+                    pack: load("voice-menu"),
+                    cached: true,
+                },
+                SessionEvent::PackReady {
+                    listing: fx,
+                    pack: load("name-fx"),
+                    cached: true,
+                },
+                SessionEvent::PackFailed {
+                    listing: bad,
+                    reason: "its hash didn't match".into(),
+                },
+            ],
+            0,
+            0,
+            &mut sim,
+        );
+        s.update(&mut input);
+        assert_eq!(
+            pack_lines(&s),
+            vec![
+                "Pack example.broken is off: its hash didn't match".to_string(),
+                "Packs loaded (2, 1 off).".to_string(),
+            ]
+        );
+    }
+
+    /// An example pack, and the zone's listing of it.
+    fn zone_pack(
+        dir: &str,
+        id: &str,
+        idx: u16,
+    ) -> (oss_proto::ext::AckPack, Box<oss_session::pack::Pack>) {
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let pack = oss_session::pack::load_local(&examples.join(dir)).expect("example pack");
+        let listing = oss_proto::ext::AckPack {
+            pack_idx: idx,
+            required: false,
+            pack: oss_proto::ext::PackEntry {
+                id: id.into(),
+                version: [1, 0, 0],
+                sha256: [idx as u8; 32],
+            },
+        };
+        (listing, Box::new(pack))
+    }
+
+    /// #409 review: a pack the zone never sends doesn't hold the line back
+    /// for good. After the wait the line is written for what came, and the
+    /// straggler gets its own red line, once.
+    #[test]
+    fn a_pack_that_never_arrives_does_not_hold_the_line_back() {
+        use crate::game::input::InputState;
+        use oss_session::SessionEvent;
+        let (clock, clock_pack) = zone_pack("arena-clock", "example.arena-clock", 1);
+        let (stuck, _) = zone_pack("voice-menu", "example.voice-menu", 2);
+        let mut s = super::Sandbox::for_test();
+        s.pack_list.listed(&[clock.clone(), stuck]);
+        s.pack_batch.since = Some(s.clock);
+        let mut input = InputState::default();
+        let mut sim = Vec::new();
+        s.session_events(
+            vec![SessionEvent::PackReady {
+                listing: clock,
+                pack: clock_pack,
+                cached: false,
+            }],
+            0,
+            0,
+            &mut sim,
+        );
+        s.update(&mut input);
+        assert!(pack_lines(&s).is_empty(), "still waiting for the other");
+        s.clock += super::super::PACK_BATCH_WAIT_S + 1.0;
+        s.update(&mut input);
+        s.update(&mut input);
+        assert_eq!(
+            pack_lines(&s),
+            vec![
+                "Pack example.voice-menu is still downloading; it starts when it arrives."
+                    .to_string(),
+                "Packs loaded (1).".to_string(),
+            ]
+        );
+    }
+
+    /// #409 review: a pack whose script is missing has its red line and
+    /// isn't counted as loaded.
+    #[test]
+    fn a_pack_whose_script_is_missing_is_not_counted() {
+        use crate::game::input::InputState;
+        use oss_session::SessionEvent;
+        let (good, good_pack) = zone_pack("arena-clock", "example.arena-clock", 1);
+        let (bad, mut bad_pack) = zone_pack("voice-menu", "example.voice-menu", 2);
+        let entry = bad_pack.entry.clone().expect("the example has a script");
+        bad_pack.files.remove(&entry);
+        let mut s = super::Sandbox::for_test();
+        s.pack_list.listed(&[good.clone(), bad.clone()]);
+        let mut input = InputState::default();
+        let mut sim = Vec::new();
+        s.session_events(
+            vec![
+                SessionEvent::PackReady {
+                    listing: good,
+                    pack: good_pack,
+                    cached: false,
+                },
+                SessionEvent::PackReady {
+                    listing: bad,
+                    pack: bad_pack,
+                    cached: false,
+                },
+            ],
+            0,
+            0,
+            &mut sim,
+        );
+        s.update(&mut input);
+        let lines = pack_lines(&s);
+        assert!(lines.iter().any(|l| l.contains("is missing")), "{lines:?}");
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|l| l.starts_with("Packs loaded"))
+                .collect::<Vec<_>>(),
+            vec!["Packs loaded (1)."]
+        );
+    }
+
     /// "Show cosmetics" off stops a running cosmetic pack (`examples/name-fx`)
     /// and leaves another (`examples/arena-clock`) running; on starts it again.
     #[test]
