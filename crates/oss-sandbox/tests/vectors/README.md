@@ -39,6 +39,10 @@ instruction budget) is from spec commit `2ded783` (subspace-extensions#99).
 `game-hud/messages.json` (HUD_STATE, HUD_BANNER and HUD_POINT, for
 `tests/round_hud.rs`) is from spec commit `8d300e6`.
 
+`game-hud/npc.json` (the game-hud page at 0.3.0: units, hits, telegraphs,
+progress, loot, dialogue, quests and titles, for `tests/npc_hud_pack.rs`) is
+from spec commit `b22373d` (subspace-extensions#187).
+
 `matchmaking/messages.json` and `matchmaking/errors.json` (the matchmaking
 page at 0.2.0, for `tests/matchmaking.rs`) are from spec commit `1e4a80e`
 (subspace-extensions#115).
