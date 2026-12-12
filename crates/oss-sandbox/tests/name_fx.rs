@@ -468,13 +468,13 @@ fn flames_are_the_strip_tiled_pixel_for_pixel_along_the_name() {
             for (i, s) in band.iter().enumerate() {
                 let [sx, sy, sw, sh] = s.src.expect("a piece of the strip");
                 assert_eq!((s.w, s.h), (sw, sh), "drawn at its own size: {s:?}");
-                assert_eq!(sh, 16.0);
-                assert_eq!(sy % 16.0, 0.0, "a whole frame: {s:?}");
+                assert_eq!(sh, 27.0);
+                assert_eq!(sy % 27.0, 0.0, "a whole frame: {s:?}");
                 assert_eq!(s.x, x, "side by side: {s:?}");
-                // The label's top is at 12: the band's base 3 below it, on the
-                // capitals' tops, and its top 13 above it.
-                assert_eq!(s.y + s.h, 12.0 + 3.0, "its base on the letters: {s:?}");
-                assert_eq!(s.y, 12.0 - 13.0, "rising above the name: {s:?}");
+                // The label's top is at 12: the band's base 5 below it, on the
+                // lowercase letters' tops, and its top 22 above it.
+                assert_eq!(s.y + s.h, 12.0 + 5.0, "its base on the letters: {s:?}");
+                assert_eq!(s.y, 12.0 - 22.0, "rising above the name: {s:?}");
                 // Its own columns of the strip, or the same mirrored.
                 let (bx, bn) = bands[i];
                 assert_eq!(sw, bn, "{s:?}");
@@ -484,7 +484,7 @@ fn flames_are_the_strip_tiled_pixel_for_pixel_along_the_name() {
                     mirrored = true;
                 }
                 x += sw;
-                frames.insert(sy as i64 / 16);
+                frames.insert(sy as i64 / 27);
             }
             assert_eq!(
                 x,
