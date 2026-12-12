@@ -158,6 +158,9 @@ pub struct Sandbox {
     /// Packs that arrived since the last "Packs loaded" chat line
     /// ([`Self::say_packs_loaded`]): one line for them all, not one each.
     pack_batch: PackBatch,
+    /// Packs already said to be still downloading (`say_packs_loaded`), so
+    /// they are said once and no longer hold back later lines.
+    packs_late: BTreeSet<String>,
     /// `--pack-watch`: the `--pack` paths to reload when their files change.
     pack_watch: Option<scripts::PackWatch>,
     /// The browser preview (`start_preview`): when its stats were last
@@ -365,11 +368,20 @@ fn time_seed() -> u32 {
 /// Packs counted towards the next "Packs loaded" chat line.
 #[derive(Debug, Default, Clone, Copy)]
 struct PackBatch {
-    /// Ready and started (or about to start, for a `--pack`).
+    /// Ready, started, and with their script running.
     loaded: u32,
-    /// Ready, but off because the player turned them off.
+    /// Ready, but off: the player turned them off, or "Show cosmetics" is off.
     off: u32,
+    /// The game clock when this batch began (a list arrived, or a pack did).
+    /// [`PACK_BATCH_WAIT_S`] after it, the line is written for what is here.
+    since: Option<f32>,
 }
+
+/// How long the "Packs loaded" line waits for packs still downloading. A
+/// pack the zone never sends would otherwise hold it back for good; after
+/// this the line is written for the packs that came, and each one still
+/// downloading gets its own line.
+const PACK_BATCH_WAIT_S: f32 = 20.0;
 
 impl Sandbox {
     /// Offline: fly `ship` around `level_bytes` with stock settings.
@@ -624,6 +636,7 @@ impl Sandbox {
             pointer_at: None,
             pack_pending: Vec::new(),
             pack_batch: PackBatch::default(),
+            packs_late: BTreeSet::new(),
             pack_watch: None,
             preview: None,
             flags: Flags::new(flag_tiles),
@@ -1235,6 +1248,7 @@ impl Sandbox {
         self.update_pack_reserved(input);
         for pack in std::mem::take(&mut self.pack_pending) {
             self.start_pack(&pack, LOCAL_PACK_IDX);
+            self.count_started(&pack.manifest.pack_id);
         }
         self.say_packs_loaded();
         self.poll_pack_watch();
@@ -2558,6 +2572,7 @@ impl Sandbox {
                         packs.len()
                     );
                     self.pack_list.listed(&packs);
+                    self.pack_batch.since.get_or_insert(self.clock);
                     // A list saved from the last visit, for packs that start.
                     self.pack_commands();
                 }
@@ -2566,6 +2581,7 @@ impl Sandbox {
                 SessionEvent::PacksAdded { packs } => {
                     log::info!("zone extensions: {} pack(s) added", packs.len());
                     self.pack_list.listed(&packs);
+                    self.pack_batch.since.get_or_insert(self.clock);
                 }
                 SessionEvent::Commands => self.pack_commands(),
                 SessionEvent::PackSettings { pack_idx } => self.pack_settings(pack_idx),
@@ -2592,11 +2608,10 @@ impl Sandbox {
                     );
                     self.add_pack_sheets(&pack, listing.pack_idx);
                     if self.pack_list.ready(&listing, &pack, cached) {
-                        self.pack_batch.loaded += 1;
                         self.start_pack(&pack, listing.pack_idx);
+                        self.count_started(&pack.manifest.pack_id);
                     } else {
-                        self.pack_batch.off += 1;
-                        log::info!("pack {} is off, as the player left it", pack.manifest.name);
+                        self.count_off(&pack.manifest.pack_id);
                     }
                     self.packs.push(*pack);
                 }
@@ -3206,10 +3221,10 @@ impl Sandbox {
                     path.display()
                 );
                 if self.pack_list.local(&pack, LOCAL_PACK_IDX) {
-                    self.pack_batch.loaded += 1;
+                    // Counted once it starts, on the first frame.
                     self.pack_pending.push(pack.clone());
                 } else {
-                    self.pack_batch.off += 1;
+                    self.count_off(&pack.manifest.pack_id);
                 }
                 self.packs.push(pack);
             }
@@ -3221,24 +3236,72 @@ impl Sandbox {
     /// many packs arrived since the last time: `Packs loaded (3).`, or
     /// `Packs loaded (3, 1 off).` when the player left some off. A pack that
     /// failed or stopped has its own red line, and isn't counted.
+    ///
+    /// A pack still downloading [`PACK_BATCH_WAIT_S`] after the batch began
+    /// stops holding it back: the line is written for what came, and that
+    /// pack gets a red line of its own (once), and is counted in a later line
+    /// if it arrives.
     fn say_packs_loaded(&mut self) {
-        let PackBatch { loaded, off } = self.pack_batch;
-        if loaded + off == 0
-            || self
-                .pack_list
-                .rows
-                .iter()
-                .any(|r| r.state == crate::game::pack_list::State::Fetching)
-        {
+        use crate::game::pack_list::State;
+        let waiting: Vec<String> = self
+            .pack_list
+            .rows
+            .iter()
+            .filter(|r| r.state == State::Fetching && !self.packs_late.contains(&r.pack_id))
+            .map(|r| r.pack_id.clone())
+            .collect();
+        let late = self
+            .pack_batch
+            .since
+            .is_some_and(|t| self.clock - t >= PACK_BATCH_WAIT_S);
+        if !waiting.is_empty() && !late {
             return;
         }
-        self.pack_batch = PackBatch::default();
+        for id in waiting {
+            log::warn!("pack {id}: still downloading after {PACK_BATCH_WAIT_S} s");
+            self.message(
+                format!("Pack {id} is still downloading; it starts when it arrives."),
+                color::RED,
+            );
+            self.packs_late.insert(id);
+        }
+        let PackBatch { loaded, off, .. } = std::mem::take(&mut self.pack_batch);
+        if loaded + off == 0 {
+            return;
+        }
         let text = if off == 0 {
             format!("Packs loaded ({loaded}).")
         } else {
             format!("Packs loaded ({loaded}, {off} off).")
         };
         self.message(text, color::GREEN);
+    }
+
+    /// A pack was started: it counts towards "Packs loaded" only if its
+    /// script is running. One that is missing or stopped at load has its own
+    /// red line already.
+    fn count_started(&mut self, pack_id: &str) {
+        if self.pack_host.is_running(pack_id) {
+            self.pack_batch.loaded += 1;
+            self.pack_batch.since.get_or_insert(self.clock);
+        }
+    }
+
+    /// A pack that is here but not started: the player turned it off, or
+    /// "Show cosmetics" is holding it back.
+    fn count_off(&mut self, pack_id: &str) {
+        let held = self
+            .pack_list
+            .rows
+            .iter()
+            .any(|r| r.pack_id == pack_id && r.state == crate::game::pack_list::State::Held);
+        if held {
+            log::info!("pack {pack_id} is held back: Show cosmetics is off");
+        } else {
+            log::info!("pack {pack_id} is off, as the player left it");
+        }
+        self.pack_batch.off += 1;
+        self.pack_batch.since.get_or_insert(self.clock);
     }
 
     pub fn load_lvz(&mut self, name: &str, data: &[u8]) {
