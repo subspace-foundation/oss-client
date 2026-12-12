@@ -142,16 +142,33 @@ impl Sandbox {
             }
             return None;
         }
-        self.menu_spots
+        let spot = self
+            .menu_spots
             .iter()
             .find(|(rect, _)| rect.holds(x, y))
-            .map(|(_, stroke)| *stroke)
+            .map(|(_, spot)| spot.clone())?;
+        match spot {
+            Spot::Key(stroke) => Some(stroke),
+            // A pack's row opens that pack, letter or none (#407), and puts
+            // the menu away as its letter would.
+            Spot::Pack(id) => {
+                self.menu = false;
+                self.open_pack_menu(&id);
+                None
+            }
+        }
     }
 
     /// One of the menu's own keys, or `false` for "any other key".
     fn menu_key(&mut self, ch: char) -> bool {
         let Some(choice) = menu_choice(ch, !self.news.is_empty(), self.online()) else {
-            return false;
+            // A pack's row (#407): its menu key, as if pressed in flight.
+            let ch = ch.to_ascii_lowercase();
+            let Some(row) = self.pack_rows().into_iter().find(|r| r.letter == Some(ch)) else {
+                return false;
+            };
+            self.open_pack_menu(&row.id);
+            return true;
         };
         match choice {
             MenuChoice::Quit => self.request_leave(),
@@ -188,6 +205,18 @@ impl Sandbox {
             }
         }
         true
+    }
+
+    /// The menu's rows for running packs with a menu key ([`pack_rows`]).
+    fn pack_rows(&self) -> Vec<PackRow> {
+        pack_rows(&self.pack_host.menu_entries())
+    }
+
+    /// A pack's Esc menu row, by letter or click: the pack gets its own menu
+    /// key (#407).
+    fn open_pack_menu(&mut self, pack_id: &str) {
+        let out = self.pack_host.open_menu(pack_id);
+        self.pack_requests(out);
     }
 
     /// The digit keys the menu's eight ships answer to, in order, so a click on
@@ -228,72 +257,89 @@ impl Sandbox {
             "7 = Lancaster",
             "8 = Shark",
         ];
-        let keys = menu_keys(&self.display, self.online(), !self.news.is_empty());
-        self.menu_spots.clear();
-        // Spectator is a row under the eight ships, and it is there whether or
-        // not there is a zone: "there's no spectator mode anywhere in the game
-        // options menu" was the row being hidden offline, which is where the
-        // lead was.
-        let rows = keys.len().max(ships.len() + 1);
-
-        // 40 characters across, as the original's longest line is, and up at the
-        // top of the screen: the menu puts the whole message log on screen beneath
-        // it, which is the point of it being out of the way (nullspace keeps the
-        // same `(centred, y = 3)`).
-        let w = 40.0 * 8.0;
-        let h = menu_height(rows);
-        let x = ((c.view_w - w) / 2.0).floor();
-        let y = 4.0;
-        c.panel(r, x, y, w, h);
+        let m = self.lay_out_menu(c.view_w);
+        let (x, y, w) = (m.x, m.y, m.w);
+        c.panel(r, x, y, w, m.h);
         c.text_center(r, x + w / 2.0, y + 1.0, color::GREEN, "-= Menu =-");
         c.separator(r, x, y + 13.0, w);
-
-        let row_y = |i: usize| y + 18.0 + i as f32 * 12.0;
-        let half = 26.0 * 8.0;
-        for (i, (line, stroke)) in keys.iter().enumerate() {
-            self.menu_spots
-                .push((Rect::new(x, row_y(i) - 1.0, half, 12.0), *stroke));
+        let row_y = |i: usize| menu_row_y(y, i);
+        for (i, line) in m.keys.iter().enumerate() {
             c.text(r, x + 2.0, row_y(i), color::WHITE, line);
         }
         // The ships sit at column 26 of the box, where the original puts them, with
         // their heading in dark red and spectator under the eighth.
-        let ship_x = x + 2.0 + half;
+        let ship_x = x + 2.0 + MENU_HALF;
         for (i, line) in ships.iter().enumerate() {
             let colour = if i == 0 {
                 color::DARK_RED
             } else {
                 color::WHITE
             };
-            // The heading is a heading; the eight under it are the ships, by the
-            // digit the menu already answers to.
-            if let Some(digit) = char::from_digit(i as u32, 10).filter(|_| i > 0) {
-                let key = Self::SHIP_DIGITS[i - 1];
-                self.menu_spots.push((
-                    Rect::new(ship_x - 2.0, row_y(i) - 1.0, w - half, 12.0),
-                    Stroke::press(key).typing(digit),
-                ));
-            }
             c.text(r, ship_x, row_y(i), colour, line);
         }
-        self.menu_spots.push((
-            Rect::new(ship_x - 2.0, row_y(ships.len()) - 1.0, w - half, 12.0),
-            Stroke::press(KeyCode::KeyS).typing('s'),
-        ));
         c.text(r, ship_x, row_y(ships.len()), color::WHITE, "S = Spectator");
         c.text(
             r,
             x + 2.0,
-            row_y(rows),
+            row_y(m.rows),
             color::WHITE,
             "PgUp/PgDn = Adjust stat box",
         );
         c.text_center(
             r,
             x + w / 2.0,
-            row_y(rows + 1),
+            row_y(m.rows + 1),
             color::YELLOW,
             "Any other key to resume game",
         );
+    }
+
+    /// Where the menu goes in a view this wide, its key column, and where
+    /// each row answers a click: fills `menu_spots`, so a row can never be
+    /// somewhere other than where it is drawn.
+    fn lay_out_menu(&mut self, view_w: f32) -> MenuBox {
+        let packs = self.pack_rows();
+        let keys = menu_keys(&self.display, self.online(), !self.news.is_empty(), &packs);
+        // Spectator is a row under the eight ships, and it is there whether or
+        // not there is a zone: "there's no spectator mode anywhere in the game
+        // options menu" was the row being hidden offline, which is where the
+        // lead was.
+        let rows = keys.len().max(10);
+        // 40 characters across, as the original's longest line is, and up at the
+        // top of the screen: the menu puts the whole message log on screen beneath
+        // it, which is the point of it being out of the way (nullspace keeps the
+        // same `(centred, y = 3)`).
+        let w = 40.0 * 8.0;
+        let x = ((view_w - w) / 2.0).floor();
+        let y = 4.0;
+        let row_y = |i: usize| menu_row_y(y, i);
+        self.menu_spots.clear();
+        for (i, (_, spot)) in keys.iter().enumerate() {
+            self.menu_spots
+                .push((Rect::new(x, row_y(i) - 1.0, MENU_HALF, 12.0), spot.clone()));
+        }
+        // The eight ships, by the digit the menu already answers to, and
+        // spectator under them.
+        let ship_x = x + 2.0 + MENU_HALF;
+        for (i, key) in Self::SHIP_DIGITS.iter().enumerate() {
+            let digit = char::from_digit(i as u32 + 1, 10).unwrap_or('1');
+            self.menu_spots.push((
+                Rect::new(ship_x - 2.0, row_y(i + 1) - 1.0, w - MENU_HALF, 12.0),
+                Spot::Key(Stroke::press(*key).typing(digit)),
+            ));
+        }
+        self.menu_spots.push((
+            Rect::new(ship_x - 2.0, row_y(9) - 1.0, w - MENU_HALF, 12.0),
+            Spot::Key(Stroke::press(KeyCode::KeyS).typing('s')),
+        ));
+        MenuBox {
+            keys: keys.into_iter().map(|(t, _)| t).collect(),
+            rows,
+            x,
+            y,
+            w,
+            h: menu_height(rows),
+        }
     }
 }
 
@@ -303,7 +349,8 @@ fn menu_keys(
     display: &crate::config::Display,
     online: bool,
     has_news: bool,
-) -> Vec<(String, Stroke)> {
+    packs: &[PackRow],
+) -> Vec<(String, Spot)> {
     let mut keys: Vec<(String, Stroke)> = vec![
         ("Q  = Quit".into(), Stroke::press(KeyCode::KeyQ).typing('q')),
         ("F1 = Help".into(), Stroke::press(KeyCode::F1)),
@@ -358,8 +405,101 @@ fn menu_keys(
         Stroke::press(KeyCode::KeyP).typing('p'),
     ));
     keys.push(("F12= Frame rate".into(), Stroke::press(KeyCode::F12)));
-    keys
+    let mut rows: Vec<(String, Spot)> = keys.into_iter().map(|(t, k)| (t, Spot::Key(k))).collect();
+    // The packs' own menus (#407), under the client's rows. A click opens the
+    // pack, with or without a letter.
+    for p in packs {
+        let name: String = p.name.chars().take(20).collect();
+        let letter = p.letter.map_or(' ', |c| c.to_ascii_uppercase());
+        rows.push((format!(" {letter} = {name}"), Spot::Pack(p.id.clone())));
+    }
+    rows
 }
+
+/// What a click on an Esc menu row does: a keystroke, or open a pack's menu
+/// (#407; a pack row without a letter has no keystroke to be).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Spot {
+    Key(Stroke),
+    Pack(String),
+}
+
+/// The menu as [`Sandbox::lay_out_menu`] placed it.
+struct MenuBox {
+    keys: Vec<String>,
+    rows: usize,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+/// Where the ships start across the menu: column 26, as the original's.
+const MENU_HALF: f32 = 26.0 * 8.0;
+
+/// The top of the menu's row `i`, for a menu at `y`.
+fn menu_row_y(y: f32, i: usize) -> f32 {
+    y + 18.0 + i as f32 * 12.0
+}
+
+/// A running pack's row in the Esc menu (#407).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PackRow {
+    /// Its letter in the menu; `None` once every free letter is taken, when
+    /// the row is there to click.
+    letter: Option<char>,
+    id: String,
+    name: String,
+}
+
+/// The Esc menu's pack rows (#407), from each running pack's `(pack id,
+/// name, key)` ([`crate::game::packs::Packs::menu_entries`]), in pack id
+/// order. A pack's letter is its own key when that is a letter the menu
+/// never uses and no pack before it took; otherwise (and for a key that
+/// isn't a letter, F7 say) the first of [`FREE_LETTERS`] not taken. So the
+/// Bots pack, whose B is the menu's banner, is Esc then E.
+///
+/// The letters stay put: they don't depend on the order packs started in,
+/// nor on the menu's own state (A, the arena list, and N, the news, count
+/// as taken offline and without news too). When the letters run out a pack
+/// still gets its row, without one, to click.
+fn pack_rows(entries: &[(String, String, String)]) -> Vec<PackRow> {
+    let menus = |c: char| menu_choice(c, true, true).is_some();
+    let own = |key: &str| -> Option<char> {
+        let mut chars = key.chars();
+        let c = chars.next()?.to_ascii_lowercase();
+        (chars.next().is_none() && c.is_ascii_lowercase()).then_some(c)
+    };
+    let mut sorted: Vec<&(String, String, String)> = entries.iter().collect();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut letters: Vec<Option<char>> = vec![None; sorted.len()];
+    let mut taken: Vec<char> = Vec::new();
+    for (i, (_, _, key)) in sorted.iter().enumerate() {
+        if let Some(c) = own(key).filter(|c| !menus(*c) && !taken.contains(c)) {
+            letters[i] = Some(c);
+            taken.push(c);
+        }
+    }
+    for slot in letters.iter_mut().filter(|l| l.is_none()) {
+        *slot = FREE_LETTERS.chars().find(|c| !taken.contains(c));
+        taken.extend(*slot);
+    }
+    sorted
+        .into_iter()
+        .zip(letters)
+        .map(|((id, name, _), letter)| PackRow {
+            letter,
+            id: id.clone(),
+            name: name.clone(),
+        })
+        .collect()
+}
+
+/// The letters [`pack_rows`] hands out when a pack can't have its own: from
+/// E, so the Bots pack (B, the banner) lands on E, the maintainer's choice;
+/// C and D last. None of them is ever the menu's (it has Q, O, S, N, F, A,
+/// P, I and B).
+const FREE_LETTERS: &str = "eghjklmrtuvwxyzcd";
 
 /// The menu box's height for `rows` rows of keys: the title, the rows, the
 /// bottom line and "Any other key".
@@ -445,7 +585,10 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
 
 #[cfg(test)]
 mod tests {
-    use super::{MenuChoice, flip_display, may_leave, menu_choice, menu_height, menu_keys, on_off};
+    use super::{
+        FREE_LETTERS, MenuChoice, PackRow, Spot, flip_display, may_leave, menu_choice, menu_height,
+        menu_keys, on_off, pack_rows,
+    };
     use crate::config::Display;
     use crate::game::input::{Action, InputState, Stroke};
     use crate::game::sandbox::Sandbox;
@@ -519,7 +662,7 @@ mod tests {
     /// below it.
     #[test]
     fn the_menu_fits_a_640_by_480_view() {
-        let keys = menu_keys(&Display::default(), true, true);
+        let keys = menu_keys(&Display::default(), true, true, &[]);
         // The ship column is eight ships, its heading and Spectator.
         let rows = keys.len().max(10);
         assert!(
@@ -644,6 +787,192 @@ mod tests {
             .iter()
             .map(|l| l.text.clone())
             .collect()
+    }
+
+    /// `(pack id, name, key)`, as [`crate::game::packs::Packs::menu_entries`] gives them.
+    fn entry(id: &str, name: &str, key: &str) -> (String, String, String) {
+        (id.to_string(), name.to_string(), key.to_string())
+    }
+
+    /// The `(letter, name)` of each pack row.
+    fn letters(rows: &[PackRow]) -> Vec<(Option<char>, &str)> {
+        rows.iter().map(|r| (r.letter, r.name.as_str())).collect()
+    }
+
+    /// #407: a pack keeps its own letter in the Esc menu when the menu
+    /// doesn't use it; otherwise, or for a key that isn't a letter, it gets
+    /// the first free letter from E on. Rows come in pack id order.
+    #[test]
+    fn packs_get_their_own_letter_or_the_first_free_one() {
+        let rows = pack_rows(&[
+            entry("foundation.bots", "Bots", "B"),
+            entry("foundation.voice-menu", "Voice Menu", "V"),
+            entry("example.quiz", "Quiz", "Q"),
+            entry("example.clock", "Clock", "F7"),
+            entry("example.other-bots", "Other bots", "B"),
+        ]);
+        // B is the banner and Q is Quit: those packs, and the one whose key
+        // isn't a letter, get free letters from E on (F is the frame rate,
+        // I the macros), in pack id order.
+        assert_eq!(
+            letters(&rows),
+            vec![
+                (Some('e'), "Clock"),
+                (Some('g'), "Other bots"),
+                (Some('h'), "Quiz"),
+                (Some('j'), "Bots"),
+                (Some('v'), "Voice Menu"),
+            ]
+        );
+        assert_eq!(rows[3].id, "foundation.bots");
+    }
+
+    /// #407 review: the same packs get the same letters whatever order they
+    /// started in, so a player's E stays E.
+    #[test]
+    fn pack_letters_do_not_depend_on_start_order() {
+        let mut entries = vec![
+            entry("foundation.bots", "Bots", "B"),
+            entry("foundation.voice-menu", "Voice Menu", "V"),
+            entry("example.quiz", "Quiz", "Q"),
+            entry("example.clock", "Clock", "F7"),
+            entry("example.vote", "Vote", "V"),
+            entry("example.other-bots", "Other bots", "B"),
+        ];
+        let first = pack_rows(&entries);
+        // Every rotation and its reverse: each pack first and last once.
+        for n in 0..entries.len() {
+            entries.rotate_left(1);
+            assert_eq!(pack_rows(&entries), first, "rotated {n}");
+            let mut back = entries.clone();
+            back.reverse();
+            assert_eq!(pack_rows(&back), first, "reversed {n}");
+        }
+        // The Bots pack alone, or with the Voice Menu, is E.
+        let bots = entry("foundation.bots", "Bots", "B");
+        let voice = entry("foundation.voice-menu", "Voice Menu", "V");
+        for set in [
+            vec![bots.clone()],
+            vec![voice.clone(), bots.clone()],
+            vec![bots, voice],
+        ] {
+            let rows = pack_rows(&set);
+            let b = rows.iter().find(|r| r.name == "Bots").unwrap();
+            assert_eq!(b.letter, Some('e'), "{set:?}");
+        }
+    }
+
+    /// #407 review: A (the arena list) and N (the news) count as taken
+    /// whether or not they are on the menu, so a pack's letter doesn't
+    /// change on going online or when news comes in.
+    #[test]
+    fn pack_letters_do_not_change_with_news_or_going_online() {
+        let rows = pack_rows(&[
+            entry("example.arenas", "Arena picker", "A"),
+            entry("example.news", "Newsreader", "N"),
+            entry("foundation.bots", "Bots", "B"),
+        ]);
+        assert_eq!(
+            letters(&rows),
+            vec![
+                (Some('e'), "Arena picker"),
+                (Some('g'), "Newsreader"),
+                (Some('h'), "Bots"),
+            ]
+        );
+        let pack_lines = |online: bool, news: bool| -> Vec<String> {
+            menu_keys(&Display::default(), online, news, &rows)
+                .into_iter()
+                .filter(|(_, spot)| matches!(spot, Spot::Pack(_)))
+                .map(|(t, _)| t)
+                .collect()
+        };
+        let offline = pack_lines(false, false);
+        assert_eq!(
+            offline,
+            vec![" E = Arena picker", " G = Newsreader", " H = Bots"]
+        );
+        for (online, news) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(
+                pack_lines(online, news),
+                offline,
+                "online {online}, news {news}"
+            );
+        }
+    }
+
+    /// #407 review: once the free letters run out, a pack still has its
+    /// row, without a letter, and a click on it opens that pack.
+    #[test]
+    fn packs_past_the_last_letter_keep_a_row_to_click() {
+        let entries: Vec<_> = (0..20)
+            .map(|i| entry(&format!("example.p{i:02}"), &format!("Pack {i:02}"), "F7"))
+            .collect();
+        let rows = pack_rows(&entries);
+        assert_eq!(rows.len(), 20, "every pack has a row");
+        let lettered: String = rows.iter().filter_map(|r| r.letter).collect();
+        assert_eq!(lettered, FREE_LETTERS, "each free letter once, in order");
+        assert!(rows[17..].iter().all(|r| r.letter.is_none()));
+        assert_eq!(rows[19].id, "example.p19");
+        let keys = menu_keys(&Display::default(), true, true, &rows);
+        let last = keys.last().unwrap();
+        assert_eq!(last.0, "   = Pack 19");
+        assert_eq!(last.1, Spot::Pack("example.p19".into()));
+    }
+
+    /// Esc then up a sandbox with the Bots pack running.
+    fn bots_menu_up() -> (Sandbox, InputState) {
+        let bots = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/bots");
+        let mut s = Sandbox::for_test();
+        s.load_local_pack(&bots);
+        let mut input = InputState::default();
+        s.update(&mut input);
+        assert!(s.pack_host.is_running("foundation.bots"));
+        input.press(Stroke::press(KeyCode::Escape));
+        s.update(&mut input);
+        input.release(KeyCode::Escape);
+        assert!(s.menu);
+        (s, input)
+    }
+
+    /// #407: with the Bots pack running, the Esc menu lists "E = Bots" (B
+    /// stays the banner), and Esc then E opens its window: the pack takes the
+    /// key capture, and nothing is typed or sent.
+    #[test]
+    fn esc_then_e_opens_the_bots_pack() {
+        let (mut s, mut input) = bots_menu_up();
+        let packs = s.pack_rows();
+        assert_eq!(letters(&packs), vec![(Some('e'), "Bots")]);
+        let rows = menu_keys(&s.display, false, false, &packs);
+        assert!(rows.iter().any(|(t, _)| t == " E = Bots"), "{rows:?}");
+        assert!(rows.iter().any(|(t, _)| t == " B = Set banner"));
+
+        input.press(Stroke::press(KeyCode::KeyE).typing('e'));
+        s.update(&mut input);
+        assert!(!s.menu, "the menu is put away");
+        assert!(s.chat.input.is_empty(), "no e typed");
+        assert!(s.pack_host.capture_held(), "the Bots window has the keys");
+        assert!(
+            !shown(&s).iter().any(|l| l.contains("banner")),
+            "{:?}",
+            shown(&s)
+        );
+    }
+
+    /// #407: a click on the Bots row does what Esc then E does.
+    #[test]
+    fn a_click_on_a_pack_row_opens_that_pack() {
+        let (mut s, _input) = bots_menu_up();
+        s.lay_out_menu(640.0);
+        let rect = s
+            .menu_spots
+            .iter()
+            .find(|(_, spot)| *spot == Spot::Pack("foundation.bots".into()))
+            .map(|(rect, _)| *rect)
+            .expect("the Bots row is clickable");
+        assert_eq!(s.click(rect.x + 4.0, rect.y + rect.h / 2.0), None);
+        assert!(!s.menu, "the menu is put away");
+        assert!(s.pack_host.capture_held(), "the Bots window has the keys");
     }
 
     /// Esc+B with no banner set says where to set one, and puts the menu
@@ -914,6 +1243,7 @@ mod tests {
         );
         assert_eq!(menu_choice('P', true, true), Some(MenuChoice::Packs));
         assert_eq!(menu_choice('b', false, true), Some(MenuChoice::Banner));
+        assert_eq!(menu_choice('e', false, true), None, "E is free for packs");
         assert_eq!(
             menu_choice('9', false, false),
             None,

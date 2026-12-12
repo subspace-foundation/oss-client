@@ -344,7 +344,7 @@ pub struct Sandbox {
     /// Where the Esc menu's rows were drawn last frame, and the keystroke each
     /// one answers to. Filled as the menu is drawn, so a row can never be
     /// somewhere other than where it is shown.
-    menu_spots: Vec<(Rect, Stroke)>,
+    menu_spots: Vec<(Rect, menu::Spot)>,
     /// Where the links in the chat log were drawn last frame, and the address
     /// each one is. Filled as the log is drawn, like `menu_spots`.
     link_spots: Vec<(Rect, String)>,
@@ -1621,7 +1621,11 @@ impl Sandbox {
             self.report(&events);
             self.spawn_exhaust();
             self.spawn_trails();
-            self.rolls.tick(&self.world.ships);
+            let me = self
+                .world
+                .ship_index(self.me_id)
+                .map(|i| &self.world.ships[i]);
+            self.rolls.tick(me);
             let bricks = self.world.bricks().count();
             if bricks != self.brick_count {
                 self.brick_count = bricks;

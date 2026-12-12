@@ -5,8 +5,6 @@
 //! Drawing only: nothing here touches the simulation, collisions or anything
 //! sent.
 
-use std::collections::HashMap;
-
 use oss_sim::fixed::{DIRECTION_HEADINGS, VEL_SCALE, Vel};
 use oss_sim::ship::Ship;
 
@@ -64,12 +62,6 @@ pub struct Roll {
     pub step: i8,
     /// Ticks spent heading for a target this roll hasn't reached.
     ticks: u8,
-    /// Other players: the velocity on the last tick, and the tick of the
-    /// position report it came from.
-    last_vel: Vel,
-    last_report: Option<u32>,
-    /// Other players: whether the last report showed thrust.
-    thrust_guess: bool,
 }
 
 impl Roll {
@@ -85,52 +77,42 @@ impl Roll {
             self.step += (target - self.step).signum();
         }
     }
-
-    /// Whether `ship` is thrusting. The local simulation knows for ships it
-    /// steers; for other players the position packets don't say, so a report
-    /// whose velocity changed along the ship's heading counts as thrust, until
-    /// the next report.
-    fn thrusting(&mut self, ship: &Ship) -> bool {
-        if !ship.remote {
-            return ship.thrusting != 0;
-        }
-        if ship.last_report_tick != self.last_report {
-            self.last_report = ship.last_report_tick;
-            let h = DIRECTION_HEADINGS[ship.direction() as usize % 40];
-            let dvx = i64::from(ship.vel.x) - i64::from(self.last_vel.x);
-            let dvy = i64::from(ship.vel.y) - i64::from(self.last_vel.y);
-            let along =
-                (dvx * i64::from(h.x) + dvy * i64::from(h.y)) / i64::from(oss_sim::fixed::UNIT_ONE);
-            self.thrust_guess = along.abs() >= i64::from(VEL_SCALE);
-        }
-        self.thrust_guess
-    }
 }
 
-/// Every ship's roll, by player id.
+/// The roll of your own ship. Only your ship rolls: as in the classic
+/// client, every other ship (players, bots, the one you follow while
+/// spectating) is drawn level, since its position reports don't say when it
+/// thrusts.
 #[derive(Debug, Clone, Default)]
-pub struct Rolls(HashMap<u16, Roll>);
+pub struct Rolls {
+    /// Your ship's id and its roll.
+    own: Option<(u16, Roll)>,
+}
 
 impl Rolls {
-    /// One tick for every ship: dead ships go level at once, ships that left
-    /// are forgotten.
-    pub fn tick(&mut self, ships: &[Ship]) {
-        self.0.retain(|id, _| ships.iter().any(|s| s.id == *id));
-        for ship in ships {
-            let roll = self.0.entry(ship.id).or_default();
-            if !ship.is_alive() {
-                *roll = Roll::default();
-                continue;
-            }
-            let thrusting = roll.thrusting(ship);
-            roll.ease(target_step(ship.vel, ship.direction(), thrusting));
-            roll.last_vel = ship.vel;
+    /// One tick for your ship `me` (`None` while you have none): a dead ship
+    /// goes level at once.
+    pub fn tick(&mut self, me: Option<&Ship>) {
+        let Some(ship) = me else {
+            self.own = None;
+            return;
+        };
+        let roll = match &mut self.own {
+            Some((id, roll)) if *id == ship.id => roll,
+            own => &mut own.insert((ship.id, Roll::default())).1,
+        };
+        if !ship.is_alive() {
+            *roll = Roll::default();
+            return;
         }
+        roll.ease(target_step(ship.vel, ship.direction(), ship.thrusting != 0));
     }
 
-    /// The roll step to draw player `id`'s ship with.
+    /// The roll step to draw player `id`'s ship with: 0 for anyone but you.
     pub fn step(&self, id: u16) -> i8 {
-        self.0.get(&id).map_or(0, |r| r.step)
+        self.own
+            .filter(|(own, _)| *own == id)
+            .map_or(0, |(_, r)| r.step)
     }
 }
 
@@ -244,58 +226,73 @@ mod tests {
         me.rotation = 10_000; // nose right
         me.thrusting = 1;
         for _ in 0..20 {
-            rolls.tick(std::slice::from_ref(&me));
+            rolls.tick(Some(&me));
         }
         assert_eq!(rolls.step(1), 5);
         me.thrusting = -1;
-        rolls.tick(std::slice::from_ref(&me));
+        rolls.tick(Some(&me));
         assert_eq!(rolls.step(1), 5, "reverse thrust rolls the same way");
         me.thrusting = 0;
         for _ in 0..20 {
-            rolls.tick(std::slice::from_ref(&me));
+            rolls.tick(Some(&me));
         }
         assert_eq!(rolls.step(1), 0, "level again once the thrust stops");
         assert_eq!(rolls.step(2), 0, "unknown player: level");
     }
 
     #[test]
-    fn other_players_roll_when_a_report_shows_thrust() {
-        let mut rolls = Rolls::default();
-        let mut other = ship(2, true);
-        other.rotation = 10_000; // nose right
-        other.vel = vel(0, 2000);
-        other.last_report_tick = Some(100);
-        rolls.tick(std::slice::from_ref(&other));
-        // The next report: the velocity gained along the nose.
-        other.vel.x += 50 * VEL_SCALE;
-        other.last_report_tick = Some(110);
-        for _ in 0..20 {
-            rolls.tick(std::slice::from_ref(&other));
-        }
-        assert_eq!(rolls.step(2), 5, "held until the next report");
-        // A report with no change along the nose: coasting, so level.
-        other.last_report_tick = Some(130);
-        for _ in 0..20 {
-            rolls.tick(std::slice::from_ref(&other));
-        }
-        assert_eq!(rolls.step(2), 0);
-    }
-
-    #[test]
-    fn dead_ships_go_level_and_leavers_are_forgotten() {
+    fn other_ships_are_always_level() {
         let mut rolls = Rolls::default();
         let mut me = ship(1, false);
         me.vel = vel(0, 2000);
         me.rotation = 10_000;
         me.thrusting = 1;
         for _ in 0..20 {
-            rolls.tick(std::slice::from_ref(&me));
+            rolls.tick(Some(&me));
+        }
+        assert_eq!(rolls.step(1), 5);
+        // Another ship in the same state, even one whose velocity changes
+        // along its nose between reports, is drawn level.
+        assert_eq!(rolls.step(2), 0);
+        let mut other = ship(2, true);
+        other.rotation = 10_000;
+        other.vel = vel(0, 2000);
+        other.thrusting = 1;
+        other.last_report_tick = Some(100);
+        rolls.tick(Some(&me));
+        other.vel.x += 50 * VEL_SCALE;
+        other.last_report_tick = Some(110);
+        for _ in 0..20 {
+            rolls.tick(Some(&me));
+        }
+        assert_eq!(rolls.step(other.id), 0);
+    }
+
+    #[test]
+    fn dead_ships_go_level_and_a_new_ship_starts_level() {
+        let mut rolls = Rolls::default();
+        let mut me = ship(1, false);
+        me.vel = vel(0, 2000);
+        me.rotation = 10_000;
+        me.thrusting = 1;
+        for _ in 0..20 {
+            rolls.tick(Some(&me));
         }
         assert_eq!(rolls.step(1), 5);
         me.state = oss_sim::ship::ShipState::Dead { respawn_tick: 0 };
-        rolls.tick(std::slice::from_ref(&me));
+        rolls.tick(Some(&me));
         assert_eq!(rolls.step(1), 0);
-        rolls.tick(&[]);
-        assert!(rolls.0.is_empty());
+        me.state = oss_sim::ship::ShipState::Alive;
+        for _ in 0..20 {
+            rolls.tick(Some(&me));
+        }
+        // A new id (another arena): its roll starts from level.
+        let mut moved = me.clone();
+        moved.id = 7;
+        rolls.tick(Some(&moved));
+        assert_eq!(rolls.step(1), 0);
+        assert_eq!(rolls.step(7), 0);
+        rolls.tick(None);
+        assert!(rolls.own.is_none());
     }
 }
