@@ -3701,9 +3701,19 @@ impl Sandbox {
         };
         let (x, y, w, h) = l.rect;
         self.statbox_corner = (x + w + 3.0, y + h);
-        c.rect(r, x, y, w + 3.0, h, [0.0, 0.0, 0.0, 0.75]);
-        c.rect(r, x, l.separator, w + 3.0, 1.0, [0.45, 0.45, 0.55, 1.0]);
+        // Continuum's panel and rule, out of `colors.bm2`, as the Esc menu is.
+        c.panel(r, x, y, w + 3.0, h);
+        c.separator(r, x, l.separator, w + 3.0);
+        let tile = statbox::MARKER_TILE;
+        let tiles = self.art.spectate.frame_count(tile, tile);
         for &(mx, my, m) in &l.markers {
+            if m.tile() < tiles {
+                let frame = self.art.spectate.frame(tile, tile, m.tile());
+                c.ui(r, frame, mx, my, None, [1.0; 4]);
+                continue;
+            }
+            // No `spectate.bm2` in the asset folders: a square still shows
+            // the selection.
             let colour = match m {
                 statbox::Marker::Selected => [0.95, 0.85, 0.2, 1.0],
                 statbox::Marker::Spectator => [0.5, 0.5, 0.5, 1.0],
