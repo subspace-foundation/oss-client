@@ -33,7 +33,7 @@ picked section's settings on the right.
 |---|---|
 | Video | Pixel scale (or "from display"), fullscreen, vsync, bomb trails, radar view box |
 | Audio | Mute, volume, a level for each kind of sound (weapons, interface, voice, engine, pack sounds), engine pitch |
-| Accessibility | Colour palette, interface size |
+| Accessibility | Colour palette, interface size, animated banners, banners in chat, banners over ships |
 | Keys | The keys for every action: Change, Add or Clear each one, or restore Continuum's defaults |
 | Gamepad | The button for every action: Change or Clear each one, or restore the default layout |
 | Macros | Keys that send a line of chat: add one, type its line, or remove it |
@@ -117,6 +117,40 @@ while you're one: on entering if you come in as a spectator, otherwise the first
 to spectator there. Esc then B sends it again and says in the chat whether it went. A zone shows
 your banner once you're in a ship, and may set rules on who can have one. There's no banner
 editor: draw the picture in any paint program.
+
+#### Animated banners
+
+A strip of 12x8 pictures side by side, up to 16 of them (so 24x8 for two, 192x8 for sixteen),
+is an animated banner. Each picture shows for `banner_hold` hundredths of a second, 10-255
+(30, so 0.3 s, by default; 10 is the fastest a zone takes):
+
+```ini
+[profile]
+banner = mybanner-strip.png
+banner_hold = 25
+```
+
+The first picture is your banner everywhere; zones that show animated banners (they offer
+`animated_banners`, spec page `banners`) also get the whole strip. The client sends it to such
+a zone a few seconds after you enter an arena, unless the zone already holds it, since a zone
+keeps your banner under your name. A zone may keep fewer pictures than you sent (its
+`MaxFrames`, 8 unless it says otherwise): it then shows the first ones, and the client says so
+once. It keeps your whole strip for zones that allow more. A zone may also limit how often you
+change your banner. With Esc then B, the client offers it again.
+
+In such a zone, banners can show in more places than the stat box: before a player's name on
+their chat lines, and after the name tag beside their ship. The zone says which places it
+allows in each arena. Three switches in the `[display]` section, also under Accessibility in
+the settings window, decide which you see:
+
+| Key | Default | Off |
+|---|---|---|
+| `animate_banners` | `system`: on, unless your system asks for reduced motion | Every banner holds still on its first picture |
+| `chat_banners` | on | No banners in chat |
+| `ship_banners` | on | No banners beside ships |
+
+A zone can also hand out ready-made banners from a banner pack. While "Show cosmetics" is off,
+those show as the wearer's still banner.
 
 ### Lighting
 

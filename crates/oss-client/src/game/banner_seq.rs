@@ -56,6 +56,13 @@ pub fn frame_at(hold: u8, count: usize, t_ms: u64) -> usize {
     ((t_ms / (u64::from(hold) * 10)) % count as u64) as usize
 }
 
+/// Whether a zone's copy of your sequence (`hold`, `frames`) is yours: the
+/// same, or its first frames when the zone keeps fewer than you sent (its
+/// `MaxFrames`, spec page `banners`).
+pub fn holds(own: &Sequence, hold: u8, frames: &[Frame]) -> bool {
+    hold == own.hold && !frames.is_empty() && own.frames.starts_with(frames)
+}
+
 /// What the zone allows in this arena (the spec's form 3). Until it arrives,
 /// banners show only in the player list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +168,7 @@ impl Banners {
     }
 
     /// `pid`'s sequence, if the zone sent one.
+    #[cfg(test)]
     pub fn get(&self, pid: i16) -> Option<&Sequence> {
         self.sequences.get(&pid)
     }
@@ -168,11 +176,6 @@ impl Banners {
     /// The zone's options for this arena (form 3).
     pub fn set_zone(&mut self, options: ZoneOptions) {
         self.zone = Some(options);
-    }
-
-    /// The zone's options, once form 3 has come.
-    pub fn zone(&self) -> Option<ZoneOptions> {
-        self.zone
     }
 
     /// A new arena: its sequences and options are yet to come.
@@ -260,6 +263,21 @@ mod tests {
 
     fn frame(v: u8) -> Frame {
         [v; BANNER_BYTES]
+    }
+
+    /// The zone holds your sequence when its copy is the same, or the same
+    /// cut to fewer frames; not with another hold, other frames, or none.
+    #[test]
+    fn a_cut_copy_is_still_yours() {
+        let own = seq(6, 12);
+        assert!(holds(&own, 12, &own.frames));
+        assert!(holds(&own, 12, &own.frames[..4]));
+        assert!(!holds(&own, 20, &own.frames));
+        assert!(!holds(&own, 12, &own.frames[1..]));
+        assert!(!holds(&own, 12, &[]));
+        let mut other = own.frames.clone();
+        other[2] = frame(99);
+        assert!(!holds(&own, 12, &other));
     }
 
     fn seq(n: u8, hold: u8) -> Sequence {
