@@ -45,7 +45,7 @@ give a name: then Enter plays as it always did.
 | F3 | Zone browser (on the login screen) |
 | F4 | Switch the start-up screen's sound between the music (Night Shift) and the shipyard ambience; clicking the credit at the bottom left does the same |
 | F5 | Offline sandbox (on the login screen) |
-| F11 | Spectator mode on and off, as in Continuum (off goes back to the ship you last flew) |
+| F11 | Spectator mode on and off, as in Continuum (off goes back to the ship you last flew). While spectating, the flying keys move the view and the gun key follows the player ticked in the stat box |
 | Print Screen | Save a screenshot (a `screenshots` folder beside the settings file) |
 | F12 | Frame rate and ping; press again for the technical detail (pixel scale, how frames reach the screen, tick count), again for the net graph (ping, jitter, loss, traffic in and out, and the packets carrying positions split by encoding: original, batched or `POS_EXT`, each of which carries one or many positions; then the positions you sent per second and how often, marked "fast rate" when the zone lets you send faster than its usual rate; with the last minute as bars), and again to hide it |
 | Ctrl +/- | Pixel scale |
