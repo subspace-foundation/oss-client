@@ -559,17 +559,13 @@ impl Run {
         assert!(self.shows("ORBITAL EXCHANGE"), "{:?}", self.texts);
     }
 
-    /// Uses ability `id`, as the client's item slot for it will (#213
-    /// gives packs those slots; until then the pack draws none).
+    /// Uses ability `id` the way a player does: opens the market, picks
+    /// its category and the item, and clicks Use on its detail panel.
     fn use_item(&mut self, id: u16) {
-        let o = self.script.ui_event(
-            &UiEvent::Click {
-                id: format!("use:{id}"),
-            },
-            self.now,
-        );
-        self.take(&o);
-        self.run(10);
+        self.open();
+        self.click("category:2");
+        self.click("select:1");
+        self.click(&format!("use:{id}"));
     }
 
     /// Whether the window's line of this visit's earnings reads `amount`
@@ -755,12 +751,23 @@ fn a_lost_reply_is_reported() {
     assert_eq!(r.sent(), [buy(2, 1)]);
 }
 
-/// An ability: USE, its cooldown, the chime when it is ready again, and
-/// the zone's refusal while it cools down. The HUD draws no ability bar:
-/// abilities get the client's own item slots (subspace-extensions#213).
+/// An ability: Use on its detail panel in the market sends USE; the button
+/// counts the cooldown down, the chime says when it is ready again, and the
+/// zone's refusal while it cools down is shown. Without the ability held
+/// there is no Use to click. The HUD draws no ability bar (abilities get
+/// the client's own item slots, subspace-extensions#213).
 #[test]
 fn an_ability_is_used_and_cools_down() {
     let mut r = in_shop();
+    r.open();
+    r.click("category:2");
+    assert!(r.shows("Burst Drive") && r.shows("Use"), "{:?}", r.texts);
+    assert!(
+        !r.buttons.iter().any(|b| b == "use:9"),
+        "not held: {:?}",
+        r.buttons
+    );
+    r.click("close");
     r.ext(&inventory(1000, 0, &[(9, 1)]));
     r.run(100);
     assert!(
@@ -774,15 +781,19 @@ fn an_ability_is_used_and_cools_down() {
     r.ext(&result(1, 3, 0, 9, "Used Burst Drive."));
     assert!(r.shows("Used Burst Drive."), "{:?}", r.texts);
     r.ext(&cooldown(9, 1500));
+    assert!(r.shows("Use  15s"), "{:?}", r.texts);
     r.run(5000);
+    assert!(r.shows("Use  10s"), "{:?}", r.texts);
     assert!(!r.sounds.iter().any(|s| s == "sounds/ready.wav"));
     r.run(10_000);
     assert!(r.sounds.iter().any(|s| s == "sounds/ready.wav"));
+    assert!(!r.shows("Use  "), "{:?}", r.texts);
     // Used again while cooling down, the server refuses.
-    r.use_item(9);
+    r.ext(&cooldown(9, 1500));
+    r.click("use:9");
     r.sent();
     r.ext(&result(2, 3, 9, 9, "Burst Drive is not ready yet."));
-    assert!(r.shows("Ability is cooling down"));
+    assert!(r.shows("Ability is cooling down"), "{:?}", r.texts);
 }
 
 /// The sample catalogue on the server has no abilities: the HUD is the
@@ -2006,6 +2017,7 @@ fn every_timer_at_once_fits() {
     r.run(30);
     r.ext_now(&cooldown(9, 0));
     r.ext_now(&reward(40, 0, 1, ""));
+    r.click("category:1");
     r.click("buy:1");
     assert_eq!(r.sent(), [buy(2, 1)]);
     r.ext_now(&result(2, 1, 0, 1, "Bought."));

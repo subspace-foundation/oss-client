@@ -26,7 +26,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.1.0 | `bf4620b33e040f05d5beac92237d337d14a190cf4112ae440c43cee663c44880` |
 | [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.2 | `463a96bb2e8228b645e55f89d3e1b0d290510142ab1f5207639dfe7b66955d0e` |
 | [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.1.1 | `105020759e2e4d2708ff721c7c6538866f66258209b873f60437c32e512d3982` |
-| [Orbital Exchange](shop) | `example.shop` | 0.2.3 | `2cfe6c0bf8a85889fb01eb2a0804c5f32ad4df1c0d29c8c23f22eb89fcfa624b` |
+| [Orbital Exchange](shop) | `example.shop` | 0.2.3 | `58e7c1495405eb23f2a04b08433dcc51a87cd1f11f2694ffc35956d498b0387d` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
 | [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `fb8658ad1ef5c1a74c06852a9ec959df9d80179600860073bd6df56599ccec27` |
 
@@ -268,9 +268,9 @@ nothing is copied. They need a client that supports API 2.
   but not shown: nothing uses it yet. From a 0.1 zone, which never says why, a money change
   outside the player's own trade is shown the same way; the inventory after a trade never is.
 
-  Usable items (abilities) are used through the pack, but it draws no ability bar: they'll
-  take the client's own item slots (subspace-extensions#213). Until then a player uses one
-  with `?use`.
+  An ability (a usable item) is used with the Use button on its panel in the market, which
+  counts down its cooldown. The HUD draws no ability bar: abilities will take the client's
+  own item slots (subspace-extensions#213).
 
   Needs a zone running
   oss-server's `items` module with a catalogue (its `zone/conf/items.conf` is a sample).

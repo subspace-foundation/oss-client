@@ -258,8 +258,19 @@ local function storefront(C, S)
   end
   local buy = current.buy_price > 0 and ('Buy  ' .. credits(current.buy_price)) or 'Buy'
   local sell = current.sell_price > 0 and ('Sell  ' .. credits(current.sell_price)) or 'Sell'
-  C.button(460, 368, 139, 27, buy, not S.waiting and 'buy:' .. current.item_id or nil, not S.waiting)
-  C.button(607, 368, 139, 27, sell, not S.waiting and 'sell:' .. current.item_id or nil)
+  if not current.usable then
+    C.button(460, 368, 139, 27, buy, not S.waiting and 'buy:' .. current.item_id or nil, not S.waiting)
+    C.button(607, 368, 139, 27, sell, not S.waiting and 'sell:' .. current.item_id or nil)
+    return
+  end
+  -- An ability: Use beside Buy and Sell, while the hull holds one. While
+  -- it cools down, the button counts the seconds left.
+  C.button(460, 368, 92, 27, buy, not S.waiting and 'buy:' .. current.item_id or nil, not S.waiting)
+  C.button(557, 368, 92, 27, sell, not S.waiting and 'sell:' .. current.item_id or nil)
+  local left = math.max(0, (S.cooldowns[current.item_id] or 0) - S.clock)
+  local use = left > 0 and string.format('Use  %ds', math.ceil(left / 100)) or 'Use'
+  local can = (count or 0) > 0 and not S.waiting
+  C.button(654, 368, 92, 27, use, can and 'use:' .. current.item_id or nil, can and left == 0)
 end
 
 local function hangar(C, S)
