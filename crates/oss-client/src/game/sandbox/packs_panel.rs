@@ -242,8 +242,8 @@ impl Sandbox {
             .position(|l| *l == Line::Pack(list.selected))
             .unwrap_or(0);
         let first = first_shown(picked_line, visible, lines.len());
-        // The rows end before the ^ and v markers' column, four from the edge.
-        let room = width.saturating_sub(4);
+        // The rows end four columns before the ^ and v markers.
+        let room = row_room(c.view_w);
         let name_w = name_width(list, room);
         let mut y = top;
         for line in lines.iter().skip(first).take(visible) {
@@ -265,10 +265,10 @@ impl Sandbox {
             y += 12.0;
         }
         if first > 0 {
-            c.text(r, c.view_w - 40.0, top, color::WHITE, "^");
+            c.text(r, marker_x(c.view_w), top, color::WHITE, "^");
         }
         if first + visible < lines.len() {
-            c.text(r, c.view_w - 40.0, bottom - 12.0, color::WHITE, "v");
+            c.text(r, marker_x(c.view_w), bottom - 12.0, color::WHITE, "v");
         }
 
         let selected = list.rows.get(list.selected);
@@ -311,16 +311,7 @@ impl Sandbox {
         };
         c.text(r, 16.0, y, colour, &truncate(&text, width));
         y += 12.0;
-        c.text(
-            r,
-            16.0,
-            y,
-            color::WHITE,
-            &truncate(
-                "Up/Down = pick  Enter = on/off  M = mute  K = letter key  D = clear saved data  C = clear cache",
-                width,
-            ),
-        );
+        c.text(r, 16.0, y, color::WHITE, &truncate(FOOT_KEYS, width));
     }
 }
 
@@ -368,6 +359,24 @@ fn first_shown(picked: usize, visible: usize, total: usize) -> usize {
 
 /// The longest version a row shows: a longer one is cut.
 const VERSION_W: usize = 9;
+
+/// The menu's key line. 69 characters, so it is whole at 640 wide (76).
+const FOOT_KEYS: &str = "Up/Down pick  Enter on/off  M mute  K letter  D clear data  C clear cache";
+
+/// Where the ^ and v scroll markers are drawn across a view this wide.
+fn marker_x(view_w: f32) -> f32 {
+    view_w - 40.0
+}
+
+/// Columns between a row's end and the scroll markers.
+const MARKER_GAP: usize = 4;
+
+/// How many characters a pack's row may take in a view this wide: from the
+/// rows' left edge (16) to [`MARKER_GAP`] columns before the markers.
+fn row_room(view_w: f32) -> usize {
+    let to_marker = ((marker_x(view_w) - 16.0) / 8.0).max(0.0) as usize;
+    to_marker.saturating_sub(MARKER_GAP)
+}
 /// The longest state word ("fetching").
 const STATE_W: usize = 8;
 /// A row's characters besides the name: the marker and its spaces, the gap,
@@ -436,7 +445,8 @@ fn truncate(s: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        Line, ROW_FIXED, STATE_W, detail_line, first_shown, menu_lines, name_width, row_line,
+        FOOT_KEYS, Line, MARKER_GAP, ROW_FIXED, STATE_W, detail_line, first_shown, marker_x,
+        menu_lines, name_width, row_line, row_room,
     };
     use crate::game::pack_list::{PackList, Row, Source, State};
 
@@ -825,8 +835,9 @@ mod tests {
         )];
         // Wide: the name gets its usual 28 at most.
         assert_eq!(name_width(&list, 120), 28);
-        // 640 pixels wide is 76 characters, 72 before the markers.
-        let room = 72;
+        // 640 pixels wide: 73 columns before the markers, 69 for a row.
+        let room = row_room(640.0);
+        assert_eq!(room, 69);
         let w = name_width(&list, room);
         assert!(w + ROW_FIXED + STATE_W <= room, "{w}");
         let line = row_line(&list.rows[0], true, w);
@@ -835,5 +846,27 @@ mod tests {
         let w = name_width(&list, 30);
         assert_eq!(w + ROW_FIXED + STATE_W, 30);
         assert_eq!(name_width(&list, 10), 1);
+    }
+
+    /// #428: a row, the longest state word included, ends four columns
+    /// before the ^ and v markers, at any width.
+    #[test]
+    fn rows_end_four_columns_before_the_markers() {
+        for view_w in [320.0, 480.0, 640.0, 800.0, 1920.0] {
+            let end = 16.0 + row_room(view_w) as f32 * 8.0;
+            assert_eq!(end + MARKER_GAP as f32 * 8.0, marker_x(view_w), "{view_w}");
+        }
+    }
+
+    /// #428: the key line at the foot is whole at 640 wide.
+    #[test]
+    fn the_key_line_fits_640_wide() {
+        let width = ((640.0 - 32.0) / 8.0) as usize;
+        assert!(
+            FOOT_KEYS.chars().count() <= width,
+            "{}",
+            FOOT_KEYS.chars().count()
+        );
+        assert!(FOOT_KEYS.contains("D clear data") && FOOT_KEYS.contains("C clear cache"));
     }
 }
