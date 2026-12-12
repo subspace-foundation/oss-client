@@ -1015,27 +1015,57 @@ impl Packs {
             .any(|p| p.script.is_running() && p.api.has_capture())
     }
 
-    /// Running packs that bound a menu key, as `(name, key)`, in the order
-    /// they started: the Esc menu lists them (#407).
-    pub fn menu_entries(&self) -> Vec<(String, String)> {
+    /// Running packs that bound a menu key, as `(pack id, name, key)`: the
+    /// Esc menu lists them (#407), sorted by pack id there so each set of
+    /// packs gets the same letters whatever order they started in.
+    pub fn menu_entries(&self) -> Vec<(String, String, String)> {
         self.list
             .iter()
             .filter(|p| p.script.is_running())
             .filter_map(|p| {
                 let key = p.api.menu_keys().into_iter().next()?;
-                Some((p.name.clone(), key))
+                Some((p.pack_id.clone(), p.name.clone(), key))
             })
             .collect()
     }
 
-    /// The Esc menu's row for a pack: its menu key, pressed and released, as
-    /// if the player had pressed it in flight.
-    pub fn open_menu(&mut self, key: &str) -> Vec<Request> {
-        if oss_sandbox::client::is_letter_key(key) {
-            return self.menu_key(key).1;
+    /// The Esc menu's row for a pack (#407): that pack's first menu key,
+    /// pressed and released, delivered to it alone, as if the player had
+    /// pressed it in flight. Nothing while another pack holds the key
+    /// capture, as for [`Packs::menu_key`].
+    pub fn open_menu(&mut self, pack_id: &str) -> Vec<Request> {
+        let mut out = Vec::new();
+        let held = self.capture_held();
+        if held {
+            return out;
         }
-        let (_, mut out) = self.key(key, true);
-        out.extend(self.key(key, false).1);
+        let now = self.now();
+        let Some(p) = self
+            .list
+            .iter_mut()
+            .find(|p| p.script.is_running() && p.pack_id == pack_id)
+        else {
+            return out;
+        };
+        let Some(key) = p.api.menu_keys().into_iter().next() else {
+            return out;
+        };
+        for down in [true, false] {
+            if down {
+                p.api.key_released(&key);
+            }
+            let o = p.script.ui_event(
+                &UiEvent::Key {
+                    key: key.clone(),
+                    down,
+                },
+                now,
+            );
+            p.take(&o, now, &mut out, &mut self.console);
+        }
+        if self.capture_held() {
+            self.capture_key_at = now;
+        }
         out
     }
 
