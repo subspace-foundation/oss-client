@@ -64,7 +64,8 @@ fn clear_of_safety(map: &TileMap, tx: i32, ty: i32) -> bool {
 
 /// The nearest point, in pixels, where a ship at `(x, y)` is clear of the
 /// safe zone it is in: the centre of the first tile, by a breadth-first
-/// search over open tiles, that [`clear_of_safety`] accepts. `None` when
+/// search over open tiles, that is open and not safe, with its eight
+/// neighbours the same. `None` when
 /// the ship isn't in a safe tile, or no way out is found nearby.
 pub fn exit(map: &TileMap, x: f64, y: f64) -> Option<(f64, f64)> {
     if !safe_at(map, x, y) {
