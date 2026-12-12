@@ -10,7 +10,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use oss_sandbox::client::{ClientApi, ClientState, PackSettings, Player, Screen, UiEvent};
-use oss_sandbox::{DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
+use oss_sandbox::store::{Saved, Store};
+use oss_sandbox::{Color, DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
 
 const IDX: u16 = 5;
 
@@ -144,7 +145,7 @@ fn the_decoder_passes_the_spec_vectors() {
         let got = json(got.first().unwrap_or(&Value::Nil));
         assert_eq!(got, floats(&want["ok"]), "{id}");
     }
-    assert_eq!(n, 69, "decode cases");
+    assert_eq!(n, 81, "decode cases");
 }
 
 /// The requests the pack sends, against the encode vectors for the client's
@@ -201,6 +202,14 @@ struct Item {
     consumed: bool,
     cooldown: u32,
     props: &'static [(&'static str, i32)],
+}
+
+/// The item keys of a catalogue (shop 0.3.0), one per item; "" for none.
+fn keyed(mut payload: Vec<u8>, keys: &[&str]) -> Vec<u8> {
+    for k in keys {
+        str8(&mut payload, k);
+    }
+    payload
 }
 
 fn str8(out: &mut Vec<u8>, s: &str) {
@@ -347,6 +356,10 @@ struct Run {
     /// The last HUD run's texts with where they were drawn: `x, y` and the
     /// pivot's x (0 left, 0.5 centred, 1 right-aligned).
     text_boxes: Vec<(String, f64, f64, f64)>,
+    /// The last HUD run's button labels, with the click each has (if any),
+    /// and how many client panels (`ui.panel`) it drew.
+    labels: Vec<(String, Option<String>)>,
+    panels: usize,
     /// The HUD's size in HUD units, and the player's UI scale (`ui.scale`).
     screen: (f64, f64),
     ui_scale: f64,
@@ -416,6 +429,12 @@ impl Run {
             sounds,
             ..ClientState::default()
         };
+        // Most tests read the modern window (its texts and pictures): the
+        // player chose it, in the pack's saved data. The classic style's own
+        // tests clear it.
+        state
+            .store
+            .set(b"style", Some(Saved::Text(b"modern".to_vec())));
         change(&mut state);
         let api = ClientApi::new(state);
         let (script, load) = Script::load(api, &source, files, limits, 0);
@@ -430,6 +449,8 @@ impl Run {
             button_boxes: Vec::new(),
             alphas: Vec::new(),
             text_boxes: Vec::new(),
+            labels: Vec::new(),
+            panels: 0,
             screen: (1024.0, 768.0),
             ui_scale: 1.0,
             hud_runs: 0,
@@ -481,6 +502,8 @@ impl Run {
         self.button_boxes.clear();
         self.alphas.clear();
         self.text_boxes.clear();
+        self.labels.clear();
+        self.panels = 0;
         for e in &o.effects {
             if let Effect::Draw { op, style, .. } = e {
                 match op {
@@ -492,16 +515,23 @@ impl Run {
                             .push((text.clone(), style.as_ref().and_then(|s| s.alpha)));
                     }
                     DrawOp::Button {
-                        id: Some(id),
+                        id,
                         x,
                         y,
                         w,
                         h,
+                        label,
                         ..
                     } => {
-                        self.buttons.push(id.clone());
-                        self.button_boxes.push((id.clone(), [*x, *y, *w, *h]));
+                        if !label.is_empty() {
+                            self.labels.push((label.clone(), id.clone()));
+                        }
+                        if let Some(id) = id {
+                            self.buttons.push(id.clone());
+                            self.button_boxes.push((id.clone(), [*x, *y, *w, *h]));
+                        }
                     }
+                    DrawOp::Panel { .. } => self.panels += 1,
                     DrawOp::Image { asset, x, y, w, h } => self.images.push(Drawn {
                         asset: asset.clone(),
                         at: [*x, *y, w.unwrap_or(0.0), h.unwrap_or(0.0)],
@@ -549,14 +579,27 @@ impl Run {
     /// the client's Esc menu also lists), or its Shop button where it has
     /// no key.
     fn open(&mut self) {
-        if self.shows("ORBITAL EXCHANGE") {
+        if self.window() {
             return;
         }
         match self.script.api().menu_keys().first().cloned() {
             Some(k) => self.key(&k),
             None => self.click("open"),
         }
-        assert!(self.shows("ORBITAL EXCHANGE"), "{:?}", self.texts);
+        assert!(self.window(), "{:?}", self.texts);
+    }
+
+    /// Whether the window is open, in either style.
+    fn window(&self) -> bool {
+        self.shows("ORBITAL EXCHANGE") || self.shows("Orbital Exchange")
+    }
+
+    /// The click of the button labelled `label`, if one is drawn.
+    fn label(&self, label: &str) -> Option<Option<String>> {
+        self.labels
+            .iter()
+            .find(|(l, _)| l == label)
+            .map(|(_, id)| id.clone())
     }
 
     /// Uses ability `id` the way a player does: opens the market, picks
@@ -572,7 +615,7 @@ impl Run {
     /// ("+50"): the HUD shows only the credits, so this opens the window
     /// and closes it again if it was closed.
     fn visit(&mut self, amount: &str) -> bool {
-        let was_open = self.shows("ORBITAL EXCHANGE");
+        let was_open = self.window();
         self.open();
         let ok = self.shows(&format!("This visit {amount} cr"));
         if !was_open {
@@ -2028,4 +2071,305 @@ fn every_timer_at_once_fits() {
     // Every hook and timer ran without error (`take` checks), to the end.
     r.run(12_000);
     assert!(!r.shows("Confirmed"), "{:?}", r.texts);
+}
+
+// ---- the window's styles, and pictures by item key ---------------------------
+
+/// The zone's look settings (`look.<key>`), as the pack editor writes them.
+fn look(pairs: &[(&str, &str)]) -> PackSettings {
+    PackSettings {
+        revision: 1,
+        entries: pairs
+            .iter()
+            .map(|(k, v)| (format!("look.{k}"), v.as_bytes().to_vec()))
+            .collect(),
+        can_configure: false,
+    }
+}
+
+/// A shop session whose player's saved data is `saved` (`style` only), with
+/// the zone's look `zone`, the catalogue and an inventory in.
+fn styled(saved: Option<&str>, zone: &[(&str, &str)]) -> Run {
+    let saved = saved.map(str::to_owned);
+    let mut r = Run::with(move |s| {
+        s.store = Store::default();
+        if let Some(v) = saved {
+            s.store.set(b"style", Some(Saved::Text(v.into_bytes())));
+        }
+    });
+    if !zone.is_empty() {
+        let o = r.script.settings_arrived(Some(look(zone)), r.now);
+        r.take(&o);
+    }
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    r.ext(&shop_catalog());
+    r.ext(&inventory(1000, 0, &[]));
+    r.run(100);
+    r
+}
+
+/// The style the open window is drawn in.
+fn style_of(r: &mut Run) -> &'static str {
+    r.open();
+    if r.shows("ORBITAL EXCHANGE") {
+        "modern"
+    } else {
+        assert!(r.shows("Orbital Exchange"), "{:?}", r.texts);
+        "classic"
+    }
+}
+
+fn saved_style(r: &Run) -> Option<String> {
+    match r.script.api().store().get(b"style") {
+        Some(Saved::Text(t)) => Some(String::from_utf8(t.clone()).unwrap()),
+        _ => None,
+    }
+}
+
+/// With nothing chosen, the window is classic: the client's own panels and
+/// buttons, its font in its named colours, and no pictures at all. The
+/// market is the approved layout: categories, an Item/Cost/Held table, the
+/// chosen item's description and stats, and Buy and Sell as client buttons.
+#[test]
+fn the_window_is_classic_by_default() {
+    let mut r = styled(None, &[]);
+    assert_eq!(style_of(&mut r), "classic");
+    assert!(r.panels >= 4, "{}", r.panels);
+    assert!(r.images.is_empty(), "{:?}", r.images);
+    for t in [
+        "Market",
+        "Hangar",
+        "> Power",
+        "  Abilities",
+        "Item",
+        "Cost",
+        "Held",
+        "> Capacitor Bank",
+        "0/4",
+        "Fits this hull",
+        "A part for testing.",
+        "energy +150",
+        "This visit +0 cr",
+        "Style: Classic",
+        "X close",
+    ] {
+        assert!(r.texts.iter().any(|x| x == t), "{t}: {:?}", r.texts);
+    }
+    // Every text is in one of the client's named colours, never a tint.
+    let o = r
+        .script
+        .draw(Layer::Hud, Screen::new(1024.0, 768.0, 1.0), r.now);
+    for e in &o.effects {
+        if let Effect::Draw {
+            op: DrawOp::Text { text, .. },
+            style,
+            ..
+        } = e
+        {
+            assert!(
+                style.as_ref().and_then(|s| s.color).is_none(),
+                "{text}: tinted"
+            );
+        }
+    }
+    assert_eq!(r.label("Buy 400"), Some(Some("buy:1".into())));
+    assert_eq!(r.label("Sell 200"), Some(Some("sell:1".into())));
+}
+
+/// The classic market trades like the modern one: Buy sends BUY; an
+/// unaffordable cost is red; an ability's Use is there only while the hull
+/// holds one, sends USE and counts its cooldown down; the hangar lists the
+/// hulls and what this one carries.
+#[test]
+fn the_classic_market_trades_and_uses() {
+    let mut r = styled(None, &[]);
+    r.open();
+    r.click("buy:1");
+    assert_eq!(r.sent(), [vec![0x02, 1, 0, 1, 0, 1, 0]]);
+    r.ext(&result(1, 1, 0, 1, "Bought 1."));
+    r.ext(&inventory(300, 0, &[(1, 1)]));
+    assert!(r.shows("Confirmed"), "{:?}", r.texts);
+    // 300 credits left: the 400 and 500 parts are out of reach.
+    let red: Vec<_> = r
+        .script
+        .draw(Layer::Hud, Screen::new(1024.0, 768.0, 1.0), r.now)
+        .effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Draw {
+                op:
+                    DrawOp::Text {
+                        text,
+                        color: Some(Color::Red),
+                        ..
+                    },
+                ..
+            } => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        red.contains(&"400".into()) && red.contains(&"1,200".into()),
+        "{red:?}"
+    );
+    // The ability: no Use to click before the hull holds one.
+    r.click("category:2");
+    assert_eq!(r.label("Use"), Some(None), "{:?}", r.labels);
+    r.ext(&inventory(300, 0, &[(1, 1), (9, 1)]));
+    r.click("select:1");
+    assert_eq!(r.label("Use"), Some(Some("use:9".into())), "{:?}", r.labels);
+    r.click("use:9");
+    assert_eq!(r.sent(), [vec![0x04, 2, 0, 9, 0]]);
+    r.ext(&result(2, 3, 0, 9, "Used."));
+    r.ext(&cooldown(9, 1500));
+    assert!(r.label("Use 15s").is_some(), "{:?}", r.labels);
+    r.run(5000);
+    assert!(r.label("Use 10s").is_some(), "{:?}", r.labels);
+    // The hangar.
+    r.click("hangar");
+    for t in [
+        "> Warbird *",
+        "  Javelin",
+        "Warbird carries",
+        "Capacitor Bank",
+        "x1",
+        "Modifiers",
+    ] {
+        assert!(r.texts.iter().any(|x| x == t), "{t}: {:?}", r.texts);
+    }
+    r.click("hull:3");
+    assert!(
+        r.shows("> Leviathan") && r.shows("Fly it to load"),
+        "{:?}",
+        r.texts
+    );
+}
+
+/// A long category is paged, 6 items to a page in the classic table.
+#[test]
+fn the_classic_table_pages() {
+    let items: Vec<Item> = (1..=8)
+        .map(|id| Item {
+            id,
+            category: 1,
+            name: ["P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8"][usize::from(id) - 1],
+            buy: 10,
+            sell: 5,
+            ships: 0xff,
+            max: 1,
+            usable: false,
+            consumed: false,
+            cooldown: 0,
+            props: &[],
+        })
+        .collect();
+    let mut r = styled(None, &[]);
+    r.ext(&catalog(8, &[(1, "Power")], &items));
+    r.open();
+    assert!(
+        r.shows("P6") && !r.shows("P7") && r.shows("1/2"),
+        "{:?}",
+        r.texts
+    );
+    r.click("page:2");
+    assert!(
+        r.shows("> P7") && r.shows("P8") && !r.shows("P6"),
+        "{:?}",
+        r.texts
+    );
+    assert_eq!(r.label("Buy 10"), Some(Some("buy:7".into())));
+}
+
+/// The zone sets the default style; a player may pick their own from the
+/// window's Style line, which is kept in the pack's saved data and wins
+/// over the zone's default on the next visit.
+#[test]
+fn a_player_picks_their_own_style_and_it_is_saved() {
+    // The zone's default.
+    let mut r = styled(None, &[("style", "modern")]);
+    assert_eq!(style_of(&mut r), "modern");
+    // The player's choice, from the window.
+    let mut r = styled(None, &[]);
+    assert_eq!(style_of(&mut r), "classic");
+    r.click("style");
+    assert_eq!(style_of(&mut r), "modern");
+    assert_eq!(saved_style(&r).as_deref(), Some("modern"));
+    r.click("style");
+    assert_eq!(style_of(&mut r), "classic");
+    assert_eq!(saved_style(&r).as_deref(), Some("classic"));
+    // Saved, it beats the zone's default.
+    let mut r = styled(Some("classic"), &[("style", "modern")]);
+    assert_eq!(style_of(&mut r), "classic");
+    // A saved value that isn't a style is no choice.
+    let mut r = styled(Some("gold"), &[("style", "modern")]);
+    assert_eq!(style_of(&mut r), "modern");
+}
+
+/// A zone that locks the style draws every player's window in its own, and
+/// offers no Style line.
+#[test]
+fn the_zone_can_lock_the_style() {
+    let mut r = styled(
+        Some("classic"),
+        &[("style", "modern"), ("style_locked", "1")],
+    );
+    assert_eq!(style_of(&mut r), "modern");
+    assert!(!r.buttons.iter().any(|b| b == "style"), "{:?}", r.buttons);
+    assert!(r.label("Style: Modern").is_none());
+    let mut r = styled(Some("modern"), &[("style_locked", "1")]);
+    assert_eq!(style_of(&mut r), "classic");
+    assert!(!r.shows("Style:"), "{:?}", r.texts);
+    // Unlocked again, the player's own choice is back.
+    let o = r
+        .script
+        .settings_arrived(Some(look(&[("style_locked", "0")])), r.now);
+    r.take(&o);
+    r.run(10);
+    assert_eq!(style_of(&mut r), "modern");
+}
+
+/// Pictures come only by item key (shop 0.3.0): the pack's own sheet cell
+/// for a key it carries, and no picture for an item without a key or with
+/// a key the pack has none for. The item's stats never pick one.
+#[test]
+fn pictures_come_only_by_key() {
+    let cells = |r: &Run| -> Vec<f64> {
+        r.images
+            .iter()
+            .filter(|d| d.asset == "assets/equipment.png")
+            .map(|d| d.src.unwrap()[0] / 128.0)
+            .collect()
+    };
+    // Modern: a row's picture and the chosen item's.
+    let mut r = in_shop();
+    r.open();
+    assert!(
+        cells(&r).is_empty(),
+        "no keys, no pictures: {:?}",
+        cells(&r)
+    );
+    r.ext(&keyed(
+        shop_catalog_id(8),
+        &["cell", "", "mystery", "patch-kit"],
+    ));
+    assert!(r.shows("Capacitor Bank"), "{:?}", r.texts);
+    // Capacitor Bank (cell 1) in its row and as the chosen item; Fast
+    // Charger has no key and Glass Reactor's key isn't one the pack has.
+    assert_eq!(cells(&r), [1.0, 1.0], "{:?}", r.images);
+    r.click("select:2");
+    assert_eq!(cells(&r), [1.0], "{:?}", r.images);
+    r.click("category:2");
+    assert_eq!(cells(&r), [0.0, 0.0], "{:?}", r.images);
+    // A catalogue whose keys break the page's rules is refused whole: the
+    // one before stays, pictures and all.
+    r.ext(&keyed(shop_catalog_id(9), &["Cell", "", "", ""]));
+    assert!(r.shows("Burst Drive"), "{:?}", r.texts);
+    assert_eq!(cells(&r), [0.0, 0.0], "{:?}", r.images);
+}
+
+/// [`shop_catalog`] under another catalogue id, so it is read again.
+fn shop_catalog_id(id: u32) -> Vec<u8> {
+    let mut c = shop_catalog();
+    c[1..5].copy_from_slice(&id.to_le_bytes());
+    c
 }

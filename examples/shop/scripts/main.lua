@@ -36,7 +36,21 @@ local LOOK = {
   credits_at = { default = 'radar', choices = { radar = true, top_right = true, under_energy = true, off = true } },
   notices = { default = true, bool = true },
   notice_secs = { default = 4, min = 2, max = 15 },
+  style = { default = 'classic', choices = { classic = true, modern = true } },
+  style_locked = { default = false, bool = true },
 }
+
+-- The window's styles, in the order the player's Style line steps through.
+local STYLES = { 'classic', 'modern' }
+
+-- The style the window is drawn in: the zone's `style`, or the player's own
+-- choice (saved in the pack's saved data) unless the zone locks it.
+local function apply_style()
+  local look = S.look
+  S.style_locked = look.style_locked
+  local mine = not look.style_locked and oss.load and oss.load('style') or nil
+  S.style = (mine == 'classic' or mine == 'modern') and mine or look.style
+end
 
 local LOOK_FN = 'look'
 
@@ -103,7 +117,10 @@ local function reset()
     -- trade's answer or a problem, for its lifetime (`notify`).
     notice = nil, detail = nil, error = false, fading = false, notice_serial = 0,
     look = read_look(),
+    -- Rows per page of the window's lists, as the style draws them.
+    pages = { items = 3, categories = 7 },
   }
+  apply_style()
 end
 
 -- Shows `text` (and `detail` under it) as the notice, red if `err`, for its
@@ -541,14 +558,17 @@ end
 -- zone's settings or the look change.
 function on_arena_enter()
   S.look = read_look()
+  apply_style()
 end
 
 function on_settings()
   S.look = read_look()
+  apply_style()
 end
 
 function on_look()
   S.look = read_look()
+  apply_style()
 end
 
 function on_ui_event(ev)
@@ -572,9 +592,19 @@ function on_ui_event(ev)
     if ev.id == 'close' then S.open = false
     elseif ev.id == 'shop' or ev.id == 'hangar' then S.tab = ev.id
     elseif ev.id == 'refresh' then refresh(true)
+    elseif ev.id == 'style' then
+      -- The player's own style, kept in the pack's saved data for the next
+      -- visit; not while the zone locks it.
+      if S.style_locked then return end
+      local next = STYLES[1]
+      for i, name in ipairs(STYLES) do
+        if name == S.style then next = STYLES[i % #STYLES + 1] end
+      end
+      if oss.save then oss.save('style', next) end
+      S.style = next
     elseif id == 'catpage' then S.category_page = value
     elseif id == 'category' then S.category, S.page, S.chosen, S.prop_page = value, 1, 1, 1
-    elseif id == 'page' then S.page, S.chosen, S.prop_page = value, (value - 1) * 3 + 1, 1
+    elseif id == 'page' then S.page, S.chosen, S.prop_page = value, (value - 1) * S.pages.items + 1, 1
     elseif id == 'select' then S.chosen, S.prop_page = value, 1
     elseif id == 'prop' then S.prop_page = value
     elseif id == 'hull' then S.hull, S.hold_page, S.stat_page = value, 1, 1
