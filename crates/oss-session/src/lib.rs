@@ -2332,19 +2332,6 @@ impl Session {
         self.events.push_back(event);
     }
 
-    /// `POS_EXT`, after a grant of `positions_ext`: each record moves its
-    /// player as an S2C `0x28` (or, with a weapon word, `0x05`) would, at the
-    /// record's full 32-bit time (`base_time + dt`). [`Session::update_position`]
-    /// keeps the newest per player, comparing modulo 2^32, so an older record,
-    /// in this frame or a later one, changes nothing. The frame decoded whole
-    /// or not at all ([`ext::pos::PosExt::decode`]), so a bad one moves nobody.
-    ///
-    /// The original position packets are still accepted, before the grant and
-    /// after it: a granting server stops sending them, and one that slips
-    /// through orders against `POS_EXT` by time like any other update.
-    ///
-    /// Positions are pixels × 256 on the wire; players are kept in whole
-    /// pixels (rounded down), as the original packets give them.
     /// `BANNER_SEQ`, after a grant of `animated_banners`: assembles it (spec
     /// page `banners`, "Assembling a sequence"). The event, when there is one:
     /// new options, or a player whose shown banner changed. A part of an
@@ -2383,6 +2370,19 @@ impl Session {
             .then_some(SessionEvent::BannerSeqChanged(pid as i16))
     }
 
+    /// `POS_EXT`, after a grant of `positions_ext`: each record moves its
+    /// player as an S2C `0x28` (or, with a weapon word, `0x05`) would, at the
+    /// record's full 32-bit time (`base_time + dt`). [`Session::update_position`]
+    /// keeps the newest per player, comparing modulo 2^32, so an older record,
+    /// in this frame or a later one, changes nothing. The frame decoded whole
+    /// or not at all ([`ext::pos::PosExt::decode`]), so a bad one moves nobody.
+    ///
+    /// The original position packets are still accepted, before the grant and
+    /// after it: a granting server stops sending them, and one that slips
+    /// through orders against `POS_EXT` by time like any other update.
+    ///
+    /// Positions are pixels × 256 on the wire; players are kept in whole
+    /// pixels (rounded down), as the original packets give them.
     fn on_pos_ext(&mut self, p: &ext::pos::PosExt) {
         for r in &p.records {
             let energy = r

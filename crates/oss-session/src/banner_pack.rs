@@ -162,8 +162,11 @@ pub fn read_indexed_png(data: &[u8]) -> Result<(usize, usize, Vec<u8>), &'static
         }
         let len = u32::from_be_bytes(rest[0..4].try_into().unwrap()) as usize;
         let kind = &rest[4..8];
-        let body = rest.get(8..8 + len).ok_or("truncated")?;
-        rest = rest.get(12 + len..).ok_or("truncated")?;
+        // A chunk length near u32::MAX would overflow a 32-bit usize.
+        let body_end = len.checked_add(8).ok_or("truncated")?;
+        let chunk_end = len.checked_add(12).ok_or("truncated")?;
+        let body = rest.get(8..body_end).ok_or("truncated")?;
+        rest = rest.get(chunk_end..).ok_or("truncated")?;
         match kind {
             b"IHDR" => {
                 if body.len() != 13 {
@@ -343,6 +346,18 @@ mod tests {
         for cut in 0..p.len() - 12 {
             assert!(read_indexed_png(&p[..cut]).is_err(), "cut at {cut}");
         }
+    }
+
+    /// A chunk claiming the largest length is refused as truncated, without
+    /// the arithmetic overflowing where usize is 32 bits.
+    #[test]
+    fn a_huge_chunk_length_is_refused() {
+        let p = png(12, 8, &[1; 96], 0);
+        let mut bad = p[..8].to_vec();
+        bad.extend(u32::MAX.to_be_bytes());
+        bad.extend(b"IHDR");
+        bad.extend([0; 16]);
+        assert!(read_indexed_png(&bad).is_err());
     }
 
     fn decl(id: i64, key: &str, frames: &str, hold: i64) -> BannerDecl {

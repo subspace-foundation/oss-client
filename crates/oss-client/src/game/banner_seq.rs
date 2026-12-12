@@ -63,6 +63,27 @@ pub fn holds(own: &Sequence, hold: u8, frames: &[Frame]) -> bool {
     hold == own.hold && !frames.is_empty() && own.frames.starts_with(frames)
 }
 
+/// The sequence to draw for what the zone says a player shows: their
+/// frames; a pack's banner, looked up by `pack(pack_idx, banner_id)`, unless
+/// cosmetics are `hidden`; otherwise none, so their classic banner shows
+/// (form 0, a pack that is not here, or cosmetics hidden).
+pub fn resolve<'a>(
+    shown: Option<&oss_proto::ext::banners::Shown>,
+    hidden: bool,
+    pack: impl Fn(u16, u16) -> Option<(u8, &'a [Frame])>,
+) -> Option<Sequence> {
+    use oss_proto::ext::banners::Shown;
+    match shown {
+        Some(Shown::Frames { hold, frames }) => Sequence::new(*hold, frames.clone()),
+        Some(Shown::Pack {
+            pack_idx,
+            banner_id,
+        }) if !hidden => pack(u16::from(*pack_idx), *banner_id)
+            .and_then(|(hold, frames)| Sequence::new(hold, frames.to_vec())),
+        _ => None,
+    }
+}
+
 /// Whether to send your sequence to the zone (`BANNER_SEQ_SET`), given what
 /// it sent back for you (`shown`) and its options: not when it sends no
 /// sequences, and not when it holds yours already or you wear one of its
@@ -218,6 +239,11 @@ impl Banners {
         self.animated.clear();
     }
 
+    /// Every player with a sequence.
+    pub fn pids(&self) -> impl Iterator<Item = i16> + '_ {
+        self.sequences.keys().copied()
+    }
+
     /// A player left.
     pub fn remove(&mut self, pid: i16) {
         self.sequences.remove(&pid);
@@ -339,6 +365,38 @@ mod tests {
         assert_eq!(cut_to(&own, Some(&frames(6))), None);
         assert_eq!(cut_to(&own, Some(&older)), None);
         assert_eq!(cut_to(&own, None), None);
+    }
+
+    /// A pack banner shows from the pack while cosmetics are on, and as the
+    /// classic banner while they are hidden or the pack is missing; a
+    /// player's own frames show either way.
+    #[test]
+    fn pack_banners_follow_show_cosmetics() {
+        use oss_proto::ext::banners::Shown;
+        let art = seq(3, 20);
+        let pack =
+            |idx: u16, id: u16| (idx == 2 && id == 40).then_some((20, art.frames.as_slice()));
+        let worn = Shown::Pack {
+            pack_idx: 2,
+            banner_id: 40,
+        };
+        assert_eq!(resolve(Some(&worn), false, pack), Some(art.clone()));
+        assert_eq!(resolve(Some(&worn), true, pack), None);
+        let missing = Shown::Pack {
+            pack_idx: 3,
+            banner_id: 40,
+        };
+        assert_eq!(resolve(Some(&missing), false, pack), None);
+        let own = Shown::Frames {
+            hold: 12,
+            frames: art.frames.clone(),
+        };
+        assert_eq!(
+            resolve(Some(&own), true, pack),
+            Sequence::new(12, art.frames.clone())
+        );
+        assert_eq!(resolve(Some(&Shown::None), false, pack), None);
+        assert_eq!(resolve(None, false, pack), None);
     }
 
     /// The zone holds your sequence when its copy is the same, or the same

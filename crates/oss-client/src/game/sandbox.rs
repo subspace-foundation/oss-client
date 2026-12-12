@@ -744,9 +744,6 @@ impl Sandbox {
         &self.world.ships[self.me_index()]
     }
 
-    /// Decodes a ready pack's usable ship sheets for the atlas (spec page
-    /// `ship-visual`). An invalid sheet, or one whose image can't be read, is
-    /// left out, and players drawn with it get the stock ship.
     /// Keeps a ready pack's banners for form-2 sequences, and draws them for
     /// players who already wear one.
     fn add_pack_banners(&mut self, pack: &oss_session::pack::Pack, pack_idx: u16) {
@@ -777,6 +774,9 @@ impl Sandbox {
         }
     }
 
+    /// Decodes a ready pack's usable ship sheets for the atlas (spec page
+    /// `ship-visual`). An invalid sheet, or one whose image can't be read, is
+    /// left out, and players drawn with it get the stock ship.
     fn add_pack_sheets(&mut self, pack: &oss_session::pack::Pack, pack_idx: u16) {
         let sheets = pack.ship_sheets();
         for i in &sheets.invalid {
@@ -1157,37 +1157,48 @@ impl Sandbox {
     /// their sequence, a pack's banner, or (form 0, or a pack banner while
     /// cosmetics are hidden or the pack is not here) their classic banner.
     fn refresh_banner(&mut self, pid: i16) {
-        use oss_proto::ext::banners::Shown;
-        let seq = match self.net.as_ref().and_then(|n| n.session.banner_seq(pid)) {
-            Some(Shown::Frames { hold, frames }) => {
-                banner_seq::Sequence::new(*hold, frames.clone())
-            }
-            Some(Shown::Pack {
-                pack_idx,
-                banner_id,
-            }) if !self.cosmetics.hidden => self
-                .pack_banners
-                .get(&u16::from(*pack_idx))
-                .and_then(|b| b.get(banner_id))
-                .and_then(|b| banner_seq::Sequence::new(b.hold, b.frames.clone())),
-            _ => None,
-        };
+        let shown = self.net.as_ref().and_then(|n| n.session.banner_seq(pid));
+        let seq = banner_seq::resolve(shown, self.cosmetics.hidden, |idx, id| {
+            self.pack_banners
+                .get(&idx)
+                .and_then(|b| b.get(&id))
+                .map(|b| (b.hold, b.frames.as_slice()))
+        });
         self.banners.set(pid, seq);
+    }
+
+    /// [`Sandbox::refresh_banner`] for every player in the arena and every
+    /// banner drawn, as when "Show cosmetics" changes and pack banners show
+    /// or hide.
+    pub(super) fn refresh_banners(&mut self) {
+        let mut pids: BTreeSet<i16> = self.banners.pids().collect();
+        if let Some(n) = self.net.as_ref() {
+            pids.extend(n.session.players().map(|p| p.pid));
+        }
+        for pid in pids {
+            self.refresh_banner(pid);
+        }
     }
 
     /// Offers your sequence to the zone unless it already holds it (spec page
     /// `banners`, "A player's own sequence in other zones"): its copy is your
     /// sequence, or your sequence cut to its `MaxFrames`, or you wear one of
-    /// its banners. Not where the zone sends no sequences.
+    /// its banners. Where the zone sends no sequences (its options say not
+    /// animated), frame 0 goes as the classic banner (C2S `0x19`) instead, as
+    /// to a zone without the capability.
     fn offer_own_banner(&mut self) {
-        if self.own_seq_sent {
-            return;
-        }
         let me = self.me_id as i16;
         let (Some(own), Some(net)) = (self.own_banner.as_ref(), self.net.as_mut()) else {
             return;
         };
-        if net.session.animated_banners()
+        if !net.session.animated_banners() {
+            return;
+        }
+        if net.session.banner_options().is_some_and(|o| !o.animated) {
+            net.session.set_banner(&own.frames[0]);
+            return;
+        }
+        if !self.own_seq_sent
             && banner_seq::should_offer(
                 own,
                 net.session.banner_seq(me),
@@ -4472,6 +4483,28 @@ mod tests {
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
         s.cosmetics.hidden = true;
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
+    }
+
+    /// Changing "Show cosmetics" re-reads every player's banner from what the
+    /// zone sent, so a pack banner shows or hides at once; setting the same
+    /// value again changes nothing.
+    #[test]
+    fn show_cosmetics_refreshes_every_banner() {
+        let mut s = super::Sandbox::for_test();
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        s.net = Some(crate::game::online::Online::detached(session));
+        // A banner drawn before the change: this zone sent nothing for pid 4,
+        // so once re-read it is gone.
+        let stale = super::banner_seq::Sequence::new(20, vec![[7; 96]; 2]);
+        s.banners.set(4, stale.clone());
+        let same = s.cosmetics;
+        s.set_cosmetics(same);
+        assert_eq!(s.banners.get(4), stale.as_ref(), "no change, no refresh");
+        s.set_cosmetics(crate::config::Cosmetics {
+            hidden: !same.hidden,
+            ..same
+        });
+        assert_eq!(s.banners.get(4), None);
     }
 
     /// A one-shot key (portal, warp, a toggle) pressed in an update that runs
