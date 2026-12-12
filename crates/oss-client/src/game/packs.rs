@@ -575,11 +575,10 @@ impl Packs {
             written: None,
         };
         let mut out = Vec::new();
+        // The chat gets one "Packs loaded" line for every pack (#405), so
+        // this goes to the log.
         if running.script.is_running() {
-            out.push(Request::Message {
-                text: format!("Pack {name}: script running."),
-                color: color::GREEN,
-            });
+            log::info!("pack {name}: script running");
         }
         running.take(&outcome, now, &mut out, &mut self.console);
         self.list.push(running);
@@ -2376,10 +2375,7 @@ mod tests {
         let mut packs = Packs::default();
         let out = packs.start(&example(), 9, reserved());
         let said = messages(&out);
-        assert!(
-            said.iter().any(|m| m.contains("script running")),
-            "{said:?}"
-        );
+        assert!(packs.is_running("example.voice-menu"), "{said:?}");
         let console = packs.console_text();
         assert!(
             console.iter().any(|m| m.contains("press F8")),
