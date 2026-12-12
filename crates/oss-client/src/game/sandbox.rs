@@ -5300,6 +5300,18 @@ mod hidden_tests {
         assert!(explosions(&kill_8(&mut s)).is_empty(), "went to spectator");
     }
 
+    /// A Kill exactly [`HIDDEN_KILL_TICKS`] (1 s) after the dead report
+    /// still explodes the ship: the window includes its edge.
+    #[test]
+    fn a_kill_at_the_window_edge_still_explodes() {
+        let mut s = with_remote();
+        let i = s.world.ship_index(8).unwrap();
+        let at = s.world.ships[i].pos;
+        dead_report(&mut s);
+        s.world.tick += super::HIDDEN_KILL_TICKS;
+        assert_eq!(explosions(&kill_8(&mut s)), vec![at]);
+    }
+
     /// Only your own ship rolls: any other ship is drawn level, for the
     /// world and for packs alike (both use `ship_roll`).
     #[test]
