@@ -261,6 +261,9 @@ pub struct Options {
     /// `[profile] banner`: your banner's file, a relative path read from
     /// beside the settings file.
     pub banner: Option<PathBuf>,
+    /// `[profile] banner_hold`: each frame of an animated banner, in 10 ms
+    /// units.
+    pub banner_hold: u8,
     /// Gamepad buttons per action.
     pub pad: crate::game::input::PadBindings,
     /// `--lvz`: LVZ files to show in the sandbox.
@@ -818,6 +821,7 @@ impl App {
                         s.lighting_caps = self.options.lighting;
                         s.display = self.options.display;
                         s.banner_file = self.options.banner.clone();
+                        s.banner_hold = self.options.banner_hold;
                         Screen::Game(Box::new(s))
                     }
                     Err(e) => return self.fail(event_loop, e),
@@ -1474,6 +1478,7 @@ impl App {
                             s.lighting_caps = self.options.lighting;
                             s.display = self.options.display;
                             s.banner_file = self.options.banner.clone();
+                            s.banner_hold = self.options.banner_hold;
                             run.screen = Screen::Game(Box::new(s));
                         }
                         Err(e) => return self.fail(event_loop, e),
@@ -1664,6 +1669,7 @@ impl App {
                     s.lighting_caps = self.options.lighting;
                     s.display = self.options.display;
                     s.banner_file = self.options.banner.clone();
+                    s.banner_hold = self.options.banner_hold;
                     run.screen = Screen::Game(Box::new(s));
                 }
                 Err(e) => return self.fail(event_loop, e),
@@ -1982,6 +1988,7 @@ impl App {
                 _ => file.to_path_buf(),
             }
         });
+        o.banner_hold = cfg.banner_hold;
         o.pad = cfg.pad.clone();
         self.input.set_bindings(cfg.bindings.clone());
         self.input.set_pad_bindings(cfg.pad.clone());
@@ -2015,6 +2022,7 @@ impl App {
                 game.lighting_caps = cfg.lighting;
                 game.display = cfg.display;
                 game.banner_file = self.options.banner.clone();
+                game.banner_hold = self.options.banner_hold;
             }
         }
         self.options.fullscreen = cfg.fullscreen;

@@ -159,7 +159,7 @@ impl Sandbox {
     /// and how the session is encrypted.
     fn show_status(&mut self) {
         if let Some(line) = self.connection_line() {
-            self.chat_message(chat_type::ARENA, None, line);
+            self.chat_message(chat_type::ARENA, -1, None, line);
         }
         let me = self.me();
         if me.kind as usize >= self.world.settings.ships.len() {
@@ -182,7 +182,7 @@ impl Sandbox {
             pct(s.upgrade_speed, s.maximum_speed, stats.speed),
             pct(s.upgrade_rotation, s.maximum_rotation, stats.rotation),
         );
-        self.chat_message(chat_type::ARENA, None, line);
+        self.chat_message(chat_type::ARENA, -1, None, line);
     }
 
     /// Offline `?commands`.

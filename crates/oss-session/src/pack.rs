@@ -100,6 +100,9 @@ pub struct Manifest {
     /// The first problem with `[[layout]]`, if any. It never makes the pack
     /// invalid: the pack just offers no layouts. A tool shows it to the author.
     pub layout_problem: Option<PackError>,
+    /// The `[[banner]]` tables as written (spec page `banners`). A bad one
+    /// doesn't make the pack invalid; [`Pack::banners`] checks them.
+    pub banners: Vec<crate::banner_pack::BannerDecl>,
 }
 
 /// One of a pack's named, ready-made layouts (pack-format 0.4.0 "Layouts").
@@ -525,6 +528,7 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
         lighting: crate::lighting::LightingDecl::from_manifest(doc.as_table()),
         layouts,
         layout_problem,
+        banners: crate::banner_pack::decls(doc.as_table()),
     })
 }
 
@@ -970,6 +974,14 @@ pub fn png_size(data: &[u8]) -> Option<(u32, u32)> {
 
 impl Pack {
     /// The pack's ship sheets, checked against the PNG files it holds.
+    /// The pack's usable banners by id (spec page `banners`): none unless
+    /// it is cosmetic.
+    pub fn banners(&self) -> BTreeMap<u16, crate::banner_pack::PackBanner> {
+        crate::banner_pack::banners(self.manifest.cosmetic, &self.manifest.banners, |path| {
+            self.files.get(path).map(Vec::as_slice)
+        })
+    }
+
     pub fn ship_sheets(&self) -> Sheets {
         load_sheets(
             &self.manifest.ship_sheets,

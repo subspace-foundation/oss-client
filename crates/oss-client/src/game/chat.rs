@@ -624,6 +624,9 @@ pub struct Message {
     pub sender: Option<String>,
     /// The chat type it arrived as; `None` for the client's own lines.
     pub kind: Option<u8>,
+    /// The sender's player id, when the zone said who it was: where chat
+    /// banners look up whose banner goes before the name.
+    pub pid: Option<i16>,
     pub text: String,
     pub color: u32,
     pub sender_color: u32,
@@ -635,6 +638,7 @@ impl Message {
         Self {
             sender: None,
             kind: None,
+            pid: None,
             text: text.into(),
             color,
             sender_color: color,
@@ -647,6 +651,7 @@ impl Message {
         Self {
             sender: sender.filter(|_| has_sender(kind)),
             kind: Some(kind),
+            pid: None,
             text: text.into(),
             color,
             sender_color,
@@ -654,12 +659,27 @@ impl Message {
     }
 }
 
+impl Message {
+    /// The line as from player `pid` (a negative id is the zone's, not a
+    /// player's, and is dropped).
+    pub fn by_player(mut self, pid: i16) -> Self {
+        self.pid = (pid >= 0 && self.sender.is_some()).then_some(pid);
+        self
+    }
+}
+
+/// Columns the banner slot adds before the sender column while chat banners
+/// show: 16 pixels, room for a 12-wide banner 2 pixels before the name.
+pub const BANNER_SLOT: usize = 2;
+
 /// One drawn row: the sender column (already padded, empty when there is none)
 /// followed by the text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogLine {
     pub prefix: String,
     pub prefix_color: u32,
+    /// The sender's player id, for the banner before the name.
+    pub pid: Option<i16>,
     pub text: String,
     pub color: u32,
     /// The links in `text`, as character columns `start..end` and the whole
@@ -909,8 +929,17 @@ impl ChatLog {
     }
 
     /// The rows to draw, oldest first, for a log `width` characters wide.
+    #[cfg(test)]
     pub fn lines(&self, width: usize, rows: usize) -> Vec<LogLine> {
-        let name_col = self.namelen + 2;
+        self.lines_with_banners(width, rows, false)
+    }
+
+    /// [`ChatLog::lines`], with a banner slot of [`BANNER_SLOT`] columns before
+    /// every sender column when `banners` is set, so names still line up
+    /// whether or not their player has a banner.
+    pub fn lines_with_banners(&self, width: usize, rows: usize, banners: bool) -> Vec<LogLine> {
+        let slot = if banners { BANNER_SLOT } else { 0 };
+        let name_col = self.namelen + 2 + slot;
         let mut out: Vec<LogLine> = Vec::new();
         let wanted = rows + self.scroll;
         for m in self.entries.iter().rev().filter(|m| self.shows(m)) {
@@ -921,7 +950,7 @@ impl ChatLog {
                 Some(n) => {
                     let name: String = n.chars().take(self.namelen).collect();
                     (
-                        format!("{name:>0$}> ", self.namelen),
+                        format!("{:slot$}{name:>namelen$}> ", "", namelen = self.namelen),
                         width.saturating_sub(name_col).max(1),
                     )
                 }
@@ -948,6 +977,7 @@ impl ChatLog {
                 out.push(LogLine {
                     prefix: prefix.clone(),
                     prefix_color: m.sender_color,
+                    pid: m.pid,
                     text,
                     color: m.color,
                     links,
@@ -1242,6 +1272,35 @@ mod tests {
         );
         // Leading spaces are trimmed for a message, kept for the typed line.
         assert_eq!(wrap("   hi", 4, true), vec!["hi"]);
+    }
+
+    /// While chat banners are on, every player line has the banner slot
+    /// before its name, banner or not, so names line up; a line with no
+    /// sender gets none. Each line keeps its player for the banner.
+    #[test]
+    fn chat_banners_give_every_player_line_the_slot() {
+        let mut log = ChatLog::default();
+        log.push(Message::received(chat_type::PUBLIC, Some("Bob".into()), "hi").by_player(4));
+        log.push(Message::received(chat_type::PUBLIC, Some("Ann".into()), "yo").by_player(9));
+        log.push(Message::received(chat_type::ARENA, None, "Welcome"));
+        let off = log.lines_with_banners(40, 4, false);
+        let on = log.lines_with_banners(40, 4, true);
+        assert_eq!(off[0].prefix, "       Bob> ");
+        assert_eq!(
+            on[0].prefix,
+            format!("{}       Bob> ", " ".repeat(BANNER_SLOT))
+        );
+        assert_eq!(
+            on[1].prefix,
+            format!("{}       Ann> ", " ".repeat(BANNER_SLOT))
+        );
+        assert_eq!(on[2].prefix, "");
+        assert_eq!(
+            on.iter().map(|l| l.pid).collect::<Vec<_>>(),
+            [Some(4), Some(9), None]
+        );
+        // The slot comes out of the text's width, not the name column's.
+        assert_eq!(on[0].prefix.len(), off[0].prefix.len() + BANNER_SLOT);
     }
 
     #[test]
