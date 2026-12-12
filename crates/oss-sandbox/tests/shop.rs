@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use oss_sandbox::client::{ClientApi, ClientState, Player, Screen, UiEvent};
+use oss_sandbox::client::{ClientApi, ClientState, PackSettings, Player, Screen, UiEvent};
 use oss_sandbox::{DrawOp, Effect, Layer, Limits, Outcome, Script, Value};
 
 const IDX: u16 = 5;
@@ -339,7 +339,26 @@ struct Run {
     /// The text and buttons of the last HUD run.
     texts: Vec<String>,
     buttons: Vec<String>,
+    /// The last HUD run's images and buttons, with where they were drawn.
+    images: Vec<Drawn>,
+    button_boxes: Vec<(String, [f64; 4])>,
+    /// The last HUD run's texts with their alpha (`None`: not given).
+    alphas: Vec<(String, Option<f64>)>,
+    /// The last HUD run's texts with where they were drawn: `x, y` and the
+    /// pivot's x (0 left, 0.5 centred, 1 right-aligned).
+    text_boxes: Vec<(String, f64, f64, f64)>,
+    /// The HUD's size in HUD units, and the player's UI scale (`ui.scale`).
+    screen: (f64, f64),
+    ui_scale: f64,
     hud_runs: usize,
+}
+
+/// One `ui.image` of a HUD run: the asset, `x, y, w, h`, and its `src`.
+#[derive(Clone, Debug)]
+struct Drawn {
+    asset: String,
+    at: [f64; 4],
+    src: Option<[f64; 4]>,
 }
 
 impl Run {
@@ -359,6 +378,20 @@ impl Run {
     }
 
     fn build(change: impl FnOnce(&mut ClientState), limits: Limits) -> Self {
+        Self::build_from(change, limits, None)
+    }
+
+    /// A run of `source` in place of the pack's `scripts/main.lua`, with the
+    /// pack's other files to `require`.
+    fn from_source(source: &str) -> Self {
+        Self::build_from(|_| {}, limits(), Some(source.as_bytes().to_vec()))
+    }
+
+    fn build_from(
+        change: impl FnOnce(&mut ClientState),
+        limits: Limits,
+        main: Option<Vec<u8>>,
+    ) -> Self {
         let files = files();
         let images = files
             .iter()
@@ -373,7 +406,7 @@ impl Run {
             .filter(|p| p.ends_with(".wav"))
             .cloned()
             .collect();
-        let source = files["scripts/main.lua"].clone();
+        let source = main.unwrap_or_else(|| files["scripts/main.lua"].clone());
         let mut state = ClientState {
             pack_idx: IDX,
             me: Some(me(0)),
@@ -393,6 +426,12 @@ impl Run {
             sounds: Vec::new(),
             texts: Vec::new(),
             buttons: Vec::new(),
+            images: Vec::new(),
+            button_boxes: Vec::new(),
+            alphas: Vec::new(),
+            text_boxes: Vec::new(),
+            screen: (1024.0, 768.0),
+            ui_scale: 1.0,
             hud_runs: 0,
         };
         run.take(&load);
@@ -429,18 +468,45 @@ impl Run {
     }
 
     fn hud(&mut self) {
-        let o = self
-            .script
-            .draw(Layer::Hud, Screen::new(1024.0, 768.0, 1.0), self.now);
+        let o = self.script.draw(
+            Layer::Hud,
+            Screen::new(self.screen.0, self.screen.1, self.ui_scale),
+            self.now,
+        );
         self.take(&o);
         self.hud_runs += 1;
         self.texts.clear();
         self.buttons.clear();
+        self.images.clear();
+        self.button_boxes.clear();
+        self.alphas.clear();
+        self.text_boxes.clear();
         for e in &o.effects {
-            if let Effect::Draw { op, .. } = e {
+            if let Effect::Draw { op, style, .. } = e {
                 match op {
-                    DrawOp::Text { text, .. } => self.texts.push(text.clone()),
-                    DrawOp::Button { id: Some(id), .. } => self.buttons.push(id.clone()),
+                    DrawOp::Text { text, x, y, .. } => {
+                        let pivot = style.as_ref().and_then(|s| s.pivot).map_or(0.0, |p| p.0);
+                        self.text_boxes.push((text.clone(), *x, *y, pivot));
+                        self.texts.push(text.clone());
+                        self.alphas
+                            .push((text.clone(), style.as_ref().and_then(|s| s.alpha)));
+                    }
+                    DrawOp::Button {
+                        id: Some(id),
+                        x,
+                        y,
+                        w,
+                        h,
+                        ..
+                    } => {
+                        self.buttons.push(id.clone());
+                        self.button_boxes.push((id.clone(), [*x, *y, *w, *h]));
+                    }
+                    DrawOp::Image { asset, x, y, w, h } => self.images.push(Drawn {
+                        asset: asset.clone(),
+                        at: [*x, *y, w.unwrap_or(0.0), h.unwrap_or(0.0)],
+                        src: style.as_ref().and_then(|s| s.src),
+                    }),
                     _ => {}
                 }
             }
@@ -459,6 +525,13 @@ impl Run {
         self.run(200);
     }
 
+    /// [`Run::ext`] without the time after it: what is read in slices is
+    /// still being read.
+    fn ext_now(&mut self, payload: &[u8]) {
+        let o = self.script.ext(payload, self.now);
+        self.take(&o);
+    }
+
     fn click(&mut self, id: &str) {
         assert!(
             self.buttons.iter().any(|b| b == id),
@@ -470,6 +543,42 @@ impl Run {
             .ui_event(&UiEvent::Click { id: id.into() }, self.now);
         self.take(&o);
         self.run(10);
+    }
+
+    /// Opens the window the way a player does: the pack's menu key (which
+    /// the client's Esc menu also lists), or its Shop button where it has
+    /// no key.
+    fn open(&mut self) {
+        if self.shows("ORBITAL EXCHANGE") {
+            return;
+        }
+        match self.script.api().menu_keys().first().cloned() {
+            Some(k) => self.key(&k),
+            None => self.click("open"),
+        }
+        assert!(self.shows("ORBITAL EXCHANGE"), "{:?}", self.texts);
+    }
+
+    /// Uses ability `id` the way a player does: opens the market, picks
+    /// its category and the item, and clicks Use on its detail panel.
+    fn use_item(&mut self, id: u16) {
+        self.open();
+        self.click("category:2");
+        self.click("select:1");
+        self.click(&format!("use:{id}"));
+    }
+
+    /// Whether the window's line of this visit's earnings reads `amount`
+    /// ("+50"): the HUD shows only the credits, so this opens the window
+    /// and closes it again if it was closed.
+    fn visit(&mut self, amount: &str) -> bool {
+        let was_open = self.shows("ORBITAL EXCHANGE");
+        self.open();
+        let ok = self.shows(&format!("This visit {amount} cr"));
+        if !was_open {
+            self.click("close");
+        }
+        ok
     }
 
     fn shows(&self, text: &str) -> bool {
@@ -504,7 +613,13 @@ fn buy(req: u16, item: u16) -> Vec<u8> {
 /// A pack in an arena with the shop: the zone sends the catalogue and the
 /// inventory on entry, unasked, and the pack shows the player's money.
 fn in_shop() -> Run {
+    in_shop_at((1024.0, 768.0))
+}
+
+/// [`in_shop`] on a HUD `screen` units large.
+fn in_shop_at(screen: (f64, f64)) -> Run {
     let mut r = Run::new();
+    r.screen = screen;
     r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
     assert!(r.sent().is_empty(), "the zone sends the catalogue on entry");
     r.ext(&shop_catalog());
@@ -519,7 +634,7 @@ fn in_shop() -> Run {
 #[test]
 fn a_session_buys_is_refused_sells_and_changes_ship() {
     let mut r = in_shop();
-    r.click("open");
+    r.open();
     assert!(r.shows("ORBITAL EXCHANGE"));
     assert!(
         r.shows("Capacitor Bank") && r.shows("Fast Charger"),
@@ -601,7 +716,7 @@ fn every_refusal_is_shown_plainly() {
         (99, "Request refused"),
     ];
     let mut r = in_shop();
-    r.click("open");
+    r.open();
     for (n, (status, text)) in reasons.iter().enumerate() {
         let req = n as u16 + 1;
         r.click("buy:1");
@@ -625,7 +740,7 @@ fn every_refusal_is_shown_plainly() {
 #[test]
 fn a_lost_reply_is_reported() {
     let mut r = in_shop();
-    r.click("open");
+    r.open();
     r.click("buy:1");
     r.sent();
     r.ext(&result(77, 1, 0, 1, "Not yours."));
@@ -636,32 +751,53 @@ fn a_lost_reply_is_reported() {
     assert_eq!(r.sent(), [buy(2, 1)]);
 }
 
-/// An ability: USE, its cooldown counted down on the bar, ready again.
+/// An ability: Use on its detail panel in the market sends USE; the button
+/// counts the cooldown down, the chime says when it is ready again, and the
+/// zone's refusal while it cools down is shown. Without the ability held
+/// there is no Use to click. The HUD draws no ability bar (abilities get
+/// the client's own item slots, subspace-extensions#213).
 #[test]
 fn an_ability_is_used_and_cools_down() {
     let mut r = in_shop();
+    r.open();
+    r.click("category:2");
+    assert!(r.shows("Burst Drive") && r.shows("Use"), "{:?}", r.texts);
+    assert!(
+        !r.buttons.iter().any(|b| b == "use:9"),
+        "not held: {:?}",
+        r.buttons
+    );
+    r.click("close");
     r.ext(&inventory(1000, 0, &[(9, 1)]));
     r.run(100);
-    assert!(r.shows("Burst Drive") && r.shows("READY"), "{:?}", r.texts);
-    r.click("use:9");
+    assert!(
+        !r.shows("Burst Drive") && !r.shows("ABILITIES"),
+        "{:?}",
+        r.texts
+    );
+    assert!(r.images.is_empty() && r.buttons.is_empty());
+    r.use_item(9);
     assert_eq!(r.sent(), [vec![0x04, 1, 0, 9, 0]]);
     r.ext(&result(1, 3, 0, 9, "Used Burst Drive."));
+    assert!(r.shows("Used Burst Drive."), "{:?}", r.texts);
     r.ext(&cooldown(9, 1500));
-    assert!(r.shows("15.0s"), "{:?}", r.texts);
+    assert!(r.shows("Use  15s"), "{:?}", r.texts);
     r.run(5000);
-    assert!(r.shows("9.9s") || r.shows("10.0s"), "{:?}", r.texts);
+    assert!(r.shows("Use  10s"), "{:?}", r.texts);
+    assert!(!r.sounds.iter().any(|s| s == "sounds/ready.wav"));
     r.run(10_000);
-    assert!(r.shows("READY"), "{:?}", r.texts);
     assert!(r.sounds.iter().any(|s| s == "sounds/ready.wav"));
+    assert!(!r.shows("Use  "), "{:?}", r.texts);
     // Used again while cooling down, the server refuses.
+    r.ext(&cooldown(9, 1500));
     r.click("use:9");
     r.sent();
     r.ext(&result(2, 3, 9, 9, "Burst Drive is not ready yet."));
-    assert!(r.shows("Ability is cooling down"));
+    assert!(r.shows("Ability is cooling down"), "{:?}", r.texts);
 }
 
-/// The sample catalogue on the server has no abilities: then the pack
-/// draws no ability bar at all, rather than an empty one.
+/// The sample catalogue on the server has no abilities: the HUD is the
+/// credits line alone, as with them.
 #[test]
 fn no_ability_bar_without_abilities() {
     let mut r = Run::new();
@@ -687,8 +823,7 @@ fn no_ability_bar_without_abilities() {
     r.ext(&plain);
     r.ext(&inventory(1000, 0, &[]));
     r.run(100);
-    assert!(!r.shows("ABILITIES"), "{:?}", r.texts);
-    assert!(r.shows("CREDITS"));
+    assert_eq!(r.texts, ["1,000 cr"]);
 }
 
 /// Malformed or unknown `DATA` is ignored without an error, and a request
@@ -716,7 +851,9 @@ fn only_the_open_key_is_bound() {
     let mut r = in_shop();
     assert!(r.script.api().bound_keys().is_empty());
     assert_eq!(r.script.api().menu_keys(), ["X"]);
-    assert!(r.shows("Shop  X"), "{:?}", r.texts);
+    // The key is the way in (the client lists it in its Esc menu): no
+    // Shop button on the HUD.
+    assert!(r.buttons.is_empty(), "{:?}", r.buttons);
     r.key("X");
     assert!(r.shows("ORBITAL EXCHANGE"));
     for k in ["F8", "F9", "F10", "F6"] {
@@ -733,20 +870,34 @@ fn only_the_open_key_is_bound() {
     assert!(!r.shows("ORBITAL EXCHANGE"));
 }
 
-/// When another pack holds the letter, the shop binds no key at all (the
-/// function keys are shared by other packs), and its button names none.
+/// When another pack holds `X`, the shop takes the next free letter of
+/// its own (never F8 to F10, which other packs share). Only with none free
+/// does the HUD show a Shop button, and that opens it.
 #[test]
-fn without_its_letter_the_button_is_the_way_in() {
+fn without_its_letter_the_next_or_a_button_is_the_way_in() {
+    let enter = |r: &mut Run| {
+        r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+        r.ext(&shop_catalog());
+        r.ext(&inventory(1000, 0, &[]));
+    };
     let mut r = Run::with(|s| {
         s.menu_keys_taken.insert("X".into());
     });
-    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
-    r.ext(&shop_catalog());
-    r.ext(&inventory(1000, 0, &[]));
+    enter(&mut r);
+    assert_eq!(r.script.api().menu_keys(), ["O"]);
+    assert!(r.buttons.is_empty(), "{:?}", r.buttons);
+    r.key("O");
+    assert!(r.shows("ORBITAL EXCHANGE"));
+
+    let mut r = Run::with(|s| {
+        for k in ["X", "O", "K", "J"] {
+            s.menu_keys_taken.insert(k.into());
+        }
+    });
+    enter(&mut r);
     assert!(r.script.api().bound_keys().is_empty());
     assert!(r.script.api().menu_keys().is_empty());
-    assert!(r.buttons.iter().any(|b| b == "open"));
-    assert!(!r.shows("Shop  "), "{:?}", r.texts);
+    assert_eq!(r.buttons, ["open"]);
     r.click("open");
     assert!(r.shows("ORBITAL EXCHANGE"));
 }
@@ -756,7 +907,7 @@ fn without_its_letter_the_button_is_the_way_in() {
 #[test]
 fn an_arena_change_starts_afresh() {
     let mut r = in_shop();
-    r.click("open");
+    r.open();
     r.click("buy:1");
     assert_eq!(r.sent(), [buy(1, 1)]);
     r.call("on_arena_leave", &[]);
@@ -768,7 +919,7 @@ fn an_arena_change_starts_afresh() {
     r.ext(&shop_catalog());
     r.ext(&inventory(250, 0, &[]));
     assert!(r.shows("250"), "{:?}", r.texts);
-    r.click("open");
+    r.open();
     assert!(!r.shows("Awaiting exchange reply"));
     r.click("buy:1");
     assert_eq!(r.sent(), [buy(2, 1)]);
@@ -782,7 +933,7 @@ fn a_missing_catalogue_is_asked_for_and_the_button_answers() {
     r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
     r.run(100);
     assert!(r.sent().is_empty());
-    r.click("open");
+    r.open();
     assert_eq!(r.sent(), [vec![0x01]], "CATALOG_REQ");
     r.click("refresh");
     assert!(r.sent().is_empty());
@@ -817,7 +968,7 @@ fn only_a_held_ability_chimes() {
 #[test]
 fn a_new_catalogue_starts_at_the_first_modifier() {
     let mut r = in_shop();
-    r.click("open");
+    r.open();
     r.click("select:3");
     r.click("prop:2");
     assert!(r.shows("recharge"), "{:?}", r.texts);
@@ -871,7 +1022,7 @@ fn hostile_sizes_do_not_stop_the_pack() {
         r.run(10_000);
         assert!(r.script.is_running(), "stopped on hull {ship}");
     }
-    r.click("open");
+    r.open();
     r.click("hangar");
     assert!(r.shows("Active hull"), "{:?}", r.texts);
     assert!(r.shows("1 / 1366"), "{:?}", r.texts);
@@ -960,7 +1111,7 @@ fn memory_probes_do_not_stop_the_pack() {
     r.ext(&wide);
     r.run(15_000);
     assert!(r.script.is_running());
-    r.click("open");
+    r.open();
     assert!(r.buttons.iter().any(|b| b == "buy:1"), "{:?}", r.texts);
 
     // 4,096 items, each with its own modifier key, on all eight hulls,
@@ -974,7 +1125,7 @@ fn memory_probes_do_not_stop_the_pack() {
         // Eight full hulls take a while to total at the bounded rate.
         r.run(30_000);
         assert!(r.script.is_running());
-        r.click("open");
+        r.open();
         r.click("hangar");
         assert!(r.shows("First 48 modifiers shown"), "{:?}", r.texts);
     }
@@ -991,7 +1142,7 @@ fn memory_probes_do_not_stop_the_pack() {
     r.ext(&second);
     r.run(15_000);
     assert!(r.script.is_running());
-    r.click("open");
+    r.open();
     assert!(r.buttons.iter().any(|b| b == "buy:1"), "{:?}", r.texts);
 }
 
@@ -1040,7 +1191,7 @@ fn a_catalogue_too_large_to_hold_is_dropped_and_said() {
     r.ext(&huge);
     r.run(15_000);
     assert!(r.script.is_running());
-    r.click("open");
+    r.open();
     assert!(
         r.shows("This zone's catalogue is too large"),
         "{:?}",
@@ -1070,7 +1221,7 @@ fn a_new_catalogue_mid_total_keeps_the_hangar_drawing() {
         (malformed, "No modifiers reported"),
     ] {
         let mut r = in_shop();
-        r.click("open");
+        r.open();
         r.click("hangar");
         let o = r.script.ext(&inventory(1000, 0, &stacks), r.now);
         r.take(&o);
@@ -1099,7 +1250,7 @@ fn a_late_inventory_of_another_hull_does_not_take_over() {
     let o = r.script.ext(&inventory(900, 1, &[(5, 2)]), r.now);
     r.take(&o);
     r.run(10_000);
-    r.click("open");
+    r.open();
     assert!(r.shows("900") && !r.shows("1,000"), "{:?}", r.texts);
     assert!(!r.shows("+100"), "{:?}", r.texts);
     assert!(
@@ -1134,7 +1285,7 @@ fn inventories_of_two_hulls_are_both_kept() {
     let o = r.script.ext(&inventory(800, 1, &second), r.now);
     r.take(&o);
     r.run(5000);
-    r.click("open");
+    r.open();
     assert!(
         r.shows("Javelin") && r.shows("800"),
         "the newest hull is active: {:?}",
@@ -1157,23 +1308,23 @@ fn plays(r: &Run, sound: &str) -> usize {
 #[test]
 fn a_reward_and_a_loss_are_toasted_and_counted() {
     let mut r = in_shop();
-    assert!(r.shows("Session +0"), "{:?}", r.texts);
+    assert!(r.visit("+0"), "{:?}", r.texts);
     assert!(!r.shows("EXP"), "no experience is sent: {:?}", r.texts);
     r.ext(&inventory(1050, 0, &[]));
     assert!(r.shows("1,050") && r.shows("+50"), "{:?}", r.texts);
-    assert!(r.shows("Session +50"), "{:?}", r.texts);
+    assert!(r.visit("+50"), "{:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 1);
     // A second later, a loss: its own toast and sound.
     r.run(1000);
     r.ext(&inventory(1020, 0, &[]));
-    assert!(r.shows("-30") && r.shows("Session +20"), "{:?}", r.texts);
+    assert!(r.shows("-30") && r.visit("+20"), "{:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 2);
     // An arena change starts the session afresh.
     r.call("on_arena_leave", &[]);
     r.call("on_arena_enter", &[Value::String(b"Arena Two".to_vec())]);
     r.ext(&shop_catalog());
     r.ext(&inventory(1020, 0, &[]));
-    assert!(r.shows("Session +0") && !r.shows("-30"), "{:?}", r.texts);
+    assert!(r.visit("+0") && !r.shows("-30"), "{:?}", r.texts);
 }
 
 /// Rewards within a second are one toast with one sound.
@@ -1186,13 +1337,13 @@ fn a_burst_of_rewards_is_one_toast() {
         r.run(100);
     }
     assert!(r.shows("+60") && !r.shows("+30"), "{:?}", r.texts);
-    assert!(r.shows("Session +60"), "{:?}", r.texts);
+    assert!(r.visit("+60"), "{:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 1);
     // After the second, a new toast.
     r.run(1000);
     r.ext(&inventory(1065, 0, &[]));
     assert!(r.shows("+5") && !r.shows("+60"), "{:?}", r.texts);
-    assert!(r.shows("Session +65"), "{:?}", r.texts);
+    assert!(r.visit("+65"), "{:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 2);
 }
 
@@ -1202,12 +1353,12 @@ fn a_burst_of_rewards_is_one_toast() {
 #[test]
 fn a_trade_is_not_a_reward() {
     let mut r = in_shop();
-    r.click("open");
+    r.open();
     r.click("buy:1");
     r.ext(&result(1, 1, 0, 1, "Bought."));
     r.ext(&inventory(600, 0, &[(1, 1)]));
     assert!(r.shows("600") && r.shows("-400"), "{:?}", r.texts);
-    assert!(r.shows("Session +0"), "{:?}", r.texts);
+    assert!(r.visit("+0"), "{:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 0);
     // A sale whose inventory also holds 25 credits more than its price:
     // shown as the trade's change, not toasted.
@@ -1217,13 +1368,13 @@ fn a_trade_is_not_a_reward() {
     r.ext(&result(2, 2, 0, 1, "Sold."));
     r.ext(&inventory(825, 0, &[]));
     assert!(r.shows("825") && r.shows("+225"), "{:?}", r.texts);
-    assert!(r.shows("Session +0"), "{:?}", r.texts);
+    assert!(r.visit("+0"), "{:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 0);
     // A refused buy is no trade: the next change is a reward.
     r.click("buy:1");
     r.ext(&result(3, 1, 6, 1, "No."));
     r.ext(&inventory(845, 0, &[]));
-    assert!(r.shows("Session +20"), "{:?}", r.texts);
+    assert!(r.visit("+20"), "{:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 1);
 }
 
@@ -1259,7 +1410,7 @@ fn a_hundred_inventories_in_a_second() {
             r.take(&o);
             r.run(10);
         }
-        assert!(r.shows("Session"), "{:?}", r.texts);
+        assert!(r.shows(" cr"), "{:?}", r.texts);
         assert!(
             plays(&r, "sounds/reward.wav") - sounds <= 2,
             "at most one reward sound a second: {:?}",
@@ -1296,27 +1447,23 @@ fn reward(money: i32, exp: i32, reason: u8, text: &str) -> Vec<u8> {
     out
 }
 
-/// Exp shows only while the newest inventory carries it, and a payload
-/// with part of an exp is dropped whole.
+/// An inventory may carry the player's exp (shop 0.2): it is read but not
+/// shown, as nothing uses it yet. A payload with part of an exp is dropped
+/// whole.
 #[test]
-fn exp_shows_when_the_inventory_carries_it() {
+fn exp_is_read_but_not_shown() {
     let mut r = in_shop();
-    assert!(!r.shows("EXP"), "{:?}", r.texts);
     r.ext(&inventory_exp(1000, 0, &[], 300));
-    assert!(r.shows("EXP 300"), "{:?}", r.texts);
+    assert_eq!(r.texts, ["1,000 cr"]);
     // The same money: not a reward.
     assert_eq!(plays(&r, "sounds/reward.wav"), 0);
-    // An inventory without exp (a zone without it): the slot goes.
-    r.ext(&inventory(1000, 0, &[]));
-    assert!(!r.shows("EXP"), "{:?}", r.texts);
     r.ext(&inventory_exp(1000, 0, &[(1, 1)], 12_500));
-    assert!(r.shows("EXP 12,500"), "{:?}", r.texts);
+    assert_eq!(r.texts, ["1,000 cr"]);
     // Two bytes of an exp are `truncated`: nothing of it is taken.
     let mut cut = inventory_exp(2000, 0, &[], 7);
     cut.truncate(cut.len() - 2);
     r.ext(&cut);
-    assert!(r.shows("1,000") && !r.shows("2,000"), "{:?}", r.texts);
-    assert!(r.shows("EXP 12,500"), "{:?}", r.texts);
+    assert!(r.shows("1,000 cr") && !r.shows("2,000"), "{:?}", r.texts);
 }
 
 /// A shop 0.2 zone says why with `REWARD`: its money and exp are toasted
@@ -1327,25 +1474,25 @@ fn a_reward_message_is_toasted_once() {
     let mut r = in_shop();
     r.ext(&reward(50, 10, 1, ""));
     r.ext(&inventory_exp(1050, 0, &[], 10));
-    assert!(r.shows("+50  +10 EXP") && r.shows("kill"), "{:?}", r.texts);
-    assert!(r.shows("1,050") && r.shows("EXP 10"), "{:?}", r.texts);
-    assert!(r.shows("Session +50"), "not counted twice: {:?}", r.texts);
+    assert!(r.shows("+50 cr  kill"), "{:?}", r.texts);
+    assert!(r.shows("1,050 cr") && !r.shows("EXP"), "{:?}", r.texts);
+    assert!(r.visit("+50"), "not counted twice: {:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 1);
 
-    // Exp alone.
+    // Exp alone: the HUD shows no exp, so no toast and no sound.
     r.run(1000);
     r.ext(&reward(0, 5, 2, ""));
     r.ext(&inventory_exp(1050, 0, &[], 15));
-    assert!(r.shows("+5 EXP") && r.shows("play time"), "{:?}", r.texts);
-    assert!(r.shows("Session +50") && r.shows("EXP 15"), "{:?}", r.texts);
-    assert_eq!(plays(&r, "sounds/reward.wav"), 2);
+    assert!(!r.shows("play time"), "{:?}", r.texts);
+    assert!(r.visit("+50"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 1);
 
     // A loss with the zone's own text; an unknown reason is shown as other.
     r.run(1000);
     r.ext(&reward(-100, 0, 4, "Fine"));
     r.ext(&inventory_exp(950, 0, &[], 15));
     assert!(
-        r.shows("-100") && r.shows("Fine") && r.shows("Session -50"),
+        r.shows("-100") && r.shows("Fine") && r.visit("-50"),
         "{:?}",
         r.texts
     );
@@ -1356,7 +1503,7 @@ fn a_reward_message_is_toasted_once() {
         "{:?}",
         r.texts
     );
-    assert_eq!(plays(&r, "sounds/reward.wav"), 4);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 3);
 
     // Having said why once, the zone is not second-guessed: a change it
     // gives no REWARD for is not toasted.
@@ -1364,12 +1511,12 @@ fn a_reward_message_is_toasted_once() {
     r.ext(&inventory_exp(951, 0, &[], 15));
     r.run(1000);
     r.ext(&inventory_exp(2000, 0, &[], 15));
-    assert!(r.shows("2,000") && r.shows("Session -49"), "{:?}", r.texts);
-    assert_eq!(plays(&r, "sounds/reward.wav"), 4);
+    assert!(r.shows("2,000") && r.visit("-49"), "{:?}", r.texts);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 3);
 
     // A REWARD a zone sends wrong (both deltas 0) is dropped.
     r.ext(&reward(0, 0, 1, ""));
-    assert_eq!(plays(&r, "sounds/reward.wav"), 4);
+    assert_eq!(plays(&r, "sounds/reward.wav"), 3);
 }
 
 /// Rewards from REWARD within a second join one toast; their labels stay
@@ -1382,11 +1529,11 @@ fn reward_messages_within_a_second_join() {
         r.take(&o);
         r.run(100);
     }
-    assert!(r.shows("+60  +6 EXP") && r.shows("kill"), "{:?}", r.texts);
+    assert!(r.shows("+60 cr  kill"), "{:?}", r.texts);
     let o = r.script.ext(&reward(5, 0, 3, ""), r.now);
     r.take(&o);
     r.run(100);
-    assert!(r.shows("+65  +6 EXP") && !r.shows("kill"), "{:?}", r.texts);
+    assert!(r.shows("+65 cr") && !r.shows("kill"), "{:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 1);
 }
 
@@ -1398,10 +1545,10 @@ fn an_unnamed_reason_is_other() {
     r.ext(&reward(30, 0, 0, ""));
     assert!(r.shows("+30") && r.shows("other"), "{:?}", r.texts);
     r.run(1000);
-    r.ext(&reward(0, 4, 9, ""));
-    assert!(r.shows("+4 EXP") && r.shows("other"), "{:?}", r.texts);
+    r.ext(&reward(4, 0, 9, ""));
+    assert!(r.shows("+4 cr  other"), "{:?}", r.texts);
     r.run(1000);
-    r.ext(&reward(0, 4, 2, ""));
+    r.ext(&reward(4, 0, 2, ""));
     assert!(r.shows("play time") && !r.shows("other"), "{:?}", r.texts);
 }
 
@@ -1411,12 +1558,12 @@ fn an_unnamed_reason_is_other() {
 #[test]
 fn a_lost_trade_inventory_does_not_hide_rewards() {
     let mut r = in_shop();
-    r.click("open");
+    r.open();
     r.click("buy:1");
     r.ext(&result(1, 1, 0, 1, "Bought."));
     r.run(3000);
     r.ext(&inventory(1040, 0, &[]));
-    assert!(r.shows("Session +40"), "{:?}", r.texts);
+    assert!(r.visit("+40"), "{:?}", r.texts);
     assert_eq!(plays(&r, "sounds/reward.wav"), 1);
 }
 
@@ -1427,7 +1574,7 @@ fn a_lost_trade_inventory_does_not_hide_rewards() {
 fn a_lost_trade_inventory_lapses_behind_a_second_trade() {
     for refused in [true, false] {
         let mut r = in_shop();
-        r.click("open");
+        r.open();
         r.click("buy:1");
         r.ext(&result(1, 1, 0, 1, "Bought."));
         r.sent();
@@ -1440,7 +1587,445 @@ fn a_lost_trade_inventory_lapses_behind_a_second_trade() {
             assert!(r.shows("No exchange reply"), "{:?}", r.texts);
         }
         r.ext(&inventory(1040, 0, &[]));
-        assert!(r.shows("Session +40"), "refused {refused}: {:?}", r.texts);
+        assert!(r.visit("+40"), "refused {refused}: {:?}", r.texts);
         assert_eq!(plays(&r, "sounds/reward.wav"), 1, "refused {refused}");
     }
+}
+
+// ---- placement, frames and notices (0.2.3) ------------------------------------
+
+/// Where the client draws the text over the radar, on a HUD `w` by `h`
+/// units large: its top, and the radar's right edge (`game/hud.rs`).
+fn radar_text_top(w: f64, h: f64) -> (f64, f64) {
+    let side = (w / 24.0).floor() * 4.0;
+    (h - side - 6.0 - 16.0, w - 6.0)
+}
+
+/// The client's weapon and toggle column down the right edge, on a HUD `w`
+/// by `h` units large: its left edge, top and bottom (`game/hud.rs`: six
+/// rows of 25 from `icons_top`).
+fn weapon_column(w: f64, h: f64) -> (f64, f64, f64) {
+    let top = (h * 0.57 + 1.0 - 100.0).floor() - 20.0;
+    (w - 26.0, top, top + 150.0)
+}
+
+fn close(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+/// Where `text` was drawn in the last HUD run: `x, y` and its pivot's x
+/// (0 left, 0.5 centred, 1 right-aligned).
+fn text_at(r: &Run, text: &str) -> (f64, f64, f64) {
+    r.text_boxes
+        .iter()
+        .find(|(t, ..)| t == text)
+        .map(|(_, x, y, p)| (*x, *y, *p))
+        .unwrap_or_else(|| panic!("no {text:?}: {:?}", r.texts))
+}
+
+/// The credits are one line of the client's own HUD text, "1,000 cr", with
+/// no panel, image or button: right-aligned at the radar's right edge, on
+/// the line over the text above the radar. A notice stacks over it, every
+/// line clear of the client's weapon and toggle column (guns, bombs,
+/// stealth, cloak, x-radar, antiwarp) where it is beside it. Nothing of the
+/// pack's is drawn over the radar or its text.
+#[test]
+fn the_credits_sit_just_above_the_radar() {
+    for screen in [
+        (1024.0, 768.0),
+        (1440.0, 900.0),
+        (1280.0, 800.0),
+        (1920.0, 1080.0),
+        (2560.0, 1440.0),
+        (800.0, 600.0),
+        (640.0, 480.0),
+    ] {
+        let (w, h) = screen;
+        let mut r = in_shop_at(screen);
+        let (top, radar_right) = radar_text_top(w, h);
+        let (x, y, pivot) = text_at(&r, "1,000 cr");
+        assert!(
+            close(x, radar_right) && close(y, top - 14.0),
+            "{screen:?}: {x} {y}"
+        );
+        assert_eq!(pivot, 1.0, "right-aligned");
+        assert!(r.images.is_empty(), "{screen:?}: {:?}", r.images);
+        assert!(r.buttons.is_empty(), "{screen:?}: {:?}", r.buttons);
+        assert!(
+            !r.texts
+                .iter()
+                .any(|t| t.contains("exp") || t.contains("EXP"))
+        );
+        // A refusal: its two lines over the credits, the detail lower.
+        r.open();
+        r.click("buy:1");
+        r.ext(&result(1, 1, 6, 1, "Not enough credits."));
+        r.click("close");
+        let (_, notice_y, _) = text_at(&r, "Insufficient credits");
+        let (_, detail_y, _) = text_at(&r, "Not enough credits.");
+        assert!(
+            notice_y < detail_y && detail_y < y,
+            "{notice_y} {detail_y} {y}"
+        );
+        let (column_x, column_top, column_bottom) = weapon_column(w, h);
+        for (t, x, y, pivot) in &r.text_boxes {
+            assert!(*y + 12.0 <= top + 1e-6, "{screen:?}: {t} is over the radar");
+            let beside = *y < column_bottom && *y + 12.0 > column_top;
+            assert!(
+                !(beside && *pivot == 1.0 && *x > column_x - 4.0 + 1e-6),
+                "{screen:?}: {t} at {x},{y} is over the weapon column"
+            );
+        }
+    }
+}
+
+/// `ui.ref` where a client has it: the credits follow the text over the
+/// radar and the weapon column it reports; a `nil` from it (no radar drawn,
+/// say) falls back to the client's own layout rather than failing.
+#[test]
+fn the_credits_follow_ui_ref_and_survive_nil() {
+    let source = r#"
+local view = require('view')
+local S = {
+  tab = 'shop', hulls = {}, cooldowns = {}, clock = 0, keys = { open = 'X' }, earned = 0,
+  ability_page = 1, notice_serial = 0, fading = false, error = false,
+  inventory = { money = 1000, ship = 0 }, look = { credits_at = 'radar', notices = true, notice_secs = 4 },
+}
+local mode = 'nil'
+function on_ui_event(ev)
+  if ev.kind == 'click' then mode = ev.id end
+end
+function on_draw_hud(ui)
+  local fake = setmetatable({
+    ref = function(name)
+      if mode == 'nil' then return nil end
+      if name == 'radar_text' then return 900, 500 end
+      if name == 'weapons_bottom' then return ui.width - 26, 600 end
+      if name == 'energy_below' then return 400, 40 end
+      error('unexpected ref ' .. tostring(name))
+    end,
+  }, { __index = ui })
+  view.draw(fake, S)
+end
+"#;
+    let mut r = Run::from_source(source);
+    r.run(20);
+    // nil: the client's layout at 1024x768, at the radar's right edge.
+    let (top, radar_right) = radar_text_top(1024.0, 768.0);
+    let (x, y, _) = text_at(&r, "1,000 cr");
+    assert!(close(x, radar_right) && close(y, top - 14.0), "{x} {y}");
+    // The client's places: the line over its radar text, 4 clear of the
+    // column it reports, which reaches down beside the line.
+    let o = r
+        .script
+        .ui_event(&UiEvent::Click { id: "ref".into() }, r.now);
+    r.take(&o);
+    r.run(20);
+    let (x, y, _) = text_at(&r, "1,000 cr");
+    assert!(close(y, 486.0), "{y}");
+    assert!(close(x, 1024.0 - 26.0 - 4.0), "{x}");
+}
+
+/// Pack settings from the zone in the look's `look.` keys, as the pack
+/// editor writes them: where the credits sit, whether trade messages show
+/// and for how long. A value that is not one of the setting's is its
+/// default; leaving the arena drops the zone's settings.
+#[test]
+fn the_look_moves_and_quiets_the_hud() {
+    let look = |pairs: &[(&str, &str)]| PackSettings {
+        revision: 1,
+        entries: pairs
+            .iter()
+            .map(|(k, v)| (format!("look.{k}"), v.as_bytes().to_vec()))
+            .collect(),
+        can_configure: false,
+    };
+    let mut r = in_shop_at((1440.0, 900.0));
+    let set = |r: &mut Run, s: PackSettings| {
+        let o = r.script.settings_arrived(Some(s), r.now);
+        r.take(&o);
+        r.run(10);
+    };
+    // Top right, under the energy number.
+    set(&mut r, look(&[("credits_at", "top_right")]));
+    assert_eq!(text_at(&r, "1,000 cr"), (1436.0, 28.0, 1.0));
+    // Under the energy bar, centred, a notice below it.
+    set(
+        &mut r,
+        look(&[("credits_at", "under_energy"), ("notice_secs", "2")]),
+    );
+    assert_eq!(text_at(&r, "1,000 cr"), (720.0, 32.0, 0.5));
+    r.open();
+    r.click("buy:1");
+    r.ext(&result(1, 1, 0, 1, "Bought 1."));
+    r.ext(&inventory(600, 0, &[(1, 1)]));
+    r.click("close");
+    let (_, notice_y, pivot) = text_at(&r, "Confirmed");
+    assert!(notice_y > 32.0 && pivot == 0.5, "{notice_y}");
+    // 2 s: gone after 2.
+    r.run(2100);
+    assert!(!r.shows("Confirmed"), "{:?}", r.texts);
+    // Hidden credits; trade messages off.
+    set(&mut r, look(&[("credits_at", "off"), ("notices", "0")]));
+    assert!(!r.shows(" cr"), "{:?}", r.texts);
+    r.open();
+    r.click("buy:1");
+    r.ext(&result(2, 1, 6, 1, "No."));
+    assert!(
+        r.shows("Insufficient credits"),
+        "the window still says: {:?}",
+        r.texts
+    );
+    r.click("close");
+    assert!(!r.shows("Insufficient credits"), "{:?}", r.texts);
+    // Values that aren't the settings' are their defaults.
+    set(
+        &mut r,
+        look(&[
+            ("credits_at", "moon"),
+            ("notices", "yes"),
+            ("notice_secs", "99"),
+        ]),
+    );
+    let (top, right) = radar_text_top(1440.0, 900.0);
+    assert_eq!(text_at(&r, "600 cr"), (right, top - 14.0, 1.0));
+    // Leaving drops them: the defaults again in the next arena.
+    set(&mut r, look(&[("credits_at", "top_right")]));
+    r.call("on_arena_leave", &[]);
+    let o = r.script.settings_arrived(None, r.now);
+    r.take(&o);
+    r.call("on_arena_enter", &[Value::String(b"Arena Two".to_vec())]);
+    r.ext(&shop_catalog());
+    r.ext(&inventory(600, 0, &[]));
+    assert_eq!(text_at(&r, "600 cr"), (right, top - 14.0, 1.0));
+}
+
+/// At a fractional UI scale and a window scale below 1, every plate's nine
+/// slices start and end on whole pixels and meet their neighbours exactly:
+/// no seam between them and no overlap.
+#[test]
+fn plate_slices_meet_on_whole_pixels_at_any_scale() {
+    for (screen, ui_scale) in [
+        ((1706.0, 1066.0), 1.5),
+        ((700.0, 520.0), 1.25),
+        ((1024.0, 768.0), 1.75),
+    ] {
+        let mut r = in_shop_at(screen);
+        r.ui_scale = ui_scale;
+        r.run(10);
+        r.open();
+        let mut checked = 0;
+        for d in r.images.iter().filter(|d| d.src.is_some()) {
+            if ![
+                "assets/detail.png",
+                "assets/button.png",
+                "assets/active.png",
+            ]
+            .contains(&d.asset.as_str())
+            {
+                continue;
+            }
+            let [x, y, w, h] = d.at;
+            for v in [x, y, x + w, y + h] {
+                let px = v * ui_scale;
+                assert!(close(px, px.round()), "{screen:?}@{ui_scale}: {d:?}");
+            }
+            let src = d.src.unwrap();
+            // A left or top slice: the next one along starts where it ends.
+            if src[0] == 0.0 {
+                assert!(
+                    r.images.iter().any(|n| n.asset == d.asset
+                        && n.src.is_some_and(|s| s[0] == 10.0 && s[1] == src[1])
+                        && close(n.at[0], x + w)
+                        && close(n.at[1], y)),
+                    "{screen:?}@{ui_scale}: nothing meets {d:?}"
+                );
+                checked += 1;
+            }
+            if src[1] == 0.0 {
+                assert!(
+                    r.images.iter().any(|n| n.asset == d.asset
+                        && n.src.is_some_and(|s| s[1] == 10.0 && s[0] == src[0])
+                        && close(n.at[1], y + h)
+                        && close(n.at[0], x)),
+                    "{screen:?}@{ui_scale}: nothing below {d:?}"
+                );
+            }
+        }
+        assert!(checked > 10, "{screen:?}: {checked} plates checked");
+    }
+}
+
+/// Every plate (the panels and buttons) drawn at another size than its
+/// image's is drawn in nine slices, with its corners and edges at their own
+/// thickness, so the outline stays whole: on the HUD, the market and the
+/// hangar.
+#[test]
+fn plates_keep_their_borders_at_any_size() {
+    let sizes = [
+        ("assets/detail.png", (320.0, 294.0)),
+        ("assets/button.png", (248.0, 68.0)),
+        ("assets/active.png", (248.0, 68.0)),
+    ];
+    let check = |r: &Run, what: &str| {
+        let mut sliced = 0;
+        for d in &r.images {
+            let Some(&(_, (iw, ih))) = sizes.iter().find(|(a, _)| *a == d.asset) else {
+                continue;
+            };
+            match d.src {
+                None => assert_eq!(
+                    (d.at[2], d.at[3]),
+                    (iw, ih),
+                    "{what}: a plate squashed whole: {d:?}"
+                ),
+                Some([_, _, sw, sh]) => {
+                    sliced += 1;
+                    if sw == 10.0 {
+                        assert_eq!(d.at[2], 10.0, "{what}: {d:?}");
+                    }
+                    if sh == 10.0 {
+                        assert_eq!(d.at[3], 10.0, "{what}: {d:?}");
+                    }
+                }
+            }
+        }
+        assert!(sliced > 0, "{what}: no plates drawn");
+    };
+    let mut r = in_shop();
+    // The HUD draws no plates at all: the credits are a line of text.
+    assert!(r.images.is_empty(), "{:?}", r.images);
+    r.open();
+    check(&r, "market");
+    r.click("hangar");
+    check(&r, "hangar");
+    assert!(r.shows("Active hull"), "{:?}", r.texts);
+}
+
+fn alpha_of(r: &Run, text: &str) -> Option<f64> {
+    r.alphas
+        .iter()
+        .find(|(t, _)| t.contains(text))
+        .and_then(|(_, a)| *a)
+}
+
+/// A trade's answer stays 4 s, fading over its last half second, then goes;
+/// with the window closed too.
+#[test]
+fn a_confirmation_goes_away_after_four_seconds() {
+    let mut r = in_shop();
+    r.open();
+    r.click("buy:1");
+    r.sent();
+    r.ext(&result(1, 1, 0, 1, "Bought 1 x Capacitor Bank for 400."));
+    r.ext(&inventory(600, 0, &[(1, 1)]));
+    r.click("close");
+    // 410 ms since the answer.
+    assert!(
+        r.shows("Confirmed") && r.shows("Bought 1 x"),
+        "{:?}",
+        r.texts
+    );
+    assert_eq!(alpha_of(&r, "Confirmed"), Some(1.0));
+    r.run(3000);
+    assert!(r.shows("Confirmed"), "{:?}", r.texts);
+    r.run(400);
+    assert_eq!(alpha_of(&r, "Confirmed"), Some(0.0), "fading");
+    r.run(300);
+    assert!(
+        !r.shows("Confirmed") && !r.shows("Bought 1 x"),
+        "{:?}",
+        r.texts
+    );
+}
+
+/// A refusal stays 6 s.
+#[test]
+fn a_refusal_goes_away_after_six_seconds() {
+    let mut r = in_shop();
+    r.open();
+    r.click("buy:1");
+    r.sent();
+    r.ext(&result(1, 1, 6, 1, "You have 1000; it costs 4000."));
+    r.click("close");
+    r.run(5000);
+    assert!(r.shows("Insufficient credits"), "{:?}", r.texts);
+    r.run(1000);
+    assert!(
+        !r.shows("Insufficient credits") && !r.shows("it costs"),
+        "{:?}",
+        r.texts
+    );
+}
+
+/// A second trade's answer gets its own 4 s: the first's lifetime does not
+/// cut it short.
+#[test]
+fn a_new_notice_starts_its_own_lifetime() {
+    let mut r = in_shop();
+    r.open();
+    r.click("buy:1");
+    r.sent();
+    r.ext(&result(1, 1, 0, 1, "First."));
+    r.run(3000);
+    r.click("buy:1");
+    r.sent();
+    r.ext(&result(2, 1, 0, 1, "Second."));
+    r.run(2000);
+    assert!(r.shows("Second."), "{:?}", r.texts);
+    r.run(2000);
+    assert!(
+        !r.shows("Second.") && !r.shows("Confirmed"),
+        "{:?}",
+        r.texts
+    );
+}
+
+/// The lost reply's message goes too, after 6 s.
+#[test]
+fn a_lost_reply_message_goes_away() {
+    let mut r = in_shop();
+    r.open();
+    r.click("buy:1");
+    r.sent();
+    r.run(4000);
+    assert!(r.shows("No exchange reply"), "{:?}", r.texts);
+    r.run(5000);
+    assert!(r.shows("No exchange reply"), "{:?}", r.texts);
+    r.run(1100);
+    assert!(!r.shows("No exchange reply"), "{:?}", r.texts);
+}
+
+/// Every timer the pack has, running at once, with the notice's: within
+/// the sandbox's 8, so nothing fails. (The catalogue request's, an ability's
+/// flash, its cooldown clock, the ready chime, a reward toast, a trade's
+/// request, the notice, and the reader of a long inventory.)
+#[test]
+fn every_timer_at_once_fits() {
+    let mut r = Run::new();
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    r.run(100);
+    r.open();
+    assert_eq!(r.sent(), [vec![0x01]], "CATALOG_REQ");
+    r.ext(&shop_catalog());
+    r.ext(&inventory(1000, 0, &[(1, 1), (9, 1)]));
+    r.run(500);
+    r.use_item(9);
+    r.sent();
+    r.ext_now(&result(1, 3, 0, 9, "Used Burst Drive."));
+    r.ext_now(&cooldown(9, 1500));
+    r.run(30);
+    r.ext_now(&cooldown(9, 0));
+    r.ext_now(&reward(40, 0, 1, ""));
+    r.click("category:1");
+    r.click("buy:1");
+    assert_eq!(r.sent(), [buy(2, 1)]);
+    r.ext_now(&result(2, 1, 0, 1, "Bought."));
+    let many: Vec<(u16, u16)> = (1000..1400).map(|id| (id, 1)).collect();
+    r.ext_now(&inventory(600, 0, &many));
+    r.run(10);
+    assert!(r.shows("Confirmed"), "{:?}", r.texts);
+    // Every hook and timer ran without error (`take` checks), to the end.
+    r.run(12_000);
+    assert!(!r.shows("Confirmed"), "{:?}", r.texts);
 }
