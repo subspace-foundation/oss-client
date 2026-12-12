@@ -93,8 +93,10 @@ Options:
                          its CAPS_ACK
   --no-packs             Offer the extensions (faster position updates, larger
                          datagrams) but download and run none of the zone's
-                         packs. An arena that requires a pack refuses the bot,
-                         as it refuses a classic client
+                         packs. A zone holds a client out of an arena that
+                         requires a pack it hasn't fetched, so a bot the zone
+                         listed a required pack that still hasn't entered 5 s
+                         after logging in says so and leaves
   --duration <secs>      Disconnect after this long (default: run until Ctrl+C)
   --map-cache <dir>      Where downloaded maps are kept
   --pack-cache <dir>     Where downloaded packs are kept; a pack found there
@@ -269,6 +271,25 @@ fn ms(v: &str, flag: &str) -> Result<u32, String> {
 /// A program that starts bots (oss-server's `bots` module) puts a bot's
 /// one-time pass here, since any local user can list a command line.
 const PASSWORD_ENV: &str = "OSS_BOT_PASSWORD";
+
+/// How long a `--no-packs` bot that the zone listed a required pack waits
+/// to enter its arena after logging in before it takes the zone to be
+/// holding it for that pack, and leaves. Entry normally takes well under a
+/// second; a zone holds a client that never asks for a required pack for
+/// `Extensions:PackWaitSeconds` (30 by default, 0 for ever).
+const PACK_HOLD_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether a bot should give up on entering: it runs no packs, the zone
+/// listed one or more as required, and it has waited `waited` since logging
+/// in without entering an arena.
+fn held_for_packs(
+    no_packs: bool,
+    required: &[String],
+    waited: Option<std::time::Duration>,
+    entered: bool,
+) -> bool {
+    no_packs && !required.is_empty() && !entered && waited.is_some_and(|w| w >= PACK_HOLD_LIMIT)
+}
 
 /// The password to log in with: `--password` when given, else the
 /// environment's.
@@ -596,6 +617,11 @@ struct Bot {
     brain: Option<Result<Brain, ()>>,
     /// The brain's only view of the other players.
     perception: Perception,
+    /// When it logged in, and whether it has entered an arena since.
+    logged_in_at: Option<Instant>,
+    entered: bool,
+    /// Required packs the zone listed that `--no-packs` won't fetch.
+    required_unfetched: Vec<String>,
 }
 
 /// What a measuring bot keeps (see [`oss_bot::probe`]).
@@ -667,8 +693,12 @@ impl Bot {
                     self.log("the zone asks for a registration form; skipping it");
                     self.session.skip_registration();
                 }
-                SessionEvent::LoggedIn => self.log("logged in"),
+                SessionEvent::LoggedIn => {
+                    self.logged_in_at = Some(Instant::now());
+                    self.log("logged in")
+                }
                 SessionEvent::EnteredArena { pid } => {
+                    self.entered = true;
                     self.probe.line(format_args!("me,{pid}"));
                     self.log(format_args!("entering arena as pid {pid}"));
                     // The session dropped the last arena's pack settings.
@@ -775,6 +805,15 @@ impl Bot {
                         let out = self.packs.start(&pack, listing.pack_idx);
                         self.carry(out);
                     }
+                }
+                SessionEvent::PackFailed { listing, .. } if opts.no_packs && listing.required => {
+                    log::info!(
+                        "[{}] the zone lists pack {} as required; --no-packs runs none, so an \
+                         arena that needs it will hold this bot out",
+                        self.label,
+                        listing.pack.id
+                    );
+                    self.required_unfetched.push(listing.pack.id);
                 }
                 SessionEvent::PackFailed { listing, reason } => {
                     log::warn!(
@@ -1547,6 +1586,9 @@ fn main() {
             draw_log: draw_log.clone(),
             brain: None,
             perception: Perception::new(opts.perception(), seed.rotate_left(7) | 1),
+            logged_in_at: None,
+            entered: false,
+            required_unfetched: Vec::new(),
         });
     }
     log::info!("{} bot(s) connecting to {}", bots.len(), opts.server);
@@ -1565,6 +1607,23 @@ fn main() {
             }
             bot.trace_received(bot.driver.now_ms());
             bot.handle_events(&opts, &cache);
+            if held_for_packs(
+                opts.no_packs,
+                &bot.required_unfetched,
+                bot.logged_in_at.map(|t| t.elapsed()),
+                bot.entered,
+            ) {
+                log::warn!(
+                    "[{}] the zone is holding this bot out of its arena for required pack(s) {}, \
+                     which --no-packs does not run: leaving",
+                    bot.label,
+                    // taken, so the bot leaves once
+                    std::mem::take(&mut bot.required_unfetched).join(", ")
+                );
+                bot.session.disconnect();
+                let _ = bot.driver.send_pending(&mut bot.session);
+                continue;
+            }
             let now = bot.driver.now_ms();
             if bot.world.is_none() {
                 bot.last_step_ms = now;
@@ -1787,6 +1846,21 @@ mod tests {
                 .no_pack_list
         );
         assert!(usage(&MechanismRegistry::builtin()).contains("\n  --no-pack-list "));
+    }
+
+    /// A `--no-packs` bot leaves only when a required pack was listed and it
+    /// still hasn't entered once the hold limit has passed since logging in.
+    #[test]
+    fn a_no_packs_bot_leaves_only_when_held_for_a_required_pack() {
+        let req = ["example.voice-menu".to_string()];
+        let long = Some(PACK_HOLD_LIMIT);
+        let short = Some(PACK_HOLD_LIMIT / 2);
+        assert!(held_for_packs(true, &req, long, false));
+        assert!(!held_for_packs(true, &req, short, false), "not yet");
+        assert!(!held_for_packs(true, &req, long, true), "it got in");
+        assert!(!held_for_packs(true, &[], long, false), "nothing required");
+        assert!(!held_for_packs(false, &req, long, false), "fetching packs");
+        assert!(!held_for_packs(true, &req, None, false), "not logged in");
     }
 
     /// `--no-packs` keeps the extensions but runs no pack, so it refuses a

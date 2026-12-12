@@ -48,7 +48,7 @@ takes every option below, and the list it prints is the one to trust. The main o
 | `--pack-cache <dir>` | keep downloaded packs here; a pack already there is not downloaded again |
 | `--key <secs>:<key>` | press a key for the packs' scripts that long after entering the arena (repeatable) |
 | `--no-extensions` | stay a classic client: ask for no packs |
-| `--no-packs` | keep the extensions (faster position updates, as players get) but download and run none of the zone's packs; an arena that requires a pack refuses the bot, as it refuses a classic client |
+| `--no-packs` | keep the extensions (faster position updates, as players get) but download and run none of the zone's packs. A zone holds a client out of an arena that requires a pack it hasn't fetched, so a bot the zone listed a required pack that still hasn't entered its arena 5 s after logging in logs which pack and leaves. Use it in arenas that require no pack |
 | `--version` | print the program's name and version, and leave |
 
 `--chase`, `--patrol` and `--guard` (one at a time) fly the ship as a player would, by the arena's

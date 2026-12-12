@@ -2162,7 +2162,9 @@ impl Session {
     /// The offer lists the packs in the pack cache, most recently used first,
     /// as many as fit in the frame (the spec's pack list is a hint). The zone
     /// counts a listed pack as held, so an arena that requires it lets the
-    /// player in without a download.
+    /// player in without a download. With fetching off
+    /// ([`Session::set_fetch_packs`]) it lists none and asks for no
+    /// `pack_list`.
     fn offer_extensions(&mut self) {
         let Some(caps) = self.cfg.extensions.clone() else {
             return;
@@ -2175,10 +2177,15 @@ impl Session {
             // No pack script API is implemented yet; the field must be
             // non-zero, and 1 is the first version.
             api_version: 1,
-            caps,
+            caps: ext::Capabilities {
+                // A session that fetches nothing has no use for the list,
+                // nor for packs the zone adds later.
+                pack_list: caps.pack_list && self.fetch_packs,
+                ..caps
+            },
             packs: Vec::new(),
         };
-        if let Some(cache) = self.pack_cache.as_ref() {
+        if let Some(cache) = self.pack_cache.as_ref().filter(|_| self.fetch_packs) {
             for installed in cache.installed(pack::API_VERSION, ext::PROTO) {
                 offer.packs.push(ext::PackEntry {
                     id: installed.pack_id,
@@ -2669,13 +2676,22 @@ impl Session {
         self.pack_cache = cache;
     }
 
-    /// Whether to fetch the packs the zone lists (the default). Off, the
-    /// session asks for no pack and loads none from the cache, so it raises
-    /// no [`SessionEvent::PackReady`]: for a program that wants the
-    /// extensions' movement (`position_rate`, `POS_EXT`, `max_datagram`)
-    /// without running the zone's packs, such as a bot. The zone still lists
-    /// its packs, and an arena that requires one refuses this session, as it
-    /// refuses a classic client. Set it before connecting.
+    /// Whether to fetch the packs the zone lists (the default). Off, for a
+    /// program that wants the extensions' movement (`position_rate`,
+    /// `POS_EXT`, `max_datagram`) without running the zone's packs, such as a
+    /// bot:
+    ///
+    /// - the `CAPS` offers no `pack_list` and lists no cached pack, so the
+    ///   zone never counts this session as holding a pack or about to;
+    /// - no pack is asked for or loaded, so no [`SessionEvent::PackReady`];
+    /// - each *required* listing raises [`SessionEvent::PackFailed`] at once,
+    ///   saying why; optional listings are skipped without an event. An
+    ///   arena that requires the pack won't let the session in: oss-server
+    ///   holds a client it listed the pack to for `Extensions:PackWaitSeconds`
+    ///   (for ever at 0) and then sends it elsewhere, so a program should
+    ///   leave or choose another arena rather than wait.
+    ///
+    /// Set it before connecting.
     pub fn set_fetch_packs(&mut self, on: bool) {
         self.fetch_packs = on;
     }
@@ -2697,6 +2713,16 @@ impl Session {
     /// [`Session::fetch_packs`] for some of the listed packs.
     fn fetch_listed(&mut self, mut listed: Vec<ext::AckPack>) {
         if !self.fetch_packs {
+            for listing in listed {
+                if listing.required && !self.packs_failed.contains(&listing.pack.sha256) {
+                    self.pack_failed(
+                        listing,
+                        "This session runs no packs, so an arena that requires this one \
+                         will hold it out."
+                            .into(),
+                    );
+                }
+            }
             return;
         }
         let offered: std::collections::BTreeSet<[u8; 32]> = self
