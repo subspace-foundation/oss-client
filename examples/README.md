@@ -26,7 +26,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.1.1 | `e24328d719d828efebd82dc34929241e323dcf31fffdb7096480cbaeb130e5d0` |
 | [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.3 | `bb6c57cb3623b0e69667842e7f57671dca339d8eda3fe645ef225dfe8266ead9` |
 | [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.1.2 | `9896b36b6c4161f11118cc570e6da060a0c228cae28e554e4c29c34a244d7df6` |
-| [Orbital Exchange](shop) | `example.shop` | 0.2.3 | `58e7c1495405eb23f2a04b08433dcc51a87cd1f11f2694ffc35956d498b0387d` |
+| [Orbital Exchange](shop) | `example.shop` | 0.3.0 | `4f4e7b3f0c98e025962d54626e4e847ccb00dc08fc538442a368da3c930f6769` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
 | [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `fb8658ad1ef5c1a74c06852a9ec959df9d80179600860073bd6df56599ccec27` |
 
@@ -250,10 +250,23 @@ nothing is copied. They need a client that supports API 2.
   K or J. Only with none of them free does the HUD show a small Shop button. Function keys
   aren't used, because packs share them. The window holds a market of the zone's catalogue
   by category, with Buy and Sell buttons, and a hangar of what each hull carries. Trading is
-  always a click. Every refusal the zone can send shows as a plain sentence, and a reply that
+  always a click.
+
+  The window comes in two styles, each its own view file over the same shop logic
+  (`main.lua`, `wire.lua`). **Classic**, the default, is drawn only with the client's own
+  panels, buttons, font and text colours, with no pictures, so it follows replacement
+  graphics. **Modern** draws the pack's own plates and pictures. The zone sets the default
+  style; a player can pick their own from the window's Style line, kept in the pack's saved
+  data, unless the zone sets "Same style for everyone".
+
+  Item pictures (modern) are matched by the item's key, which the zone sends from shop 0.3:
+  the pack carries one for each key of the sample `items.conf`, and an item without a key,
+  or with one the pack has no picture for, has none. Nothing is guessed from an item's name
+  or stats. Every refusal the zone can send shows as a plain sentence, and a reply that
   never comes is reported.
 
   Its look (`[[setting]]`, spec pack-format "Look") lets a zone's staff choose, per arena:
+  - the window's style, and whether players may choose their own;
   - where the credits sit: above the radar, top right under the energy number, under the
     energy bar, or hidden;
   - whether trade messages show on the HUD;
@@ -262,14 +275,14 @@ nothing is copied. They need a client that supports API 2.
   The pack reads these with `oss.look()` where the client has it, and otherwise from the
   zone's `look.` pack settings.
 
-  It speaks shop 0.2: a zone's `REWARD` (with why: a kill, time online, an objective, or the
+  It speaks shop 0.3 (item keys) and 0.2: a zone's `REWARD` (with why: a kill, time online, an objective, or the
   zone's own text) rises from the credits, joined by any more within a second, with one
   quiet sound. The window counts this visit's earnings since entering the arena. Exp is read
   but not shown: nothing uses it yet. From a 0.1 zone, which never says why, a money change
   outside the player's own trade is shown the same way; the inventory after a trade never is.
 
-  An ability (a usable item) is used with the Use button on its panel in the market, which
-  counts down its cooldown. The HUD draws no ability bar: abilities will take the client's
+  An ability (a usable item) is used with the Use button on its panel in the market (either
+  style), which counts down its cooldown. The HUD draws no ability bar: abilities will take the client's
   own item slots (subspace-extensions#213).
 
   Needs a zone running
@@ -375,7 +388,7 @@ the seven images as committed. Only the PNGs' compressed bytes differ, by zlib b
 | `shop/assets/button.png` | 248 x 68 button | `plate` |
 | `shop/assets/active.png` | 248 x 68 selected button | `plate`, brighter |
 | `shop/assets/flare.png` | 160 x 70 activation flare | a radial alpha falloff |
-| `shop/assets/equipment.png` | 1792 x 128 sheet of 14 module icons | `equipment`: isometric boxes and tubes, drawn at 3x and downscaled |
+| `shop/assets/equipment.png` | 1792 x 128 sheet of 14 module icons, one per item key of the sample catalogue | `equipment`: isometric boxes and tubes, drawn at 3x and downscaled |
 | `shop/assets/hulls.png` | 896 x 112 sheet of 8 hull silhouettes | `hull`: mirrored polygons per hull, drawn at 3x and downscaled |
 | `shop/sounds/buy.wav` | 0.40 s buy tone, 22 kHz mono | `audio`: three rising sine notes |
 | `shop/sounds/sell.wav` | 0.36 s sell tone, 22 kHz mono | `audio`: three falling notes |
