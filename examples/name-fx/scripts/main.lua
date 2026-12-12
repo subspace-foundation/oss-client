@@ -335,9 +335,10 @@ end
 
 SHAPES = {}
 
--- Flames: a band of fire standing on the name, from `flames.png` (PixelLab
--- art: examples/name-fx.ART.md): its bright base on the letters' tops and
--- its tongues rising about two letters' height above them, tips and all. The band is drawn
+-- Flames: a band of fire rising from the name, from `flames.png` (PixelLab
+-- art: examples/name-fx.ART.md): its base on the letters' baseline, behind
+-- them, and its tongues rising up through and round the letters to a little
+-- above the capitals, tips and all. The band is drawn
 -- pixel for pixel, never scaled: a name is filled with pieces of the strip,
 -- its own two ends at the name's ends and, for a name longer than those, a
 -- stretch of its middle repeated between them. Pieces meet where the flames
@@ -352,7 +353,7 @@ SHAPES = {}
 -- is held a whole number of steps: mostly one, now and then two. FLAME_HOLD
 -- is 13 holds long, not 8, so its longer holds fall on different frames each
 -- time round: about 11 frames a second, with no steady beat.
-local FLAME_W, FLAME_H, FLAME_FRAMES = 256, 27, 8 -- one frame; frames one under another
+local FLAME_W, FLAME_H, FLAME_FRAMES = 256, 23, 8 -- one frame; frames one under another
 -- The sheet is 512 wide: the strip at x 0 to 255, and mirrored at 256 to 511.
 local FLAME_HOLD = { 1, 1, 2, 1, 1, 1, 1, 2, 1, 1, 1, 1, 1 } -- steps each frame is held
 local FLAME_CYCLE = 0 -- steps for all of FLAME_HOLD
@@ -360,16 +361,17 @@ for _, h in ipairs(FLAME_HOLD) do
   FLAME_CYCLE = FLAME_CYCLE + h
 end
 local FLAME_BAND = { 8, 16 } -- a narrow band's width
--- The band's bottom row, down from the label's top: on the tops of the lowercase letters (row 4
--- of the font's 12), so no dark row shows over them; over capitals and digits the bright base
--- stands behind the letters' tops, as the band is drawn beneath the name.
-local FLAME_BASE = 5
+-- Where the band's bottom edge is, down from the label's top: under the font's row 9, the
+-- letters' baseline (capitals and digits fill rows 1 to 9 of its 12, lowercase 4 to 9), so the
+-- fire rises from the foot of the name and descenders hang below it. The band is drawn beneath
+-- the name, so the letters stay in front of the fire.
+local FLAME_BASE = 10
 FLAME_RISE = FLAME_H - FLAME_BASE -- how far it reaches above the label (a global, for the embers)
 -- How tall the flames stand at each column of the strip, 0 to 9: the mean
 -- over the 8 frames of the flames' height there (from the base to the
 -- topmost pixel), scaled from the strip's lowest column to its tallest
 -- (measured from flames.png).
-local FLAME_TALL = '0345555889776666765558888775667766666688987767777665677788776655566655899888766666666579887766567788888865688877676465777668889977767655677667788877665565677668887655778876765665688876566655666556788876554577665679987756765667777787888976677666788887544320'
+local FLAME_TALL = '0224444888776656655447888665667655555678887656776654567778765654456654899877656555565479877665566678888864577776675355666567889977666544567557788766655455666668887645778775655654588776455544566546688875443566665579887655665667767777888975576556688887433210'
 local FLAME_L, FLAME_R = 115, 135 -- a long name keeps the strip up to x 115 and from x 135
 local FLAME_MID = { 64, 140 }     -- repeated between them: the strip from x 64, 140 wide
 local FLAME_OVER = 3              -- the band reaches this far past each end of the name
