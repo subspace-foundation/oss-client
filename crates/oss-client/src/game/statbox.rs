@@ -90,12 +90,27 @@ pub struct Text {
     pub text: String,
 }
 
-/// The small square before a row.
+/// The mark before a row: an 8×8 tile of `spectate.bm2`, as the original
+/// draws it (a red arrow at the selected row, a green S for a spectator).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Marker {
     Selected,
     Spectator,
     SelectedSpectator,
+}
+
+/// The side of a `spectate.bm2` tile.
+pub const MARKER_TILE: u32 = 8;
+
+impl Marker {
+    /// Its tile in `spectate.bm2`: the arrow, the S, and both together.
+    pub fn tile(self) -> u32 {
+        match self {
+            Marker::Selected => 0,
+            Marker::Spectator => 1,
+            Marker::SelectedSpectator => 2,
+        }
+    }
 }
 
 /// A laid-out box in game pixels from the top-left of the screen.
