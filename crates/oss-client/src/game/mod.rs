@@ -7,6 +7,7 @@ pub mod balls;
 pub mod banner;
 pub mod banner_seq;
 pub mod chat;
+pub mod connect_screen;
 pub mod default_map;
 pub mod flags;
 pub mod hud;
