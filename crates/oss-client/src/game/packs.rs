@@ -21,12 +21,16 @@ use oss_sandbox::client::{
     ClientApi, ClientState, Command, GameEvent, Pack as Script, PackSettings, Player, Screen,
     UiEvent, Walls,
 };
+use oss_sandbox::client::{Look as PackLook, LookSet, LookSource};
 use oss_sandbox::graphics::{self, Blend, Paint, Style};
 use oss_sandbox::store::Store;
 use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome, Release};
+use oss_session::look;
 use oss_session::pack::Pack;
 use oss_sim::World;
 use oss_sim::map::{is_solid_id, tile};
+use std::cell::RefCell;
+use std::rc::Rc;
 
 use super::pack_fx::{self, Fx, Look};
 use super::pack_ui::{self, Paints};
@@ -203,6 +207,85 @@ fn log_look_problems(pack: &Pack) {
     }
 }
 
+/// A look value in Lua's shape (lua-client-api "Look").
+fn look_lua(v: &look::Value) -> oss_sandbox::Value {
+    use oss_sandbox::Value as V;
+    match v {
+        look::Value::Color(s) | look::Value::Text(s) | look::Value::Id(s) => V::str(s),
+        look::Value::Int(i) | look::Value::Volume(i) => V::Number(*i as f64),
+        look::Value::Number(x) | look::Value::Scale(x) => V::Number(*x),
+        look::Value::Bool(b) => V::Bool(*b),
+        look::Value::Anchor(a) => V::Object(BTreeMap::from([
+            ("anchor".to_string(), V::str(&a.anchor)),
+            ("dx".to_string(), V::Number(a.dx as f64)),
+            ("dy".to_string(), V::Number(a.dy as f64)),
+        ])),
+        look::Value::Teams(v) => V::Array(v.iter().map(look_lua).collect()),
+    }
+}
+
+/// Resolves a pack's look for its script: the player's `overrides`, the
+/// zone's `look.` keys, then the defaults (lua-client-api "Look"). A zone
+/// value that is not valid is skipped and logged once.
+fn look_source(pack: &Pack, overrides: Rc<RefCell<look::Overrides>>) -> LookSource {
+    let loaded = pack.look();
+    if loaded.settings.is_empty() && loaded.variants.is_empty() {
+        return LookSource::default();
+    }
+    let pack_id = pack.manifest.pack_id.clone();
+    let logged: RefCell<BTreeSet<(String, Vec<u8>)>> = RefCell::default();
+    let f = move |held: Option<&oss_sandbox::client::PackSettings>| {
+        let entries = held.map(|h| &h.entries);
+        let o = overrides.borrow();
+        let values: Vec<look::Value> = loaded
+            .settings
+            .iter()
+            .map(|s| {
+                let key = format!("look.{}", s.key);
+                if let Some(text) = entries.and_then(|e| e.get(&key))
+                    && std::str::from_utf8(text)
+                        .ok()
+                        .and_then(|t| look::read_value(s, &loaded.variants, t))
+                        .is_none()
+                    && logged.borrow_mut().insert((key.clone(), text.clone()))
+                {
+                    log::warn!(
+                        "[{pack_id}] the zone's {key} is not a valid value; its default is used"
+                    );
+                }
+                look::resolve(s, &loaded.variants, entries, o.0.get(&s.key))
+            })
+            .collect();
+        let mut sets: Vec<LookSet> = Vec::new();
+        for v in &loaded.variants {
+            if sets.iter().any(|s| s.set == v.set) {
+                continue;
+            }
+            let id = look::chosen_variant(&loaded, &values, &v.set).unwrap_or(&v.id);
+            let chosen = loaded
+                .variants
+                .iter()
+                .find(|c| c.set == v.set && c.id == id)
+                .unwrap_or(v);
+            sets.push(LookSet {
+                set: v.set.clone(),
+                chosen: chosen.dir.clone(),
+                default: v.dir.clone(),
+            });
+        }
+        PackLook {
+            values: loaded
+                .settings
+                .iter()
+                .zip(&values)
+                .map(|(s, v)| (s.key.clone(), look_lua(v)))
+                .collect(),
+            sets,
+        }
+    };
+    LookSource(Some(Rc::new(f)))
+}
+
 fn sounds(files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<String> {
     files.keys().filter(|p| is_sound(p)).cloned().collect()
 }
@@ -326,6 +409,9 @@ struct Running {
     /// Saved data not yet written to disk, and when it was last written.
     unsaved: Option<Store>,
     written: Option<Instant>,
+    /// The player's look overrides for it in this zone, which its look
+    /// resolves from.
+    overrides: Rc<RefCell<look::Overrides>>,
 }
 
 mod widgets;
@@ -413,6 +499,9 @@ pub(super) struct Packs {
     places_memory: HashMap<String, oss_sandbox::widgets::Places>,
     /// Which packs had a focused field before the HUD hooks ran.
     focus_before: Vec<bool>,
+    /// Look overrides kept for this run only (no `data_root`), by zone and
+    /// pack.
+    overrides_memory: HashMap<(String, String), look::Overrides>,
 }
 
 /// How often a pack's saved data is written while it keeps changing.
@@ -484,6 +573,7 @@ impl Default for Packs {
             chat_open: false,
             places_memory: HashMap::new(),
             focus_before: Vec::new(),
+            overrides_memory: HashMap::new(),
         }
     }
 }
@@ -557,7 +647,10 @@ impl Packs {
         }
         let image_sizes = oss_session::pack::image_sizes(&pack.files);
         log_look_problems(pack);
+        let overrides = Rc::new(RefCell::new(self.read_overrides(&pack.manifest.pack_id)));
         let api = ClientApi::new(ClientState {
+            look: look_source(pack, overrides.clone()),
+            pack_paths: pack.files.keys().cloned().collect(),
             pack_idx,
             api_version: pack.manifest.api_version,
             images: image_sizes.clone(),
@@ -613,6 +706,7 @@ impl Packs {
             muted: self.muted.contains(&pack.manifest.pack_id),
             unsaved: None,
             written: None,
+            overrides,
         };
         let mut out = Vec::new();
         // The chat gets one "Packs loaded" line for every pack (#405), so
@@ -756,6 +850,121 @@ impl Packs {
         }
     }
 
+    /// Where a pack's look overrides for the current zone are kept: beside
+    /// its saved data, apart from saved data's cap.
+    fn overrides_path(&self, pack_id: &str) -> Option<PathBuf> {
+        Some(self.data_path(pack_id)?.with_extension("look"))
+    }
+
+    /// The player's look overrides of a pack for the current zone.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn look_overrides(&self, pack_id: &str) -> look::Overrides {
+        if let Some(p) = self.list.iter().find(|p| p.pack_id == pack_id) {
+            return p.overrides.borrow().clone();
+        }
+        self.read_overrides(pack_id)
+    }
+
+    fn read_overrides(&self, pack_id: &str) -> look::Overrides {
+        let Some(path) = self.overrides_path(pack_id) else {
+            return self
+                .overrides_memory
+                .get(&(self.zone.clone(), pack_id.to_string()))
+                .cloned()
+                .unwrap_or_default();
+        };
+        match std::fs::read(&path) {
+            Ok(data) => std::str::from_utf8(&data)
+                .ok()
+                .and_then(look::Overrides::from_text)
+                .unwrap_or_else(|| {
+                    log::warn!("{}: not look overrides; ignored", path.display());
+                    look::Overrides::default()
+                }),
+            Err(_) => look::Overrides::default(),
+        }
+    }
+
+    fn write_overrides(&mut self, pack_id: &str, o: &look::Overrides) {
+        let Some(path) = self.overrides_path(pack_id) else {
+            self.overrides_memory
+                .insert((self.zone.clone(), pack_id.to_string()), o.clone());
+            return;
+        };
+        let written = if o.0.is_empty() {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        } else {
+            path.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| {
+                    let tmp = path.with_extension("look.tmp");
+                    std::fs::write(&tmp, o.to_text())?;
+                    std::fs::rename(&tmp, &path)
+                })
+        };
+        if let Err(e) = written {
+            log::warn!("pack {pack_id}: saving its look to {}: {e}", path.display());
+        }
+    }
+
+    /// Changes the player's look overrides of a pack for the current zone
+    /// with `change`, keeps them, and tells the pack if what `oss.look()`
+    /// returns changed (`on_look`). The pack's Look page (#381) calls it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn change_overrides(
+        &mut self,
+        pack_id: &str,
+        change: impl FnOnce(&mut look::Overrides),
+    ) -> Vec<Request> {
+        let mut out = Vec::new();
+        let now = self.now();
+        let o = match self.list.iter_mut().find(|p| p.pack_id == pack_id) {
+            Some(p) => {
+                let overrides = p.overrides.clone();
+                let o = p
+                    .script
+                    .change_look(|| change(&mut overrides.borrow_mut()), now);
+                p.take(&o, now, &mut out, &mut self.console);
+                overrides.borrow().clone()
+            }
+            None => {
+                let mut o = self.read_overrides(pack_id);
+                change(&mut o);
+                o
+            }
+        };
+        self.write_overrides(pack_id, &o);
+        out
+    }
+
+    /// Sets or clears (`None`) the player's override of a pack's look
+    /// setting `key`, in `load_look`'s form of a default.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn set_look_override(
+        &mut self,
+        pack_id: &str,
+        key: &str,
+        value: Option<look::Toml>,
+    ) -> Vec<Request> {
+        self.change_overrides(pack_id, |o| match value {
+            Some(v) => {
+                o.0.insert(key.to_string(), v);
+            }
+            None => {
+                o.0.remove(key);
+            }
+        })
+    }
+
+    /// Clears every look override of a pack ("Reset to the zone's look").
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn reset_look(&mut self, pack_id: &str) -> Vec<Request> {
+        self.change_overrides(pack_id, |o| o.0.clear())
+    }
+
     /// Writes every pack's changed saved data now.
     pub fn flush_saved(&mut self) {
         let mut list = std::mem::take(&mut self.list);
@@ -864,7 +1073,10 @@ impl Packs {
                 p.image_sizes = oss_session::pack::image_sizes(&pack.files);
                 log_look_problems(pack);
                 let sizes = p.image_sizes.clone();
+                let look = look_source(pack, p.overrides.clone());
                 p.api.update(|s| {
+                    s.look = look;
+                    s.pack_paths = pack.files.keys().cloned().collect();
                     s.sounds = sounds(&pack.files);
                     s.files = readable(&pack.files);
                     s.api_version = pack.manifest.api_version;
@@ -2483,7 +2695,7 @@ mod src_tests {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use oss_sandbox::client::Screen;
+    use oss_sandbox::client::{PackSettings, Screen};
     use oss_sandbox::{DrawOp, Layer};
     use oss_session::pack::{Manifest, Pack};
     use oss_sim::{ArenaSettings, ShipInput, TileMap, World};
@@ -6506,5 +6718,169 @@ end",
         assert!(!packs.widget_press(12.0, 15.0).0);
         packs.set_widgets_hidden(false);
         assert!(packs.widget_press(12.0, 15.0).0);
+    }
+
+    /// A pack with a look (pack-format 0.5.0): team colours a player may
+    /// override, a zone-only bool, and a banner set of two variants, only
+    /// the default of which has `flag.png`. Its script prints each
+    /// `on_look` with what it then reads.
+    fn look_pack() -> Pack {
+        let script = "function on_look(changed)\n\
+            local l = oss.look()\n\
+            print('look ' .. table.concat(changed, ',') .. ' ' .. table.concat(l.team_colors, ',')\n\
+              .. ' ' .. tostring(l.arrows) .. ' ' .. tostring(oss.variant_path('banner', 'flag.png'))\n\
+              .. ' ' .. tostring(oss.variant_path('banner', 'capture.png')))\n\
+            end";
+        let mut pack = script_pack(script);
+        for f in [
+            "assets/banners/classic/flag.png",
+            "assets/banners/classic/capture.png",
+            "assets/banners/neon/capture.png",
+        ] {
+            pack.files.insert(f.to_string(), Vec::new());
+        }
+        pack.manifest.look = oss_session::look::LookDecl::parse(
+            "\
+            [[variant]]\nset = \"banner\"\nid = \"classic\"\nname = \"Classic\"\ndir = \"assets/banners/classic\"\n\
+            [[variant]]\nset = \"banner\"\nid = \"neon\"\nname = \"Neon\"\ndir = \"assets/banners/neon\"\n\
+            [[setting]]\nkey = \"team_colors\"\nname = \"Team colours\"\ntype = \"color\"\nplayer = true\n\
+            per_team = 2\ndefault = [\"#F5D04A\", \"#4AA8F5\"]\n\
+            [[setting]]\nkey = \"arrows\"\nname = \"Arrows\"\ntype = \"bool\"\ndefault = true\n\
+            [[setting]]\nkey = \"banner\"\nname = \"Banner\"\ntype = \"variant\"\nfrom = \"banner\"\n",
+        )
+        .unwrap();
+        assert!(
+            pack.look().problems.is_empty(),
+            "{:?}",
+            pack.look().problems
+        );
+        pack
+    }
+
+    fn look_settings(revision: u32, entries: &[(&str, &str)]) -> Option<PackSettings> {
+        Some(PackSettings {
+            revision,
+            entries: entries
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
+                .collect(),
+            can_configure: false,
+        })
+    }
+
+    fn looks(packs: &Packs) -> Vec<String> {
+        packs
+            .console_text()
+            .into_iter()
+            .filter_map(|l| l.strip_prefix("[Test] ").map(str::to_string))
+            .filter(|l| l.starts_with("look "))
+            .collect()
+    }
+
+    #[test]
+    fn the_zones_look_reaches_the_pack_once_and_bad_values_fall_back() {
+        let mut packs = on_test_clock();
+        packs.start(&look_pack(), 4, always_reserved());
+        assert!(packs.is_running("test.script"));
+        assert_eq!(looks(&packs), Vec::<String>::new(), "no on_look at load");
+
+        packs.settings(
+            Some(4),
+            look_settings(1, &[("look.team_colors", "#000000;#111111")]),
+        );
+        let classic = "assets/banners/classic";
+        assert_eq!(
+            looks(&packs),
+            [format!(
+                "look team_colors #000000,#111111 true {classic}/flag.png {classic}/capture.png"
+            )]
+        );
+        // The same look again, under a new revision: on_settings only.
+        packs.settings(
+            Some(4),
+            look_settings(
+                2,
+                &[("look.team_colors", "#000000;#111111"), ("other", "1")],
+            ),
+        );
+        assert_eq!(looks(&packs).len(), 1);
+
+        // Not a colour, and a banner: the colours fall back to the default;
+        // the neon banner has no flag, so its path falls back to classic's.
+        packs.settings(
+            Some(4),
+            look_settings(
+                3,
+                &[("look.team_colors", "red;#111111"), ("look.banner", "neon")],
+            ),
+        );
+        assert_eq!(
+            looks(&packs)[1],
+            "look team_colors,banner #F5D04A,#4AA8F5 true \
+             assets/banners/classic/flag.png assets/banners/neon/capture.png"
+        );
+
+        // Leaving the arena drops the zone's look.
+        packs.settings(None, None);
+        assert_eq!(
+            looks(&packs)[2],
+            format!("look banner #F5D04A,#4AA8F5 true {classic}/flag.png {classic}/capture.png")
+        );
+    }
+
+    #[test]
+    fn a_players_look_overrides_change_only_what_they_may_and_are_kept() {
+        use oss_session::look::Toml;
+        let root = std::env::temp_dir().join(format!(
+            "oss-look-overrides-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let fresh = || {
+            let mut packs = on_test_clock();
+            packs.set_data_root(Some(root.clone()));
+            packs.set_zone(Some("zone.test:5000"));
+            packs.start(&look_pack(), 4, always_reserved());
+            packs
+        };
+        let mut packs = fresh();
+        packs.settings(Some(4), look_settings(1, &[("look.arrows", "0")]));
+        assert_eq!(looks(&packs).len(), 1);
+
+        // `arrows` is the zone's alone: an override of it changes nothing.
+        packs.set_look_override("test.script", "arrows", Some(Toml::Bool(true)));
+        assert_eq!(looks(&packs).len(), 1);
+        let colors = Toml::List(vec![
+            Toml::Str("#000000".into()),
+            Toml::Str("#FFFFFF".into()),
+        ]);
+        packs.set_look_override("test.script", "team_colors", Some(colors.clone()));
+        assert!(looks(&packs)[1].starts_with("look team_colors #000000,#FFFFFF false "));
+        // Not a valid value: kept, but skipped.
+        packs.set_look_override(
+            "test.script",
+            "team_colors",
+            Some(Toml::Str("#000000".into())),
+        );
+        assert!(looks(&packs)[2].starts_with("look team_colors #F5D04A,#4AA8F5 false "));
+        packs.set_look_override("test.script", "team_colors", Some(colors.clone()));
+        assert_eq!(looks(&packs).len(), 4);
+
+        // Kept beside saved data, for the next start.
+        let mut again = fresh();
+        assert_eq!(
+            again.look_overrides("test.script").0.get("team_colors"),
+            Some(&colors)
+        );
+        again.settings(Some(4), look_settings(1, &[("look.arrows", "0")]));
+        assert!(looks(&again)[0].starts_with("look arrows #000000,#FFFFFF false "));
+
+        // "Reset to the zone's look".
+        again.reset_look("test.script");
+        assert!(looks(&again)[1].starts_with("look team_colors #F5D04A,#4AA8F5 false "));
+        assert!(again.look_overrides("test.script").0.is_empty());
+        assert!(fresh().look_overrides("test.script").0.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

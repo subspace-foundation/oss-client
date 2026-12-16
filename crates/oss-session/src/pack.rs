@@ -1053,7 +1053,10 @@ pub fn check_image(data: &[u8], held: u64) -> Result<u64, ImageRefusal> {
 pub fn image_sizes(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, (u32, u32)> {
     files
         .iter()
-        .filter(|(p, _)| [".png", ".bmp", ".bm2"].iter().any(|e| p.ends_with(e)))
+        .filter(|(p, _)| {
+            let p = p.to_ascii_lowercase();
+            [".png", ".bmp", ".bm2"].iter().any(|e| p.ends_with(e))
+        })
         .filter_map(|(p, data)| {
             let (w, h) = image_size(data)?;
             (w <= MAX_IMAGE_SIDE && h <= MAX_IMAGE_SIDE).then(|| (p.clone(), (w, h)))
@@ -1936,11 +1939,13 @@ mod tests {
             ("assets/big.png".to_string(), png_header(2049, 1)),
             ("assets/ok.png".to_string(), png_header(64, 32)),
             ("assets/ok.bm2".to_string(), bmp_header(12, 8)),
+            ("assets/UPPER.PNG".to_string(), png_header(5, 6)),
             ("assets/notes.txt".to_string(), png_header(1, 1)),
         ]);
         assert_eq!(
             image_sizes(&files),
             BTreeMap::from([
+                ("assets/UPPER.PNG".to_string(), (5, 6)),
                 ("assets/ok.bm2".to_string(), (12, 8)),
                 ("assets/ok.png".to_string(), (64, 32)),
             ])
