@@ -75,6 +75,39 @@ def api_key(key_file):
     return key
 
 
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def check_api(url):
+    """Refuse an --api URL that is neither ElevenLabs nor this machine.
+
+    The key goes in a header to this URL, so it is parsed, not string-matched:
+    the host must be exactly a loopback name, with no user part.
+    """
+    if url.rstrip("/") == API:
+        return url
+    try:
+        u = urllib.parse.urlsplit(url)
+        u.port  # raises ValueError on a bad port
+    except ValueError:
+        u = None
+    if not (u and u.scheme in ("http", "https") and u.hostname in LOOPBACK
+            and u.username is None and u.password is None):
+        raise SystemExit("--api is for local tests only: it takes the ElevenLabs URL or an "
+                         "http(s) URL on 127.0.0.1, ::1 or localhost")
+    return url
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect, so the key header can't be carried to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 class Api:
     def __init__(self, base, key):
         self.base, self.key = base.rstrip("/"), key
@@ -90,7 +123,7 @@ class Api:
             headers={"xi-api-key": self.key, "Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
+            with OPENER.open(req, timeout=120) as r:
                 return r.read() if raw else json.load(r)
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:300]
@@ -123,6 +156,7 @@ def main(argv=None):
     ap.add_argument("--key-file", help="a file holding the API key alone, when ELEVENLABS_API_KEY is unset")
     ap.add_argument("--api", default=API, help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    check_api(a.api)
 
     todo = lines()
     if a.only:
