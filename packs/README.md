@@ -89,15 +89,26 @@ foot line, each one a button too:
 Every form also works from the arrows (2.3.0, with a client that has lua-client-api 0.17.0's
 editing capture): Up/Down move the `>` marker between fields, Left/Right step a choice (ship,
 behaviour, priority, skill, senses), digits type into the number field the marker is on (team,
-size, route, priority), and Enter starts typing the name or region. While a field is being typed,
+size, route, priority), and Enter starts typing the name, route or region. While a field is being typed,
 Enter keeps it, Esc puts back what was there, Backspace erases and Delete clears it. Otherwise
 Enter deploys or applies, and Esc goes back. A hint line at the window's foot says which keys work
 where. The client hands the keys back to the chat line after Esc, so after an Esc that undid an
 edit or went back, B takes them again rather than closing the window.
 
-A route is typed as tile numbers (0-1023) with N between them, `x N y N x N y ...`, up to 16
-waypoints, and W again ends it (an older client gives a pack only letters, digits, Backspace and
-Esc). A region's letters are lower case unless the Caps button is on, since the map's region
+A route is up to 16 waypoints (2.4.0). While it is typed the form shows where you are, such as
+`You: K11 (tile 553,561)`, and each waypoint is shown by its map square and tiles:
+
+- **Y** (or the Here button) adds where you are, in a ship or spectating.
+- **A map square**, as the radar names it (columns A-T, rows 1-20), adds that square's centre:
+  `G7` is tile 332,332.
+- **A tile pair** (0-1023 each way): x, then Enter or Right, then y.
+
+Enter adds the waypoint typed, and Enter with nothing typed (or W) ends the route; Backspace takes
+the last waypoint back to edit. No comma or space is needed: a client takes those as the start of
+a chat message. A number past 1023 is refused with what tile it would be as pixels (`oss-bot
+--patrol` takes pixels: 8192 px is tile 512), and a square off the map is refused too. A client
+without the editing capture (before lua-client-api 0.17.0) has no Enter: there a square's letter
+ends the waypoint before it, so `G7 K11 W` makes a route from letters and digits alone. A region's letters are lower case unless the Caps button is on, since the map's region
 names are matched exactly. A team short of room keeps its highest priorities playing.
 
 A bot's skill is how well it plays: `arena` (the arena's own level, which the zone sets), `easy`,
@@ -126,9 +137,9 @@ click on any key takes them again.
 Offer it in a zone that loads the `bots` module:
 
 ```
-cp packs/bots.zip <zone>/packs/foundation.bots-2.3.0.zip
+cp packs/bots.zip <zone>/packs/foundation.bots-2.4.0.zip
 ```
 
-and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.3.0`. The `[Bots]`
+and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.4.0`. The `[Bots]`
 section there sets the bot program, the caps and the burst limit.
 `scripts/bots-e2e.sh` runs it end to end against a local oss-server with real bots.
