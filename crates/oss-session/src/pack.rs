@@ -49,7 +49,7 @@ pub struct PackError {
 }
 
 impl PackError {
-    fn new(code: &'static str, at: Option<&str>, message: String) -> Self {
+    pub(crate) fn new(code: &'static str, at: Option<&str>, message: String) -> Self {
         Self {
             code,
             at: at.map(str::to_string),
@@ -103,6 +103,10 @@ pub struct Manifest {
     /// The `[[banner]]` tables as written (spec page `banners`). A bad one
     /// doesn't make the pack invalid; [`Pack::banners`] checks them.
     pub banners: Vec<crate::banner_pack::BannerDecl>,
+    /// The `[[variant]]` and `[[setting]]` tables as written (pack-format
+    /// 0.5.0 "Look"). A bad one doesn't make the pack invalid; [`Pack::look`]
+    /// checks them against the pack's files.
+    pub look: crate::look::LookDecl,
 }
 
 /// One of a pack's named, ready-made layouts (pack-format 0.4.0 "Layouts").
@@ -529,6 +533,7 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
         layouts,
         layout_problem,
         banners: crate::banner_pack::decls(doc.as_table()),
+        look: crate::look::LookDecl::from_manifest(doc.as_table()),
     })
 }
 
@@ -972,7 +977,100 @@ pub fn png_size(data: &[u8]) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
+// ---- image limits (pack-format 0.5.0) ----
+
+/// Widest and tallest image a pack loads, in pixels.
+pub const MAX_IMAGE_SIDE: u32 = 2048;
+
+/// Most bytes of a pack's images held decoded at once, as RGBA.
+pub const MAX_IMAGES_HELD: u64 = 64 << 20;
+
+/// The width and height a PNG (its `IHDR`) or BMP (its info header) says
+/// it has, read before decoding; `None` for anything else.
+pub fn image_size(data: &[u8]) -> Option<(u32, u32)> {
+    if data.starts_with(b"\x89PNG") {
+        return png_size(data);
+    }
+    if !data.starts_with(b"BM") {
+        return None;
+    }
+    let u16_at = |at: usize| Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?));
+    let i32_at = |at: usize| Some(i32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    if i32_at(14)? == 12 {
+        // BITMAPCOREHEADER: 16-bit sizes.
+        Some((u32::from(u16_at(18)?), u32::from(u16_at(20)?)))
+    } else {
+        Some((i32_at(18)?.unsigned_abs(), i32_at(22)?.unsigned_abs()))
+    }
+}
+
+/// Why a pack's image is not loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageRefusal {
+    /// Its header is not a PNG's or a BMP's.
+    Unreadable,
+    /// Wider or taller than [`MAX_IMAGE_SIDE`].
+    TooLarge(u32, u32),
+    /// It would take the pack's decoded images past [`MAX_IMAGES_HELD`].
+    OverBudget,
+}
+
+impl fmt::Display for ImageRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unreadable => f.write_str("it is not a PNG or BMP image"),
+            Self::TooLarge(w, h) => write!(
+                f,
+                "it is {w}x{h} pixels; an image may be at most {MAX_IMAGE_SIDE}x{MAX_IMAGE_SIDE}"
+            ),
+            Self::OverBudget => write!(
+                f,
+                "the pack's images would take more than {} MiB decoded",
+                MAX_IMAGES_HELD >> 20
+            ),
+        }
+    }
+}
+
+/// Checks a pack's image from its header alone, before it is decoded,
+/// when the pack already holds `held` bytes of decoded images. Gives the
+/// bytes it takes decoded, as RGBA.
+pub fn check_image(data: &[u8], held: u64) -> Result<u64, ImageRefusal> {
+    let (w, h) = image_size(data).ok_or(ImageRefusal::Unreadable)?;
+    if w > MAX_IMAGE_SIDE || h > MAX_IMAGE_SIDE {
+        return Err(ImageRefusal::TooLarge(w, h));
+    }
+    let bytes = u64::from(w) * u64::from(h) * 4;
+    if held + bytes > MAX_IMAGES_HELD {
+        return Err(ImageRefusal::OverBudget);
+    }
+    Ok(bytes)
+}
+
+/// The width and height of each image among a pack's `files` that it may
+/// load, read from their headers: the files with an image's extension
+/// whose header is readable and within [`MAX_IMAGE_SIDE`].
+pub fn image_sizes(files: &BTreeMap<String, Vec<u8>>) -> BTreeMap<String, (u32, u32)> {
+    files
+        .iter()
+        .filter(|(p, _)| [".png", ".bmp", ".bm2"].iter().any(|e| p.ends_with(e)))
+        .filter_map(|(p, data)| {
+            let (w, h) = image_size(data)?;
+            (w <= MAX_IMAGE_SIDE && h <= MAX_IMAGE_SIDE).then(|| (p.clone(), (w, h)))
+        })
+        .collect()
+}
+
 impl Pack {
+    /// The pack's look (pack-format 0.5.0), checked against its files: its
+    /// variants and settings, or none of a table that breaks a rule, with
+    /// the problem for the pack's author.
+    pub fn look(&self) -> crate::look::Look {
+        self.manifest
+            .look
+            .load(self.files.keys().map(String::as_str))
+    }
+
     /// The pack's ship sheets, checked against the PNG files it holds.
     /// The pack's usable banners by id (spec page `banners`): none unless
     /// it is cosmetic.
@@ -1772,5 +1870,80 @@ mod tests {
             assert_eq!(e.at.as_deref(), Some("scripts/link.lua"));
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A PNG of only its signature and `IHDR`: no pixel data, so it can't be
+    /// decoded, and a check that refuses it never tried to.
+    fn png_header(w: u32, h: u32) -> Vec<u8> {
+        let mut d = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        d.extend(w.to_be_bytes());
+        d.extend(h.to_be_bytes());
+        d.extend([8, 6, 0, 0, 0]);
+        d
+    }
+
+    /// A BMP of only its file and info headers.
+    fn bmp_header(w: i32, h: i32) -> Vec<u8> {
+        let mut d = b"BM".to_vec();
+        d.extend([0; 12]);
+        d.extend(40u32.to_le_bytes());
+        d.extend(w.to_le_bytes());
+        d.extend(h.to_le_bytes());
+        d
+    }
+
+    #[test]
+    fn an_over_large_image_is_refused_from_its_header() {
+        assert!(oss_assets::decode_image(&png_header(4096, 16)).is_err());
+        assert_eq!(
+            check_image(&png_header(4096, 16), 0),
+            Err(ImageRefusal::TooLarge(4096, 16))
+        );
+        assert_eq!(
+            check_image(&bmp_header(16, -2049), 0),
+            Err(ImageRefusal::TooLarge(16, 2049))
+        );
+        assert_eq!(check_image(&png_header(2048, 2048), 0), Ok(2048 * 2048 * 4));
+        assert_eq!(check_image(&bmp_header(10, -20), 0), Ok(800));
+        assert_eq!(check_image(b"GIF89a....", 0), Err(ImageRefusal::Unreadable));
+        // BITMAPCOREHEADER: 16-bit sizes.
+        let mut core = b"BM".to_vec();
+        core.extend([0; 12]);
+        core.extend(12u32.to_le_bytes());
+        core.extend(3000u16.to_le_bytes());
+        core.extend(1u16.to_le_bytes());
+        assert_eq!(image_size(&core), Some((3000, 1)));
+        assert_eq!(check_image(&core, 0), Err(ImageRefusal::TooLarge(3000, 1)));
+    }
+
+    #[test]
+    fn a_pack_holds_at_most_64_mib_of_decoded_images() {
+        let full = png_header(2048, 2048); // 16 MiB decoded
+        let mut held = 0;
+        for _ in 0..4 {
+            held += check_image(&full, held).unwrap();
+        }
+        assert_eq!(held, MAX_IMAGES_HELD);
+        assert_eq!(
+            check_image(&png_header(1, 1), held),
+            Err(ImageRefusal::OverBudget)
+        );
+    }
+
+    #[test]
+    fn image_sizes_come_from_headers_and_leave_out_over_large_ones() {
+        let files = BTreeMap::from([
+            ("assets/big.png".to_string(), png_header(2049, 1)),
+            ("assets/ok.png".to_string(), png_header(64, 32)),
+            ("assets/ok.bm2".to_string(), bmp_header(12, 8)),
+            ("assets/notes.txt".to_string(), png_header(1, 1)),
+        ]);
+        assert_eq!(
+            image_sizes(&files),
+            BTreeMap::from([
+                ("assets/ok.bm2".to_string(), (12, 8)),
+                ("assets/ok.png".to_string(), (64, 32)),
+            ])
+        );
     }
 }
