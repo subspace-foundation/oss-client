@@ -3753,20 +3753,99 @@ end",
         assert_sliced(&load);
     }
 
-    /// No call of the pack ran out of its instruction or memory budget,
-    /// and its CPU time didn't trip the per-second cap (the runtime prints
-    /// each to the console). Counted in instructions, the budget is the
-    /// same on any machine; the CPU time is printed by each test, for
-    /// reading, but not asserted: on a slow runner it can pass the cap with
-    /// no change to the pack.
+    /// No call of the pack ran out of its instruction or memory budget, and
+    /// none failed (the runtime prints each to the console). Counted in
+    /// instructions, the budget is the same on any machine. The wall-clock
+    /// backstops are not asserted: on a loaded machine a call can pass its
+    /// 50 ms with no change to the pack, and the runtime prints that as a
+    /// `budget` line too. The CPU time is printed by each test, for reading.
     fn assert_no_overrun(packs: &Packs) {
         let console = packs.console_text();
-        assert!(
-            !console
-                .iter()
-                .any(|l| l.contains("budget") || l.contains("memory") || l.contains("error")),
-            "{console:?}"
+        assert!(overruns(&console).is_empty(), "{console:?}");
+    }
+
+    /// The console lines [`assert_no_overrun`] refuses: every budget,
+    /// memory or error line but the wall-clock backstop's.
+    fn overruns(console: &[String]) -> Vec<&String> {
+        console
+            .iter()
+            .filter(|l| !is_wall_clock_backstop(l))
+            .filter(|l| l.contains("budget") || l.contains("memory") || l.contains("error"))
+            .collect()
+    }
+
+    /// A call stopped by the wall-clock backstop, not by its budget: the
+    /// runtime says `budget: call took over <n> ms of wall-clock time`.
+    fn is_wall_clock_backstop(line: &str) -> bool {
+        line.contains("budget: call took over ") && line.ends_with(" ms of wall-clock time")
+    }
+
+    /// The console of a pack whose `on_tick` is `source`, started with
+    /// `limits`, after one tick.
+    fn console_after_one_tick(source: &str, limits: oss_sandbox::Limits) -> Vec<String> {
+        let mut packs = Packs::default();
+        packs.test_now = Some(0);
+        packs.test_limits.insert("test.limit".into(), limits);
+        packs.start(&named_pack("test.limit", source), 1, reserved());
+        packs.tick(0.05, None, &[], Shown::default(), None, &reserved());
+        packs.console_text()
+    }
+
+    /// `assert_no_overrun` tells the limits apart (oss-client#440). The
+    /// instruction and memory budgets count work, the same on any machine,
+    /// so their lines fail it. The per-call wall-clock backstop is the
+    /// machine's time: a loaded machine can stop a call that a quiet one
+    /// finishes, so its line alone passes. Each line here is the runtime's
+    /// own, made by a pack that hits that limit.
+    #[test]
+    fn assert_no_overrun_fails_on_budgets_but_not_on_the_wall_clock_backstop() {
+        let spin = "function on_tick(dt) while true do end end";
+        let backstop = console_after_one_tick(
+            spin,
+            oss_sandbox::Limits {
+                instructions: u64::MAX,
+                call_time: Some(std::time::Duration::ZERO),
+                wall_per_second: None,
+                ..oss_sandbox::Limits::default()
+            },
         );
+        assert!(
+            backstop.iter().any(|l| l.contains("wall-clock time")),
+            "{backstop:?}"
+        );
+        assert_eq!(overruns(&backstop), Vec::<&String>::new());
+
+        let instructions = console_after_one_tick(
+            spin,
+            oss_sandbox::Limits {
+                call_time: None,
+                wall_per_second: None,
+                ..oss_sandbox::Limits::default()
+            },
+        );
+        assert!(
+            instructions
+                .iter()
+                .any(|l| l.contains("instruction budget exceeded")),
+            "{instructions:?}"
+        );
+        assert_eq!(overruns(&instructions).len(), 1, "{instructions:?}");
+
+        let memory = console_after_one_tick(
+            "function on_tick(dt) local t = {} for i = 1, 1e7 do t[i] = i end end",
+            oss_sandbox::Limits {
+                instructions: u64::MAX,
+                memory: 1 << 20,
+                call_time: None,
+                wall_per_second: None,
+                ..oss_sandbox::Limits::default()
+            },
+        );
+        assert!(
+            memory.iter().any(|l| l.contains("] memory: ")),
+            "{memory:?}"
+        );
+        assert_eq!(overruns(&memory).len(), 1, "{memory:?}");
     }
 
     /// The catalogue's work ran over many steps, a slice each, not in one.
