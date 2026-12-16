@@ -43,6 +43,11 @@ pub struct Metrics {
     /// Time its pilot took to choose its controls (perception, brain and
     /// look-ahead), for brains.
     pub think: Cpu,
+    /// Ticks alive in a safe tile, those nearly still there, and those it
+    /// pressed a weapon there.
+    pub safe_ticks: u64,
+    pub safe_still_ticks: u64,
+    pub safe_fire_ticks: u64,
 }
 
 /// Time spent thinking. It differs from run to run, so it does not count
@@ -80,6 +85,9 @@ impl Metrics {
         self.bounce_hits += o.bounce_hits;
         self.dodges += o.dodges;
         self.think.0 += o.think.0;
+        self.safe_ticks += o.safe_ticks;
+        self.safe_still_ticks += o.safe_still_ticks;
+        self.safe_fire_ticks += o.safe_fire_ticks;
     }
 
     /// Thinking time as a share of one core, per second of its ship's life:
@@ -135,7 +143,7 @@ impl Report {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "{} fight(s) of {} s\n{:<16} {:>5} {:>5} {:>5} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6}",
+            "{} fight(s) of {} s\n{:<16} {:>5} {:>5} {:>5} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6} {:>7} {:>5}",
             self.fights,
             self.seconds,
             "pilot",
@@ -155,7 +163,10 @@ impl Report {
             "lives",
             "dodges",
             "cpu%",
-            "bounce"
+            "bounce",
+            "safe s",
+            "still s",
+            "sfire"
         );
         let opt = |v: Option<f64>, scale: f64, prec: usize| {
             v.map_or("-".to_string(), |v| format!("{:.prec$}", v * scale))
@@ -163,7 +174,7 @@ impl Report {
         for (label, m) in &self.pilots {
             let _ = writeln!(
                 out,
-                "{:<16} {:>5} {:>5} {:>5.2} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8.1} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6}",
+                "{:<16} {:>5} {:>5} {:>5.2} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8.1} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6.1} {:>7.1} {:>5}",
                 label,
                 m.kills,
                 m.deaths,
@@ -182,6 +193,9 @@ impl Report {
                 m.dodges,
                 opt(m.cpu_share(), 100.0, 2),
                 m.bounce_hits,
+                m.safe_ticks as f64 / 100.0,
+                m.safe_still_ticks as f64 / 100.0,
+                m.safe_fire_ticks,
             );
         }
         out

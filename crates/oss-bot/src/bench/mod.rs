@@ -131,13 +131,15 @@ The same seed gives the same fights.
                                           thrusting, weave or cycle
                         replay:<file>     a recorded player (.ossr replay)
                       Options: ship=1..8 (default 1), freq=<team> (default
-                      the pilot's number: everyone fights everyone), and for
+                      the pilot's number: everyone fights everyone), at=X:Y
+                      (the tile it starts and restarts at, at rest), and for
                       a brain senses=human|machine, perceive_ms, react_ms,
                       react_spread_ms, aware_px, aim=lead|plain, the aim
                       settings (aim_error, lead, accel, reserve, weapons),
                       dodge_ms, dodge_candidates, goals=on|off and
                       pathing=on|off (bounces is an aim setting).
-  --map <map>         open (default), pillars, corridors, bounce, or a .lvl
+  --map <map>         open (default), pillars, corridors, bounce, safe (open
+                      with a safe zone in the middle), or a .lvl
   --conf <file>       Arena settings from a zone's .conf (default: the
                       simulation's own)
   --seconds <s>       Each fight's length (default 60)
@@ -226,8 +228,9 @@ pub fn cli(args: impl IntoIterator<Item = String>) -> Result<Option<ladder::Outc
         None => {
             let data = std::fs::read(&map).map_err(|e| {
                 format!(
-                    "--map {map}: not one of {} nor a file: {e}",
-                    maps::NAMES.join(", ")
+                    "--map {map}: not one of {}, {} nor a file: {e}",
+                    maps::NAMES.join(", "),
+                    maps::SCENARIOS.join(", ")
                 )
             })?;
             if oss_formats::Level::parse(&data).is_err() {
@@ -331,6 +334,7 @@ pub fn fight(
             _ => world.add_ship(id, p.ship, p.freq),
         };
         debug_assert_eq!(index, i);
+        place(&mut world, i, p);
         let pilot_seed = seed ^ (i as u32 + 1).wrapping_mul(0x9E37_79B9);
         drivers.push(Driver {
             brain: match &p.kind {
@@ -480,6 +484,7 @@ pub fn fight(
             if drivers[i].brain.is_some() {
                 metrics[i].think.0 += started.elapsed();
             }
+            count_safety(&world, i, &input, &mut metrics[i]);
             inputs.push(input);
         }
         // Shots as they were, to see which bounce and which hit after.
@@ -606,6 +611,7 @@ pub fn fight(
                 }
                 Event::Respawned { ship } => {
                     let s = ship as usize;
+                    place(&mut world, s, &pilots[s]);
                     begin_life(&mut drivers[s], &mut metrics[s], t);
                 }
                 Event::WallBounce { ship, .. } => metrics[ship as usize].wall_hits += 1,
@@ -801,10 +807,14 @@ fn pilot_input(
             d.blind = Some(blind);
             let chosen = brain.input(&me, &others).unwrap_or(blind);
             d.chosen = Some(chosen);
-            match &mut d.dodge {
+            let input = match &mut d.dodge {
                 Some(dodger) => dodger.adjust(world, i, chosen),
                 None => chosen,
-            }
+            };
+            // As the live bot: never fire in a safe zone.
+            let ship = &world.ships[i];
+            let me = Me::from_ship(ship, ship.freq as i16);
+            crate::safety::hold_fire(&world.map, me.x, me.y, me.vx, me.vy, input)
         }
         PilotKind::Script(s) => {
             if *s == Script::Jink && t >= d.jink.1 {
@@ -840,6 +850,39 @@ fn nearest_enemy(world: &World, i: usize) -> Option<(f64, f64)> {
             (turn, (x - me.x).hypot(y - me.y))
         })
         .min_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+/// A pilot with `at` starts, and starts again after each death, at the
+/// centre of that tile, at rest.
+fn place(world: &mut World, i: usize, p: &PilotSpec) {
+    if let Some((x, y)) = p.at {
+        let s = &mut world.ships[i];
+        s.pos = oss_sim::Pos::from_pixels(x * 16 + 8, y * 16 + 8);
+        s.vel = oss_sim::Vel::default();
+    }
+}
+
+/// Speeds below this, in pixels a second, count as still.
+const STILL_PX_S: f64 = 2.0;
+
+/// Time in a safe tile, time nearly still there, and ticks it pressed a
+/// weapon there (which stops a ship dead instead of firing).
+fn count_safety(world: &World, i: usize, input: &ShipInput, m: &mut Metrics) {
+    let ship = &world.ships[i];
+    if !ship.is_alive() {
+        return;
+    }
+    let me = Me::from_ship(ship, ship.freq as i16);
+    if !crate::safety::safe_at(&world.map, me.x, me.y) {
+        return;
+    }
+    m.safe_ticks += 1;
+    if me.vx.hypot(me.vy) < STILL_PX_S {
+        m.safe_still_ticks += 1;
+    }
+    if input.gun || input.bomb || input.mine || input.burst || input.thor || input.decoy {
+        m.safe_fire_ticks += 1;
+    }
 }
 
 #[cfg(test)]

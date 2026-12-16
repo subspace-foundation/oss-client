@@ -95,7 +95,10 @@ Each `--pilot` is a ship and who flies it:
 - `probe:<manoeuvre>`: a `--manoeuvre`;
 - `replay:<file>`: a recorded player, played back from a replay's own position packets.
 
-The maps are built in: `open`, `pillars`, `corridors` and `bounce`, each a closed room. A `.lvl`
+The maps are built in: `open`, `pillars`, `corridors` and `bounce`, each a closed room, and `safe`,
+the `open` room with a safe zone 12 tiles across in the middle. `at=X:Y` starts a pilot on a tile
+(and restarts it there after a death): `--map safe --pilot brain --pilot stand,at=512:512` sets a
+bot on a target resting in safety, which it can't hurt and shouldn't chase. A `.lvl`
 file works too, and `--conf` takes a zone's arena settings. Position reports cross a simulated
 network (`--delay-ms`, `--jitter-ms`, `--loss`). A ship that fires sends a report with the weapon at
 once, as a client does, and `--report-energy` makes reports carry each ship's energy, as some zones
@@ -112,7 +115,9 @@ For each pilot the report shows:
   to its first controls that differ from what it would do seeing no one;
 - wall hits;
 - for brains, dodges (look-ahead plans that changed course) and the share of a CPU core its
-  thinking took.
+  thinking took;
+- time in a safe tile, time nearly still there, and ticks it pressed a weapon there (`sfire`),
+  which stops a ship dead instead of firing: a bot should show none.
 
 `oss-bot bench --help` lists every option.
 

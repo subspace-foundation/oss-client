@@ -63,6 +63,9 @@ pub struct PilotSpec {
     pub freq: u16,
     /// How it is named in the report.
     pub label: String,
+    /// `at=X:Y`: the tile it starts at, and starts again at after a death,
+    /// at rest; without, where the arena spawns it.
+    pub at: Option<(i32, i32)>,
 }
 
 impl PilotSpec {
@@ -71,7 +74,7 @@ impl PilotSpec {
     /// Kinds: `brain` (chases), `straight`, `circle`, `jink`, `stand`,
     /// `probe:<manoeuvre>` and `replay:<file>`. Options: `ship=1..8`
     /// (default 1), `freq=<n>` (default the pilot's number, so everyone is an
-    /// enemy), and for a brain `senses=human|machine`, the four perception
+    /// enemy), `at=X:Y` (the tile it starts and restarts at), and for a brain `senses=human|machine`, the four perception
     /// settings `perceive_ms`, `react_ms`, `react_spread_ms`, `aware_px`,
     /// `aim=lead|plain`, the aim knobs ([`AimKnobs::set`]), the dodge
     /// knobs ([`DodgeKnobs::set`]), `goals=on|off`, `pathing=on|off`, and
@@ -87,6 +90,7 @@ impl PilotSpec {
         let mut ship = 0u8;
         let mut freq = index as u16;
         let mut over = crate::perception::Overrides::default();
+        let mut at = None;
         let (mut plain, mut aimed) = (false, false);
         // The knobs given, set over the level in the order given.
         let mut sets: Vec<(&str, &str)> = Vec::new();
@@ -114,6 +118,16 @@ impl PilotSpec {
                         .ok_or_else(bad)?
                 }
                 "senses" => senses = Senses::parse(v).ok_or_else(bad)?,
+                "at" => {
+                    at = Some(
+                        v.split_once(':')
+                            .and_then(|(x, y)| {
+                                Some((x.parse::<i32>().ok()?, y.parse::<i32>().ok()?))
+                            })
+                            .filter(|&(x, y)| (1..1023).contains(&x) && (1..1023).contains(&y))
+                            .ok_or_else(bad)?,
+                    )
+                }
                 "skill" => {
                     skill = Some(Skill::parse(v).ok_or_else(bad)?);
                     aimed = true;
@@ -193,6 +207,7 @@ impl PilotSpec {
             ship,
             freq,
             label: format!("{}:{head}", index + 1),
+            at,
         })
     }
 }
