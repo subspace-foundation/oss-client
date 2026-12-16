@@ -207,6 +207,10 @@ class ApiFlagTest(unittest.TestCase):
         "file:///etc/hosts",
         "http://127.0.0.1:notaport/v1",
         "127.0.0.1/v1",
+        "http://127.1/v1",
+        "http://localhost./v1",
+        "http://127.0.0.1./v1",
+        "http://[::ffff:127.0.0.1]/v1",
     ]
     ACCEPTED = [
         "https://api.elevenlabs.io/v1",
@@ -215,6 +219,7 @@ class ApiFlagTest(unittest.TestCase):
         "https://127.0.0.1/v1",
         "http://localhost:8123/v1",
         "http://[::1]:8123/v1",
+        "http://LOCALHOST:8123/v1",
     ]
 
     def setUp(self):
@@ -237,7 +242,11 @@ class ApiFlagTest(unittest.TestCase):
 
     def test_a_refused_url_stops_before_the_key_is_read_or_sent(self):
         port = self.fake.server.server_address[1]
-        for url in [f"http://127.0.0.1@localhost.example.com:{port}/v1", "http://127.0.0.1.example.com/v1"]:
+        # The trailing-dot and IPv4-mapped forms name this machine, and the dotted
+        # ones would reach the fake server, so a loose check would send the key.
+        for url in [f"http://127.0.0.1@localhost.example.com:{port}/v1", "http://127.0.0.1.example.com/v1",
+                    f"http://127.0.0.1.:{port}/v1", f"http://localhost.:{port}/v1",
+                    f"http://[::ffff:127.0.0.1]:{port}/v1", f"http://127.1:{port}/v1"]:
             with self.subTest(url=url):
                 r = run([str(self.out), "--only", "gy", "--api", url], key=FAKE_KEY)
                 self.assertNotEqual(r.returncode, 0)
