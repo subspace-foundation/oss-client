@@ -19,6 +19,12 @@
 //!   enemy that is cloaked, nor a stealthed enemy beyond [`SCREEN_PX`], which
 //!   only a radar would show.
 //!
+//! - **Radar** ([`Perception::radar`]): every enemy the zone has reported,
+//!   at its last reported place, as a player's radar (Alt shows the whole
+//!   map) dots it: not a cloaked or stealthed one, nor one not heard of for
+//!   [`RADAR_STALE_MS`]. The brain only flies towards these; it fights only
+//!   what it is aware of.
+//!
 //! - **Enemy energy**: with the ships' settings
 //!   ([`Perception::with_ships`]), each ship's energy is estimated as a
 //!   player would reckon it. A report's energy field, when the zone sends it,
@@ -34,7 +40,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::behave::{EnemyEnergy, Other};
+use crate::behave::{Blip, EnemyEnergy, Other};
 use oss_proto::position::status;
 use oss_session::RemotePosition;
 use oss_session::sim::remote_weapon;
@@ -69,6 +75,10 @@ const FIRST_SIGHT_BAND: f64 = 0.5;
 /// Reports further apart than this, in milliseconds, leave the ship out of
 /// view in between.
 const REPORT_GAP_MS: f64 = 1000.0;
+
+/// A radar dot not updated for this long, in milliseconds, is dropped: the
+/// zone stopped sending that ship.
+pub const RADAR_STALE_MS: f64 = 5000.0;
 
 /// The perception settings. A [`Senses`] profile gives them all, and each can
 /// be set on its own over it.
@@ -617,6 +627,28 @@ impl Perception {
             })
             .collect()
     }
+
+    /// The enemies of `freq` on the bot's radar at `now_ms`, in pid order:
+    /// every one perceived alive, at its last reported place, but a cloaked
+    /// or stealthed one (a radar shows neither without X-radar), or one not
+    /// reported for [`RADAR_STALE_MS`]. No reaction time: a dot on the radar
+    /// is only somewhere to fly to.
+    pub fn radar(&self, freq: i16, now_ms: f64) -> Vec<Blip> {
+        self.tracks
+            .iter()
+            .filter_map(|(&pid, t)| {
+                // The latest report perceived, even one whose change the
+                // brain has yet to react to.
+                let s = t.pending.map(|(_, p)| p).or(t.shown)?;
+                let hidden = s.status & (status::CLOAK | status::STEALTH) != 0;
+                (s.freq != freq && !hidden && now_ms - s.at_ms < RADAR_STALE_MS).then_some(Blip {
+                    pid,
+                    x: s.x,
+                    y: s.y,
+                })
+            })
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -933,6 +965,49 @@ mod tests {
         p.report(5, 0, 0, &cloaked, 0, 0.0); // a cloaked teammate
         let pids: Vec<i16> = view(&mut p, 0.0).iter().map(|o| o.pid).collect();
         assert_eq!(pids, vec![4, 5]);
+    }
+
+    #[test]
+    fn the_radar_dots_far_enemies_a_player_would_see_on_it() {
+        let mut p = Perception::new(knobs(100, 300), 1); // aware of 2000 px
+        p.report(1, 1, 0, &pos(8000, 14000, 0, 0), 0, 0.0); // 6000 px away
+        let mut cloaked = pos(2000, 8000, 0, 0);
+        cloaked.status = status::CLOAK;
+        p.report(2, 1, 0, &cloaked, 0, 0.0);
+        let mut stealthed = pos(3000, 8000, 0, 0);
+        stealthed.status = status::STEALTH;
+        p.report(3, 1, 0, &stealthed, 0, 0.0);
+        p.report(4, 0, 0, &pos(9000, 8000, 0, 0), 0, 0.0); // a teammate
+        p.report(5, 1, 0, &pos(1000, 1000, 0, 0), 0, 0.0);
+        p.advance(50.0);
+        assert!(p.radar(0, 50.0).is_empty(), "not perceived yet");
+        p.advance(100.0);
+        let blips = p.radar(0, 100.0);
+        assert_eq!(
+            blips,
+            vec![
+                Blip {
+                    pid: 1,
+                    x: 8000.0,
+                    y: 14000.0
+                },
+                Blip {
+                    pid: 5,
+                    x: 1000.0,
+                    y: 1000.0
+                }
+            ]
+        );
+        assert!(view(&mut p, 100.0).is_empty(), "too far to fight");
+        // A ship the zone stops sending drops off the radar.
+        p.report(5, 1, 0, &pos(1100, 1000, 0, 0), 0, 4000.0);
+        p.advance(5050.0);
+        let pids: Vec<i16> = p.radar(0, 5050.0).iter().map(|b| b.pid).collect();
+        assert_eq!(pids, vec![5], "pid 1 is stale");
+        assert_eq!(p.radar(0, 5050.0)[0].x, 1100.0);
+        p.killed(5, 5100.0);
+        p.advance(5300.0);
+        assert!(p.radar(0, 5300.0).is_empty(), "dead");
     }
 
     #[test]

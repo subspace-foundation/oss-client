@@ -142,6 +142,15 @@ pub struct Other {
     pub fired_ms_ago: Option<f64>,
 }
 
+/// An enemy on the bot's radar ([`crate::perception::Perception::radar`]):
+/// where it was last reported, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Blip {
+    pub pid: i16,
+    pub x: f64,
+    pub y: f64,
+}
+
 /// Another ship's energy as the bot reckons it, in points.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct EnemyEnergy {
@@ -190,6 +199,41 @@ pub struct Brain {
     map: Option<Arc<TileMap>>,
     /// Its routes round walls ([`crate::path`]); without, it flies straight.
     nav: Option<Nav>,
+    /// The enemies on its radar ([`Brain::set_radar`]), and the one it is
+    /// hunting with ticks until it chooses again.
+    radar: Vec<Blip>,
+    hunt: Option<i16>,
+    hunt_in: u32,
+    /// Whether it is stuck on a wall ([`Brain::unstick`]).
+    stuck: Stuck,
+}
+
+/// Ticks a hunting bot keeps to the enemy it chose before choosing again.
+const HUNT_TICKS: u32 = 100;
+/// It hunts another enemy only if that one is this much nearer to fly to.
+const HUNT_KEEP: f64 = 0.8;
+
+/// A bot that has wanted to move for [`STUCK_TICKS`] (on most of them) but
+/// stayed within [`STUCK_PX`] is stuck: it backs off for [`BACK_TICKS`],
+/// against the way it was pushing, and finds its route again.
+const STUCK_TICKS: u32 = 100;
+const STUCK_PX: f64 = 16.0;
+const BACK_TICKS: u32 = 30;
+/// It is on a wall when one is this near its edge, in pixels.
+const WALL_NEAR_PX: i32 = 8;
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Stuck {
+    /// Where it was when this watch began, and ticks since.
+    anchor: (f64, f64),
+    ticks: u32,
+    /// Ticks since then it thrust forward, and backward.
+    forward: u32,
+    backward: u32,
+    /// Ticks left backing off, and which way: forward when it was pushing
+    /// backward.
+    backing: u32,
+    back_forward: bool,
 }
 
 /// A brain's route round walls.
@@ -241,6 +285,10 @@ impl Brain {
             goals: None,
             map: None,
             nav: None,
+            radar: Vec::new(),
+            hunt: None,
+            hunt_in: 0,
+            stuck: Stuck::default(),
         })
     }
 
@@ -308,6 +356,148 @@ impl Brain {
     fn go(&mut self, me: &Me, x: f64, y: f64) -> ShipInput {
         let (sx, sy) = self.travel(me, x, y);
         go_to(me, sx, sy, 0.0)
+    }
+
+    /// The enemies on its radar now ([`crate::perception::Perception::radar`]):
+    /// a chasing bot with no enemy it is aware of hunts the nearest of them.
+    pub fn set_radar(&mut self, blips: Vec<Blip>) {
+        self.radar = blips;
+    }
+
+    /// The map, from pathing or goals.
+    fn known_map(&self) -> Option<Arc<TileMap>> {
+        self.map
+            .clone()
+            .or_else(|| self.goals.as_ref().and_then(|g| g.map.clone()))
+    }
+
+    /// How far it would fly to each of `to` round the walls, with a route
+    /// grid and more than one to choose from; else `None`, and straight-line
+    /// distance serves. Nothing further than `limit` pixels is looked for.
+    fn flying_distances(&self, me: &Me, to: &[(f64, f64)], limit: f64) -> Option<Vec<Option<f64>>> {
+        let nav = self.nav.as_ref()?;
+        (to.len() > 1).then(|| nav.grid.lengths((me.x, me.y), to, limit))
+    }
+
+    /// Hunts by radar: flies, round the walls, towards the enemy on its
+    /// radar that is nearest to fly to, outside safe zones, keeping to it
+    /// for a while unless another is much nearer. `None` with no one on its
+    /// radar, or until it has recharged well past its energy reserve. Without a
+    /// route grid (`pathing=off`) it hunts only one it can fly straight to,
+    /// and walks at random rather than into a wall.
+    fn hunt(&mut self, me: &Me) -> Option<ShipInput> {
+        // As after a retreat: well past its reserve before it goes looking.
+        let ready = (self.reserve() + crate::goals::RECOVER).min(0.95);
+        if me.max_energy > 0.0 && me.energy < ready * me.max_energy {
+            return None;
+        }
+        let map = self.known_map();
+        let routes = self.nav.is_some();
+        let blips: Vec<Blip> = self
+            .radar
+            .iter()
+            .filter(|b| {
+                map.as_deref().is_none_or(|m| {
+                    !safe_at(m, b.x, b.y)
+                        && (routes || flyable(m, (me.x, me.y), (b.x, b.y), SHIP_RADIUS))
+                })
+            })
+            .copied()
+            .collect();
+        if blips.is_empty() {
+            self.hunt = None;
+            return None;
+        }
+        let current = self
+            .hunt
+            .and_then(|p| blips.iter().position(|b| b.pid == p));
+        if self.hunt_in == 0 || current.is_none() {
+            let points: Vec<(f64, f64)> = blips.iter().map(|b| (b.x, b.y)).collect();
+            let straight: Vec<f64> = points.iter().map(|p| distance(me, p.0, p.1)).collect();
+            let limit = straight.iter().copied().fold(0.0, f64::max) * 3.0 + 2.0 * CELL_PX;
+            let far: Vec<f64> = match self.flying_distances(me, &points, limit) {
+                Some(l) => l.iter().map(|d| d.unwrap_or(f64::INFINITY)).collect(),
+                None => straight,
+            };
+            let best = (0..blips.len())
+                .min_by(|&a, &b| far[a].total_cmp(&far[b]))
+                .expect("some");
+            let keep = current.filter(|&c| far[best] >= far[c] * HUNT_KEEP);
+            self.hunt = Some(blips[keep.unwrap_or(best)].pid);
+            self.hunt_in = HUNT_TICKS;
+        }
+        self.hunt_in -= 1;
+        let b = *blips.iter().find(|b| Some(b.pid) == self.hunt)?;
+        Some(self.go(me, b.x, b.y))
+    }
+
+    /// The enemy of `enemies` nearest to fly to: round the walls with a
+    /// route grid, else in a straight line.
+    fn nearest_to_fly<'a>(&self, me: &Me, enemies: &[&'a Other]) -> Option<&'a Other> {
+        let points: Vec<(f64, f64)> = enemies.iter().map(|e| (e.x, e.y)).collect();
+        let straight: Vec<f64> = points.iter().map(|p| distance(me, p.0, p.1)).collect();
+        let limit = straight.iter().copied().fold(0.0, f64::max) * 3.0 + 2.0 * CELL_PX;
+        let far = match self.flying_distances(me, &points, limit) {
+            Some(l) => l.iter().map(|d| d.unwrap_or(f64::INFINITY)).collect(),
+            None => straight,
+        };
+        (0..enemies.len())
+            .min_by(|&a, &b| far[a].total_cmp(&far[b]))
+            .map(|i| enemies[i])
+    }
+
+    /// Watches for being stuck on a wall: when it has wanted to move for
+    /// [`STUCK_TICKS`] but stayed within [`STUCK_PX`], with a wall of the
+    /// map within [`WALL_NEAR_PX`] of it, it backs off along
+    /// the reverse of the way it was pushing for [`BACK_TICKS`], and finds
+    /// its route again. Its aim and fire are left as they are.
+    fn unstick(&mut self, me: &Me, input: ShipInput) -> ShipInput {
+        let s = &mut self.stuck;
+        let back = |s: &Stuck| ShipInput {
+            forward: s.back_forward,
+            backward: !s.back_forward,
+            left: false,
+            right: false,
+            afterburner: false,
+            ..input
+        };
+        if s.backing > 0 {
+            s.backing -= 1;
+            let i = back(s);
+            if s.backing == 0 {
+                s.anchor = (me.x, me.y);
+            }
+            return i;
+        }
+        if (me.x - s.anchor.0).hypot(me.y - s.anchor.1) > STUCK_PX || s.ticks >= STUCK_TICKS {
+            *s = Stuck {
+                anchor: (me.x, me.y),
+                ..Stuck::default()
+            };
+        }
+        s.ticks += 1;
+        s.forward += u32::from(input.forward);
+        s.backward += u32::from(input.backward);
+        // Wanting to move on most of a second, and still here, against a
+        // wall: not a bot holding its ground in a fight.
+        if s.ticks < STUCK_TICKS || 5 * (s.forward + s.backward) < 4 * STUCK_TICKS {
+            return input;
+        }
+        let on_wall = self
+            .known_map()
+            .is_some_and(|m| m.box_collides(me.x as i32, me.y as i32, SHIP_RADIUS + WALL_NEAR_PX));
+        let s = &mut self.stuck;
+        if !on_wall {
+            s.ticks = STUCK_TICKS;
+            return input;
+        }
+        s.back_forward = s.backward > s.forward;
+        s.backing = BACK_TICKS - 1;
+        let i = back(s);
+        if let Some(nav) = &mut self.nav {
+            nav.route.clear();
+        }
+        i
     }
 
     /// A shot is coming at it (or not), for the evade goal.
@@ -437,6 +627,17 @@ impl Brain {
                 .map_or(0.0, |w| w.damage)
                 .max(a.bomb.map_or(0.0, |w| w.damage))
         });
+        // How far it would fly to each target, when it is time to choose and
+        // there is a choice; no further than a target scores as near.
+        let reach: Vec<(i16, Option<f64>)> =
+            if self.goals.as_ref().is_some_and(|g| g.choose_in == 0) {
+                let points: Vec<(f64, f64)> = targets.iter().map(|t| (t.x, t.y)).collect();
+                self.flying_distances(me, &points, crate::goals::NEAR_PX)
+                    .map(|l| targets.iter().map(|t| t.pid).zip(l).collect())
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
         let g = self.goals.as_mut().expect("goals are on");
         let map = g.map.clone();
         if g.choose_in == 0 {
@@ -449,6 +650,7 @@ impl Brain {
                 shot_damage,
                 threat: g.threat,
                 map: map.as_deref(),
+                reach: &reach,
             };
             g.goal = s.choose(g.goal);
             g.choose_in = CHOOSE_TICKS;
@@ -531,7 +733,10 @@ impl Brain {
     /// What its behaviour does with no enemy to fight.
     fn behaviour_input(&mut self, me: &Me, others: &[Other]) -> Option<ShipInput> {
         match &self.behaviour {
-            Behaviour::Chase => None,
+            // With an enemy in view it chose not to fight (it is recharging,
+            // say), it keeps off as before; with none, it hunts.
+            Behaviour::Chase if others.iter().any(|o| o.freq != me.freq) => None,
+            Behaviour::Chase => self.hunt(me),
             Behaviour::Guard(_) => {
                 let region = self.region.as_ref()?;
                 if region.contains(me.x, me.y) {
@@ -545,7 +750,12 @@ impl Brain {
     }
 
     /// The inputs for this tick; `None` when the bot is to roam (a chasing bot with no enemy
-    /// in the arena), which the caller flies as its random walk.
+    /// it is aware of and none on its radar), which the caller flies as its random walk.
+    ///
+    /// A chasing bot with no enemy it is aware of hunts one on its radar
+    /// ([`Brain::set_radar`]); of several enemies it goes for the nearest to
+    /// fly to, round the walls. A bot that has wanted to move for a second
+    /// but stayed put backs off and finds its route again.
     ///
     /// With a map that has safe zones ([`crate::safety`]): an enemy in a safe
     /// tile, who can't be hurt there, is not a target; a bot in a safe tile
@@ -553,11 +763,13 @@ impl Brain {
     /// patrol keeps its route, which a waypoint may put inside); and it
     /// never fires in a safe tile, or on the tick it enters one.
     pub fn input(&mut self, me: &Me, others: &[Other]) -> Option<ShipInput> {
-        let map = self
-            .map
-            .clone()
-            .or_else(|| self.goals.as_ref().and_then(|g| g.map.clone()));
-        let Some(map) = map else {
+        let i = self.safe_input(me, others)?;
+        Some(self.unstick(me, i))
+    }
+
+    /// [`Brain::input`] before it looks to see whether it is stuck.
+    fn safe_input(&mut self, me: &Me, others: &[Other]) -> Option<ShipInput> {
+        let Some(map) = self.known_map() else {
             return self.decide(me, others);
         };
         let seen: Vec<Other> = others
@@ -598,8 +810,11 @@ impl Brain {
         let enemies = others.iter().filter(|o| o.freq != me.freq);
         Some(match &self.behaviour {
             Behaviour::Chase => {
-                let e = *nearest(me, enemies)?;
-                self.attack(me, &e)
+                let enemies: Vec<&Other> = enemies.collect();
+                match self.nearest_to_fly(me, &enemies).copied() {
+                    Some(e) => self.attack(me, &e),
+                    None => return self.hunt(me),
+                }
             }
             Behaviour::Patrol(points) => {
                 let (x, y) = points[self.next % points.len()];
@@ -1062,5 +1277,163 @@ mod tests {
             .input(&me(x + 100.0, y, 0.25), &[enemy(2, x + 400.0, y)])
             .expect("input");
         assert!(i.gun, "{i:?}");
+    }
+
+    fn blip(pid: i16, x: f64, y: f64) -> Blip {
+        Blip { pid, x, y }
+    }
+
+    #[test]
+    fn a_chasing_bot_with_no_enemy_in_view_hunts_the_nearest_on_its_radar() {
+        for goals in [false, true] {
+            let mut b = Brain::new(Behaviour::Chase, None).expect("brain");
+            if goals {
+                b = b.with_goals(None);
+            }
+            let at = me(8000.0, 8000.0, 0.0);
+            assert!(
+                b.clone().input(&at, &[]).is_none(),
+                "nothing on its radar: it roams"
+            );
+            // 4000 px south, and 3000 px east.
+            b.set_radar(vec![blip(2, 8000.0, 12000.0), blip(3, 11000.0, 8000.0)]);
+            let low = Me {
+                energy: 100.0,
+                ..at
+            };
+            assert!(
+                b.clone().input(&low, &[]).is_none(),
+                "goals {goals}: low on energy, it recharges first"
+            );
+            let i = b.input(&at, &[]).expect("it hunts");
+            assert!(i.right && !i.left, "goals {goals}: turns east: {i:?}");
+            let i = b.input(&me(8000.0, 8000.0, 0.25), &[]).expect("hunts");
+            assert!(
+                i.forward && !i.gun && !i.afterburner,
+                "goals {goals}: cruises there: {i:?}"
+            );
+            // A little nearer is not enough to change its mind, even when it
+            // chooses again (moving on meanwhile, so as not to be stuck)...
+            b.set_radar(vec![blip(2, 8000.0, 10900.0), blip(3, 11000.0, 8000.0)]);
+            for t in 0..HUNT_TICKS {
+                let i = b.input(&me(8000.0 + f64::from(t), 8000.0, 0.25), &[]);
+                let i = i.expect("hunts");
+                assert!(!i.left && !i.right, "goals {goals}: {t}: {i:?}");
+            }
+            // ...but much nearer is, once it chooses again.
+            b.set_radar(vec![blip(2, 8000.0, 10000.0), blip(3, 11000.0, 8000.0)]);
+            let turned = (0..=HUNT_TICKS).find(|&t| {
+                let i = b.input(&me(8000.0, 8000.0 - f64::from(t), 0.25), &[]);
+                i.expect("hunts").right
+            });
+            assert!(turned.is_some(), "goals {goals}: turns south");
+        }
+    }
+
+    /// A wall down x = 8192..8208 px from y = 7680 to 8320, with a slit at
+    /// y = 8000..8016 a shot or a look gets through but a ship doesn't.
+    fn slit_wall() -> (Arc<TileMap>, Arc<PathGrid>) {
+        let mut m = TileMap::empty();
+        for y in 480..520 {
+            if y != 500 {
+                m.set(512, y, 1);
+            }
+        }
+        let grid = Arc::new(PathGrid::new(&m, SHIP_RADIUS));
+        (Arc::new(m), grid)
+    }
+
+    #[test]
+    fn of_two_enemies_it_goes_for_the_nearer_to_fly_to() {
+        let (map, grid) = slit_wall();
+        let at = me(8000.0, 8008.0, 0.0);
+        // 400 px east through the slit, but a long way round to fly; and
+        // 600 px west in the open.
+        let behind = enemy(2, 8400.0, 8008.0);
+        let open = enemy(3, 7400.0, 8008.0);
+        // Without goals it attacks the one nearer to fly to.
+        let mut b = Brain::new(Behaviour::Chase, None)
+            .expect("brain")
+            .with_map(map.clone(), Some(grid.clone()));
+        let i = b.input(&at, &[behind, open]).expect("input");
+        assert!(i.left && !i.right, "turns west: {i:?}");
+        // With goals, it engages it.
+        let mut b = Brain::new(Behaviour::Chase, None)
+            .expect("brain")
+            .with_goals(Some(map.clone()))
+            .with_map(map.clone(), Some(grid.clone()));
+        b.input(&at, &[behind, open]);
+        assert_eq!(b.goal(), Some(Goal::Engage(3)));
+        // On its radar alike: it hunts the one nearer to fly to.
+        let mut b = Brain::new(Behaviour::Chase, None)
+            .expect("brain")
+            .with_map(map.clone(), Some(grid));
+        b.set_radar(vec![blip(2, 8400.0, 8008.0), blip(3, 7400.0, 8008.0)]);
+        let i = b.input(&at, &[]).expect("hunts");
+        assert!(i.left && !i.right, "turns west: {i:?}");
+        // Without routes, it hunts no one behind a wall: it would only push
+        // on the wall.
+        let mut b = Brain::new(Behaviour::Chase, None)
+            .expect("brain")
+            .with_goals(Some(map));
+        b.set_radar(vec![blip(2, 8400.0, 8008.0)]);
+        assert!(b.input(&at, &[]).is_none(), "it walks at random");
+    }
+
+    #[test]
+    fn it_hunts_no_one_resting_in_a_safe_zone() {
+        let mut b = Brain::new(Behaviour::Chase, None)
+            .expect("brain")
+            .with_map(safe_square(), None);
+        let at = me(6000.0, 8160.0, 0.0);
+        // In the safe square 2160 px east; and 3000 px north, outside it.
+        b.set_radar(vec![blip(2, 8160.0, 8160.0)]);
+        assert!(b.clone().input(&at, &[]).is_none(), "no one to hunt");
+        b.set_radar(vec![blip(2, 8160.0, 8160.0), blip(3, 6000.0, 5160.0)]);
+        let i = b.input(&at, &[]).expect("hunts");
+        assert!(i.forward && !i.left && !i.right, "flies north: {i:?}");
+    }
+
+    #[test]
+    fn a_bot_pushing_on_a_wall_for_a_second_backs_off_then_goes_again() {
+        // A wall just east of it, at x = 8016..8032 px.
+        let mut m = TileMap::empty();
+        for y in 490..510 {
+            m.set(501, y, 1);
+        }
+        let mut b = Brain::new(Behaviour::Chase, None)
+            .expect("brain")
+            .with_map(Arc::new(m), None);
+        // Facing east at an enemy beyond it, and going nowhere.
+        let at = me(8000.0, 8000.0, 0.25);
+        let target = enemy(2, 8600.0, 8000.0);
+        for t in 0..STUCK_TICKS - 1 {
+            let i = b.input(&at, &[target]).expect("input");
+            assert!(i.forward && !i.backward, "tick {t}: pushes on: {i:?}");
+        }
+        for t in 0..BACK_TICKS {
+            let i = b.input(&at, &[target]).expect("input");
+            assert!(
+                i.backward && !i.forward && !i.left && !i.right,
+                "tick {t}: backs off: {i:?}"
+            );
+        }
+        let i = b.input(&at, &[target]).expect("input");
+        assert!(i.forward && !i.backward, "then goes again: {i:?}");
+        // Holding its ground in the open, with no wall near, is not stuck.
+        let mut b = Brain::new(Behaviour::Chase, None)
+            .expect("brain")
+            .with_map(Arc::new(TileMap::empty()), None);
+        for t in 0..3 * STUCK_TICKS {
+            let i = b.input(&at, &[target]).expect("input");
+            assert!(i.forward && !i.backward, "tick {t}: {i:?}");
+        }
+        // A bot that gets somewhere is never stuck, however long it thrusts.
+        let mut b = Brain::new(Behaviour::Chase, None).expect("brain");
+        for t in 0..200 {
+            let m = me(8000.0 + f64::from(t) * 2.0, 8000.0, 0.25);
+            let i = b.input(&m, &[target]).expect("input");
+            assert!(i.forward && !i.backward, "tick {t}: {i:?}");
+        }
     }
 }

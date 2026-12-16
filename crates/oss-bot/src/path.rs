@@ -117,6 +117,100 @@ impl PathGrid {
         })
     }
 
+    /// The cells a ship can go to from `(cx, cy)`, and what each step costs
+    /// in tenths of a cell: eight ways, no corner cutting, no thin wall
+    /// crossed, and more into a cell with a safe tile.
+    fn steps(&self, cx: i32, cy: i32) -> impl Iterator<Item = (i32, i32, u32)> + '_ {
+        const WAYS: [(i32, i32); 8] = [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (1, -1),
+            (-1, 1),
+            (-1, -1),
+        ];
+        WAYS.into_iter().filter_map(move |(dx, dy)| {
+            let (nx, ny) = (cx + dx, cy + dy);
+            if !self.passable(nx, ny) {
+                return None;
+            }
+            // No cutting a wall's corner.
+            if dx != 0 && dy != 0 && !(self.passable(cx + dx, cy) && self.passable(cx, cy + dy)) {
+                return None;
+            }
+            // Nor a thin wall between them.
+            let (a, b) = (self.spot(cx, cy), self.spot(nx, ny));
+            if !a
+                .zip(b)
+                .is_some_and(|(a, b)| flyable(&self.map, a, b, self.radius))
+            {
+                return None;
+            }
+            let step = if dx != 0 && dy != 0 { 14 } else { 10 }
+                + if self.safe[index(nx, ny)] {
+                    SAFE_STEP
+                } else {
+                    0
+                };
+            Some((nx, ny, step))
+        })
+    }
+
+    /// How far a ship flies from `from` to each of `to` (pixels) by the
+    /// grid, safe zones costing as [`route`](Self::route) counts them; `None`
+    /// for a point it can't reach, or not within `limit` pixels of flying.
+    /// One search from `from` serves them all.
+    pub fn lengths(&self, from: (f64, f64), to: &[(f64, f64)], limit: f64) -> Vec<Option<f64>> {
+        let mut found = vec![None; to.len()];
+        let Some(start) = self.nearest_passable(Self::cell(from.0, from.1)) else {
+            return found;
+        };
+        let goals: Vec<Option<usize>> = to
+            .iter()
+            .map(|p| {
+                self.nearest_passable(Self::cell(p.0, p.1))
+                    .map(|c| index(c.0, c.1))
+            })
+            .collect();
+        let mut left = goals.iter().filter(|g| g.is_some()).count();
+        let limit = (limit / CELL_PX * 10.0).min(f64::from(u32::MAX)) as u32;
+        let mut cost = vec![u32::MAX; (CELLS * CELLS) as usize];
+        let mut open = BinaryHeap::new();
+        cost[index(start.0, start.1)] = 0;
+        open.push(Reverse((0u32, start.0, start.1)));
+        let mut expanded = 0;
+        while let Some(Reverse((g, cx, cy))) = open.pop() {
+            if left == 0 || g > limit {
+                break;
+            }
+            let at = index(cx, cy);
+            if g > cost[at] {
+                continue;
+            }
+            for (i, goal) in goals.iter().enumerate() {
+                if *goal == Some(at) && found[i].is_none() {
+                    found[i] = Some(f64::from(g) * CELL_PX / 10.0);
+                    left -= 1;
+                }
+            }
+            expanded += 1;
+            if expanded > MAX_EXPANDED {
+                break;
+            }
+            for (nx, ny, step) in self.steps(cx, cy) {
+                let ng = g + step;
+                let ni = index(nx, ny);
+                if ng < cost[ni] {
+                    cost[ni] = ng;
+                    open.push(Reverse((ng, nx, ny)));
+                }
+            }
+        }
+        found
+    }
+
     /// A way from `from` to `to` (pixels): the spots of the cells between,
     /// then `to` itself. `None` if there is no way within [`MAX_EXPANDED`]
     /// cells.
@@ -146,39 +240,7 @@ impl PathGrid {
             if expanded > MAX_EXPANDED {
                 return None;
             }
-            for (dx, dy) in [
-                (1, 0),
-                (-1, 0),
-                (0, 1),
-                (0, -1),
-                (1, 1),
-                (1, -1),
-                (-1, 1),
-                (-1, -1),
-            ] {
-                let (nx, ny) = (cx + dx, cy + dy);
-                if !self.passable(nx, ny) {
-                    continue;
-                }
-                // No cutting a wall's corner.
-                if dx != 0 && dy != 0 && !(self.passable(cx + dx, cy) && self.passable(cx, cy + dy))
-                {
-                    continue;
-                }
-                // Nor a thin wall between them.
-                let (a, b) = (self.spot(cx, cy), self.spot(nx, ny));
-                if !a
-                    .zip(b)
-                    .is_some_and(|(a, b)| flyable(&self.map, a, b, self.radius))
-                {
-                    continue;
-                }
-                let step = if dx != 0 && dy != 0 { 14 } else { 10 }
-                    + if self.safe[index(nx, ny)] {
-                        SAFE_STEP
-                    } else {
-                        0
-                    };
+            for (nx, ny, step) in self.steps(cx, cy) {
                 let ng = g + step;
                 let ni = index(nx, ny);
                 if ng < cost[ni] {
@@ -287,6 +349,47 @@ mod tests {
         let next = next_visible(&map, from, &route, 14).unwrap();
         assert!(flyable(&map, from, next, 14));
         assert_ne!(next, route[0], "it looks past the first point");
+    }
+
+    #[test]
+    fn lengths_are_by_the_way_round_not_the_straight_line() {
+        let map = wall();
+        let grid = PathGrid::new(&map, 14);
+        let from = (8000.0, 8000.0);
+        // Behind the wall, nearer in a straight line; and in the open, further.
+        let behind = (8400.0, 8000.0);
+        let open = (7500.0, 8000.0);
+        let l = grid.lengths(from, &[behind, open], 10_000.0);
+        let (behind_l, open_l) = (l[0].expect("a way round"), l[1].expect("in the open"));
+        assert!(
+            (450.0..=600.0).contains(&open_l),
+            "about the straight line: {open_l}"
+        );
+        assert!(behind_l > 700.0, "round an end of the wall: {behind_l}");
+        assert!(behind_l > open_l);
+        // The same as a route's own length, give or take a cell.
+        let route = grid.route(from, behind).unwrap();
+        let mut at = from;
+        let mut flown = 0.0;
+        for p in route {
+            flown += (p.0 - at.0).hypot(p.1 - at.1);
+            at = p;
+        }
+        assert!(
+            (behind_l - flown).abs() < 2.0 * CELL_PX,
+            "{behind_l} vs {flown}"
+        );
+        // Beyond the limit, or sealed off: none.
+        assert_eq!(grid.lengths(from, &[behind], 500.0), vec![None]);
+        let mut sealed = TileMap::empty();
+        for i in 590..=610 {
+            sealed.set(i, 590, 1);
+            sealed.set(i, 610, 1);
+            sealed.set(590, i, 1);
+            sealed.set(610, i, 1);
+        }
+        let g = PathGrid::new(&sealed, 14);
+        assert_eq!(g.lengths(from, &[(9600.0, 9600.0)], 50_000.0), vec![None]);
     }
 
     #[test]

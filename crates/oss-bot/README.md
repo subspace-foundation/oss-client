@@ -71,6 +71,15 @@ bot at its fastest instead, `--senses machine` adds no delay or reaction time an
 the zone sends. Either way it never sees a cloaked enemy, nor a stealthed one off screen, as no
 client shows them, and each of the four settings can be given on its own over either profile.
 
+Beyond its awareness a bot has its radar, as a player does with Alt: every enemy the zone has
+reported, at its last reported place, but none cloaked or stealthed, nor one not heard of for 5 s.
+A chasing bot with no enemy in view hunts by it: it flies, round the walls, towards the enemy on
+its radar that is nearest to fly to (not resting in a safe zone), and fights once that enemy comes
+into view. It hunts only once recharged well past its energy reserve, and without pathing (`easy`) only an enemy it
+can fly straight to. It walks at random only when its radar is empty. A bot that has wanted to move
+for a second but stayed within 16 pixels, stuck on a wall, backs off for a moment and finds its
+route again.
+
 A swarm of three ships flying around a local zone:
 
 ```sh
@@ -98,7 +107,9 @@ Each `--pilot` is a ship and who flies it:
 The maps are built in: `open`, `pillars`, `corridors` and `bounce`, each a closed room, and `safe`,
 the `open` room with a safe zone 12 tiles across in the middle. `at=X:Y` starts a pilot on a tile
 (and restarts it there after a death): `--map safe --pilot brain --pilot stand,at=512:512` sets a
-bot on a target resting in safety, which it can't hurt and shouldn't chase. A `.lvl`
+bot on a target resting in safety, which it can't hurt and shouldn't chase. `find` is a room 256
+tiles across split most of the way up by a wall: `--map find --pilot brain,at=416:600 --pilot
+probe:weave,at=624:600` sets a bot to find an enemy 3600 pixels away, beyond its awareness. A `.lvl`
 file works too, and `--conf` takes a zone's arena settings. Position reports cross a simulated
 network (`--delay-ms`, `--jitter-ms`, `--loss`). A ship that fires sends a report with the weapon at
 once, as a client does, and `--report-energy` makes reports carry each ship's energy, as some zones
@@ -117,7 +128,9 @@ For each pilot the report shows:
 - for brains, dodges (look-ahead plans that changed course) and the share of a CPU core its
   thinking took;
 - time in a safe tile, time nearly still there, and ticks it pressed a weapon there (`sfire`),
-  which stops a ship dead instead of firing: a bot should show none.
+  which stops a ship dead instead of firing: a bot should show none;
+- for the fights in which an enemy came within its awareness (`found`), the mean time until one
+  first did (`find s`).
 
 `oss-bot bench --help` lists every option.
 
@@ -138,7 +151,8 @@ A brain picks a goal about every 100 ms. It scores each one from what it believe
 already has gets a small bonus so the bot doesn't flip between two:
 
 - **Engage** a target: it has energy above its reserve, or the target is weak enough to finish.
-  The target is the best mix of near, low on estimated energy, alone, and having fired at it lately.
+  The target is the best mix of near (by how far it would fly there, round the walls), low on
+  estimated energy, alone, and having fired at it lately.
 - **Retreat and recharge:**
   - when it triggers:
     - its energy falls under its reserve;
@@ -149,7 +163,7 @@ already has gets a small bonus so the bot doesn't flip between two:
 - **Reposition:** with its target behind a wall, it flies to a nearby spot that can see it.
 - **Evade:** with a shot coming and no target to aim at, it holds its course and lets the dodger move
   it. With a target, it fights on while the dodger dodges.
-- **Its behaviour:** roam, or for `--guard`, keep to its region. `--guard` engages only enemies in its
+- **Its behaviour:** hunt by radar (roam with no one on it), or for `--guard`, keep to its region. `--guard` engages only enemies in its
   region. `--patrol` keeps its route and holds fire under its reserve.
 
 Enemy energy is estimated as a player would reckon it:

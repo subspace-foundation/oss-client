@@ -1241,6 +1241,10 @@ impl Bot {
             _ => Vec::new(),
         };
         let freq = self.session.me().map_or(0, |p| p.freq);
+        // And the enemies on its radar, for a chasing bot to hunt.
+        if let Some(Ok(brain)) = &mut self.brain {
+            brain.set_radar(self.perception.radar(freq, now as f64));
+        }
         while self.last_step_ms + 10 <= now {
             self.last_step_ms += 10;
             let t = world.tick;
@@ -1254,7 +1258,7 @@ impl Bot {
                     );
                     let me = behave::Me::from_ship(s, freq);
                     brain.set_threat(self.dodger.dodging());
-                    // A chasing bot with no enemy roams.
+                    // A chasing bot with no enemy, near or on its radar, roams.
                     let chosen = brain
                         .input(&me, &others)
                         .unwrap_or_else(|| behave::roam(t, r));
