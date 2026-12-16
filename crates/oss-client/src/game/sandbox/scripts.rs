@@ -1226,12 +1226,26 @@ fn pack_command(c: &oss_session::commands::CommandEntry) -> Command {
 }
 
 /// A key's name as a capture delivers it: `Numpad Enter` is `Enter`, as an
-/// editing capture says; every other key keeps its own name.
+/// editing capture says, and the numpad's digits are the digits (`Numpad 3`
+/// is `3`), so a pack taking numbers gets them from either; every other key
+/// keeps its own name.
 fn capture_name(key: winit::keyboard::KeyCode) -> String {
-    match key {
-        winit::keyboard::KeyCode::NumpadEnter => "Enter".into(),
-        k => key_name(k),
-    }
+    use winit::keyboard::KeyCode as K;
+    let digit = match key {
+        K::Numpad0 => '0',
+        K::Numpad1 => '1',
+        K::Numpad2 => '2',
+        K::Numpad3 => '3',
+        K::Numpad4 => '4',
+        K::Numpad5 => '5',
+        K::Numpad6 => '6',
+        K::Numpad7 => '7',
+        K::Numpad8 => '8',
+        K::Numpad9 => '9',
+        K::NumpadEnter => return "Enter".into(),
+        k => return key_name(k),
+    };
+    digit.to_string()
 }
 
 /// Whether a key, while a pack holds the key capture, means the player is
@@ -1241,7 +1255,7 @@ fn capture_name(key: winit::keyboard::KeyCode) -> String {
 fn ends_capture_by_typing(stroke: &Stroke) -> bool {
     let captured = stroke
         .key
-        .is_some_and(|k| oss_sandbox::client::is_captured_key(&key_name(k)));
+        .is_some_and(|k| oss_sandbox::client::is_captured_key(&capture_name(k)));
     !captured && !stroke.repeat && stroke.text.is_some_and(|c| !c.is_control())
 }
 
@@ -1992,6 +2006,27 @@ end";
         tap(&mut s, &mut input, Stroke::press(KeyCode::F10));
         assert!(!s.pack_host.capture_held());
         focuses_on_f8(&mut s, &mut input);
+    }
+
+    /// A numpad digit, under a held capture, reaches the pack as the digit
+    /// and keeps the capture: it is a number, not the start of a message.
+    #[test]
+    fn a_numpad_digit_under_a_capture_is_the_packs_digit() {
+        let (mut s, mut input) = session(FIELD);
+        tap(&mut s, &mut input, Stroke::press(KeyCode::F9));
+        assert!(s.pack_host.capture_held(), "{:?}", console(&s));
+        tap(
+            &mut s,
+            &mut input,
+            Stroke::press(KeyCode::Numpad1).typing('1'),
+        );
+        assert!(
+            console(&s).iter().any(|l| l.ends_with("digit 1")),
+            "{:?}",
+            console(&s)
+        );
+        assert!(s.pack_host.capture_held(), "the capture is still held");
+        assert!(s.chat.input.is_empty(), "and nothing reached the chat line");
     }
 
     /// A letter the player has bound to a game action still types into a

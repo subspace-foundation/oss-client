@@ -5872,8 +5872,8 @@ end";
         }
     }
 
-    /// A patrol: R twice from roam, a priority, and a route typed as numbers
-    /// with N between them, sent as `ADD_REQ` with its waypoints.
+    /// A patrol: R twice from roam, a priority, and a route typed as tile
+    /// pairs (x, Enter, y, Enter), sent as `ADD_REQ` with its waypoints.
     #[test]
     fn the_bots_window_adds_a_patrol_with_its_route_and_priority() {
         let mut packs = bots_listing(Vec::new(), Vec::new());
@@ -5887,7 +5887,7 @@ end";
                 .join("\n")
                 .contains("A patrol needs a waypoint")
         );
-        let typed = bots_keys(&mut packs, "W 1 0 N 2 0 N 2 0 0 N 2 0 W D");
+        let typed = bots_keys(&mut packs, "W 1 0 Enter 2 0 Enter 2 0 0 Enter 2 0 W D");
         assert_eq!(
             typed,
             vec![BotsMessage::AddReq {
@@ -5904,14 +5904,19 @@ end";
         );
     }
 
-    /// A tile is at most 1023: a digit that would pass it is not taken, and
-    /// an x without its y is left out of the route.
+    /// A tile is at most 1023: a number that would pass it is cleared, with
+    /// what tile it would be as pixels, and an x without its y is left out
+    /// of the route.
     #[test]
     fn the_bots_window_keeps_a_route_to_whole_tiles() {
         let mut packs = bots_listing(Vec::new(), Vec::new());
-        bots_keys(&mut packs, "A R R W 1 0 2 4 N 5 0 0 N 7 W");
+        bots_keys(&mut packs, "A R R W 1 0 2 4");
         let shown = hud_text(&mut packs).join("\n");
-        assert!(shown.contains("102,500 7,"), "{shown}");
+        assert!(shown.contains("1024 looks like pixels: tile 64"), "{shown}");
+        bots_keys(&mut packs, "1 0 2 Enter 5 0 0 Enter 7");
+        let shown = hud_text(&mut packs).join("\n");
+        assert!(shown.contains("B10 (102,500)  7"), "{shown}");
+        bots_keys(&mut packs, "W");
         let sent = bots_keys(&mut packs, "D");
         let [BotsMessage::AddReq { route, .. }] = &sent[..] else {
             panic!("{sent:?}")

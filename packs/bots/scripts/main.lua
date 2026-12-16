@@ -13,6 +13,12 @@
 --   new bot:  1-8 ship, R behaviour (idle, roam, chase, patrol, guard),
 --             T team, P priority, S skill, H senses, N name, W route
 --             (patrol), G region (guard), D deploy, Esc back
+--   route:    (2.4.0) Y adds where you are (in a ship or spectating), a map square
+--             adds its centre (G7: A-T then 1-20, as the radar names
+--             squares), digits type a tile pair (x, Enter or Right, y,
+--             Enter); Enter adds the waypoint, and Enter with nothing typed,
+--             or W, ends the route. Backspace takes the last one back to
+--             edit. The form shows where you are while you type it
 --   set:      T team, P priority, S skill, H senses, D apply, Esc back
 --   match:    T team, S size (0 removes it), D apply, Esc back
 --
@@ -34,9 +40,10 @@
 --
 -- A field's letter still starts typing it and the same letter ends it, so a
 -- client without the editing capture (before 0.17.0) works with letters
--- alone: a route is typed as numbers with N between them (x N y N x N y
--- ...), and a region's letters are lower case unless the window's Caps
--- button is on (map regions are matched exactly).
+-- alone: a route is typed as map squares and Y (a square's letter ends the
+-- one before it), and a region's letters are lower case unless the window's
+-- Caps button is on (map regions are matched exactly). The route needs no
+-- comma or space, which a client takes as the start of a chat message.
 --
 -- A bot's skill is how well it plays: the arena's own level (the zone's
 -- choice), or easy, normal, hard or expert. S steps through them. The zone
@@ -61,6 +68,8 @@ local LIST, RESULT = 0x10, 0x11
 local LINE_H = 12
 local COLUMNS = 61
 local MAX_WAYPOINTS, MAX_TILE, MAX_REGION, MAX_MATCH = 16, 1023, 32, 16
+-- The radar's map squares: 20 each way, columns A-T and rows 1-20.
+local SQUARES = 20
 
 local SHIPS = { 'Warbird', 'Javelin', 'Spider', 'Leviathan', 'Terrier', 'Weasel', 'Lancaster', 'Shark' }
 local DOES = { 'idle', 'roam', 'chase', 'patrol', 'guard' }
@@ -109,8 +118,12 @@ local manage, max, bots, matches, loaded = false, 0, {}, {}, false
 -- From a 0.4.0 LIST: the arena's default senses, whether it allows machine,
 -- and whether the zone sent each bot's senses.
 local machine_default, no_machine, senses_shown = false, false, false
+-- A route is its waypoints in tiles, { x, y }, with `sq` the square's name
+-- for one typed as a square.
 local draft = { ship = 1, does = 2, team = '0', prio = 5, skill = 0, senses = 0, name = '', route = {}, region = '' }
-local num = ''      -- the route number being typed
+-- The waypoint being typed, or nil: a square { col = 'G', row = '7' }, or a
+-- tile pair { x = '12' } with `y` once Enter or Right has moved on to it.
+local entry
 local caps = false  -- region letters in upper case
 -- The set form; `was` is the senses it opened with, sent only if changed.
 local setting = { name = '', team = '0', prio = 5, skill = 0, senses = 0, was = 0 }
@@ -315,15 +328,47 @@ end
 -- Fields typed rather than stepped.
 local TEXT = { team = true, name = true, route = true, region = true, size = true }
 
--- The route's numbers, as typed: the one being typed counts once it has a
--- digit. Pairs make waypoints; an x without its y is left out.
+-- The map square (0-19) a tile is in, and the centre tile of a square.
+local function square_of(t)
+  return math.min(SQUARES - 1, math.floor(t * SQUARES / (MAX_TILE + 1)))
+end
+
+local function square_centre(i)
+  return math.floor((i + 0.5) * (MAX_TILE + 1) / SQUARES)
+end
+
+-- A tile's square by name, as the radar shows it: K11.
+local function square_name(x, y)
+  return string.char(65 + square_of(x)) .. (square_of(y) + 1)
+end
+
+-- The waypoint the entry makes, or nil while it is not whole.
+local function entry_point()
+  if not entry then return nil end
+  if entry.col then
+    local row = tonumber(entry.row)
+    if not row then return nil end
+    return { square_centre(entry.col:byte() - 65), square_centre(row - 1), sq = entry.col .. row }
+  end
+  local x, y = tonumber(entry.x), tonumber(entry.y or '')
+  if x and y then return { x, y } end
+end
+
+-- The route's waypoints, with the one being typed once it is whole.
 local function waypoints()
-  local n = {}
-  for _, v in ipairs(draft.route) do n[#n + 1] = v end
-  if num ~= '' then n[#n + 1] = tonumber(num) end
   local w = {}
-  for k = 1, #n - 1, 2 do w[#w + 1] = { n[k], n[k + 1] } end
-  return w, n
+  for i, p in ipairs(draft.route) do w[i] = p end
+  local e = entry_point()
+  if e then w[#w + 1] = e end
+  return w
+end
+
+-- The player's own position in tiles, or nil while the client has none.
+local function where()
+  local me = oss.me()
+  if not me or not me.x or not me.y then return nil end
+  local function tile(v) return math.max(0, math.min(MAX_TILE, math.floor(v / 16))) end
+  return tile(me.x), tile(me.y)
 end
 
 local function add()
@@ -332,7 +377,7 @@ local function add()
   if does == 'patrol' then
     local w = waypoints()
     if #w == 0 then
-      return say('A patrol needs a waypoint: W, then x N y.', 'red')
+      return say('A patrol needs a waypoint: W, then Y or a map square such as G7.', 'red')
     end
     tail = string.char(#w)
     for _, p in ipairs(w) do tail = tail .. u16(p[1]) .. u16(p[2]) end
@@ -408,7 +453,8 @@ local function snapshot(f)
   if f == 'route' then
     local r = {}
     for i, v in ipairs(draft.route) do r[i] = v end
-    return { r, num }
+    local e = entry and { col = entry.col, row = entry.row, x = entry.x, y = entry.y }
+    return { r, e }
   end
 end
 
@@ -418,14 +464,19 @@ local function restore(f, v)
   elseif f == 'size' then match.size = v
   elseif f == 'name' then draft.name = v
   elseif f == 'region' then draft.region = v
-  elseif f == 'route' then draft.route, num = v[1], v[2] end
+  elseif f == 'route' then draft.route, entry = v[1], v[2] end
 end
+
+-- Defined below, for act and the keys.
+local commit, here, route_key
 
 local function act(a)
   if a == 'close' then
     close()
   elseif a == 'back' then
-    if editing then editing = nil else view = 'list' end
+    if editing then commit() else view = 'list' end
+  elseif a == 'here' then
+    if editing == 'route' then here() end
   elseif not manage then
     return
   elseif a == 'add' then
@@ -458,17 +509,13 @@ local function act(a)
     -- The key starts typing that field, and the same key ends it.
     go_to(a)
     if editing == a then
-      editing = nil
-      if a == 'route' and num ~= '' then
-        draft.route[#draft.route + 1] = tonumber(num)
-        num = ''
-      end
+      commit()
     else
       editing = a
       before = snapshot(a)
       if a == 'team' then form().team = '' end
       if a == 'size' then match.size = '' end
-      if a == 'route' then draft.route, num = {}, '' end
+      if a == 'route' then draft.route, entry = {}, nil end
       if a == 'region' then draft.region = '' end
     end
   elseif a == 'deploy' then
@@ -500,11 +547,12 @@ local function begin(f, fresh)
 end
 
 -- Ends the typing, keeping what was typed.
-local function commit()
-  local f = editing
-  if f == 'route' and num ~= '' then
-    draft.route[#draft.route + 1] = tonumber(num)
-    num = ''
+function commit()
+  if editing == 'route' then
+    -- A whole waypoint is kept; a part of one (an x without its y) is not.
+    local e = entry_point()
+    if e then draft.route[#draft.route + 1] = e end
+    entry = nil
   end
   editing, before = nil, nil
   for _, form_ in ipairs({ draft, setting, match }) do
@@ -525,12 +573,111 @@ end
 -- never start a field (they stay the form's shortcuts): Enter starts the
 -- name and the region.
 local function starts(f, k)
-  if f == 'team' or f == 'size' or f == 'route' then return k:match('^%d$') ~= nil end
+  if f == 'route' then return k:match('^%d$') ~= nil or k == 'Y' end
+  if f == 'team' or f == 'size' then return k:match('^%d$') ~= nil end
   return false
 end
 
 -- Fields Enter starts typing, rather than deploying.
-local WORDS = { name = true, region = true }
+local WORDS = { name = true, region = true, route = true }
+
+-- Ends the waypoint being typed: a whole one joins the route. Says why
+-- not, and returns false, when it is not whole.
+local function add_entry()
+  if not entry then return true end
+  local e = entry_point()
+  if not e then
+    say(entry.col and 'Type the square\'s row, 1-20: G7.' or 'Finish the tile pair: x, Enter, y.', 'red')
+    return false
+  end
+  draft.route[#draft.route + 1] = e
+  entry = nil
+  return true
+end
+
+-- Whether the route has room for one more waypoint; says so when not.
+local function room()
+  if #draft.route < MAX_WAYPOINTS then return true end
+  say('A route holds up to ' .. MAX_WAYPOINTS .. ' waypoints.', 'red')
+  return false
+end
+
+-- Adds the player's own position to the route.
+function here()
+  if not add_entry() or not room() then return end
+  local x, y = where()
+  if not x then return say('Your position is not known yet.', 'red') end
+  draft.route[#draft.route + 1] = { x, y }
+end
+
+-- A digit onto a tile number. One that takes it past the map (four digits,
+-- so pixels, as oss-bot --patrol takes) clears it and says what tile those
+-- pixels are.
+local function tile_digit(s, k)
+  local v = tonumber(s .. k)
+  if v <= MAX_TILE then return tostring(v) end
+  say('Tiles go up to ' .. MAX_TILE .. ' (' .. v .. ' looks like pixels: tile ' .. math.floor(v / 16) .. ').', 'red')
+  return ''
+end
+
+-- A key while the route is being typed.
+function route_key(k)
+  if k:match('^%d$') then
+    if entry and entry.col then
+      local v = tonumber(entry.row .. k)
+      if v >= 1 and v <= SQUARES then
+        entry.row = tostring(v)
+      else
+        say('Map squares go A-T and 1-' .. SQUARES .. ': G7.', 'red')
+      end
+    elseif entry then
+      if entry.y then entry.y = tile_digit(entry.y, k) else entry.x = tile_digit(entry.x, k) end
+      if entry.x == '' then entry = nil end
+    elseif room() then
+      entry = { x = tile_digit('', k) }
+    end
+  elseif k:match('^[A-T]$') then
+    -- A square's letter; it ends the square or pair before it.
+    if entry and entry.col and entry.row == '' then
+      entry.col = k
+    elseif add_entry() and room() then
+      entry = { col = k, row = '' }
+    end
+  elseif k == 'Y' then
+    here()
+  elseif k == 'Right' then
+    if entry and not entry.col and not entry.y then entry.y = '' end
+  elseif k == 'Left' then
+    if entry and entry.y == '' then entry.y = nil end
+  elseif k == 'Enter' then
+    if not entry then
+      commit()
+    elseif not entry.col and not entry.y then
+      entry.y = ''
+    else
+      add_entry()
+    end
+  elseif k == 'Backspace' then
+    if not entry then
+      -- The last waypoint comes back to be typed again.
+      local p = table.remove(draft.route)
+      if p and p.sq then
+        entry = { col = p.sq:sub(1, 1), row = p.sq:sub(2) }
+      elseif p then
+        entry = { x = tostring(p[1]), y = tostring(p[2]) }
+      end
+    elseif entry.col then
+      if entry.row ~= '' then entry.row = entry.row:sub(1, -2) else entry = nil end
+    elseif entry.y then
+      if entry.y ~= '' then entry.y = entry.y:sub(1, -2) else entry.y = nil end
+    else
+      entry.x = entry.x:sub(1, -2)
+      if entry.x == '' then entry = nil end
+    end
+  elseif k == 'W' then
+    act('route')
+  end
+end
 
 -- A key while the window holds the keyboard.
 local function typed(k)
@@ -549,7 +696,9 @@ local function typed(k)
     return
   end
   if k == 'Enter' then
-    if editing then
+    if editing == 'route' then
+      route_key(k)
+    elseif editing then
       commit()
     elseif manage and view ~= 'list' and WORDS[focused()] then
       begin(focused(), false)
@@ -587,7 +736,7 @@ local function typed(k)
     elseif TEXT[focused()] then
       -- Clears the field, as typing it afresh.
       if editing ~= focused() then begin(focused(), false) end
-      restore(editing, editing == 'route' and { {}, '' } or '')
+      restore(editing, editing == 'route' and { {}, nil } or '')
     end
     return
   end
@@ -637,23 +786,7 @@ local function typed(k)
     return
   end
   if editing == 'route' then
-    local _, n = waypoints()
-    if k:match('^%d$') then
-      if num ~= '' or #n < MAX_WAYPOINTS * 2 then num = digit(num, k, MAX_TILE) end
-    elseif k == 'N' then
-      if num ~= '' and #n <= MAX_WAYPOINTS * 2 then
-        draft.route[#draft.route + 1] = tonumber(num)
-        num = ''
-      end
-    elseif k == 'Backspace' then
-      if num ~= '' then
-        num = num:sub(1, -2)
-      elseif #draft.route > 0 then
-        num = tostring(table.remove(draft.route))
-      end
-    elseif k == 'W' then
-      act('route')
-    end
+    route_key(k)
     return
   end
   if editing == 'region' then
@@ -740,14 +873,29 @@ local function pad(s, n)
   return s .. string.rep(' ', n - #s)
 end
 
-local function route_text(cursor)
-  local w, n = waypoints()
+-- A waypoint as the form shows it: its square and its tiles, G7 (332,332).
+local function point_text(p)
+  return (p.sq or square_name(p[1], p[2])) .. ' (' .. p[1] .. ',' .. p[2] .. ')'
+end
+
+-- The route as the form shows it, in pieces to wrap: each waypoint, and the
+-- one being typed as it is typed.
+local function route_parts(cursor)
   local parts = {}
-  for _, p in ipairs(w) do parts[#parts + 1] = p[1] .. ',' .. p[2] end
-  local text = table.concat(parts, ' ')
-  if #n % 2 == 1 then text = text .. (text == '' and '' or ' ') .. n[#n] .. ',' end
-  if editing == 'route' then return text .. cursor end
-  return text == '' and '(none yet)' or text
+  for _, p in ipairs(draft.route) do parts[#parts + 1] = point_text(p) end
+  if editing == 'route' then
+    local typing = ''
+    if entry and entry.col then
+      typing = entry.col .. entry.row
+    elseif entry then
+      typing = entry.x .. (entry.y and ',' .. entry.y or '')
+    end
+    parts[#parts + 1] = typing .. cursor
+  elseif entry_point() then
+    parts[#parts + 1] = point_text(entry_point())
+  end
+  if #parts == 0 then parts[1] = '(none yet)' end
+  return parts
 end
 
 -- A senses value as the form shows it: the arena's own names what that is
@@ -779,7 +927,19 @@ local function lines()
     field('Senses', senses_text(draft.senses), 'senses')
     field('Name', draft.name == '' and editing ~= 'name' and '(the zone picks)' or draft.name, 'name')
     if does == 'patrol' then
-      push((focused() == 'route' and ' > ' or '   ') .. pad('Route', 11) .. route_text(cursor), 'white')
+      -- Wrapped to the window's width, under the field's name.
+      local line = (focused() == 'route' and ' > ' or '   ') .. pad('Route', 11)
+      local indent = string.rep(' ', 14)
+      local first = true
+      for _, part in ipairs(route_parts(cursor)) do
+        if not first and #line + 2 + #part > COLUMNS then
+          push(line, 'white')
+          line, first = indent, true
+        end
+        line = line .. (first and '' or '  ') .. part
+        first = false
+      end
+      push(line, 'white')
     elseif does == 'guard' then
       field('Region', draft.region == '' and editing ~= 'region' and '(none yet)' or draft.region, 'region')
     end
@@ -791,7 +951,10 @@ local function lines()
     elseif editing == 'name' then
       push('Type its name, up to 20 letters/digits.', 'green')
     elseif editing == 'route' then
-      push('Tiles 0-1023: x N y N x N y ... (up to 16).', 'green')
+      local x, y = where()
+      push(x and ('You: ' .. square_name(x, y) .. ' (tile ' .. x .. ',' .. y .. ')') or 'You: not known yet', 'yellow')
+      push('Y = where you are  G7 = a map square  x Enter y = tiles', 'green')
+      push('Enter adds it; Enter again, or W, ends the route (up to 16).', 'green')
     elseif editing == 'region' then
       push('Type the map region, as the map names it.', 'green')
     else
@@ -887,6 +1050,7 @@ local function keys()
     if editing == 'region' then
       return { { caps and 'Caps on' or 'Caps off', 'caps' }, { esc('Done'), 'back' } }
     end
+    if editing == 'route' then return { { 'Y Here', 'here' }, { esc('Done'), 'back' } } end
     if editing then return { { esc('Done'), 'back' } } end
     local k = { { '1-8 Ship', 'ship' }, { 'R Does', 'does' }, { 'T Team', 'team' }, { 'P Pri', 'prio' },
       { 'S Skill', 'skill' }, { 'H Senses', 'senses' }, { 'N Name', 'name' } }
@@ -919,6 +1083,7 @@ local function hint()
     if soft and key then return key .. ' takes the keys again.' end
     return nil
   end
+  if editing == 'route' then return 'Enter add  Esc undo  Backspace erase  Del clear' end
   if editing then return 'Enter keep  Esc undo  Backspace erase  Del clear' end
   if view == 'confirm' or view == 'remove' then return 'Y or Enter yes  N or Esc no' end
   if view == 'list' then
