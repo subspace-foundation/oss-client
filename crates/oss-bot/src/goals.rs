@@ -370,6 +370,7 @@ mod tests {
             max_energy: 1000.0,
             top_speed: 0.0,
             burner_speed: 0.0,
+            thrust: 0.0,
         }
     }
 
