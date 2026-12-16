@@ -1,0 +1,3861 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.15.0",
+  "description": "A pack's look: oss.look, on_look and oss.variant_path, with values resolved from the player's overrides, the arena's look.<key> settings and the defaults.",
+  "cases": [
+    {
+      "id": "look-defaults",
+      "description": "With no settings held and no overrides, every value is its default, in Lua's shapes.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          }
+        },
+        "source": "return oss.look()",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              {
+                "team_colors": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "banner": "classic",
+                "capture_text": "{team} CAPTURES!",
+                "arrows": true,
+                "panel": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "panel_scale": 1.0
+              }
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "look-from-settings",
+      "description": "The arena's look.<key> values, read from their text forms; other keys are the pack's own.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          },
+          "settings": {
+            "revision": 1,
+            "entries": {
+              "look.banner": "neon",
+              "look.team_colors": "#ff0000;#00FF00",
+              "look.panel": "br,-16,8",
+              "mode": "2"
+            },
+            "can_configure": false
+          }
+        },
+        "source": "return oss.look()",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              {
+                "team_colors": [
+                  "#FF0000",
+                  "#00FF00"
+                ],
+                "banner": "neon",
+                "capture_text": "{team} CAPTURES!",
+                "arrows": true,
+                "panel": {
+                  "anchor": "br",
+                  "dx": -16,
+                  "dy": 8
+                },
+                "panel_scale": 1.0
+              }
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "look-invalid-skipped",
+      "description": "A look.<key> value that is not valid is skipped for the default, never an error.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          },
+          "settings": {
+            "revision": 1,
+            "entries": {
+              "look.banner": "stencil",
+              "look.arrows": "yes",
+              "look.panel_scale": "3",
+              "look.team_colors": "#FF0000"
+            },
+            "can_configure": false
+          }
+        },
+        "source": "return oss.look()",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              {
+                "team_colors": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "banner": "classic",
+                "capture_text": "{team} CAPTURES!",
+                "arrows": true,
+                "panel": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "panel_scale": 1.0
+              }
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "look-override",
+      "description": "A player's override wins over the arena's value, only on a setting with player = true.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {
+              "team_colors": [
+                "#000000",
+                "#FFFFFF"
+              ],
+              "panel_scale": 1.5,
+              "banner": "neon",
+              "arrows": false
+            }
+          },
+          "settings": {
+            "revision": 1,
+            "entries": {
+              "look.team_colors": "#FF0000;#00FF00",
+              "look.arrows": "1"
+            },
+            "can_configure": false
+          }
+        },
+        "source": "local l = oss.look()\nreturn l.team_colors, l.panel_scale, l.banner, l.arrows",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              [
+                "#000000",
+                "#FFFFFF"
+              ],
+              1.5,
+              "classic",
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "look-override-invalid",
+      "description": "An override that is not a valid value is skipped: the arena's value, then the default.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {
+              "panel_scale": 3,
+              "arrows": "off"
+            }
+          },
+          "settings": {
+            "revision": 1,
+            "entries": {
+              "look.arrows": "0"
+            },
+            "can_configure": false
+          }
+        },
+        "source": "local l = oss.look()\nreturn l.panel_scale, l.arrows",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              1.0,
+              false
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "look-copy",
+      "description": "oss.look() returns a new table each call.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          }
+        },
+        "source": "local a = oss.look()\na.banner = 'x'\na.team_colors[1] = 'x'\nlocal b = oss.look()\nreturn b.banner, b.team_colors[1]",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "classic",
+              "#F5D04A"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "look-none",
+      "description": "A pack without a look gets an empty table.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2
+        },
+        "source": "local n = 0\nfor _ in pairs(oss.look()) do n = n + 1 end\nreturn n",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              0
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "look-api-1",
+      "description": "oss.look is in API 1 packs too.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 1,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          }
+        },
+        "source": "return oss.look().banner",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "classic"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "on-look-settings",
+      "description": "Settings that change look values call on_settings, then on_look with the keys in the manifest's order; on_look is not called at load.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          },
+          "settings": {
+            "revision": 1,
+            "entries": {
+              "mode": "1"
+            },
+            "can_configure": false
+          }
+        },
+        "source": "function on_settings() print('settings') end\nfunction on_look(changed) print('look ' .. table.concat(changed, ',')) end",
+        "steps": [
+          {
+            "game": "settings",
+            "data": {
+              "settings": {
+                "revision": 2,
+                "entries": {
+                  "mode": "1",
+                  "look.arrows": "0",
+                  "look.banner": "neon"
+                },
+                "can_configure": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "settings"
+                },
+                {
+                  "print": "look banner,arrows"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "on-look-unchanged",
+      "description": "Settings that change no look value call on_settings only.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          },
+          "settings": {
+            "revision": 1,
+            "entries": {
+              "mode": "1"
+            },
+            "can_configure": false
+          }
+        },
+        "source": "function on_settings() print('settings') end\nfunction on_look(changed) print('look ' .. table.concat(changed, ',')) end",
+        "steps": [
+          {
+            "game": "settings",
+            "data": {
+              "settings": {
+                "revision": 2,
+                "entries": {
+                  "mode": "2",
+                  "look.banner": "classic"
+                },
+                "can_configure": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "settings"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "on-look-invalid-change",
+      "description": "A new value that is not valid is skipped: the value falls back to the default, a change from the arena's old value.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          },
+          "settings": {
+            "revision": 1,
+            "entries": {
+              "look.banner": "neon"
+            },
+            "can_configure": false
+          }
+        },
+        "source": "function on_settings() print('settings') end\nfunction on_look(changed) print('look ' .. table.concat(changed, ',')) end",
+        "steps": [
+          {
+            "game": "settings",
+            "data": {
+              "settings": {
+                "revision": 2,
+                "entries": {
+                  "look.banner": "stencil"
+                },
+                "can_configure": false
+              }
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "settings"
+                },
+                {
+                  "print": "look banner"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "on-look-leave",
+      "description": "Dropping the settings on leaving the arena falls back to the defaults and calls on_look, not on_settings.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          },
+          "settings": {
+            "revision": 1,
+            "entries": {
+              "look.banner": "neon",
+              "look.capture_text": "GOAL"
+            },
+            "can_configure": false
+          }
+        },
+        "source": "function on_settings() print('settings') end\nfunction on_look(changed) print('look ' .. table.concat(changed, ',')) end",
+        "steps": [
+          {
+            "game": "settings",
+            "data": {
+              "settings": null
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "look banner,capture_text"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "on-look-override",
+      "description": "The player sets and clears an override; one on a setting without player = true changes nothing.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          }
+        },
+        "source": "function on_settings() print('settings') end\nfunction on_look(changed) print('look ' .. table.concat(changed, ',')) end",
+        "steps": [
+          {
+            "game": "look_override",
+            "data": {
+              "key": "team_colors",
+              "value": [
+                "#000000",
+                "#111111"
+              ]
+            }
+          },
+          {
+            "game": "look_override",
+            "data": {
+              "key": "banner",
+              "value": "neon"
+            }
+          },
+          {
+            "game": "look_override",
+            "data": {
+              "key": "panel_scale",
+              "value": 9
+            }
+          },
+          {
+            "game": "look_override",
+            "data": {
+              "key": "team_colors",
+              "value": null
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "look team_colors"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "look team_colors"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "on-look-override-hidden",
+      "description": "An override equal to the value already resolved changes nothing.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          }
+        },
+        "source": "function on_settings() print('settings') end\nfunction on_look(changed) print('look ' .. table.concat(changed, ',')) end",
+        "steps": [
+          {
+            "game": "look_override",
+            "data": {
+              "key": "arrows",
+              "value": true
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-path",
+      "description": "The chosen variant's file, else the default variant's, else nil.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          },
+          "settings": {
+            "revision": 1,
+            "entries": {
+              "look.banner": "neon"
+            },
+            "can_configure": false
+          }
+        },
+        "source": "return oss.variant_path('banner', 'capture.png'), oss.variant_path('banner', 'flag.png'), oss.variant_path('banner', 'none.png')",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "assets/banners/neon/capture.png",
+              "assets/banners/classic/flag.png",
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "variant-path-default",
+      "description": "With nothing chosen, the set's default.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          }
+        },
+        "source": "return oss.variant_path('banner', 'capture.png'), oss.variant_path('banner', 'flag.png'), oss.variant_path('banner', 'none.png')",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "variant-path-no-setting",
+      "description": "A set no look setting chooses is its default.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          }
+        },
+        "source": "return oss.variant_path('sounds', 'capture.ogg')",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "sounds/classic/capture.ogg"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "variant-path-follows-look",
+      "description": "variant_path follows the look as it changes.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          }
+        },
+        "source": "function now() return oss.variant_path('banner', 'capture.png') end",
+        "steps": [
+          {
+            "game": "settings",
+            "data": {
+              "settings": {
+                "revision": 2,
+                "entries": {
+                  "look.banner": "neon"
+                },
+                "can_configure": false
+              }
+            }
+          },
+          {
+            "call": "now",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                "assets/banners/neon/capture.png"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "variant-path-not-a-path",
+      "description": "A file that is not a pack path gives nil.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          }
+        },
+        "source": "return oss.variant_path('banner', '../neon/capture.png'), oss.variant_path('banner', 'Capture.png')",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              null,
+              null
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "variant-path-unknown-set",
+      "description": "A set the pack does not have is a runtime error.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          }
+        },
+        "source": "return oss.variant_path('icons', 'flag.png')",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "variant-path-empty-file",
+      "description": "An empty file is a runtime error.",
+      "section": "look",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [],
+          "arena_name": "race",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc"
+          ],
+          "api_version": 2,
+          "look": {
+            "settings": [
+              {
+                "key": "team_colors",
+                "type": "color",
+                "name": "Team colours",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": 2,
+                "palette": null,
+                "default": [
+                  "#F5D04A",
+                  "#4AA8F5"
+                ],
+                "show_if": null
+              },
+              {
+                "key": "banner",
+                "type": "variant",
+                "name": "Banner style",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "from": "banner",
+                "default": "classic",
+                "show_if": null
+              },
+              {
+                "key": "capture_text",
+                "type": "text",
+                "name": "Capture text",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "max": 32,
+                "tokens": [
+                  "team"
+                ],
+                "default": "{team} CAPTURES!",
+                "show_if": null
+              },
+              {
+                "key": "arrows",
+                "type": "bool",
+                "name": "Edge arrows",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "default": true,
+                "show_if": null
+              },
+              {
+                "key": "panel",
+                "type": "anchor",
+                "name": "Main panel",
+                "group": null,
+                "help": null,
+                "player": false,
+                "per_team": null,
+                "default": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 0
+                },
+                "show_if": null
+              },
+              {
+                "key": "panel_scale",
+                "type": "scale",
+                "name": "Panel size",
+                "group": null,
+                "help": null,
+                "player": true,
+                "per_team": null,
+                "min": 0.5,
+                "max": 2.0,
+                "default": 1.0,
+                "show_if": null
+              }
+            ],
+            "variants": [
+              {
+                "set": "banner",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "assets/banners/classic",
+                "preview": null
+              },
+              {
+                "set": "banner",
+                "id": "neon",
+                "name": "Neon",
+                "description": null,
+                "dir": "assets/banners/neon",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "classic",
+                "name": "Classic",
+                "description": null,
+                "dir": "sounds/classic",
+                "preview": null
+              },
+              {
+                "set": "sounds",
+                "id": "arena",
+                "name": "Arena",
+                "description": null,
+                "dir": "sounds/arena",
+                "preview": null
+              }
+            ],
+            "files": [
+              "scripts/main.lua",
+              "assets/banners/classic/capture.png",
+              "assets/banners/classic/flag.png",
+              "assets/banners/neon/capture.png",
+              "sounds/classic/capture.ogg",
+              "sounds/arena/capture.ogg"
+            ],
+            "overrides": {}
+          }
+        },
+        "source": "return oss.variant_path('banner', '')",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      }
+    }
+  ]
+}

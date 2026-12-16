@@ -67,6 +67,63 @@ pub struct PackSettings {
     pub can_configure: bool,
 }
 
+/// A pack's look as the host resolves it (lua-client-api "Look"): what
+/// `oss.look()` returns and what `oss.variant_path` picks from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Look {
+    /// Each look setting's value in Lua's shape, in the manifest's order.
+    pub values: Vec<(String, crate::Value)>,
+    /// The pack's variant sets, in the manifest's order.
+    pub sets: Vec<LookSet>,
+}
+
+/// One variant set of a pack's look.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LookSet {
+    pub set: String,
+    /// The folder of the variant chosen for the set.
+    pub chosen: String,
+    /// The folder of the set's default variant, its first.
+    pub default: String,
+}
+
+/// Resolves a pack's look from the zone's settings held (or none). The
+/// host keeps the player's overrides; it changes them with
+/// [`Script::change_look`] so the pack is told.
+pub type LookFn = Rc<dyn Fn(Option<&PackSettings>) -> Look>;
+
+/// The host's [`LookFn`], if the pack has a look.
+#[derive(Clone, Default)]
+pub struct LookSource(pub Option<LookFn>);
+
+impl LookSource {
+    /// The look with these settings held; empty for a pack without one.
+    pub fn get(&self, settings: Option<&PackSettings>) -> Look {
+        self.0.as_ref().map(|f| f(settings)).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for LookSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() {
+            "LookSource(..)"
+        } else {
+            "LookSource(None)"
+        })
+    }
+}
+
+/// The keys of `after` whose values differ from `before`'s, in `after`'s
+/// order.
+pub fn look_changes(before: &Look, after: &Look) -> Vec<String> {
+    after
+        .values
+        .iter()
+        .filter(|(k, v)| before.values.iter().find(|(b, _)| b == k).map(|(_, b)| b) != Some(v))
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
 /// Whether `key` is a pack settings key: 1 to 32 bytes of `a`-`z`, `0`-`9`,
 /// `.`, `_` and `-`.
 pub fn valid_settings_key(key: &[u8]) -> bool {
@@ -529,6 +586,10 @@ pub struct ClientState {
     /// The host changes them with [`Script::settings_arrived`] so the pack
     /// is told.
     pub settings: Option<PackSettings>,
+    /// The pack's look, resolved by the host (`oss.look()`).
+    pub look: LookSource,
+    /// Every file path of the pack: where `oss.variant_path` looks.
+    pub pack_paths: BTreeSet<String>,
     /// The manifest's `api_version`: 2 or more gives the pack the
     /// graphics of API 2 ([`crate::graphics`]). 0 is taken as 1.
     pub api_version: u8,
@@ -1921,6 +1982,53 @@ impl Api for ClientApi {
 
         let inner = self.0.clone();
         oss.raw_set(
+            "look",
+            lua.create_function(move |lua, ()| {
+                let look = {
+                    let i = inner.borrow();
+                    i.state.look.get(i.state.settings.as_ref())
+                };
+                let t = lua.create_table_with_capacity(0, look.values.len())?;
+                for (k, v) in &look.values {
+                    t.raw_set(k.as_str(), v.to_lua(lua)?)?;
+                }
+                Ok(t)
+            })?,
+        )?;
+
+        let inner = self.0.clone();
+        oss.raw_set(
+            "variant_path",
+            lua.create_function(move |_, (set, file): (LuaValue, LuaValue)| {
+                let (LuaValue::String(set), LuaValue::String(file)) = (set, file) else {
+                    return Err(mlua::Error::runtime(
+                        "oss.variant_path: set and file must be strings",
+                    ));
+                };
+                let (set, file) = (set.to_string_lossy(), file.to_string_lossy());
+                if file.is_empty() {
+                    return Err(mlua::Error::runtime(
+                        "oss.variant_path: file must not be empty",
+                    ));
+                }
+                let i = inner.borrow();
+                let look = i.state.look.get(i.state.settings.as_ref());
+                let Some(s) = look.sets.iter().find(|s| s.set == set) else {
+                    return Err(mlua::Error::runtime(format!(
+                        "oss.variant_path: the pack has no variant set \"{set}\""
+                    )));
+                };
+                // A `file` that is not a pack path never names a file of
+                // the pack, whichever folder it is joined to.
+                Ok([&s.chosen, &s.default]
+                    .into_iter()
+                    .map(|dir| format!("{dir}/{file}"))
+                    .find(|p| i.state.pack_paths.contains(p)))
+            })?,
+        )?;
+
+        let inner = self.0.clone();
+        oss.raw_set(
             "can_configure",
             lua.create_function(move |_, ()| {
                 Ok(inner
@@ -3205,6 +3313,38 @@ impl Script<ClientApi> {
     /// `on_configured(false, "unavailable")`. Otherwise nothing is delivered
     /// (empty values).
     pub fn settings_arrived(&mut self, settings: Option<PackSettings>, now_ms: u64) -> Outcome {
+        let before = self.look_now();
+        let first = self.settings_changed(settings, now_ms);
+        self.after_look(before, first, now_ms)
+    }
+
+    /// The pack's look as `oss.look()` returns it now.
+    fn look_now(&self) -> Look {
+        let i = self.api().0.borrow();
+        i.state.look.get(i.state.settings.as_ref())
+    }
+
+    /// Calls `on_look(changed)` after `first` if the look changed since
+    /// `before`.
+    fn after_look(&mut self, before: Look, first: Outcome, now_ms: u64) -> Outcome {
+        let changed = look_changes(&before, &self.look_now());
+        if changed.is_empty() {
+            return first;
+        }
+        let keys = Value::Array(changed.iter().map(|k| Value::str(k)).collect());
+        crate::merge(first, self.call("on_look", &[keys], now_ms))
+    }
+
+    /// The host changes the player's look overrides with `change`; calls
+    /// `on_look(changed)` if what `oss.look()` returns changed. Otherwise
+    /// nothing is delivered (empty values).
+    pub fn change_look(&mut self, change: impl FnOnce(), now_ms: u64) -> Outcome {
+        let before = self.look_now();
+        change();
+        self.after_look(before, Outcome::values(Vec::new()), now_ms)
+    }
+
+    fn settings_changed(&mut self, settings: Option<PackSettings>, now_ms: u64) -> Outcome {
         let inner = self.api().0.clone();
         let mut i = inner.borrow_mut();
         let changed = settings.is_some() && i.state.settings != settings;

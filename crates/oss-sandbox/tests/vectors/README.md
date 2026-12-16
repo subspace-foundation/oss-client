@@ -36,6 +36,10 @@ follow a ship) is from spec commit `1e6dd39` (subspace-extensions#85).
 `lua-client-api/capture-edit.json` (the client API page at 0.17.0: the
 editing capture) is from spec commit `3bffac7` (subspace-extensions#212).
 
+`lua-client-api/look.json` (the client API page at 0.15.0: `oss.look()`,
+`on_look` and `oss.variant_path`) is from spec commit `a8f5b1d`
+(subspace-extensions#177).
+
 `lua-sandbox/limits.json` (the sandbox page at 0.3.0: the per-second
 instruction budget) is from spec commit `2ded783` (subspace-extensions#99).
 

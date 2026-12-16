@@ -167,6 +167,12 @@ impl Script<ClientApi> {
         self.not_run()
     }
 
+    /// `disabled`; the host's change is made.
+    pub fn change_look(&mut self, change: impl FnOnce(), _now_ms: u64) -> Outcome {
+        change();
+        self.not_run()
+    }
+
     /// `disabled`.
     pub fn configured(&mut self, _status: &str, _now_ms: u64) -> Outcome {
         self.not_run()

@@ -257,6 +257,12 @@ impl LookDecl {
         }
     }
 
+    /// The look's tables from a manifest's text; `None` if it is not TOML.
+    pub fn parse(manifest: &str) -> Option<Self> {
+        let doc: toml_edit::DocumentMut = manifest.parse().ok()?;
+        Some(Self::from_manifest(doc.as_table()))
+    }
+
     /// Reads and checks the look against the pack's file paths.
     pub fn load<'a>(&self, files: impl IntoIterator<Item = &'a str>) -> Look {
         let files: Vec<&str> = files.into_iter().collect();
@@ -1102,6 +1108,183 @@ pub fn text_form(value: &Value) -> String {
     }
 }
 
+/// A value of `setting` in `load_look`'s form of a default (a player's
+/// override), checked: a per-team setting's is a list of one value a team.
+pub fn check_value(setting: &Setting, variants: &[Variant], v: &Toml) -> Option<Value> {
+    match (setting.per_team, v) {
+        (Some(n), Toml::List(l)) if l.len() == n => l
+            .iter()
+            .map(|x| value_of(&setting.kind, x, variants))
+            .collect::<Option<Vec<_>>>()
+            .map(Value::Teams),
+        (Some(_), _) => None,
+        (None, v) => value_of(&setting.kind, v, variants),
+    }
+}
+
+/// The value `setting` is drawn with (lua-client-api "Look"): the first
+/// valid one of the player's `override` (only for a setting with `player =
+/// true`), `look.<key>` among the zone's settings `entries`, and the
+/// default. One that is not valid is skipped.
+pub fn resolve(
+    setting: &Setting,
+    variants: &[Variant],
+    entries: Option<&std::collections::BTreeMap<String, Vec<u8>>>,
+    override_: Option<&Toml>,
+) -> Value {
+    let from_player = override_
+        .filter(|_| setting.player)
+        .and_then(|v| check_value(setting, variants, v));
+    let from_zone = || {
+        let text = entries?.get(&format!("look.{}", setting.key))?;
+        read_value(setting, variants, std::str::from_utf8(text).ok()?)
+    };
+    from_player
+        .or_else(from_zone)
+        .unwrap_or_else(|| setting.default.clone())
+}
+
+/// The id of the variant chosen for `set`: the value of the first setting
+/// of type `variant` whose `from` is `set`, else the set's first variant.
+pub fn chosen_variant<'a>(look: &'a Look, values: &'a [Value], set: &str) -> Option<&'a str> {
+    let chosen = look
+        .settings
+        .iter()
+        .zip(values)
+        .find_map(|(s, v)| match (&s.kind, v) {
+            (Kind::Variant { from }, Value::Id(id)) if from == set => Some(id.as_str()),
+            _ => None,
+        });
+    chosen.or_else(|| {
+        look.variants
+            .iter()
+            .find(|v| v.set == set)
+            .map(|v| v.id.as_str())
+    })
+}
+
+impl Value {
+    /// The value in `load_look`'s form of a default, as an override is kept.
+    pub fn to_toml(&self) -> Toml {
+        match self {
+            Value::Color(s) | Value::Text(s) | Value::Id(s) => Toml::Str(s.clone()),
+            Value::Int(i) | Value::Volume(i) => Toml::Int(*i),
+            Value::Number(x) | Value::Scale(x) => Toml::Float(*x),
+            Value::Bool(b) => Toml::Bool(*b),
+            Value::Anchor(a) => Toml::Table(vec![
+                ("anchor".into(), Toml::Str(a.anchor.clone())),
+                ("dx".into(), Toml::Int(a.dx)),
+                ("dy".into(), Toml::Int(a.dy)),
+            ]),
+            Value::Teams(v) => Toml::List(v.iter().map(Value::to_toml).collect()),
+        }
+    }
+}
+
+/// A player's look overrides for one pack, key to value in `load_look`'s
+/// form of a default, kept as written: one no longer valid for the pack is
+/// skipped when the look is resolved, not dropped.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Overrides(pub std::collections::BTreeMap<String, Toml>);
+
+impl Overrides {
+    /// Reads the TOML table [`Overrides::to_text`] writes; `None` if it is
+    /// not one.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let doc: toml_edit::DocumentMut = text.parse().ok()?;
+        Some(Self(
+            doc.as_table()
+                .iter()
+                .filter_map(|(k, v)| Some((k.to_string(), Toml::of_item(v)?)))
+                .collect(),
+        ))
+    }
+
+    /// The overrides as a TOML table, one `key = value` line each.
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        for (k, v) in &self.0 {
+            out.push_str(&toml_key(k));
+            out.push_str(" = ");
+            v.write(&mut out);
+            out.push('\n');
+        }
+        out
+    }
+}
+
+fn toml_key(k: &str) -> String {
+    if !k.is_empty()
+        && k.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        k.to_string()
+    } else {
+        let mut s = String::new();
+        Toml::Str(k.to_string()).write(&mut s);
+        s
+    }
+}
+
+impl Toml {
+    /// Writes the value as an inline TOML value.
+    fn write(&self, out: &mut String) {
+        use std::fmt::Write as _;
+        match self {
+            Toml::Str(s) => {
+                out.push('"');
+                for c in s.chars() {
+                    match c {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        c if c.is_control() => {
+                            let _ = write!(out, "\\u{:04X}", c as u32);
+                        }
+                        c => out.push(c),
+                    }
+                }
+                out.push('"');
+            }
+            Toml::Int(i) => {
+                let _ = write!(out, "{i}");
+            }
+            Toml::Float(x) if x.is_nan() => out.push_str("nan"),
+            Toml::Float(x) if x.is_infinite() => {
+                out.push_str(if *x > 0.0 { "inf" } else { "-inf" })
+            }
+            // `{:?}` always writes a point or an exponent, as TOML needs.
+            Toml::Float(x) => {
+                let _ = write!(out, "{x:?}");
+            }
+            Toml::Bool(b) => {
+                let _ = write!(out, "{b}");
+            }
+            Toml::List(l) => {
+                out.push('[');
+                for (n, v) in l.iter().enumerate() {
+                    if n > 0 {
+                        out.push_str(", ");
+                    }
+                    v.write(out);
+                }
+                out.push(']');
+            }
+            Toml::Table(kv) => {
+                out.push('{');
+                for (n, (k, v)) in kv.iter().enumerate() {
+                    out.push_str(if n > 0 { ", " } else { " " });
+                    out.push_str(&toml_key(k));
+                    out.push_str(" = ");
+                    v.write(out);
+                }
+                out.push_str(if kv.is_empty() { "}" } else { " }" });
+            }
+            // A date never comes from a value; an empty string stands in.
+            Toml::Other => out.push_str("\"\""),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1260,5 +1443,65 @@ mod tests {
         assert_eq!(l.settings.len(), 1);
         assert_eq!(l.problems.len(), 1);
         assert_eq!(l.problems[0].code, "variant_set");
+    }
+
+    #[test]
+    fn resolving_takes_the_players_then_the_zones_then_the_default() {
+        let l = look(
+            "[[setting]]\nkey = \"arrows\"\nname = \"A\"\ntype = \"bool\"\nplayer = true\ndefault = true\n\
+             [[setting]]\nkey = \"text\"\nname = \"T\"\ntype = \"text\"\ndefault = \"hi\"\n",
+            &[],
+        );
+        let (arrows, text) = (&l.settings[0], &l.settings[1]);
+        let zone = std::collections::BTreeMap::from([
+            ("look.arrows".to_string(), b"0".to_vec()),
+            ("look.text".to_string(), b"yo".to_vec()),
+        ]);
+        assert_eq!(resolve(arrows, &[], None, None), Value::Bool(true));
+        assert_eq!(resolve(arrows, &[], Some(&zone), None), Value::Bool(false));
+        assert_eq!(
+            resolve(arrows, &[], Some(&zone), Some(&Toml::Bool(true))),
+            Value::Bool(true)
+        );
+        assert_eq!(
+            resolve(arrows, &[], Some(&zone), Some(&Toml::Str("off".into()))),
+            Value::Bool(false),
+            "an invalid override is skipped"
+        );
+        assert_eq!(
+            resolve(text, &[], Some(&zone), Some(&Toml::Str("mine".into()))),
+            Value::Text("yo".into()),
+            "no override on a zone-only setting"
+        );
+        let bad = std::collections::BTreeMap::from([("look.text".to_string(), b"a\tb".to_vec())]);
+        assert_eq!(
+            resolve(text, &[], Some(&bad), None),
+            Value::Text("hi".into())
+        );
+    }
+
+    #[test]
+    fn overrides_survive_their_text() {
+        let o = Overrides(std::collections::BTreeMap::from([
+            (
+                "colors".to_string(),
+                Value::Teams(vec![Value::Color("#FF0000".into())]).to_toml(),
+            ),
+            ("scale".to_string(), Toml::Float(1.0)),
+            (
+                "panel".to_string(),
+                Value::Anchor(Anchor {
+                    anchor: "br".into(),
+                    dx: -16,
+                    dy: 8,
+                })
+                .to_toml(),
+            ),
+            ("odd key".to_string(), Toml::Str("q\"\\\u{1}".into())),
+            ("on".to_string(), Toml::Bool(false)),
+            ("n".to_string(), Toml::Int(-3)),
+        ]));
+        assert_eq!(Overrides::from_text(&o.to_text()), Some(o));
+        assert_eq!(Overrides::from_text("not = = toml"), None);
     }
 }

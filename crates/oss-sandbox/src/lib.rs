@@ -1534,7 +1534,7 @@ pub fn truncate(mut s: String, max: usize) -> String {
 
 #[cfg(feature = "lua")]
 /// Joins two outcomes: the first one's values, the first error, all effects.
-fn merge(a: Outcome, b: Outcome) -> Outcome {
+pub(crate) fn merge(a: Outcome, b: Outcome) -> Outcome {
     let mut effects = a.effects;
     effects.extend(b.effects);
     let result = match (a.result, b.result) {
