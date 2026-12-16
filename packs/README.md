@@ -58,6 +58,10 @@ on a paid plan: a voice made with ElevenLabs Voice Design, every line spoken by 
 (band-pass, soft clip, compression, silence trim, -16 LUFS, 11 025 Hz mono) by
 `scripts/voice-clips.py <takes-folder>`. Voice generated with ElevenLabs.
 
+The picked takes are in `voice-menu-takes/`, so `python3 scripts/voice-clips.py
+packs/voice-menu-takes` rebuilds the clips without credits. Its README says how to make, pick
+and promote new takes (`scripts/voice-takes.py`, `scripts/voice-audition.py`).
+
 A zone that wants another voice adds a `voice` record and a `sounds/voice<id>/` folder;
 players pick it with a digit at the top of the menu. `scripts/voice-clips.py` treats any
 folder of `<code>.mp3` or `<code>.wav` takes the same way.
