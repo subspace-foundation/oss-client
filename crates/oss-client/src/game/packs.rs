@@ -14,7 +14,7 @@
 //! load, the old one keeps running.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use web_time::Instant;
 
 use oss_sandbox::client::{
@@ -27,10 +27,12 @@ use oss_sandbox::store::Store;
 use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome, Release};
 use oss_session::look;
 use oss_session::pack::Pack;
+use oss_session::store::{BlobStore, FolderStore, MemoryStore};
 use oss_sim::World;
 use oss_sim::map::{is_solid_id, tile};
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::pack_fx::{self, Fx, Look};
 use super::pack_ui::{self, Paints};
@@ -481,8 +483,10 @@ pub(super) struct Packs {
     data_root: Option<PathBuf>,
     /// The zone packs save for: its address and port, or `offline`.
     zone: String,
-    /// Saved data kept for this run only (no `data_root`), by zone and pack.
-    memory: HashMap<(String, String), Store>,
+    /// Where packs' saved data, window places and look overrides are kept
+    /// when there is no `data_root`: the browser's storage, or memory for
+    /// this run only. Keys are `<zone> pack-<id>.<kind>`.
+    data_store: Arc<dyn BlobStore>,
     /// Saved sizes of packs not running, read from disk once for the menu.
     sizes: HashMap<String, usize>,
     /// When the pack holding the key capture last got a key down.
@@ -495,14 +499,17 @@ pub(super) struct Packs {
     widgets_hidden: bool,
     /// The chat line is open.
     chat_open: bool,
-    /// Window places kept for this run only (no `data_root`), by pack.
-    places_memory: HashMap<String, oss_sandbox::widgets::Places>,
     /// Which packs had a focused field before the HUD hooks ran.
     focus_before: Vec<bool>,
-    /// Look overrides kept for this run only (no `data_root`), by zone and
-    /// pack.
-    overrides_memory: HashMap<(String, String), look::Overrides>,
 }
+
+/// The most bytes of a kept file of saved data read back: the cap and its
+/// framing (a byte of key length, a type byte and a 4-byte length an entry).
+const MAX_STORED: usize = oss_sandbox::store::MAX_STORE * 2;
+
+/// The most bytes of a kept file of window places or look overrides read
+/// back; a larger one was never written by the client.
+pub(super) const MAX_KEPT: usize = 64 * 1024;
 
 /// How often a pack's saved data is written while it keeps changing.
 const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
@@ -564,16 +571,14 @@ impl Default for Packs {
             walls: None,
             data_root: None,
             zone: "offline".to_string(),
-            memory: HashMap::new(),
+            data_store: Arc::new(MemoryStore::new()),
             sizes: HashMap::new(),
             capture_key_at: 0,
             held: None,
             scrolls: HashMap::new(),
             widgets_hidden: false,
             chat_open: false,
-            places_memory: HashMap::new(),
             focus_before: Vec::new(),
-            overrides_memory: HashMap::new(),
         }
     }
 }
@@ -764,6 +769,16 @@ impl Packs {
         self.data_root = root;
     }
 
+    /// Where packs' data is kept when there is no data root: the browser's
+    /// storage (`web::storage`), in place of memory for this run only. Data
+    /// saved so far is written first.
+    #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
+    pub fn set_data_store(&mut self, store: Arc<dyn BlobStore>) {
+        self.flush_saved();
+        self.sizes.clear();
+        self.data_store = store;
+    }
+
     /// The zone packs save for from now on: its address and port, or
     /// `None` offline. Data saved for the old one is written first.
     pub fn set_zone(&mut self, zone: Option<&str>) {
@@ -775,7 +790,11 @@ impl Packs {
         }
     }
 
-    fn data_path(&self, pack_id: &str) -> Option<PathBuf> {
+    /// Where a pack's file of `kind` (`dat` saved data, `windows` window
+    /// places, `look` look overrides) for the current zone is kept: a
+    /// store and a key in it. On the desktop, `<data_root>/<zone>/pack-<id>.<kind>`;
+    /// otherwise `<zone> pack-<id>.<kind>` in [`Packs::data_store`].
+    fn data_blob(&self, pack_id: &str, kind: &str) -> Option<(Arc<dyn BlobStore>, String)> {
         // A pack id is `a`-`z`, digits, `.`, `_` and `-` (pack format page);
         // anything else never reaches the disk.
         let ok = !pack_id.is_empty()
@@ -783,13 +802,46 @@ impl Packs {
             && pack_id
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b));
-        let root = self.data_root.as_ref().filter(|_| ok)?;
+        if !ok {
+            return None;
+        }
         let zone = match oss_session::map::safe_server(&self.zone) {
             z if z.is_empty() || z.chars().all(|c| c == '.') => "_".to_string(),
             z => z,
         };
         // `pack-` keeps names like `con` clear of Windows' device names.
-        Some(root.join(zone).join(format!("pack-{pack_id}.dat")))
+        let name = format!("pack-{pack_id}.{kind}");
+        Some(match &self.data_root {
+            Some(root) => (Arc::new(FolderStore::new(root.join(zone))), name),
+            None => (self.data_store.clone(), format!("{zone} {name}")),
+        })
+    }
+
+    /// A pack's file of `kind` for the current zone, if it is kept and no
+    /// larger than `max` bytes; a larger one is ignored with a log line.
+    pub(super) fn read_blob(&self, pack_id: &str, kind: &str, max: usize) -> Option<Vec<u8>> {
+        let (store, key) = self.data_blob(pack_id, kind)?;
+        let data = store.read(&key)?;
+        if data.len() > max {
+            log::warn!("pack {pack_id}: its stored {key} is over {max} bytes; ignored");
+            return None;
+        }
+        Some(data)
+    }
+
+    /// Keeps a pack's file of `kind` for the current zone, or removes it
+    /// (`None`). A failure is logged.
+    pub(super) fn write_blob(&self, pack_id: &str, kind: &str, data: Option<&[u8]>) {
+        let Some((store, key)) = self.data_blob(pack_id, kind) else {
+            return;
+        };
+        let done = match data {
+            Some(d) => store.write(&key, d),
+            None => store.remove(&key),
+        };
+        if let Err(e) = done {
+            log::warn!("pack {pack_id}: keeping its {key}: {e}");
+        }
     }
 
     /// A pack's saved data for the current zone: the running pack's, else
@@ -798,19 +850,14 @@ impl Packs {
         if let Some(p) = self.list.iter().find(|p| p.pack_id == pack_id) {
             return p.api.store();
         }
-        match self.data_path(pack_id) {
-            Some(path) => match std::fs::read(&path) {
-                Ok(data) => Store::from_bytes(&data).unwrap_or_else(|| {
-                    log::warn!("{}: not saved pack data; ignored", path.display());
-                    Store::default()
-                }),
-                Err(_) => Store::default(),
-            },
-            None => self
-                .memory
-                .get(&(self.zone.clone(), pack_id.to_string()))
-                .cloned()
-                .unwrap_or_default(),
+        // Past the cap with room for its framing is never a store: ignored
+        // here, the rest by `Store::from_bytes`.
+        match self.read_blob(pack_id, "dat", MAX_STORED) {
+            Some(data) => Store::from_bytes(&data).unwrap_or_else(|| {
+                log::warn!("pack {pack_id}: not saved pack data; ignored");
+                Store::default()
+            }),
+            None => Store::default(),
         }
     }
 
@@ -835,25 +882,7 @@ impl Packs {
             p.api.update(|s| s.store = Store::default());
             p.unsaved = None;
         }
-        match self.data_path(pack_id) {
-            Some(path) => {
-                if let Err(e) = std::fs::remove_file(&path)
-                    && e.kind() != std::io::ErrorKind::NotFound
-                {
-                    log::warn!("{}: {e}", path.display());
-                }
-            }
-            None => {
-                self.memory
-                    .remove(&(self.zone.clone(), pack_id.to_string()));
-            }
-        }
-    }
-
-    /// Where a pack's look overrides for the current zone are kept: beside
-    /// its saved data, apart from saved data's cap.
-    fn overrides_path(&self, pack_id: &str) -> Option<PathBuf> {
-        Some(self.data_path(pack_id)?.with_extension("look"))
+        self.write_blob(pack_id, "dat", None);
     }
 
     /// The player's look overrides of a pack for the current zone.
@@ -866,48 +895,21 @@ impl Packs {
     }
 
     fn read_overrides(&self, pack_id: &str) -> look::Overrides {
-        let Some(path) = self.overrides_path(pack_id) else {
-            return self
-                .overrides_memory
-                .get(&(self.zone.clone(), pack_id.to_string()))
-                .cloned()
-                .unwrap_or_default();
+        let Some(data) = self.read_blob(pack_id, "look", MAX_KEPT) else {
+            return look::Overrides::default();
         };
-        match std::fs::read(&path) {
-            Ok(data) => std::str::from_utf8(&data)
-                .ok()
-                .and_then(look::Overrides::from_text)
-                .unwrap_or_else(|| {
-                    log::warn!("{}: not look overrides; ignored", path.display());
-                    look::Overrides::default()
-                }),
-            Err(_) => look::Overrides::default(),
-        }
+        std::str::from_utf8(&data)
+            .ok()
+            .and_then(look::Overrides::from_text)
+            .unwrap_or_else(|| {
+                log::warn!("pack {pack_id}: not look overrides; ignored");
+                look::Overrides::default()
+            })
     }
 
     fn write_overrides(&mut self, pack_id: &str, o: &look::Overrides) {
-        let Some(path) = self.overrides_path(pack_id) else {
-            self.overrides_memory
-                .insert((self.zone.clone(), pack_id.to_string()), o.clone());
-            return;
-        };
-        let written = if o.0.is_empty() {
-            match std::fs::remove_file(&path) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            }
-        } else {
-            path.parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| {
-                    let tmp = path.with_extension("look.tmp");
-                    std::fs::write(&tmp, o.to_text())?;
-                    std::fs::rename(&tmp, &path)
-                })
-        };
-        if let Err(e) = written {
-            log::warn!("pack {pack_id}: saving its look to {}: {e}", path.display());
-        }
+        let text = (!o.0.is_empty()).then(|| o.to_text());
+        self.write_blob(pack_id, "look", text.as_deref().map(str::as_bytes));
     }
 
     /// Changes the player's look overrides of a pack for the current zone
@@ -988,18 +990,8 @@ impl Packs {
         };
         p.written = Some(Instant::now());
         self.sizes.remove(&p.pack_id);
-        let Some(path) = self.data_path(&p.pack_id) else {
-            self.memory
-                .insert((self.zone.clone(), p.pack_id.clone()), store);
-            return;
-        };
-        if let Err(e) = write_atomic(&path, &store) {
-            log::warn!(
-                "pack {}: saving its data to {}: {e}",
-                p.pack_id,
-                path.display()
-            );
-        }
+        let bytes = (!store.is_empty()).then(|| store.to_bytes());
+        self.write_blob(&p.pack_id, "dat", bytes.as_deref());
     }
 
     /// Plays or silences one pack's sounds, now and after it is started
@@ -2377,23 +2369,6 @@ fn src_region(src: Option<[f64; 4]>, iw: u32, ih: u32) -> Option<Region> {
     (region.w > 0 && region.h > 0).then_some(region)
 }
 
-/// Writes `store` to `path` through a temporary file, so a crash leaves the
-/// old file or the new one; an empty store removes the file.
-fn write_atomic(path: &Path, store: &Store) -> std::io::Result<()> {
-    if store.is_empty() {
-        return match std::fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        };
-    }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("dat.tmp");
-    std::fs::write(&tmp, store.to_bytes())?;
-    std::fs::rename(&tmp, path)
-}
-
 impl Drop for Packs {
     /// The client is closing: what packs saved is written.
     fn drop(&mut self) {
@@ -2700,7 +2675,9 @@ mod tests {
     use oss_session::pack::{Manifest, Pack};
     use oss_sim::{ArenaSettings, ShipInput, TileMap, World};
 
-    use super::{Packs, Request, Shown, always_reserved};
+    use super::{MAX_KEPT, MAX_STORED, Packs, Request, Shown, always_reserved};
+    use oss_session::store::{BlobStore, MemoryStore};
+    use std::sync::Arc;
 
     const SCREEN: Screen = Screen::new(640.0, 480.0, 1.0);
 
@@ -6607,7 +6584,7 @@ end";
         let w = packs.list[0].api.widgets();
         assert_eq!(w[0].kind.at(), (400.0, 200.0));
         assert_eq!(
-            packs.places_memory["test.script"].get("w"),
+            packs.read_places("test.script").get("w"),
             Some((400.0, 200.0))
         );
         assert_eq!(
@@ -6674,13 +6651,13 @@ function on_draw_hud(ui) ui.window('w', x, 100, 200, 120, { title = 'Pack', drag
         packs.widget_release(410.0, 205.0);
         packs.draw_hooks(Layer::Hud, SCREEN);
         assert_eq!(
-            packs.places_memory["test.script"].get("w"),
+            packs.read_places("test.script").get("w"),
             Some((400.0, 200.0))
         );
         packs.key("F8", true);
         packs.draw_hooks(Layer::Hud, SCREEN);
         assert_eq!(packs.list[0].api.widgets()[0].kind.at(), (50.0, 100.0));
-        assert_eq!(packs.places_memory["test.script"].get("w"), None);
+        assert_eq!(packs.read_places("test.script").get("w"), None);
     }
 
     /// The wheel scrolls a list under the pointer, and nothing else: over a
@@ -6882,5 +6859,101 @@ end",
         assert!(again.look_overrides("test.script").0.is_empty());
         assert!(fresh().look_overrides("test.script").0.is_empty());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// In a browser there is no data folder: packs' saved data, window
+    /// places and look overrides go to the page's storage. Here one store
+    /// stands in for it, kept across two clients as the page keeps it
+    /// across a reload: written, read back after the reload, and cleared.
+    #[test]
+    fn pack_data_in_the_browsers_storage_lasts_a_reload() {
+        use oss_session::look::Toml;
+        let page = Arc::new(MemoryStore::new());
+        let fresh = || {
+            let mut packs = on_test_clock();
+            packs.set_data_store(page.clone());
+            packs.set_zone(Some("zone.test:5000"));
+            packs
+        };
+        let last = |packs: &Packs| packs.console_text().last().cloned().unwrap_or_default();
+        let saver = "function on_load() print('best ' .. tostring(oss.load('best'))) end\n\
+                     function on_ext(d) print('ok ' .. tostring(oss.save('best', tonumber(d) or d))) end";
+        let mut saving = script_pack(saver);
+        saving.manifest.pack_id = "test.saver".into();
+        let mut windows = script_pack(WIDGETS);
+        windows.manifest.api_version = 2;
+        let colors = Toml::List(vec![
+            Toml::Str("#000000".into()),
+            Toml::Str("#FFFFFF".into()),
+        ]);
+
+        let mut packs = fresh();
+        packs.start(&saving, 3, reserved());
+        packs.ext(3, b"38.25");
+        packs.stop("test.saver");
+        packs.start(&windows, 0, reserved());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert!(packs.widget_press(310.0, 105.0).0);
+        packs.widget_motion(360.0, 150.0);
+        packs.widget_release(410.0, 205.0);
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        packs.set_look_override("test.look", "team_colors", Some(colors.clone()));
+        let mut keys: Vec<String> = page.list().into_iter().map(|e| e.key).collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "zone.test_5000 pack-test.look.look",
+                "zone.test_5000 pack-test.saver.dat",
+                "zone.test_5000 pack-test.script.windows",
+            ]
+        );
+
+        // The reload: a new client, the same page storage.
+        drop(packs);
+        let mut packs = fresh();
+        packs.start(&saving, 3, reserved());
+        assert!(last(&packs).ends_with("best 38.25"), "{:?}", last(&packs));
+        assert_eq!(packs.saved_size("test.saver"), 4 + 8);
+        assert_eq!(
+            packs.read_places("test.script").get("w"),
+            Some((400.0, 200.0))
+        );
+        assert_eq!(
+            packs.look_overrides("test.look").0.get("team_colors"),
+            Some(&colors)
+        );
+        // Another zone sees none of it.
+        packs.set_zone(Some("elsewhere.test:5000"));
+        assert_eq!(packs.read_places("test.script").get("w"), None);
+        assert!(packs.look_overrides("test.look").0.is_empty());
+        packs.set_zone(Some("zone.test:5000"));
+
+        // Cleared: the Packs menu's clear and "Reset to the zone's look".
+        packs.clear_saved("test.saver");
+        packs.reset_look("test.look");
+        let keys: Vec<String> = page.list().into_iter().map(|e| e.key).collect();
+        assert_eq!(keys, ["zone.test_5000 pack-test.script.windows"]);
+    }
+
+    /// A kept entry that is damaged or larger than the client ever writes is
+    /// ignored with a log line, the pack starting with none: in the page's
+    /// storage as in a folder.
+    #[test]
+    fn damaged_or_oversized_pack_data_is_ignored() {
+        let page = Arc::new(MemoryStore::new());
+        let mut packs = on_test_clock();
+        packs.set_data_store(page.clone());
+        packs.set_zone(Some("zone.test:5000"));
+        let key = |kind: &str| format!("zone.test_5000 pack-test.script.{kind}");
+        page.write(&key("dat"), b"not a store").unwrap();
+        page.write(&key("look"), b"= not toml =").unwrap();
+        assert!(packs.read_store("test.script").is_empty());
+        assert!(packs.look_overrides("test.script").0.is_empty());
+        page.write(&key("dat"), &vec![0; MAX_STORED + 1]).unwrap();
+        page.write(&key("windows"), &vec![b'1'; MAX_KEPT + 1])
+            .unwrap();
+        assert!(packs.read_store("test.script").is_empty());
+        assert_eq!(packs.read_places("test.script"), Default::default());
     }
 }

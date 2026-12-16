@@ -10,8 +10,11 @@
 //! maps are just downloaded again on the next visit.
 //!
 //! Entries are grouped into areas: `packs` (one for every zone the page
-//! reaches), `maps/<zone>` and `settings`. The caches check every entry they
-//! read, so a damaged one is a miss and is downloaded again.
+//! reaches), `maps/<zone>`, `settings` and `pack-data` (packs' saved data,
+//! window places and the player's look overrides, by zone and pack). The
+//! caches check every entry they read, so a damaged one is a miss and is
+//! downloaded again; a damaged entry of `pack-data` is ignored with a log
+//! line, as a damaged file is on the desktop.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -100,6 +103,15 @@ fn maps_area(server: &str) -> String {
     format!("maps/{}", oss_session::map::safe_server(server))
 }
 
+/// Packs' saved data, window places and look overrides: the player's, so
+/// never evicted, as the settings are not.
+pub(crate) const PACK_DATA: &str = "pack-data";
+
+/// The store for packs' data ([`PACK_DATA`]).
+pub(crate) fn pack_data() -> Arc<WebStore> {
+    area(PACK_DATA)
+}
+
 /// The settings area and the settings file's name in it.
 pub(crate) const SETTINGS: (&str, &str) = ("settings", "settings.toml");
 
@@ -111,7 +123,11 @@ const MAX_AGE_MS: u64 = 60 * 24 * 60 * 60 * 1000;
 /// page's storage until they are used or evicted.
 #[wasm_bindgen]
 pub fn storage_areas() -> Vec<String> {
-    let mut areas = vec!["packs".to_owned(), SETTINGS.0.to_owned()];
+    let mut areas = vec![
+        "packs".to_owned(),
+        SETTINGS.0.to_owned(),
+        PACK_DATA.to_owned(),
+    ];
     if let Some(zone) = super::zone() {
         areas.push(maps_area(&zone.server));
     }
@@ -133,7 +149,7 @@ pub fn storage_limit(allowed: f64) -> f64 {
 /// room the browser leaves for them (`allowed`, see [`storage_limit`]):
 /// indexes into those lists. Anything unused for 60 days goes, then the
 /// least recently used until packs and maps fit in 256 MiB, or what the
-/// browser allows. The settings are never dropped.
+/// browser allows. The settings and packs' data are never dropped.
 #[wasm_bindgen]
 pub fn storage_evictions(
     areas: Vec<String>,
@@ -152,7 +168,7 @@ pub fn storage_evictions(
     };
     let (mut index, mut entries) = (Vec::new(), Vec::new());
     for (i, (area, key)) in areas.iter().zip(&keys).enumerate() {
-        if area == SETTINGS.0 {
+        if area == SETTINGS.0 || area == PACK_DATA {
             continue;
         }
         index.push(i);
