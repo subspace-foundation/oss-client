@@ -129,6 +129,7 @@ fn a_replay_flies_its_recording_and_can_be_shot() {
         ship: 0,
         freq: 1,
         label: "2:replay".into(),
+        at: None,
     });
     let r = run(&arena("open"), &p, Net::default(), 60, 2, 1);
     let replay = &r.pilots[1].1;
@@ -342,4 +343,21 @@ fn a_bounce_shot_flown_in_the_simulation_hits_behind_cover() {
         });
     }
     assert!(hit, "heading {dir}");
+}
+
+/// The safe-zone regression scenario: at every skill level a brain set on a
+/// target resting in a safe zone, which it can't hurt, never presses a
+/// weapon there (that would stop it dead) and doesn't sit still in it.
+#[test]
+fn a_brain_never_fires_in_a_safe_zone_nor_sits_in_one() {
+    for skill in ["easy", "normal", "hard", "expert"] {
+        let p = pilots(&[&format!("brain,skill={skill}"), "stand,at=512:512"]);
+        let r = run(&arena("safe"), &p, Net::default(), 60, 1, 2);
+        let brain = &r.pilots[0].1;
+        assert_eq!(brain.safe_fire_ticks, 0, "{skill}: {}", r.table());
+        // under 2 s still in safety a minute
+        assert!(brain.safe_still_ticks < 2 * 200, "{skill}: {}", r.table());
+        // the target rests where it was put
+        assert!(r.pilots[1].1.safe_ticks > 0, "{skill}: {}", r.table());
+    }
 }

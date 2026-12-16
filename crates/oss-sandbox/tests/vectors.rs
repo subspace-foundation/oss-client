@@ -71,7 +71,8 @@ fn effect_json(e: &Effect) -> Json {
     match e {
         Effect::Print(s) => json!({ "print": s }),
         Effect::ChatInput(text) => json!({ "chat_input": { "text": text } }),
-        Effect::CaptureKeys => json!({ "capture_keys": {} }),
+        Effect::CaptureKeys { edit: false } => json!({ "capture_keys": {} }),
+        Effect::CaptureKeys { edit: true } => json!({ "capture_keys": { "edit": true } }),
         Effect::ReleaseKeys => json!({ "release_keys": {} }),
         Effect::Configure { base, changes } => json!({ "configure": {
             "base": base,
@@ -520,6 +521,7 @@ fn client_api(host: &Json) -> ClientApi {
         ),
         chat_open: host["chat_open"].as_bool().unwrap_or(false),
         focus_elsewhere: false,
+        capture_elsewhere: false,
     })
 }
 
@@ -797,5 +799,6 @@ fn client_pack_api() {
         "lua-client-api/widgets.json",
         "lua-client-api/sound-music.json",
         "lua-client-api/follow.json",
+        "lua-client-api/capture-edit.json",
     ]);
 }

@@ -901,6 +901,12 @@ impl Online {
             && !self.session.downloads_pending()
     }
 
+    /// The arena asked for, or `None` for whichever public one the zone picks.
+    pub fn arena_name(&self) -> Option<&str> {
+        let arena = self.reach.as_ref()?.opts.arena.as_deref()?.trim();
+        (!arena.is_empty()).then_some(arena)
+    }
+
     /// Chat the zone sent before the game screen existed, in arrival order, taken
     /// once. The game shows these as its first lines so nothing the zone said
     /// during login is lost.
@@ -1160,8 +1166,6 @@ mod tests {
         assert_eq!(Stage::Replay.after(&map), Stage::Replay);
     }
 
-    /// Sending the zone's registration form moves the way in to the arena;
-    /// with no form asked for, nothing changes.
     /// A filled-in registration form with invented answers.
     fn form() -> RegistrationForm {
         RegistrationForm {
@@ -1177,6 +1181,8 @@ mod tests {
         }
     }
 
+    /// Sending the zone's registration form moves the way in to the arena;
+    /// with no form asked for, nothing changes.
     #[test]
     fn sending_the_registration_form_enters_the_arena() {
         let session = Session::new(SessionConfig::default(), 0, 1);

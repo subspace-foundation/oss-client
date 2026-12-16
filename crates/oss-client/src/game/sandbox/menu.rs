@@ -1158,6 +1158,44 @@ mod tests {
         );
     }
 
+    /// #416: the Bots window holds an editing capture, so the arrows, Enter
+    /// and Delete are its: they neither fly the ship nor open the chat line,
+    /// and the capture lasts. Once Esc ends it, the arrows steer again.
+    #[test]
+    fn the_bots_window_takes_the_arrows_enter_and_delete() {
+        let (mut s, mut input) = bots_menu_up();
+        input.press(Stroke::press(KeyCode::KeyE).typing('e'));
+        s.update(&mut input);
+        input.release(KeyCode::KeyE);
+        s.update(&mut input);
+        assert!(s.pack_host.edit_capture_held(), "an editing capture");
+        for key in [
+            KeyCode::ArrowLeft,
+            KeyCode::ArrowDown,
+            KeyCode::Enter,
+            KeyCode::NumpadEnter,
+            KeyCode::Delete,
+        ] {
+            input.press(Stroke::press(key));
+            s.update(&mut input);
+            assert!(!input.action_held(Action::Left), "{key:?} steers nothing");
+            assert!(!input.action_held(Action::Backward), "{key:?}");
+            assert!(!input.take_edges().contains(&Action::Multifire), "{key:?}");
+            input.release(key);
+            s.update(&mut input);
+            assert!(!s.typing(), "{key:?} opened no chat line");
+            assert!(s.pack_host.edit_capture_held(), "{key:?} kept the capture");
+        }
+        input.press(Stroke::press(KeyCode::Escape));
+        s.update(&mut input);
+        input.release(KeyCode::Escape);
+        s.update(&mut input);
+        assert!(!s.pack_host.capture_held(), "Esc ends it");
+        input.press(Stroke::press(KeyCode::ArrowLeft));
+        s.update(&mut input);
+        assert!(input.action_held(Action::Left), "the arrows steer again");
+    }
+
     /// #407: a click on the Bots row does what Esc then E does.
     #[test]
     fn a_click_on_a_pack_row_opens_that_pack() {

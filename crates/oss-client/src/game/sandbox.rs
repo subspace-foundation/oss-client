@@ -1449,6 +1449,7 @@ impl Sandbox {
         // is on". The chat line's rule already draws exactly that line between
         // the two kinds of key, so the menu borrows it.
         input.set_typing(self.menu || self.typing() || self.pack_host.capture_held());
+        input.set_editing(self.pack_host.edit_capture_held());
         // The help and the ticker show the player's own keys, so they read the
         // live table. Copied only while one of them is on, the only time
         // anything looks at it.

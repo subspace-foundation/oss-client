@@ -1,5 +1,5 @@
 ---@meta
--- lua-client-api 0.14.0
+-- lua-client-api 0.17.1
 --
 -- The client pack API, for editors: stubs for the Lua language server
 -- (LuaLS) that give completion and hover docs. The client provides the real
@@ -73,6 +73,11 @@ function on_commands() end
 
 --- What `oss.settings()` or `oss.can_configure()` returns changed.
 function on_settings() end
+
+--- What `oss.look()` returns changed (since 0.15.0): the keys whose value
+--- changed, in the manifest's `[[setting]]` order. Not called at load.
+---@param changed string[]
+function on_look(changed) end
 
 --- The zone answered the pack's `oss.configure`: `true`, or `false` and a
 --- reason.
@@ -214,9 +219,12 @@ function oss.bind_menu_key(key) end
 
 --- Takes the keys that type (letters, digits, Backspace, Esc) until
 --- `oss.release_keys`, Esc, four idle seconds or another key that types.
---- Only in answer to the player's own key or click.
+--- Only in answer to the player's own key or click. With `opts.edit`
+--- (since 0.17.0) also Enter, Delete and the arrow keys, which then steer
+--- nothing until the capture ends; an earlier client ignores `opts`.
+---@param opts? { edit?: boolean }
 ---@return boolean taken
-function oss.capture_keys() end
+function oss.capture_keys(opts) end
 
 --- Gives the key capture back. `true` if the pack held it.
 ---@return boolean released
@@ -227,6 +235,19 @@ function oss.release_keys() end
 ---@param asset string
 ---@return string?
 function oss.read(asset) end
+
+--- The pack's look (since 0.15.0): key to value for every look setting it
+--- loaded, each resolved from the player's override, the arena's
+--- `look.<key>`, then the default. A client before 0.15.0 has no `oss.look`.
+---@return table<string, any>
+function oss.look() end
+
+--- The path of `file` in the variant chosen for `set` (since 0.15.0), else
+--- in the set's default variant, else `nil`.
+---@param set string
+---@param file string
+---@return string?
+function oss.variant_path(set, file) end
 
 --- The zone's settings for this pack in this arena, key to value, or `nil`
 --- before they arrive. A copy.
@@ -446,6 +467,15 @@ function Draw.line(x1, y1, x2, y2, opts) end
 ---@param opts? oss.TextWidthOptions
 ---@return number
 function Draw.text_width(text, opts) end
+
+--- HUD context only (since 0.16.0): where a part of the game's own HUD is
+--- this frame, in HUD units, by its LVZ reference point name.
+--- `"energy_below"` also returns half the energy bar's width.
+---@param name string
+---@return number x
+---@return number y
+---@return number? half_width
+function Draw.ref(name) end
 
 --- API 2: the width and height of one of the pack's images in pixels, or
 --- `nil` for a path that is not one. Draws nothing.
