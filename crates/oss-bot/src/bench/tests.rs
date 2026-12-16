@@ -381,3 +381,48 @@ fn a_brain_finds_a_far_enemy_across_a_wall_within_30_s() {
     }
     assert!(found >= 9, "found in {found} of 10\n{table}");
 }
+
+/// A patrol pressed on a wall backs off and re-routes ([`Brain`]'s
+/// unsticking) instead of grinding on it: a minute of four waypoints on
+/// `pillars` (with routes and without) and `corridors` (without, so it meets
+/// a corridor wall head on). Without unsticking these hit the walls
+/// thousands of times a minute; with it, a few dozen.
+#[test]
+fn a_patrol_does_not_grind_on_walls() {
+    use crate::behave::Behaviour;
+    use oss_sim::Event;
+    use std::sync::Arc;
+    for (map, pathing) in [("pillars", true), ("pillars", false), ("corridors", false)] {
+        let a = arena(map);
+        let mut world = World::new(a.map.clone(), a.settings.clone(), 1);
+        world.add_ship(0, 0, 0);
+        world.step(&[ShipInput::default()]);
+        world.ships[0].pos = oss_sim::Pos::from_pixels(8192, 8192);
+        world.ships[0].vel = oss_sim::Vel::default();
+        let m = Arc::new(world.map.clone());
+        let grid = Arc::new(PathGrid::new(&m, a.settings.ships[0].radius_pixels()));
+        let points = vec![(8192, 8192), (8192, 8576), (7700, 8576), (8700, 7800)];
+        let mut brain = Brain::new(Behaviour::Patrol(points), None)
+            .unwrap()
+            .with_map(m, pathing.then_some(grid));
+        let (mut walls, mut reached, mut last) = (0, 0, 0);
+        for _ in 0..6000 {
+            let me = Me::from_ship(&world.ships[0], 0);
+            let input = brain.input(&me, &[]).unwrap_or_default();
+            walls += world
+                .step(&[input])
+                .iter()
+                .filter(|e| matches!(e, Event::WallBounce { .. }))
+                .count();
+            if brain.waypoint() != last {
+                reached += 1;
+                last = brain.waypoint();
+            }
+        }
+        assert!(
+            walls < 200,
+            "{map}, pathing {pathing}: {walls} wall hits in a minute"
+        );
+        assert!(reached >= 1, "{map}, pathing {pathing}: it gets somewhere");
+    }
+}
