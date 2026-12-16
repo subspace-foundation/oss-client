@@ -1436,4 +1436,72 @@ mod tests {
             assert!(i.forward && !i.backward, "tick {t}: {i:?}");
         }
     }
+
+    /// Held at `at` (going nowhere), `b` pushes on for [`STUCK_TICKS`], backs
+    /// off for [`BACK_TICKS`], then pushes on again.
+    fn backs_off_then_pushes_on(b: &mut Brain, at: &Me, what: &str) {
+        for t in 0..STUCK_TICKS - 1 {
+            let i = b.input(at, &[]).expect("input");
+            assert!(
+                i.forward && !i.backward,
+                "{what}: tick {t}: pushes on: {i:?}"
+            );
+        }
+        for t in 0..BACK_TICKS {
+            let i = b.input(at, &[]).expect("input");
+            assert!(
+                i.backward && !i.forward && !i.left && !i.right,
+                "{what}: tick {t}: backs off: {i:?}"
+            );
+        }
+        let i = b.input(at, &[]).expect("input");
+        assert!(i.forward && !i.backward, "{what}: then goes on: {i:?}");
+    }
+
+    #[test]
+    fn a_patrol_stuck_on_a_wall_backs_off_and_carries_on_to_the_same_waypoint() {
+        // A wall just east of it, at x = 8016..8032 px, and its waypoint beyond.
+        let mut m = TileMap::empty();
+        for y in 490..510 {
+            m.set(501, y, 1);
+        }
+        let m = Arc::new(m);
+        let at = me(8000.0, 8000.0, 0.25);
+        for goals in [false, true] {
+            let points = vec![(8600, 8000), (8600, 9000)];
+            let mut b = Brain::new(Behaviour::Patrol(points), None)
+                .expect("brain")
+                .with_map(m.clone(), None);
+            if goals {
+                b = b.with_goals(Some(m.clone()));
+            }
+            backs_off_then_pushes_on(&mut b, &at, &format!("patrol, goals {goals}"));
+            assert_eq!(b.waypoint(), 0, "goals {goals}: still bound for the first");
+        }
+    }
+
+    #[test]
+    fn a_guard_stuck_on_a_wall_on_its_way_home_backs_off_and_goes_home() {
+        // Its region round tile (100, 100); it is below it, facing up, with a
+        // wall just above it (tiles 95..=105 on row 186, y = 2976..2992 px).
+        let tiles: Vec<(u32, u32)> = (99..=101)
+            .flat_map(|x| (99..=101).map(move |y| (x, y)))
+            .collect();
+        let level = map_with(&[("Gate", &tiles)]);
+        let mut m = TileMap::empty();
+        for x in 95..=105 {
+            m.set(x, 186, 1);
+        }
+        let m = Arc::new(m);
+        let at = me(1608.0, 3008.0, 0.0);
+        for goals in [false, true] {
+            let mut b = Brain::new(Behaviour::Guard("Gate".into()), Some(&level))
+                .expect("brain")
+                .with_map(m.clone(), None);
+            if goals {
+                b = b.with_goals(Some(m.clone()));
+            }
+            backs_off_then_pushes_on(&mut b, &at, &format!("guard, goals {goals}"));
+        }
+    }
 }
