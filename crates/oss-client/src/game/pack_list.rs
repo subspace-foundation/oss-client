@@ -639,6 +639,7 @@ mod tests {
                 layouts: Vec::new(),
                 layout_problem: None,
                 banners: Vec::new(),
+                look: Default::default(),
             },
             entry: Some("scripts/main.lua".into()),
             files,

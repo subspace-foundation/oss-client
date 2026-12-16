@@ -195,6 +195,14 @@ pub(super) fn sound_key(pack_id: &str, generation: u32, path: &str) -> String {
     format!("pack:{pack_id}:{generation}:{path}")
 }
 
+/// Logs each problem with the pack's look (`[[variant]]`, `[[setting]]`)
+/// once, when it starts, for its author: the pack runs on its own defaults.
+fn log_look_problems(pack: &Pack) {
+    for p in pack.look().problems {
+        log::warn!("[{}] look: {}", pack.manifest.pack_id, p.message);
+    }
+}
+
 fn sounds(files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<String> {
     files.keys().filter(|p| is_sound(p)).cloned().collect()
 }
@@ -547,7 +555,8 @@ impl Packs {
             let mut old = self.list.remove(i);
             self.write_saved(&mut old, true);
         }
-        let image_sizes = oss_assets::image_sizes(&pack.files);
+        let image_sizes = oss_session::pack::image_sizes(&pack.files);
+        log_look_problems(pack);
         let api = ClientApi::new(ClientState {
             pack_idx,
             api_version: pack.manifest.api_version,
@@ -852,7 +861,8 @@ impl Packs {
                 p.fx.clear();
                 p.buttons.clear();
                 p.api2 = pack.manifest.api_version >= graphics::API_GRAPHICS;
-                p.image_sizes = oss_assets::image_sizes(&pack.files);
+                p.image_sizes = oss_session::pack::image_sizes(&pack.files);
+                log_look_problems(pack);
                 let sizes = p.image_sizes.clone();
                 p.api.update(|s| {
                     s.sounds = sounds(&pack.files);
@@ -1780,7 +1790,11 @@ impl Draw<'_> {
         }
     }
 
-    /// One of the pack's images on the GPU, uploaded the first time.
+    /// One of the pack's images on the GPU, uploaded the first time. Its
+    /// header is checked first (pack-format 0.5.0 "Image limits"): an image
+    /// over 2048 pixels a side, or one that would take the pack's decoded
+    /// images past 64 MiB, is never decoded; it draws nothing, and the log
+    /// says why once.
     fn texture(
         &self,
         images: &mut HashMap<(String, String), Option<Image>>,
@@ -1788,8 +1802,20 @@ impl Draw<'_> {
         asset: &str,
     ) -> Option<Image> {
         let key = (self.pack_id.to_string(), asset.to_string());
+        if let Some(held) = images.get(&key) {
+            return *held;
+        }
+        let held: u64 = images
+            .iter()
+            .filter(|((pack, _), _)| pack == self.pack_id)
+            .filter_map(|(_, img)| img.map(|(_, w, h)| u64::from(w) * u64::from(h) * 4))
+            .sum();
         *images.entry(key).or_insert_with(|| {
             let data = self.files.get(asset)?;
+            if let Err(why) = oss_session::pack::check_image(data, held) {
+                log::warn!("[{}] image {asset} not loaded: {why}", self.pack_id);
+                return None;
+            }
             let img = oss_assets::decode_image(data).ok()?;
             Some((
                 r.create_texture(img.width, img.height, &img.rgba),

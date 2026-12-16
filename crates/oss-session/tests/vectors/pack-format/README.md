@@ -16,6 +16,10 @@ commit `0af2ccb` (subspace-extensions#81).
 `load_layouts` operation) is from spec commit `0d92bfb`
 (subspace-extensions#146); the other files are unchanged at that commit.
 
+`look.json` and `look-values.json` (the pack-format page at 0.5.0: `[[variant]]`,
+`[[setting]]` and the `load_look` and `read_look_value` operations) are from spec
+commit `ddf34c2` (subspace-extensions#173).
+
 `archive_file` names in `archive.json` (`pack-format/<name>.zip`) resolve to
 `fixtures/<name>.zip` here. All of it is synthetic test data made for the spec.
 Refresh by copying the same files again; `tests/pack_vectors.rs` runs every case.
