@@ -48,10 +48,15 @@ pub enum Style {
     Tiny,
     /// The Fly button.
     Fly,
+    /// The arena's name over the connecting screen's warp, in spaced capitals.
+    Arena,
+    /// The connecting screen's small spaced capitals: "ENTERING" and the
+    /// ship's preparations.
+    Spaced,
 }
 
 impl Style {
-    pub const ALL: [Style; 10] = [
+    pub const ALL: [Style; 12] = [
         Style::Title,
         Style::Cover,
         Style::Heading,
@@ -62,6 +67,8 @@ impl Style {
         Style::Small,
         Style::Tiny,
         Style::Fly,
+        Style::Arena,
+        Style::Spaced,
     ];
 
     /// Size in layout pixels, Archivo's weight and width (`None` for Michroma),
@@ -78,6 +85,8 @@ impl Style {
             Style::Small => (12.5, Some((450.0, 100.0)), 0.0),
             Style::Tiny => (11.0, Some((700.0, 100.0)), 0.0),
             Style::Fly => (19.0, None, 0.14),
+            Style::Arena => (40.0, Some((800.0, 100.0)), 0.1),
+            Style::Spaced => (12.0, Some((600.0, 100.0)), 0.22),
         }
     }
 }
