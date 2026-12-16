@@ -3758,14 +3758,16 @@ end",
     /// instructions, the budget is the same on any machine. The wall-clock
     /// backstops are not asserted: on a loaded machine a call can pass its
     /// 50 ms with no change to the pack, and the runtime prints that as a
-    /// `budget` line too. The CPU time is printed by each test, for reading.
+    /// `budget` line too. (The 200 ms a second backstop prints nothing; a
+    /// pack it stops fails the tests' `is_running`.) The CPU time is printed
+    /// by each test, for reading.
     fn assert_no_overrun(packs: &Packs) {
         let console = packs.console_text();
         assert!(overruns(&console).is_empty(), "{console:?}");
     }
 
     /// The console lines [`assert_no_overrun`] refuses: every budget,
-    /// memory or error line but the wall-clock backstop's.
+    /// memory or error line but the wall-clock backstops'.
     fn overruns(console: &[String]) -> Vec<&String> {
         console
             .iter()
@@ -3774,10 +3776,15 @@ end",
             .collect()
     }
 
-    /// A call stopped by the wall-clock backstop, not by its budget: the
-    /// runtime says `budget: call took over <n> ms of wall-clock time`.
+    /// A line of a wall-clock backstop, not of a budget. Per call the
+    /// runtime says `budget: call took over <n> ms of wall-clock time`; per
+    /// second, `budget: over <n> ms of wall-clock time in one second`. The
+    /// per-second one disables the pack without a console line, but is
+    /// left out here too, should it ever be printed.
     fn is_wall_clock_backstop(line: &str) -> bool {
-        line.contains("budget: call took over ") && line.ends_with(" ms of wall-clock time")
+        line.contains("budget: ")
+            && (line.ends_with(" ms of wall-clock time")
+                || line.ends_with(" ms of wall-clock time in one second"))
     }
 
     /// The console of a pack whose `on_tick` is `source`, started with
@@ -3846,6 +3853,73 @@ end",
             "{memory:?}"
         );
         assert_eq!(overruns(&memory).len(), 1, "{memory:?}");
+
+        // The per-second caps record why they stop a pack without a console
+        // line. Their reasons, put as the console puts a call's: the wall
+        // cap's passes, the instruction cap's fails.
+        let wall = per_second_reason(oss_sandbox::Limits {
+            instructions_per_second: None,
+            call_time: None,
+            wall_per_second: Some(std::time::Duration::ZERO),
+            ..oss_sandbox::Limits::default()
+        });
+        assert_eq!(
+            wall.0,
+            Vec::<String>::new(),
+            "the per-second wall cap prints nothing"
+        );
+        assert!(
+            wall.1.ends_with("ms of wall-clock time in one second"),
+            "{wall:?}"
+        );
+        assert_eq!(
+            overruns(std::slice::from_ref(&wall.1)),
+            Vec::<&String>::new()
+        );
+
+        let per_second = per_second_reason(oss_sandbox::Limits {
+            instructions_per_second: Some(10),
+            call_time: None,
+            wall_per_second: None,
+            ..oss_sandbox::Limits::default()
+        });
+        assert!(
+            per_second.1.ends_with("over 10 instructions in one second"),
+            "{per_second:?}"
+        );
+        assert_eq!(overruns(std::slice::from_ref(&per_second.1)).len(), 1);
+
+        // Any other error still fails it.
+        let mut packs = Packs::default();
+        packs.console_error("test.limit", "could not read the pack: read error");
+        let error = packs.console_text();
+        assert_eq!(overruns(&error).len(), 1, "{error:?}");
+    }
+
+    /// Ticks a light pack started with `limits` until a per-second cap
+    /// stops it: its console, and the reason it stopped, as a console line.
+    fn per_second_reason(limits: oss_sandbox::Limits) -> (Vec<String>, String) {
+        let mut packs = Packs::default();
+        packs.test_now = Some(0);
+        packs.test_limits.insert("test.limit".into(), limits);
+        packs.start(
+            &named_pack(
+                "test.limit",
+                "function on_tick(dt) local n = 0 for i = 1, 1000 do n = n + i end end",
+            ),
+            1,
+            reserved(),
+        );
+        for i in 1..=500 {
+            packs.test_now = Some(i * 20);
+            packs.tick(0.02, None, &[], Shown::default(), None, &reserved());
+        }
+        let p = &packs.list[0];
+        let why = p.script.disabled().expect("stopped by a per-second cap");
+        (
+            packs.console_text(),
+            format!("[{}] {}: {}", p.name, why.class, why.message),
+        )
     }
 
     /// The catalogue's work ran over many steps, a slice each, not in one.
