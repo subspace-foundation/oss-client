@@ -23,6 +23,24 @@ fn files() -> BTreeMap<String, Vec<u8>> {
     BTreeMap::from([("scripts/main.lua".to_string(), std::fs::read(path).unwrap())])
 }
 
+/// The client's state, with the player's own ship from `me` (pid, name,
+/// ship and team filled in where `me` leaves them out).
+fn state(me: Player) -> ClientState {
+    ClientState {
+        pack_idx: IDX,
+        me: Some(Player {
+            pid: Some(1),
+            name: Some("Pilot".into()),
+            ship: me.ship.or(Some(1)),
+            freq: Some(0),
+            ..me
+        }),
+        arena_name: Some("Arena One".into()),
+        api_version: 1,
+        ..ClientState::default()
+    }
+}
+
 struct Run {
     script: Script<ClientApi>,
     now: u64,
@@ -35,19 +53,7 @@ impl Run {
     fn new() -> Self {
         let files = files();
         let source = files["scripts/main.lua"].clone();
-        let api = ClientApi::new(ClientState {
-            pack_idx: IDX,
-            me: Some(Player {
-                pid: Some(1),
-                name: Some("Pilot".into()),
-                ship: Some(1),
-                freq: Some(0),
-                ..Player::default()
-            }),
-            arena_name: Some("Arena One".into()),
-            api_version: 1,
-            ..ClientState::default()
-        });
+        let api = ClientApi::new(state(Player::default()));
         let limits = Limits {
             wall_per_second: None,
             call_time: None,
@@ -137,6 +143,17 @@ impl Run {
             .script
             .ui_event(&UiEvent::Click { id: id.into() }, self.now);
         self.take(&o);
+        self.run(10);
+    }
+
+    /// The player is at world pixels `(x, y)`, in ship `ship` (8 spectates).
+    fn at(&mut self, x: f64, y: f64, ship: i64) {
+        self.script.api().set_state(state(Player {
+            ship: Some(ship),
+            x: Some(x),
+            y: Some(y),
+            ..Player::default()
+        }));
         self.run(10);
     }
 
@@ -265,7 +282,7 @@ fn the_add_form_picks_a_skill_and_sends_it_last() {
     // The form keeps the last bot's fields: ship 3, team 1, "Sparrow", hard.
     r.keys(&["R", "R", "S"]);
     assert!(r.shows("expert"), "{:?}", r.texts);
-    r.keys(&["W", "1", "0", "N", "2", "0", "W", "D"]);
+    r.keys(&["W", "1", "0", "Enter", "2", "0", "W", "D"]);
     let mut want = vec![ADD_REQ, 3, 4, 1, 0, 5, 7];
     want.extend_from_slice(b"Sparrow");
     want.extend_from_slice(&[1, 10, 0, 20, 0, 4]);
@@ -619,4 +636,152 @@ fn the_set_and_remove_buttons_never_cover_a_row() {
             "{text:?} ends at {end}, Set at {sets:?}"
         );
     }
+}
+
+// --- #427: patrol points by where you are and by map square ---------------
+
+/// The patrol `ADD_REQ` for the form's defaults (a Warbird on team 0,
+/// priority 5, no name) with `route` in tiles, at the arena's level.
+fn patrol_add(route: &[(u16, u16)]) -> Vec<u8> {
+    let mut want = vec![ADD_REQ, 1, 4, 0, 0, 5, 0, route.len() as u8];
+    for (x, y) in route {
+        want.extend_from_slice(&x.to_le_bytes());
+        want.extend_from_slice(&y.to_le_bytes());
+    }
+    want.push(0);
+    want
+}
+
+/// A new patrol, its route being typed.
+fn typing_route() -> Run {
+    let mut r = open_with(&list(&[], &[]));
+    r.keys(&["A", "R", "R", "W"]);
+    assert!(r.shows("patrol"), "{:?}", r.texts);
+    r
+}
+
+/// Y adds where the player is, in tiles, in a ship and spectating; the form
+/// shows where that is while the route is typed, and follows the player.
+#[test]
+fn here_adds_the_players_own_position() {
+    let mut r = typing_route();
+    r.at(8848.0, 8976.0, 1);
+    assert!(r.shows("You: K11 (tile 553,561)"), "{:?}", r.texts);
+    r.key("Y");
+    // Spectating, somewhere else: the line follows, and Here is a button too.
+    r.at(1000.0, 15000.0, 8);
+    assert!(r.shows("You: B19 (tile 62,937)"), "{:?}", r.texts);
+    r.click("here");
+    assert!(
+        r.shows("K11 (553,561)  B19 (62,937)"),
+        "the route shows both: {:?}",
+        r.texts
+    );
+    r.keys(&["W", "D"]);
+    assert_eq!(r.sent(), vec![patrol_add(&[(553, 561), (62, 937)])]);
+}
+
+/// Without a position yet, Y says so and adds nothing.
+#[test]
+fn here_without_a_position_says_so() {
+    let mut r = typing_route();
+    assert!(r.shows("You: not known yet"), "{:?}", r.texts);
+    r.key("Y");
+    assert!(r.shows("not known"), "{:?}", r.texts);
+    r.keys(&["W", "D"]);
+    assert!(r.sent().is_empty(), "no route, no bot");
+    assert!(r.shows("A patrol needs a waypoint"), "{:?}", r.texts);
+}
+
+/// A map square is its centre tile; a tile pair still works, with Enter or
+/// Right between x and y; a square's letter ends the waypoint before it,
+/// so letters alone make a route (a client before the editing capture).
+#[test]
+fn squares_and_tile_pairs_make_waypoints() {
+    let mut r = typing_route();
+    r.keys(&[
+        "G", "7", "Enter", "5", "1", "2", "Enter", "3", "0", "0", "Enter",
+    ]);
+    r.keys(&["1", "0", "Right", "2", "0"]);
+    assert!(
+        r.shows("G7 (332,332)  K6 (512,300)  10,20"),
+        "{:?}",
+        r.texts
+    );
+    r.keys(&["Enter", "T", "2", "0", "A", "1", "W", "D"]);
+    assert_eq!(
+        r.sent(),
+        vec![patrol_add(&[
+            (332, 332),
+            (512, 300),
+            (10, 20),
+            (998, 998),
+            (25, 25)
+        ])]
+    );
+}
+
+/// Enter with nothing typed ends the route, as W does; Backspace takes the
+/// last waypoint back to be typed again.
+#[test]
+fn enter_ends_the_route_and_backspace_takes_one_back() {
+    let mut r = typing_route();
+    r.keys(&["G", "7", "Enter", "H", "1", "2", "Enter", "Backspace"]);
+    assert!(r.shows("G7 (332,332)  H12"), "{:?}", r.texts);
+    r.keys(&["Backspace", "0", "Enter", "Enter"]);
+    assert!(
+        r.shows("Route      G7 (332,332)  H10 (384,486)"),
+        "{:?}",
+        r.texts
+    );
+    assert!(!r.shows("You:"), "the route is no longer being typed");
+    r.key("D");
+    assert_eq!(r.sent(), vec![patrol_add(&[(332, 332), (384, 486)])]);
+}
+
+/// A number over 1023 says what it looks like and keeps nothing of it,
+/// rather than silently cutting it short; a square off the map says so.
+#[test]
+fn out_of_range_input_says_so() {
+    let mut r = typing_route();
+    r.keys(&["8", "1", "9", "2"]);
+    assert!(
+        r.shows("Tiles go up to 1023 (8192 looks like pixels: tile 512)"),
+        "{:?}",
+        r.texts
+    );
+    r.keys(&["5", "1", "2", "Enter", "9", "9", "9", "9"]);
+    assert!(r.shows("9999 looks like pixels: tile 624"), "{:?}", r.texts);
+    r.keys(&["4", "Enter", "G", "2", "5"]);
+    assert!(r.shows("Map squares go A-T and 1-20"), "{:?}", r.texts);
+    r.keys(&["W", "D"]);
+    // G2 stands: the 5 was refused.
+    assert_eq!(r.sent(), vec![patrol_add(&[(512, 4), (332, 76)])]);
+}
+
+/// A route holds 16 waypoints; the 17th is refused, with a reason.
+#[test]
+fn a_route_holds_sixteen_waypoints() {
+    let mut r = typing_route();
+    r.at(8848.0, 8976.0, 1);
+    for _ in 0..17 {
+        r.key("Y");
+    }
+    assert!(r.shows("up to 16 waypoints"), "{:?}", r.texts);
+    r.keys(&["W", "D"]);
+    assert_eq!(r.sent(), vec![patrol_add(&[(553, 561); 16])]);
+}
+
+/// From the arrows: Enter on the route starts typing it, and the route
+/// keeps what it had.
+#[test]
+fn the_route_is_typed_from_the_arrows() {
+    let mut r = typing_route();
+    r.keys(&["G", "7", "W"]);
+    // Up to the name and back down to the route.
+    r.keys(&["Up", "Down"]);
+    assert!(r.shows(" > Route      G7 (332,332)"), "{:?}", r.texts);
+    assert!(r.shows("Enter edit"), "{:?}", r.texts);
+    r.keys(&["Enter", "B", "2", "Enter", "Enter", "D"]);
+    assert_eq!(r.sent(), vec![patrol_add(&[(332, 332), (76, 76)])]);
 }
