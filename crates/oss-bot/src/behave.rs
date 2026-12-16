@@ -48,6 +48,9 @@ pub const HEAD_ON: f64 = 0.7;
 pub const BURN_MARGIN: f64 = 0.2;
 /// The energy a bot without aim settings keeps back, as a share of its maximum.
 const DEFAULT_RESERVE: f64 = 0.3;
+/// The most a bot adds to its fighting distance as its energy runs out below its reserve, in
+/// pixels.
+pub const LOW_ENERGY_ROOM: f64 = 240.0;
 /// Within this of the velocity it wants (pixels per second), a bot stops thrusting.
 pub const MATCHED: f64 = 30.0;
 /// The map is 1024 tiles of 16 pixels each way.
@@ -102,6 +105,8 @@ pub struct Me {
     /// arena's settings for its ship; 0 when not known.
     pub top_speed: f64,
     pub burner_speed: f64,
+    /// How fast its engine speeds it up, in pixels per second per second; 0 when not known.
+    pub thrust: f64,
 }
 
 impl Me {
@@ -122,6 +127,8 @@ impl Me {
             // Settings speeds are in pixels per 10 seconds, like the wire's.
             top_speed: f64::from(ship.stats.speed) / 10.0,
             burner_speed: f64::from(settings.maximum_speed) / 10.0,
+            // Thrust is the speed gained per 10 ms tick, in pixels per 10 seconds.
+            thrust: f64::from(ship.stats.thrust) * 10.0,
         }
     }
 
@@ -560,25 +567,18 @@ impl Brain {
     /// Fight `e`: with arms, lead aim and discipline; without, today's aim.
     fn attack(&mut self, me: &Me, e: &Other) -> ShipInput {
         let Some((arms, aim)) = &mut self.arms else {
-            return attack(me, e);
+            return attack(me, e, self.keeps_back());
         };
         let f = fire(me, e, arms, &aim.knobs, aim.error(), self.map.as_deref());
         let reserve = aim.knobs.reserve;
+        let keeps = self.keeps_back();
         let (ix, iy) = intercept(me, e);
-        let (wx, wy) = towards(me, ix, iy, CHASE_CLOSE);
+        let (wx, wy) = hold_range(me, e, ix, iy, keeps);
         let mut input = match f.heading {
             // A shot can reach it: aim first, and thrust (forward or back)
             // only when facing along the way it needs to change course anyway:
-            // backing off brakes while it keeps its aim.
-            Some(heading) => {
-                let (cx, cy) = (wx - me.vx, wy - me.vy);
-                let along = (cx.atan2(-cy) / std::f64::consts::TAU).rem_euclid(1.0);
-                let needed = cx.hypot(cy) >= MATCHED;
-                let mut i = face(me, heading, false);
-                i.forward = needed && turn(heading, along).abs() < THRUST_ARC;
-                i.backward = needed && turn(heading, along + 0.5).abs() < THRUST_ARC;
-                i
-            }
+            // backing off, in reverse, keeps its aim.
+            Some(heading) => facing(me, heading, wx, wy),
             None => fly_at(me, wx, wy, Some(bearing(me, e.x, e.y))),
         };
         input.afterburner = input.forward && burns(me, e, reserve);
@@ -629,6 +629,16 @@ impl Brain {
         self.arms
             .as_ref()
             .map_or(DEFAULT_RESERVE, |(_, a)| a.knobs.reserve)
+    }
+
+    /// The energy it keeps back in a fight, by fighting from further off as it runs low: its
+    /// reserve with goals (which retreat under it), and none without, which fight to the end.
+    fn keeps_back(&self) -> f64 {
+        if self.goals.is_some() {
+            self.reserve()
+        } else {
+            0.0
+        }
     }
 
     /// The inputs for this tick, by its goal.
@@ -1000,7 +1010,8 @@ fn in_sights(me: &Me, e: &Other) -> bool {
 fn intercept(me: &Me, e: &Other) -> (f64, f64) {
     let dist = distance(me, e.x, e.y);
     let speed = e.vx.hypot(e.vy);
-    if dist < 1.0 || speed < 1.0 {
+    // A velocity not known (NaN or infinite) is no lead.
+    if dist < 1.0 || !(speed.is_finite() && speed >= 1.0) {
         return (e.x, e.y);
     }
     let towards_me = (e.vx * (me.x - e.x) + e.vy * (me.y - e.y)) / dist;
@@ -1020,6 +1031,57 @@ fn intercept(me: &Me, e: &Other) -> (f64, f64) {
     )
 }
 
+/// Turn to `heading`, and thrust (forward or back) only when facing along the way it needs to
+/// change course to fly at velocity `(wx, wy)`.
+fn facing(me: &Me, heading: f64, wx: f64, wy: f64) -> ShipInput {
+    let (cx, cy) = (wx - me.vx, wy - me.vy);
+    let along = (cx.atan2(-cy) / std::f64::consts::TAU).rem_euclid(1.0);
+    let needed = cx.hypot(cy) >= MATCHED;
+    let mut i = face(me, heading, false);
+    i.forward = needed && turn(heading, along).abs() < THRUST_ARC;
+    i.backward = needed && turn(heading, along + 0.5).abs() < THRUST_ARC;
+    i
+}
+
+/// How fast the bot and `e` close, in pixels per second (negative as they part).
+fn closing_speed(me: &Me, e: &Other) -> f64 {
+    let dist = distance(me, e.x, e.y).max(1.0);
+    ((me.vx - e.vx) * (e.x - me.x) + (me.vy - e.vy) * (e.y - me.y)) / dist
+}
+
+/// How far from `e` a bot fights: [`CHASE_CLOSE`], plus the distance it needs to brake from
+/// the speed they close at, plus up to [`LOW_ENERGY_ROOM`] as its energy runs out below its
+/// `reserve` (a share of its maximum).
+fn fighting_distance(me: &Me, e: &Other, reserve: f64) -> f64 {
+    let closing = closing_speed(me, e);
+    let braking = if me.thrust > 0.0 && closing > 0.0 {
+        closing * closing / (2.0 * me.thrust)
+    } else {
+        0.0
+    };
+    let spent = if me.max_energy > 0.0 && reserve > 0.0 {
+        ((reserve - me.energy / me.max_energy) / reserve).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    CHASE_CLOSE + braking + spent * LOW_ENERGY_ROOM
+}
+
+/// The velocity that fights `e` from its fighting distance, flying at `(x, y)` (where it is
+/// headed): closer in when further, and backing off when nearer while they still close.
+fn hold_range(me: &Me, e: &Other, x: f64, y: f64, reserve: f64) -> (f64, f64) {
+    let keep = fighting_distance(me, e, reserve);
+    let dist = distance(me, x, y);
+    if dist < 1.0 {
+        return (0.0, 0.0);
+    }
+    if dist >= keep || closing_speed(me, e) <= 0.0 {
+        return towards(me, x, y, keep);
+    }
+    let speed = ((dist - keep) * ARRIVE_RATE).max(-CRUISE);
+    ((x - me.x) / dist * speed, (y - me.y) / dist * speed)
+}
+
 /// Whether a bot chasing `e` afterburns: when it is out of range and getting away, the
 /// afterburner is faster than the ship, and the bot has energy to spare over its `reserve`
 /// (a share of its maximum).
@@ -1032,12 +1094,19 @@ fn burns(me: &Me, e: &Other, reserve: f64) -> bool {
     opening > 0.0 && me.energy > me.max_energy * (reserve + BURN_MARGIN)
 }
 
-/// Close on an enemy, and fire when it is in front and in range.
-fn attack(me: &Me, e: &Other) -> ShipInput {
+/// Close on an enemy, and fire when it is in front and in range, keeping back `keeps` of its
+/// energy ([`fighting_distance`]).
+fn attack(me: &Me, e: &Other, keeps: f64) -> ShipInput {
     let heading = bearing(me, e.x, e.y);
     let (ix, iy) = intercept(me, e);
-    let (wx, wy) = towards(me, ix, iy, CHASE_CLOSE);
-    let mut input = fly_at(me, wx, wy, Some(heading));
+    let (wx, wy) = hold_range(me, e, ix, iy, keeps);
+    // Inside its fighting distance it keeps facing the enemy (backing off in
+    // reverse); further out it turns to fly where it needs to.
+    let mut input = if distance(me, e.x, e.y) < fighting_distance(me, e, keeps) {
+        facing(me, heading, wx, wy)
+    } else {
+        fly_at(me, wx, wy, Some(heading))
+    };
     input.afterburner = input.forward && burns(me, e, DEFAULT_RESERVE);
     input.gun = in_sights(me, e);
     input
@@ -1068,6 +1137,7 @@ mod tests {
             max_energy: 1000.0,
             top_speed: 0.0,
             burner_speed: 0.0,
+            thrust: 0.0,
         }
     }
 
@@ -1132,8 +1202,72 @@ mod tests {
                 vx: 200.0,
                 ..enemy(1, 1000.0, 1000.0)
             },
+            DEFAULT_RESERVE,
         );
         assert!(i.right && !i.left, "{i:?}");
+    }
+
+    #[test]
+    fn a_bot_backs_off_in_reverse_from_an_enemy_closing_in_still_facing_it_and_firing() {
+        // Facing an enemy 150 px up, which flies at it at 300 px/s: too fast to stop
+        // inside CHASE_CLOSE, so it thrusts backwards, keeps its heading, and fires.
+        let at = Me {
+            thrust: 150.0,
+            ..warbird(1000.0, 2000.0, 0.0)
+        };
+        let coming = Other {
+            vy: 300.0,
+            ..enemy(1, 1000.0, 1850.0)
+        };
+        assert!(fighting_distance(&at, &coming, DEFAULT_RESERVE) > 400.0);
+        let i = attack(&at, &coming, DEFAULT_RESERVE);
+        assert!(i.backward && !i.forward, "{i:?}");
+        assert!(!i.left && !i.right, "it keeps facing it: {i:?}");
+        assert!(i.gun, "{i:?}");
+        // The same enemy at rest is held at CHASE_CLOSE: no backing off from it.
+        let still = enemy(1, 1000.0, 1850.0);
+        assert_eq!(fighting_distance(&at, &still, DEFAULT_RESERVE), CHASE_CLOSE);
+        assert!(!attack(&at, &still, DEFAULT_RESERVE).backward);
+    }
+
+    #[test]
+    fn a_bot_low_on_energy_fights_from_further_off() {
+        let e = enemy(1, 1000.0, 1000.0);
+        let full = warbird(1000.0, 2000.0, 0.0);
+        let at_reserve = Me {
+            energy: 300.0,
+            ..full
+        };
+        let low = Me {
+            energy: 150.0,
+            ..full
+        };
+        let empty = Me {
+            energy: 0.0,
+            ..full
+        };
+        let d = |m: &Me| fighting_distance(m, &e, DEFAULT_RESERVE);
+        assert_eq!(d(&full), CHASE_CLOSE);
+        assert_eq!(d(&at_reserve), CHASE_CLOSE);
+        assert!(d(&low) > CHASE_CLOSE && d(&low) < d(&empty), "{}", d(&low));
+        assert_eq!(d(&empty), CHASE_CLOSE + LOW_ENERGY_ROOM);
+        // Keeping nothing back (a brain without goals), it fights as close at any energy.
+        assert_eq!(fighting_distance(&empty, &e, 0.0), CHASE_CLOSE);
+    }
+
+    #[test]
+    fn a_target_whose_velocity_is_not_known_is_not_led() {
+        let at = warbird(1000.0, 2000.0, 0.0);
+        let e = Other {
+            vx: f64::NAN,
+            ..enemy(1, 1000.0, 1000.0)
+        };
+        assert_eq!(intercept(&at, &e), (1000.0, 1000.0));
+        let e = Other {
+            vy: f64::INFINITY,
+            ..enemy(1, 1000.0, 1000.0)
+        };
+        assert_eq!(intercept(&at, &e), (1000.0, 1000.0));
     }
 
     #[test]
@@ -1155,23 +1289,23 @@ mod tests {
             vy: -200.0,
             ..enemy(1, 1000.0, 1000.0)
         };
-        let i = attack(&at, &away);
+        let i = attack(&at, &away, DEFAULT_RESERVE);
         assert!(i.forward && i.afterburner, "{i:?}");
         // Not when the enemy comes back, nor in range, nor low on energy, nor
         // when the afterburner is no faster, nor when not thrusting.
         let back = Other { vy: 200.0, ..away };
-        assert!(!attack(&at, &back).afterburner);
+        assert!(!attack(&at, &back, DEFAULT_RESERVE).afterburner);
         let near = Other { y: 1500.0, ..away };
-        assert!(!attack(&at, &near).afterburner);
+        assert!(!attack(&at, &near, DEFAULT_RESERVE).afterburner);
         let low = Me {
             energy: 450.0,
             ..at
         };
-        assert!(!attack(&low, &away).afterburner);
+        assert!(!attack(&low, &away, DEFAULT_RESERVE).afterburner);
         let unknown = me(1000.0, 2000.0, 0.0);
-        assert!(!attack(&unknown, &away).afterburner);
+        assert!(!attack(&unknown, &away, DEFAULT_RESERVE).afterburner);
         let turned = warbird(1000.0, 2000.0, 0.5);
-        let i = attack(&turned, &away);
+        let i = attack(&turned, &away, DEFAULT_RESERVE);
         assert!(!i.forward && !i.afterburner, "{i:?}");
     }
 
