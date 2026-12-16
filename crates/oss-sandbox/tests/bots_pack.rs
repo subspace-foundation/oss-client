@@ -699,7 +699,9 @@ fn here_without_a_position_says_so() {
 #[test]
 fn squares_and_tile_pairs_make_waypoints() {
     let mut r = typing_route();
-    r.keys(&["G", "7", "Enter", "5", "1", "2", "Enter", "3", "0", "0", "Enter"]);
+    r.keys(&[
+        "G", "7", "Enter", "5", "1", "2", "Enter", "3", "0", "0", "Enter",
+    ]);
     r.keys(&["1", "0", "Right", "2", "0"]);
     assert!(
         r.shows("G7 (332,332)  K6 (512,300)  10,20"),
