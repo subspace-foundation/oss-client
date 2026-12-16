@@ -48,6 +48,10 @@ pub struct Metrics {
     pub safe_ticks: u64,
     pub safe_still_ticks: u64,
     pub safe_fire_ticks: u64,
+    /// Fights in which an enemy came within its awareness, and for those,
+    /// ticks from the fight's start until one first did.
+    pub contacts: u32,
+    pub contact_ticks: u64,
 }
 
 /// Time spent thinking. It differs from run to run, so it does not count
@@ -88,6 +92,8 @@ impl Metrics {
         self.safe_ticks += o.safe_ticks;
         self.safe_still_ticks += o.safe_still_ticks;
         self.safe_fire_ticks += o.safe_fire_ticks;
+        self.contacts += o.contacts;
+        self.contact_ticks += o.contact_ticks;
     }
 
     /// Thinking time as a share of one core, per second of its ship's life:
@@ -123,6 +129,11 @@ impl Metrics {
         let n = self.dodged + self.near_hits;
         (n > 0).then(|| f64::from(self.dodged) / f64::from(n))
     }
+    /// Mean time from a fight's start to the first enemy within its
+    /// awareness, in seconds, over the fights it found one in.
+    pub fn find_s(&self) -> Option<f64> {
+        (self.contacts > 0).then(|| self.contact_ticks as f64 / 100.0 / f64::from(self.contacts))
+    }
     /// Mean measured reaction, in milliseconds.
     pub fn reaction_ms(&self) -> Option<f64> {
         (self.reactions > 0).then(|| self.reaction_ticks as f64 * 10.0 / f64::from(self.reactions))
@@ -143,7 +154,7 @@ impl Report {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "{} fight(s) of {} s\n{:<16} {:>5} {:>5} {:>5} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6} {:>7} {:>5}",
+            "{} fight(s) of {} s\n{:<16} {:>5} {:>5} {:>5} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6} {:>7} {:>5} {:>6} {:>5}",
             self.fights,
             self.seconds,
             "pilot",
@@ -166,7 +177,9 @@ impl Report {
             "bounce",
             "safe s",
             "still s",
-            "sfire"
+            "sfire",
+            "find s",
+            "found"
         );
         let opt = |v: Option<f64>, scale: f64, prec: usize| {
             v.map_or("-".to_string(), |v| format!("{:.prec$}", v * scale))
@@ -174,7 +187,7 @@ impl Report {
         for (label, m) in &self.pilots {
             let _ = writeln!(
                 out,
-                "{:<16} {:>5} {:>5} {:>5.2} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8.1} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6.1} {:>7.1} {:>5}",
+                "{:<16} {:>5} {:>5} {:>5.2} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8.1} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6.1} {:>7.1} {:>5} {:>6} {:>5}",
                 label,
                 m.kills,
                 m.deaths,
@@ -196,6 +209,8 @@ impl Report {
                 m.safe_ticks as f64 / 100.0,
                 m.safe_still_ticks as f64 / 100.0,
                 m.safe_fire_ticks,
+                opt(m.find_s(), 1.0, 1),
+                m.contacts,
             );
         }
         out
@@ -223,6 +238,8 @@ mod tests {
             near_hits: 1,
             reaction_ticks: 90,
             reactions: 3,
+            contacts: 2,
+            contact_ticks: 1000,
             ..Default::default()
         };
         assert_eq!(m.kd(), 1.5);
@@ -232,10 +249,16 @@ mod tests {
         assert_eq!(m.first_hit_s(), Some(1.5));
         assert_eq!(m.dodge_rate(), Some(0.75));
         assert_eq!(m.reaction_ms(), Some(300.0));
+        assert_eq!(m.find_s(), Some(5.0));
         let none = Metrics::default();
         assert_eq!(
-            (none.accuracy(), none.dodge_rate(), none.reaction_ms()),
-            (None, None, None)
+            (
+                none.accuracy(),
+                none.dodge_rate(),
+                none.reaction_ms(),
+                none.find_s()
+            ),
+            (None, None, None, None)
         );
         let mut sum = m.clone();
         sum.add(&m);

@@ -12,9 +12,14 @@ const C: i32 = 512;
 /// The built-in maps the ladder fights on, by name.
 pub const NAMES: [&str; 4] = ["open", "pillars", "corridors", "bounce"];
 /// Built-in maps for one scenario each, not fought on by the ladder.
-pub const SCENARIOS: [&str; 1] = ["safe"];
+pub const SCENARIOS: [&str; 2] = ["safe", "find"];
 /// The safe patch in the `safe` map: tiles this far from the centre each way.
 pub const SAFE_HALF: i32 = 6;
+/// The `find` room: tiles from the centre each way, and its dividing wall's
+/// column and top end.
+pub const FIND_HALF: i32 = 128;
+pub const FIND_WALL_X: i32 = C + 16;
+pub const FIND_WALL_TOP: i32 = C - 40;
 
 /// A built-in map: the tiles, and where ships spawn (centre and radius, in tiles).
 pub struct Built {
@@ -31,12 +36,17 @@ pub struct Built {
 /// - `bounce`: a room 48 tiles across with an open cross in the middle, where ships and shots
 ///   meet the walls all the time;
 /// - `safe`: the `open` room with a safe zone 12 tiles across in the middle (a pilot placed
-///   there with `at=512:512` rests where it can't be hurt), for bots and safe zones.
+///   there with `at=512:512` rests where it can't be hurt), for bots and safe zones;
+/// - `find`: a room 256 tiles across (4096 pixels: far beyond a bot's awareness),
+///   split from its bottom wall most of the way up by a wall, so two pilots placed
+///   either side low down (`at=416:600` and `at=624:600`) are 3600 pixels apart in a
+///   straight line and further to fly, round the wall's top: for finding an enemy.
 pub fn built(name: &str) -> Option<Built> {
     let mut map = TileMap::empty();
     let half = match name {
         "bounce" => 24,
         "open" | "pillars" | "corridors" | "safe" => 64,
+        "find" => FIND_HALF,
         _ => return None,
     };
     room(&mut map, half);
@@ -78,6 +88,13 @@ pub fn built(name: &str) -> Option<Built> {
                 }
             }
         }
+        "find" => fill(
+            &mut map,
+            FIND_WALL_X,
+            FIND_WALL_TOP,
+            FIND_WALL_X,
+            C + FIND_HALF,
+        ),
         _ => {}
     }
     let spawn = if name == "bounce" { 14 } else { 24 };
@@ -118,8 +135,9 @@ mod tests {
             // left far behind, every way.
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let hit = (1..200).find(|k| b.map.is_solid(cx + dx * k, cy + dy * k));
+                let room = if *name == "find" { FIND_HALF } else { 64 };
                 assert!(
-                    hit.is_some_and(|k| k <= 64),
+                    hit.is_some_and(|k| k <= room),
                     "{name}: closed towards {dx},{dy}"
                 );
             }
@@ -129,6 +147,15 @@ mod tests {
         let safe = built("safe").unwrap().map;
         assert_eq!(safe.get(C, C), oss_sim::tile::SAFE);
         assert_eq!(safe.get(C + SAFE_HALF, C), 0, "the zone ends");
+        let find = built("find").unwrap().map;
+        assert!(
+            find.is_solid(FIND_WALL_X, 600),
+            "the wall divides the room low down"
+        );
+        assert!(
+            !find.is_solid(FIND_WALL_X, FIND_WALL_TOP - 1),
+            "and ends below the top"
+        );
     }
 
     #[test]

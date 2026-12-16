@@ -139,7 +139,8 @@ The same seed gives the same fights.
                       dodge_ms, dodge_candidates, goals=on|off and
                       pathing=on|off (bounces is an aim setting).
   --map <map>         open (default), pillars, corridors, bounce, safe (open
-                      with a safe zone in the middle), or a .lvl
+                      with a safe zone in the middle), find (a large room
+                      split by a wall, to find an enemy across), or a .lvl
   --conf <file>       Arena settings from a zone's .conf (default: the
                       simulation's own)
   --seconds <s>       Each fight's length (default 60)
@@ -665,6 +666,11 @@ pub fn fight(
                         f64::from(a.x - b.x).hypot(f64::from(a.y - b.y)) <= view
                     }
                 });
+            // The first contact of the fight.
+            if in_view && metrics[i].contacts == 0 {
+                metrics[i].contacts = 1;
+                metrics[i].contact_ticks = u64::from(t);
+            }
             if in_view && !d.enemies_in_view && d.was_blind {
                 d.seen_since = Some(t);
             }
@@ -800,6 +806,7 @@ fn pilot_input(
             perception.advance(now_ms);
             let me = Me::from_ship(ship, ship.freq as i16);
             let others = perception.others(me.x, me.y, me.freq, now_ms);
+            brain.set_radar(perception.radar(me.freq, now_ms));
             let blind = brain
                 .clone()
                 .input(&me, &[])

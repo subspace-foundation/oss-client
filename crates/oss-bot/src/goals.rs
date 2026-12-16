@@ -91,6 +91,10 @@ pub struct Situation<'a> {
     pub threat: bool,
     /// The map, for line of sight.
     pub map: Option<&'a TileMap>,
+    /// How far it would fly to each target round the walls, by pid
+    /// ([`crate::path::PathGrid::lengths`]); `None` for one it can't reach.
+    /// A target not listed is as far as in a straight line.
+    pub reach: &'a [(i16, Option<f64>)],
 }
 
 impl Situation<'_> {
@@ -134,9 +138,19 @@ impl Situation<'_> {
             .is_none_or(|m| clear(m, (self.me.x, self.me.y), (o.x, o.y)))
     }
 
-    /// How good a target `o` is.
+    /// How far it would fly to `o`: round the walls, when it knows.
+    fn flying_distance(&self, o: &Other) -> f64 {
+        match self.reach.iter().find(|(pid, _)| *pid == o.pid) {
+            Some((_, Some(d))) => d.max(self.distance(o)),
+            Some((_, None)) => f64::INFINITY,
+            None => self.distance(o),
+        }
+    }
+
+    /// How good a target `o` is. Nearer is better, by how far it would fly
+    /// there: someone close behind a wall is further than they look.
     fn target_score(&self, o: &Other) -> f64 {
-        let near = 1.0 - (self.distance(o) / NEAR_PX).min(1.0);
+        let near = 1.0 - (self.flying_distance(o) / NEAR_PX).min(1.0);
         // An unknown energy counts as middling.
         let low = o
             .energy
@@ -382,6 +396,7 @@ mod tests {
             shot_damage: 200.0,
             threat: false,
             map,
+            reach: &[],
         }
     }
 
@@ -483,6 +498,31 @@ mod tests {
             situation(&m, &pair, None).target(None).map(|o| o.pid),
             Some(2)
         );
+    }
+
+    #[test]
+    fn the_nearer_target_is_the_one_nearer_to_fly_to() {
+        let m = me(1000.0);
+        // Alike but for where they are: 300 px straight, and 600 px.
+        let close = enemy(2, 8300.0, 8000.0, Some(1000.0));
+        let open = enemy(3, 7400.0, 8000.0, Some(1000.0));
+        let pair = [close, open];
+        let straight = situation(&m, &pair, None);
+        assert_eq!(straight.target(None).map(|o| o.pid), Some(2));
+        // Behind a wall, the close one is 1100 px of flying away.
+        let reach = [(2, Some(1100.0)), (3, Some(600.0))];
+        let walled = Situation {
+            reach: &reach,
+            ..situation(&m, &pair, None)
+        };
+        assert_eq!(walled.target(None).map(|o| o.pid), Some(3));
+        // One it can't reach at all is no target while another is.
+        let reach = [(2, None), (3, Some(600.0))];
+        let sealed = Situation {
+            reach: &reach,
+            ..situation(&m, &pair, None)
+        };
+        assert_eq!(sealed.target(None).map(|o| o.pid), Some(3));
     }
 
     #[test]

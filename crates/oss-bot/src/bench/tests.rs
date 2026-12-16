@@ -361,3 +361,23 @@ fn a_brain_never_fires_in_a_safe_zone_nor_sits_in_one() {
         assert!(r.pilots[1].1.safe_ticks > 0, "{skill}: {}", r.table());
     }
 }
+
+/// The `find` scenario: a brain at `normal` and a target weaving in place
+/// 3600 px away across a wall, far beyond its awareness. Hunting by radar,
+/// it comes within its awareness of the target within 30 s in nine fights
+/// out of ten (a random walk, before, seldom did).
+#[test]
+fn a_brain_finds_a_far_enemy_across_a_wall_within_30_s() {
+    let p = pilots(&["brain,skill=normal,at=416:600", "probe:weave,at=624:600"]);
+    let mut found = 0;
+    let mut table = String::new();
+    for seed in 1..=10 {
+        let r = run(&arena("find"), &p, Net::default(), 30, seed, 1);
+        let brain = &r.pilots[0].1;
+        if brain.contacts > 0 {
+            found += 1;
+        }
+        table += &r.table();
+    }
+    assert!(found >= 9, "found in {found} of 10\n{table}");
+}
