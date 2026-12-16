@@ -41,6 +41,18 @@ const fn hex(rgb: u32) -> [f32; 4] {
 /// way in.
 const STEADY: f32 = 0.05;
 
+/// How fast the tunnel runs when the line shows `shown` of the way in:
+/// cruising at first, faster as the way in gets on. With motion `reduced`
+/// it runs slow and steady instead: it does not speed up, and only the
+/// words and the line say how far the way in has got.
+fn tunnel_speed(shown: f32, reduced: bool) -> f32 {
+    if reduced {
+        STEADY
+    } else {
+        0.12 + 0.9 * shown * shown
+    }
+}
+
 /// How long one of the ship's preparations stays up while its step lasts,
 /// and at least, when the step moves on sooner, in seconds.
 const PHRASE_EVERY: f32 = 2.6;
@@ -321,11 +333,6 @@ impl Warp {
         self.said.push(text);
     }
 
-    /// Cruising at first, faster as the way in gets on.
-    fn speed(&self) -> f32 {
-        0.12 + 0.9 * self.shown * self.shown
-    }
-
     /// Draws the screen at `t` seconds since it opened.
     pub fn draw(
         &mut self,
@@ -338,14 +345,7 @@ impl Warp {
         let dt = self.last.map_or(0.0, |l| (t - l).clamp(0.0, 0.05));
         self.last = Some(t);
         self.advance(net, t, dt);
-        // With motion reduced the tunnel runs slow and steady: it does not
-        // speed up, and only the words and the line say how far the way in
-        // has got.
-        let v = if crate::game::banner_seq::reduced_motion() {
-            STEADY
-        } else {
-            self.speed()
-        };
+        let v = tunnel_speed(self.shown, crate::game::banner_seq::reduced_motion());
         let (vw, vh) = (c.view_w, c.view_h);
         c.rect(r, 0.0, 0.0, vw, vh, BACKGROUND);
         let (cx, cy) = (vw / 2.0, vh / 2.0);
@@ -578,6 +578,24 @@ impl Lettering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With motion reduced the tunnel keeps one slow speed all the way in;
+    /// without, it starts at a cruise and rises with the line.
+    #[test]
+    fn reduced_motion_keeps_the_tunnel_at_one_slow_speed() {
+        let steps: Vec<f32> = (0..=20).map(|i| i as f32 / 20.0).collect();
+        for &shown in &steps {
+            assert_eq!(tunnel_speed(shown, true), STEADY, "reduced, at {shown}");
+        }
+        let full: Vec<f32> = steps.iter().map(|&s| tunnel_speed(s, false)).collect();
+        for pair in full.windows(2) {
+            assert!(pair[1] > pair[0], "rises with the line: {full:?}");
+        }
+        assert!(
+            full[0] > STEADY,
+            "the reduced speed is slower than the cruise"
+        );
+    }
 
     #[test]
     fn the_steps_share_the_line_in_order_and_fill_it() {
