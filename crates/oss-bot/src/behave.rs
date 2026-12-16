@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use crate::aim::{Aim, AimKnobs, Arms, fire};
 use crate::goals::{CHOOSE_TICKS, Goal, SHIP_RADIUS, Situation, retreat_point, sight_spot};
-use crate::path::{CELL_PX, PathGrid, flyable, next_visible};
+use crate::path::{CELL_PX, PathGrid, crosses_safe, flyable, next_visible};
+use crate::safety::{exit, hold_fire, safe_at};
 use oss_formats::RegionBitmap;
 use oss_sim::{ShipInput, TileMap};
 
@@ -279,7 +280,11 @@ impl Brain {
             return (x, y);
         };
         let at = (me.x, me.y);
-        if flyable(map, at, (x, y), SHIP_RADIUS) {
+        // Straight there, unless that crosses a safe zone it is neither in
+        // nor bound for: then the route, which goes round when it can.
+        let detour =
+            crosses_safe(map, at, (x, y)) && !safe_at(map, me.x, me.y) && !safe_at(map, x, y);
+        if !detour && flyable(map, at, (x, y), SHIP_RADIUS) {
             nav.route.clear();
             return (x, y);
         }
@@ -541,7 +546,37 @@ impl Brain {
 
     /// The inputs for this tick; `None` when the bot is to roam (a chasing bot with no enemy
     /// in the arena), which the caller flies as its random walk.
+    ///
+    /// With a map that has safe zones ([`crate::safety`]): an enemy in a safe
+    /// tile, who can't be hurt there, is not a target; a bot in a safe tile
+    /// with an enemy to go after flies out by the nearest way first (a
+    /// patrol keeps its route, which a waypoint may put inside); and it
+    /// never fires in a safe tile, or on the tick it enters one.
     pub fn input(&mut self, me: &Me, others: &[Other]) -> Option<ShipInput> {
+        let map = self
+            .map
+            .clone()
+            .or_else(|| self.goals.as_ref().and_then(|g| g.map.clone()));
+        let Some(map) = map else {
+            return self.decide(me, others);
+        };
+        let seen: Vec<Other> = others
+            .iter()
+            .filter(|o| o.freq == me.freq || !safe_at(&map, o.x, o.y))
+            .copied()
+            .collect();
+        let leave = safe_at(&map, me.x, me.y)
+            && !matches!(self.behaviour, Behaviour::Patrol(_))
+            && seen.iter().any(|o| o.freq != me.freq);
+        let chosen = match leave.then(|| exit(&map, me.x, me.y)).flatten() {
+            Some((x, y)) => Some(self.go(me, x, y)),
+            None => self.decide(me, &seen),
+        };
+        chosen.map(|i| hold_fire(&map, me.x, me.y, me.vx, me.vy, i))
+    }
+
+    /// [`Brain::input`] without the safe-zone rules.
+    fn decide(&mut self, me: &Me, others: &[Other]) -> Option<ShipInput> {
         if self.goals.is_none() {
             return self.plain_input(me, others);
         }
@@ -965,5 +1000,67 @@ mod tests {
             .input(&me(1608.0, 2000.0, 0.0), &[enemy(3, 1608.0, 1600.0)])
             .expect("input");
         assert!(i.gun && i.forward, "{i:?}");
+    }
+
+    /// An open map with safe tiles 500..520 each way (pixels 8000..8320).
+    fn safe_square() -> Arc<TileMap> {
+        let mut m = TileMap::empty();
+        for y in 500..520 {
+            for x in 500..520 {
+                m.set(x, y, oss_sim::tile::SAFE);
+            }
+        }
+        Arc::new(m)
+    }
+
+    #[test]
+    fn an_enemy_in_a_safe_zone_is_not_a_target() {
+        let mut b = Brain::new(Behaviour::Chase, None)
+            .expect("brain")
+            .with_map(safe_square(), None);
+        let up = me(6000.0, 8160.0, 0.0);
+        let resting = enemy(2, 8160.0, 8160.0); // to the right, in the zone
+        let outside = enemy(3, 3500.0, 8160.0); // further, to the left
+        let i = b.input(&up, &[resting, outside]).expect("input");
+        assert!(i.left && !i.right, "turns to the one it can hurt: {i:?}");
+        // Only the resting one: nothing to fight, so it roams.
+        assert_eq!(b.input(&up, &[resting]), None);
+    }
+
+    #[test]
+    fn a_bot_in_a_safe_zone_with_an_enemy_outside_flies_out_by_the_nearest_way() {
+        let mut b = Brain::new(Behaviour::Chase, None)
+            .expect("brain")
+            .with_map(safe_square(), None);
+        // Three tiles in from the west edge; the enemy is far to the east.
+        let (x, y) = (503.0 * 16.0 + 8.0, 510.0 * 16.0 + 8.0);
+        let far_east = enemy(2, 12000.0, y);
+        let i = b.input(&me(x, y, 0.0), &[far_east]).expect("input");
+        assert!(i.left && !i.right, "turns west, to the way out: {i:?}");
+        let i = b.input(&me(x, y, 0.75), &[far_east]).expect("input");
+        assert!(i.forward && !i.gun, "and flies out, holding fire: {i:?}");
+    }
+
+    #[test]
+    fn a_bot_never_fires_in_a_safe_zone() {
+        // On the zone's east edge, facing an enemy just outside, in range.
+        let (x, y) = (519.0 * 16.0 + 8.0, 510.0 * 16.0 + 8.0);
+        let target = enemy(2, x + 300.0, y);
+        let mut chase = Brain::new(Behaviour::Chase, None)
+            .expect("brain")
+            .with_map(safe_square(), None);
+        let i = chase.input(&me(x, y, 0.25), &[target]).expect("input");
+        assert!(!i.gun && !i.bomb, "{i:?}");
+        // A patrol keeps its route through the zone, and holds fire there too.
+        let mut patrol = Brain::new(Behaviour::Patrol(vec![(9000, y as i32)]), None)
+            .expect("brain")
+            .with_map(safe_square(), None);
+        let i = patrol.input(&me(x, y, 0.25), &[target]).expect("input");
+        assert!(!i.gun && !i.bomb, "{i:?}");
+        // Out of the zone, the same shot is taken.
+        let i = chase
+            .input(&me(x + 100.0, y, 0.25), &[enemy(2, x + 400.0, y)])
+            .expect("input");
+        assert!(i.gun, "{i:?}");
     }
 }

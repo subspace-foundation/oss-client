@@ -122,6 +122,7 @@ globalThis.ossLoadingStage = (stage, detail, percent) => {
 | `enter` | logged in, or the zone's registration form sent: entering the arena |
 | `download` | the arena's map and LVZ files are being fetched (`percent` rises) or read from the cache |
 | `prompt` | the zone waits on a question shown over the game (creating the name, its registration form): take the loading screen down until another stage comes |
+| `replay` | a recording is being played back instead of a zone |
 | `playing` | in the arena (`detail` empty, `percent` 100): take the loading screen down |
 
 `detail` is the line the game's own connecting screen shows ("Logging in...", "Downloading

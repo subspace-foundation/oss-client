@@ -8,7 +8,9 @@
 //! the next, so a thin wall is not crossed), and a bot steers to the furthest point of the route it can fly
 //! to straight ([`next_visible`]), so its course is smooth. Doors and bricks
 //! are not on the grid: it only routes, and the look-ahead
-//! ([`crate::dodge`]) has them.
+//! ([`crate::dodge`]) has them. A cell with a safe tile in it costs more to
+//! enter ([`SAFE_STEP`]), so a route goes round a safe zone when the way
+//! round isn't much longer, and through it only when it must.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -23,12 +25,17 @@ pub const CELL_PX: f64 = (CELL_TILES * 16) as f64;
 pub const CELLS: i32 = 1024 / CELL_TILES;
 /// The most cells A* looks at for one route.
 pub const MAX_EXPANDED: usize = 40_000;
+/// What entering a cell with a safe tile in it adds to a route, in tenths of
+/// a cell: as much as four more cells of open space.
+pub const SAFE_STEP: u32 = 40;
 
 /// Which cells a ship can pass, and where in each it fits.
 #[derive(Debug, Clone)]
 pub struct PathGrid {
     /// For each cell, a spot (pixels) a ship fits at, if any.
     spots: Vec<Option<(f32, f32)>>,
+    /// For each cell, whether a tile in it is safe.
+    safe: Vec<bool>,
     map: TileMap,
     radius: i32,
 }
@@ -62,8 +69,19 @@ impl PathGrid {
                 })
             })
             .collect();
+        let safe = (0..CELLS * CELLS)
+            .map(|i| {
+                let (cx, cy) = (i % CELLS, i / CELLS);
+                (0..CELL_TILES).any(|ty| {
+                    (0..CELL_TILES).any(|tx| {
+                        map.get(cx * CELL_TILES + tx, cy * CELL_TILES + ty) == oss_sim::tile::SAFE
+                    })
+                })
+            })
+            .collect();
         Self {
             spots,
+            safe,
             map: map.clone(),
             radius,
         }
@@ -155,7 +173,12 @@ impl PathGrid {
                 {
                     continue;
                 }
-                let step = if dx != 0 && dy != 0 { 14 } else { 10 };
+                let step = if dx != 0 && dy != 0 { 14 } else { 10 }
+                    + if self.safe[index(nx, ny)] {
+                        SAFE_STEP
+                    } else {
+                        0
+                    };
                 let ng = g + step;
                 let ni = index(nx, ny);
                 if ng < cost[ni] {
@@ -184,6 +207,16 @@ impl PathGrid {
         points.push(to);
         Some(points)
     }
+}
+
+/// Whether the straight line from `a` to `b` (pixels) passes through a safe
+/// tile, checked every 8 pixels.
+pub fn crosses_safe(map: &TileMap, a: (f64, f64), b: (f64, f64)) -> bool {
+    let steps = ((b.0 - a.0).hypot(b.1 - a.1) / 8.0).ceil().max(1.0) as i32;
+    (0..=steps).any(|i| {
+        let t = f64::from(i) / f64::from(steps);
+        crate::safety::safe_at(map, a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+    })
 }
 
 /// Whether a ship of half-size `radius` can fly straight from `a` to `b`
@@ -272,5 +305,36 @@ mod tests {
         ));
         assert!(grid.route((8000.0, 8000.0), (9000.0, 9000.0)).is_none());
         assert!(grid.route((8000.0, 8000.0), (8050.0, 8100.0)).is_some());
+    }
+
+    #[test]
+    fn a_route_goes_round_a_safe_zone_but_through_one_it_must_cross() {
+        // Safe tiles 500..520 each way (pixels 8000..8320), open round them.
+        let mut map = TileMap::empty();
+        for y in 500..520 {
+            for x in 500..520 {
+                map.set(x, y, oss_sim::tile::SAFE);
+            }
+        }
+        let g = PathGrid::new(&map, 14);
+        let (from, to) = ((7800.0, 8160.0), (8520.0, 8160.0));
+        assert!(crosses_safe(&map, from, to));
+        let r = g.route(from, to).expect("a way");
+        let mut at = from;
+        for &p in &r {
+            assert!(!crosses_safe(&map, at, p), "{at:?} -> {p:?} in {r:?}");
+            at = p;
+        }
+        // In a closed corridor through it, the only way is through: still found.
+        for x in 480..=540 {
+            map.set(x, 499, 1);
+            map.set(x, 520, 1);
+        }
+        for y in 499..=520 {
+            map.set(480, y, 1);
+            map.set(540, y, 1);
+        }
+        let g = PathGrid::new(&map, 14);
+        assert!(g.route((7800.0, 8160.0), (8520.0, 8160.0)).is_some());
     }
 }

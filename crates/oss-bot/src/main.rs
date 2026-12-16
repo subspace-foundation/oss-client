@@ -275,8 +275,10 @@ const PASSWORD_ENV: &str = "OSS_BOT_PASSWORD";
 /// How long a `--no-packs` bot that the zone listed a required pack waits
 /// to enter its arena after logging in before it takes the zone to be
 /// holding it for that pack, and leaves. Entry normally takes well under a
-/// second; a zone holds a client that never asks for a required pack for
-/// `Extensions:PackWaitSeconds` (30 by default, 0 for ever).
+/// second. oss-server holds a client that was listed a required pack and
+/// never asks for it for `Extensions:PackWaitSeconds` (30 by default); at 0
+/// it holds such a client for ever. (Its 30 s fallback at 0 is only for a
+/// pack the zone hasn't announced yet, which isn't this case.)
 const PACK_HOLD_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Whether a bot should give up on entering: it runs no packs, the zone
@@ -1277,6 +1279,14 @@ impl Bot {
                     m.input(t, opts.fire_every)
                 }
                 (None, None) => behave::roam(t, r),
+            };
+            // Whatever its brain, dodger or random walk chose, a bot never
+            // fires in a safe zone: that stops it dead (oss_bot::safety).
+            let input = if opts.manoeuvre.is_none() {
+                let me = behave::Me::from_ship(&world.ships[0], freq);
+                oss_bot::safety::hold_fire(&world.map, me.x, me.y, me.vx, me.vy, input)
+            } else {
+                input
             };
             if opts
                 .manoeuvre
