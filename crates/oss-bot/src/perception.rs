@@ -1042,6 +1042,8 @@ mod tests {
             freq: 0,
             energy: 1000.0,
             max_energy: 1000.0,
+            top_speed: 0.0,
+            burner_speed: 0.0,
         };
         // An enemy to the right, reported at 0 and 500 ms.
         let stream = [(0, pos(8400, 8000, 0, 0)), (500, pos(8400, 8000, 0, 0))];
