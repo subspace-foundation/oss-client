@@ -43,6 +43,7 @@ class Fake:
     def __init__(self, fail=None):
         self.requests = []
         self.fail = fail
+        self.redirect = None
         fake = self
 
         class H(BaseHTTPRequestHandler):
@@ -59,6 +60,12 @@ class Fake:
                 fake.requests.append((method, self.path, {k.lower(): v for k, v in self.headers.items()}, body))
                 if fake.fail:
                     return self.answer(fake.fail[0], fake.fail[1].encode())
+                if fake.redirect:
+                    self.send_response(302)
+                    self.send_header("Location", fake.redirect + self.path.removeprefix("/v1"))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
                 if method == "GET" and self.path == "/v1/voices":
                     voices = [{"name": "Someone Else", "voice_id": "other"}, {"name": "Vet Pilot 1", "voice_id": VOICE_ID}]
                     return self.answer(200, json.dumps({"voices": voices}).encode())
@@ -180,6 +187,90 @@ class TakesTest(unittest.TestCase):
         self.assertIn("no voice named 'Nobody'", r.stderr)
         r = run([str(self.out), "--only", "zz", "--api", self.fake.url], key=FAKE_KEY)
         self.assertIn("no such phrase: zz", r.stderr)
+
+
+class ApiFlagTest(unittest.TestCase):
+    """--api takes only ElevenLabs or this machine, so the key can't go elsewhere."""
+
+    REFUSED = [
+        "http://example.com/v1",
+        "https://api.elevenlabs.io.example.com/v1",
+        "http://127.0.0.1.example.com/v1",
+        "http://localhost.example.com/v1",
+        "http://127.0.0.1@example.com/v1",
+        "http://localhost:80@example.com/v1",
+        "http://user:pw@127.0.0.1/v1",
+        "http://127.0.0.2/v1",
+        "http://0.0.0.0/v1",
+        "http://[::2]/v1",
+        "ftp://127.0.0.1/v1",
+        "file:///etc/hosts",
+        "http://127.0.0.1:notaport/v1",
+        "127.0.0.1/v1",
+        "http://127.1/v1",
+        "http://localhost./v1",
+        "http://127.0.0.1./v1",
+        "http://[::ffff:127.0.0.1]/v1",
+    ]
+    ACCEPTED = [
+        "https://api.elevenlabs.io/v1",
+        "https://api.elevenlabs.io/v1/",
+        "http://127.0.0.1:8123/v1",
+        "https://127.0.0.1/v1",
+        "http://localhost:8123/v1",
+        "http://[::1]:8123/v1",
+        "http://LOCALHOST:8123/v1",
+    ]
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.out = Path(self.tmp.name) / "takes"
+        self.fake = Fake()
+
+    def tearDown(self):
+        self.fake.close()
+        self.tmp.cleanup()
+
+    def test_other_hosts_are_refused_by_parsing(self):
+        for url in self.REFUSED:
+            with self.subTest(url=url), self.assertRaises(SystemExit) as e:
+                takes_mod.check_api(url)
+            self.assertIn("--api is for local tests only", str(e.exception))
+        for url in self.ACCEPTED:
+            with self.subTest(url=url):
+                self.assertEqual(takes_mod.check_api(url), url)
+
+    def test_a_refused_url_stops_before_the_key_is_read_or_sent(self):
+        port = self.fake.server.server_address[1]
+        # The trailing-dot and IPv4-mapped forms name this machine, and the dotted
+        # ones would reach the fake server, so a loose check would send the key.
+        for url in [f"http://127.0.0.1@localhost.example.com:{port}/v1", "http://127.0.0.1.example.com/v1",
+                    f"http://127.0.0.1.:{port}/v1", f"http://localhost.:{port}/v1",
+                    f"http://[::ffff:127.0.0.1]:{port}/v1", f"http://127.1:{port}/v1"]:
+            with self.subTest(url=url):
+                r = run([str(self.out), "--only", "gy", "--api", url], key=FAKE_KEY)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("--api is for local tests only", r.stderr)
+                self.assertNotIn(FAKE_KEY, r.stdout + r.stderr)
+                self.assertFalse(self.out.exists())
+        # With no key at all, the --api refusal still comes first.
+        r = run([str(self.out), "--api", "http://example.com/v1"])
+        self.assertIn("--api is for local tests only", r.stderr)
+        self.assertNotIn("no ElevenLabs API key", r.stderr)
+        self.assertEqual(self.fake.requests, [])
+
+    def test_a_redirect_is_not_followed_with_the_key(self):
+        other = Fake()
+        try:
+            self.fake.redirect = other.url
+            r = run([str(self.out), "--only", "gy", "--api", self.fake.url], key=FAKE_KEY)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("HTTP 302", r.stderr)
+            self.assertEqual(len(self.fake.requests), 1)
+            self.assertEqual(other.requests, [])
+            self.assertNotIn(FAKE_KEY, r.stdout + r.stderr)
+        finally:
+            other.close()
 
 
 class TableTest(unittest.TestCase):
