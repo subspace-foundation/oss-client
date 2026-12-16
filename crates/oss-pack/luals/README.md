@@ -19,7 +19,7 @@ they are written from, copied unchanged from the Open SubSpace extension spec
 repository, `subspace-foundation/subspace-extensions`, at commit `ee69224`:
 
 - `lua-sandbox.md`: `lua-sandbox` 0.2.0
-- `lua-client-api.md`: `lua-client-api` 0.14.0, copied from commit `1e6dd39`, the change that adds shapes that follow a ship and when draw hooks run
+- `lua-client-api.md`: `lua-client-api` 0.17.1, copied from commit `42a87fd`, the wording fix after the editing capture (0.17.0)
 - `lua-server-api.md`: `lua-server-api` 0.2.0
 
 `tests/luals.rs` checks the stubs against these pages in both directions, so

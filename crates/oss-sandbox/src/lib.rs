@@ -351,8 +351,13 @@ pub enum Effect {
     Burst(Box<graphics::Burst>),
     /// `oss.chat_input`: put this text in the player's chat line, unsent.
     ChatInput(String),
-    /// `oss.capture_keys`: the pack now holds the keys that type.
-    CaptureKeys,
+    /// `oss.capture_keys`: the pack now holds the keys that type, and with
+    /// `edit` Enter, Delete and the arrows too (lua-client-api 0.17.0): taken,
+    /// widened or narrowed.
+    CaptureKeys {
+        /// An editing capture.
+        edit: bool,
+    },
     /// The pack's key capture ended (`oss.release_keys`, `oss.chat_input`, or
     /// the client ended it).
     ReleaseKeys,

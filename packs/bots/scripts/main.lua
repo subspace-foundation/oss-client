@@ -16,10 +16,27 @@
 --   set:      T team, P priority, S skill, H senses, D apply, Esc back
 --   match:    T team, S size (0 removes it), D apply, Esc back
 --
--- A field's key starts typing it and the same key ends it. Packs get only
--- letters, digits, Backspace and Esc: a route is typed as numbers with N
--- between them (x N y N x N y ...), and a region's letters are lower case
--- unless the window's Caps button is on (map regions are matched exactly).
+-- 2.3.0, from the keyboard alone (lua-client-api 0.17.0's editing capture:
+-- Enter, Delete and the arrows):
+--
+--   list:   Up/Down pick a bot, Enter opens its Set, Delete removes it
+--           (Y or Enter to confirm)
+--   forms:  Up/Down move between fields, Left/Right step a choice (ship,
+--           behaviour, priority, skill, senses), digits type into the
+--           number field the arrows are on (team, size, route, priority),
+--           Enter starts the name or region, Backspace erases, Delete
+--           clears; Enter ends an edit, or else deploys or applies; Esc
+--           undoes an edit, or else goes back
+--
+-- Esc always hands the keys back to the chat line (the client's rule), so
+-- after an Esc that undid an edit or went back, the window's key takes them
+-- again instead of closing the window.
+--
+-- A field's letter still starts typing it and the same letter ends it, so a
+-- client without the editing capture (before 0.17.0) works with letters
+-- alone: a route is typed as numbers with N between them (x N y N x N y
+-- ...), and a region's letters are lower case unless the window's Caps
+-- button is on (map regions are matched exactly).
 --
 -- A bot's skill is how well it plays: the arena's own level (the zone's
 -- choice), or easy, normal, hard or expert. S steps through them. The zone
@@ -81,8 +98,13 @@ local TELL = {
 local key          -- the key that opens the window
 local open = false
 local held = false -- whether we hold the letter keys now
-local view = 'list' -- 'list', 'add', 'set', 'match' or 'confirm'
+local view = 'list' -- 'list', 'add', 'set', 'match', 'confirm' or 'remove'
 local editing      -- nil or the field being typed: 'team', 'prio', 'name', 'route', 'region', 'size'
+local at = 1       -- the form field the arrows are on, by its place in fields()
+local sel = 1      -- the bot the list's arrows are on
+local before       -- the value of the field being typed when the typing began, for Esc
+local removing     -- the bot the remove view asks about
+local soft = false -- the last release was an Esc inside the window: its key takes the keys back
 local manage, max, bots, matches, loaded = false, 0, {}, {}, false
 -- From a 0.4.0 LIST: the arena's default senses, whether it allows machine,
 -- and whether the zone sent each bot's senses.
@@ -179,6 +201,7 @@ local function read_list(p)
     if setting.senses == 2 then setting.senses = setting.was end
   end
   if not manage and view ~= 'list' then view, editing = 'list', nil end
+  if sel > #bots then sel = math.max(1, #bots) end
 end
 
 local ANSWERS = {
@@ -246,20 +269,51 @@ function on_tick(dt)
 end
 
 local function hold()
-  if not held then held = oss.capture_keys() end
+  -- An editing capture: Enter, Delete and the arrows too. A client before
+  -- lua-client-api 0.17.0 ignores the table and gives the letters only.
+  if not held then held = oss.capture_keys({ edit = true }) end
+  if held then soft = false end
 end
 
 local function close()
   open, view, editing = false, 'list', nil
   if held then oss.release_keys() end
-  held = false
+  held, soft = false, false
 end
 
 local function open_window()
-  open, view, editing = true, 'list', nil
+  open, view, editing, sel = true, 'list', nil, 1
   oss.send(string.char(LIST_REQ))
   hold()
 end
+
+-- The form's fields, in the order the arrows go through them.
+local function fields()
+  if view == 'add' then
+    local f = { 'ship', 'does', 'team', 'prio', 'skill', 'senses', 'name' }
+    if DOES[draft.does] == 'patrol' then f[#f + 1] = 'route' end
+    if DOES[draft.does] == 'guard' then f[#f + 1] = 'region' end
+    return f
+  elseif view == 'set' then
+    return { 'team', 'prio', 'skill', 'senses' }
+  elseif view == 'match' then
+    return { 'team', 'size' }
+  end
+  return {}
+end
+
+local function focused()
+  return fields()[at]
+end
+
+local function go_to(name)
+  for i, f in ipairs(fields()) do
+    if f == name then at = i end
+  end
+end
+
+-- Fields typed rather than stepped.
+local TEXT = { team = true, name = true, route = true, region = true, size = true }
 
 -- The route's numbers, as typed: the one being typed counts once it has a
 -- digit. Pairs make waypoints; an x without its y is left out.
@@ -323,7 +377,50 @@ local function remove(name)
   oss.send(string.char(REMOVE_REQ, #name) .. name)
 end
 
+-- A choice field one step on (d = 1) or back (d = -1), round the ends.
+local function step(f, d)
+  local form_ = view == 'set' and setting or draft
+  if f == 'ship' then
+    draft.ship = (draft.ship - 1 + d) % 8 + 1
+  elseif f == 'does' then
+    draft.does = (draft.does - 1 + d) % #DOES + 1
+    local n = #fields()
+    if at > n then at = n end
+  elseif f == 'prio' then
+    form_.prio = (form_.prio - 1 + d) % 9 + 1
+  elseif f == 'skill' then
+    form_.skill = (form_.skill + d) % 5
+  elseif f == 'senses' then
+    local top = no_machine and 2 or 3
+    form_.senses = (form_.senses + d) % top
+  end
+end
+
 -- One action, from a key or a click on its button.
+-- The value of a field as it was, for Esc to put back.
+local function snapshot(f)
+  local form_ = form()
+  if f == 'team' then return form_.team end
+  if f == 'prio' then return (view == 'set' and setting or draft).prio end
+  if f == 'size' then return match.size end
+  if f == 'name' then return draft.name end
+  if f == 'region' then return draft.region end
+  if f == 'route' then
+    local r = {}
+    for i, v in ipairs(draft.route) do r[i] = v end
+    return { r, num }
+  end
+end
+
+local function restore(f, v)
+  if f == 'team' then form().team = v
+  elseif f == 'prio' then (view == 'set' and setting or draft).prio = v
+  elseif f == 'size' then match.size = v
+  elseif f == 'name' then draft.name = v
+  elseif f == 'region' then draft.region = v
+  elseif f == 'route' then draft.route, num = v[1], v[2] end
+end
+
 local function act(a)
   if a == 'close' then
     close()
@@ -332,16 +429,16 @@ local function act(a)
   elseif not manage then
     return
   elseif a == 'add' then
-    view, editing = 'add', nil
+    view, editing, at = 'add', nil, 1
   elseif a == 'match' then
-    view, editing = 'match', nil
+    view, editing, at = 'match', nil, 1
     match.size = ''
   elseif a:sub(1, 4) == 'set:' then
     for _, b in ipairs(bots) do
       if b.name == a:sub(5) then
         setting = { name = b.name, team = tostring(b.team), prio = b.prio, skill = b.skill, senses = b.senses,
           was = b.senses }
-        view, editing = 'set', nil
+        view, editing, at = 'set', nil, 1
       end
     end
   elseif a == 'all' then
@@ -349,21 +446,17 @@ local function act(a)
   elseif a == 'yes' then
     oss.send(string.char(REMOVE_ALL_REQ))
     view = 'list'
-  elseif a == 'ship' then
-    draft.ship = draft.ship % 8 + 1
-  elseif a == 'does' then
-    draft.does = draft.does % #DOES + 1
-  elseif a == 'skill' then
-    local f = view == 'set' and setting or draft
-    f.skill = (f.skill + 1) % 5
-  elseif a == 'senses' then
-    local f = view == 'set' and setting or draft
-    f.senses = (f.senses + 1) % 3
-    if f.senses == 2 and no_machine then f.senses = 0 end
+  elseif a == 'rm_yes' then
+    if removing then remove(removing) end
+    view, removing = 'list', nil
+  elseif a == 'ship' or a == 'does' or a == 'skill' or a == 'senses' then
+    go_to(a)
+    step(a, 1)
   elseif a == 'caps' then
     caps = not caps
   elseif a == 'team' or a == 'prio' or a == 'name' or a == 'route' or a == 'region' or a == 'size' then
     -- The key starts typing that field, and the same key ends it.
+    go_to(a)
     if editing == a then
       editing = nil
       if a == 'route' and num ~= '' then
@@ -372,6 +465,7 @@ local function act(a)
       end
     else
       editing = a
+      before = snapshot(a)
       if a == 'team' then form().team = '' end
       if a == 'size' then match.size = '' end
       if a == 'route' then draft.route, num = {}, '' end
@@ -394,11 +488,122 @@ local function digit(s, k, top)
   return v
 end
 
+-- Starts typing field f from the keyboard's arrows: as its letter does,
+-- but keeping what is there (a number field is replaced by the first
+-- digit, as its letter clears it).
+local function begin(f, fresh)
+  before = snapshot(f)
+  editing = f
+  if fresh and (f == 'team' or f == 'size') then
+    if f == 'team' then form().team = '' else match.size = '' end
+  end
+end
+
+-- Ends the typing, keeping what was typed.
+local function commit()
+  local f = editing
+  if f == 'route' and num ~= '' then
+    draft.route[#draft.route + 1] = tonumber(num)
+    num = ''
+  end
+  editing, before = nil, nil
+  for _, form_ in ipairs({ draft, setting, match }) do
+    if form_.team == '' then form_.team = '0' end
+  end
+end
+
+-- Ends the typing and puts the field back as it was.
+local function undo()
+  if before ~= nil then restore(editing, before) end
+  editing, before = nil, nil
+  for _, form_ in ipairs({ draft, setting, match }) do
+    if form_.team == '' then form_.team = '0' end
+  end
+end
+
+-- Whether a key starts typing the number field the arrows are on. Letters
+-- never start a field (they stay the form's shortcuts): Enter starts the
+-- name and the region.
+local function starts(f, k)
+  if f == 'team' or f == 'size' or f == 'route' then return k:match('^%d$') ~= nil end
+  return false
+end
+
+-- Fields Enter starts typing, rather than deploying.
+local WORDS = { name = true, region = true }
+
 -- A key while the window holds the keyboard.
 local function typed(k)
   if k == 'Esc' then
-    if view == 'list' then close() else act('back') end
+    -- The client hands the keys back after Esc; the window's key takes
+    -- them again (soft).
+    if editing then
+      undo()
+      soft = true
+    elseif view == 'list' then
+      close()
+    else
+      act('back')
+      soft = true
+    end
     return
+  end
+  if k == 'Enter' then
+    if editing then
+      commit()
+    elseif manage and view ~= 'list' and WORDS[focused()] then
+      begin(focused(), false)
+    elseif view == 'list' then
+      if manage and bots[sel] then act('set:' .. bots[sel].name) end
+    elseif view == 'confirm' then
+      act('yes')
+    elseif view == 'remove' then
+      act('rm_yes')
+    else
+      act('deploy')
+    end
+    return
+  end
+  if k == 'Up' or k == 'Down' then
+    local d = k == 'Up' and -1 or 1
+    if view == 'list' then
+      if #bots > 0 then sel = (sel - 1 + d) % #bots + 1 end
+    else
+      local n = #fields()
+      if n > 0 then
+        if editing then commit() end
+        at = (at - 1 + d) % n + 1
+      end
+    end
+    return
+  end
+  if (k == 'Left' or k == 'Right') and not editing then
+    if manage and view ~= 'list' and focused() then step(focused(), k == 'Left' and -1 or 1) end
+    return
+  end
+  if k == 'Delete' then
+    if view == 'list' then
+      if manage and bots[sel] then removing, view = bots[sel].name, 'remove' end
+    elseif TEXT[focused()] then
+      -- Clears the field, as typing it afresh.
+      if editing ~= focused() then begin(focused(), false) end
+      restore(editing, editing == 'route' and { {}, '' } or '')
+    end
+    return
+  end
+  if view == 'remove' then
+    if k == 'Y' then act('rm_yes') elseif k == 'N' then act('back') end
+    return
+  end
+  -- On a text field the arrows are on, typing edits it at once.
+  if not editing and manage and view ~= 'list' and view ~= 'confirm' then
+    local f = focused()
+    if TEXT[f] and (starts(f, k) or k == 'Backspace') then
+      begin(f, k ~= 'Backspace')
+    elseif f == 'prio' and k:match('^[1-9]$') then
+      (view == 'set' and setting or draft).prio = tonumber(k)
+      return
+    end
   end
   if editing == 'team' then
     local f = form()
@@ -520,7 +725,8 @@ function on_ui_event(ev)
     -- The window's key opens it and closes it, held or not: after the idle
     -- seconds it used to take the keys back instead, so B closed it only on
     -- a second press.
-    if open then close() else open_window() end
+    -- After an Esc that undid an edit or went back, it takes the keys again.
+    if open and soft and not held then hold() elseif open then close() else open_window() end
     return
   end
   if open and held then typed(ev.key) end
@@ -556,22 +762,24 @@ local function lines()
   local out = {}
   local function push(text, color, button) out[#out + 1] = { text, color or 'white', button } end
   local cursor = math.floor(clock * 2) % 2 == 0 and '_' or ' '
+  -- A form row; `f` is its field, marked > while the arrows are on it.
   local function field(name, value, f)
-    push('   ' .. pad(name, 11) .. value .. (f and editing == f and cursor or ''), 'white')
+    local mark = focused() == f and ' > ' or '   '
+    push(mark .. pad(name, 11) .. value .. (editing == f and cursor or ''), 'white')
   end
   if view == 'add' then
     local does = DOES[draft.does]
     push('-= New bot =-', 'green')
     push('')
-    field('Ship', draft.ship .. ' ' .. SHIPS[draft.ship])
-    field('Behaviour', does)
+    field('Ship', draft.ship .. ' ' .. SHIPS[draft.ship], 'ship')
+    field('Behaviour', does, 'does')
     field('Team', draft.team, 'team')
     field('Priority', editing == 'prio' and '' or draft.prio, 'prio')
-    field('Skill', SKILLS[draft.skill])
-    field('Senses', senses_text(draft.senses))
+    field('Skill', SKILLS[draft.skill], 'skill')
+    field('Senses', senses_text(draft.senses), 'senses')
     field('Name', draft.name == '' and editing ~= 'name' and '(the zone picks)' or draft.name, 'name')
     if does == 'patrol' then
-      push('   ' .. pad('Route', 11) .. route_text(cursor), 'white')
+      push((focused() == 'route' and ' > ' or '   ') .. pad('Route', 11) .. route_text(cursor), 'white')
     elseif does == 'guard' then
       field('Region', draft.region == '' and editing ~= 'region' and '(none yet)' or draft.region, 'region')
     end
@@ -598,8 +806,8 @@ local function lines()
     push('')
     field('Team', setting.team, 'team')
     field('Priority', editing == 'prio' and '' or setting.prio, 'prio')
-    field('Skill', SKILLS[setting.skill])
-    field('Senses', senses_text(setting.senses))
+    field('Skill', SKILLS[setting.skill], 'skill')
+    field('Senses', senses_text(setting.senses), 'senses')
     push('')
     push(editing == 'prio' and 'Type its priority, 1-9: higher plays first.' or
       'A team short of room keeps its highest priorities.', 'green')
@@ -621,6 +829,12 @@ local function lines()
     push('Remove all ' .. #bots .. ' bots from this arena?', 'white')
     return out
   end
+  if view == 'remove' then
+    push('-= Are you sure? =-', 'green')
+    push('')
+    push('Remove ' .. (removing or '') .. ' from this arena?', 'white')
+    return out
+  end
   -- A public arena has no name to show.
   local arena = oss.arena_name()
   if arena == nil or arena == '' then
@@ -636,9 +850,10 @@ local function lines()
     push('   No bots yet.', 'yellow')
   end
   local seen = {}
-  for _, b in ipairs(bots) do
+  for i, b in ipairs(bots) do
     seen[b.state] = true
-    push(MARKS[b.state] .. '  ' .. pad(b.name, 21) .. pad(b.does, 7) .. pad(SHIPS[b.ship], 10)
+    -- The arrows' bot is marked > after its state mark.
+    push(MARKS[b.state] .. (manage and i == sel and '>' or ' ') .. ' ' .. pad(b.name, 21) .. pad(b.does, 7) .. pad(SHIPS[b.ship], 10)
       .. pad('t' .. b.team, 6) .. pad(b.prio, 4)
       .. (senses_shown and pad(SKILLS[b.skill], 7) .. SENSES[b.senses] or SKILLS[b.skill]), b.state == 'playing' and 'white' or 'yellow', manage and b.name or nil)
   end
@@ -689,6 +904,8 @@ local function keys()
     return { { 'T Team', 'team' }, { 'S Size', 'size' }, { 'D Apply', 'deploy' }, { esc('Back'), 'back' } }
   elseif view == 'confirm' then
     return { { 'Y Yes', 'yes' }, { 'N No', 'back' } }
+  elseif view == 'remove' then
+    return { { 'Y Yes', 'rm_yes' }, { 'N No', 'back' } }
   end
   if manage then
     return { { 'A Add a bot', 'add' }, { 'M Match', 'match' }, { 'X Remove all', 'all' }, { esc('Close'), 'close' } }
@@ -696,17 +913,53 @@ local function keys()
   return { { esc('Close'), 'close' } }
 end
 
+-- The key hint line at the window's foot: what the keyboard does here.
+local function hint()
+  if not held then
+    if soft and key then return key .. ' takes the keys again.' end
+    return nil
+  end
+  if editing then return 'Enter keep  Esc undo  Backspace erase  Del clear' end
+  if view == 'confirm' or view == 'remove' then return 'Y or Enter yes  N or Esc no' end
+  if view == 'list' then
+    if manage and #bots > 0 then return 'Up/Down pick  Enter set  Del remove  Esc close' end
+    return 'Esc close'
+  end
+  local f = focused()
+  if WORDS[f] then return 'Up/Down field  Enter edit  D deploy  Esc back' end
+  local go = view == 'add' and 'Enter deploy' or 'Enter apply'
+  local change = TEXT[f] and 'type digits' or 'Left/Right change'
+  if f == 'prio' then change = '1-9 or Left/Right' end
+  return 'Up/Down field  ' .. change .. '  ' .. go .. '  Esc back'
+end
+
 function on_draw_hud(ui)
   if not open then return end
   local list, foot = lines(), keys()
-  local w = ui.text_width(string.rep('M', COLUMNS)) + 12
+  local tip = hint()
+  if tip then list[#list + 1] = { tip, 'green' } end
+  -- As wide as its longest line (a list with senses is), so the Set and
+  -- Remove buttons sit after a row rather than over it.
+  local tw = ui.text_width(string.rep('M', COLUMNS))
+  for _, l in ipairs(list) do tw = math.max(tw, ui.text_width(l[1])) end
+  local w = tw + 12
   local rm_w = ui.text_width('Remove') + 8
   local set_w = ui.text_width('Set') + 8
   local has_rm = manage and view == 'list' and #bots > 0
   if has_rm then w = w + rm_w + set_w + 8 end
   local bh = LINE_H + 4
+  -- The foot buttons, in as many rows as the window's width needs.
+  local rows, bx = { {} }, 0
+  for _, k in ipairs(foot) do
+    local bw = ui.text_width(k[1]) + 8
+    if bx > 0 and bx + bw > w - 12 then
+      rows[#rows + 1], bx = {}, 0
+    end
+    table.insert(rows[#rows], { k[1], k[2], bx, bw })
+    bx = bx + bw + 4
+  end
   local show_status = status and clock < status_until
-  local h = #list * LINE_H + (show_status and LINE_H or 0) + bh + 16
+  local h = #list * LINE_H + (show_status and LINE_H or 0) + #rows * (bh + 2) + 14
   local x = math.floor((ui.width - w) / 2)
   local y = math.floor(math.max(8, ui.height * 0.18))
   ui.panel(x, y, w, h)
@@ -727,10 +980,9 @@ function on_draw_hud(ui)
     ui.text(x + 6, fy, status, { color = status_color })
     fy = fy + LINE_H
   end
-  local bx = x + 6
-  for _, k in ipairs(foot) do
-    local bw = ui.text_width(k[1]) + 8
-    ui.button(bx, fy + 4, bw, bh, k[1], { id = k[2] })
-    bx = bx + bw + 4
+  for r, row in ipairs(rows) do
+    for _, b in ipairs(row) do
+      ui.button(x + 6 + b[3], fy + 4 + (r - 1) * (bh + 2), b[4], bh, b[1], { id = b[2] })
+    end
   end
 end

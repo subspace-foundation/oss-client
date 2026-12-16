@@ -251,7 +251,9 @@ fn the_add_form_picks_a_skill_and_sends_it_last() {
     r.key("A");
     r.keys(&["3", "S", "S", "S"]);
     assert!(r.shows("hard"), "{:?}", r.texts);
-    r.keys(&["T", "1", "T", "N", "S", "P", "A", "R", "R", "O", "W", "Esc"]);
+    r.keys(&[
+        "T", "1", "T", "N", "S", "P", "A", "R", "R", "O", "W", "Enter",
+    ]);
     r.key("D");
     let mut want = vec![ADD_REQ, 3, 2, 1, 0, 5, 7];
     want.extend_from_slice(b"Sparrow");
@@ -341,7 +343,7 @@ fn the_add_form_picks_senses_and_sends_them_after_the_skill() {
     r.keys(&["3", "S", "S", "S", "H", "H"]);
     assert!(r.shows("machine"), "{:?}", r.texts);
     r.keys(&[
-        "T", "1", "T", "N", "S", "P", "A", "R", "R", "O", "W", "Esc", "D",
+        "T", "1", "T", "N", "S", "P", "A", "R", "R", "O", "W", "Enter", "D",
     ]);
     let mut want = vec![ADD_REQ, 3, 2, 1, 0, 5, 7];
     want.extend_from_slice(b"Sparrow");
@@ -398,4 +400,223 @@ fn the_set_form_sends_senses_only_when_changed() {
     want.extend_from_slice(b"Sparrow");
     want.extend_from_slice(&[2, 0, 8, 4, 1]);
     assert_eq!(r.sent(), vec![want]);
+}
+
+// --- #416: the window from the keyboard alone ------------------------------
+
+const REMOVE_REQ: u8 = 0x03;
+
+/// The window takes an editing capture (lua-client-api 0.17.0), so Enter,
+/// Delete and the arrows reach it.
+#[test]
+fn the_window_takes_an_editing_capture() {
+    let r = open_with(&list(&[], &[]));
+    assert!(r.script.api().has_capture());
+    assert!(r.script.api().has_edit_capture());
+}
+
+/// A bot added with the arrows, digits and Enter alone: the arrows move the
+/// > marker between fields and Left/Right step a choice.
+#[test]
+fn a_bot_is_added_from_the_keyboard_alone() {
+    let mut r = open_with(&list(&[], &[]));
+    r.key("A");
+    assert!(
+        r.shows(" > Ship"),
+        "the arrows start on the ship: {:?}",
+        r.texts
+    );
+    assert!(r.shows("Up/Down field"), "a key hint: {:?}", r.texts);
+    // Ship: Right to the Javelin. Behaviour: Right from roam to chase.
+    r.keys(&["Right", "Down", "Right"]);
+    assert!(r.shows("2 Javelin") && r.shows("chase"), "{:?}", r.texts);
+    // Team: digits type it and Enter keeps it. Priority: Right from 5 to 6.
+    r.keys(&["Down", "1", "2", "Enter", "Down", "Right"]);
+    // Skill and senses as they are; the name: Enter starts it, Enter keeps it.
+    r.keys(&["Down", "Down", "Down"]);
+    assert!(r.shows(" > Name"), "{:?}", r.texts);
+    assert!(r.shows("Enter edit"), "{:?}", r.texts);
+    r.keys(&["Enter", "S", "K", "Y", "Enter"]);
+    assert!(r.sent().is_empty(), "nothing sent yet");
+    // Up to the senses, then Enter deploys.
+    r.keys(&["Up", "Enter"]);
+    let mut want = vec![ADD_REQ, 2, 3, 12, 0, 6, 3];
+    want.extend_from_slice(b"Sky");
+    want.push(0);
+    assert_eq!(r.sent(), vec![want]);
+    assert!(r.shows("Bots in"), "back to the list: {:?}", r.texts);
+}
+
+/// Esc puts back what was there before the edit; outside an edit it goes
+/// back to the list.
+#[test]
+fn esc_undoes_an_edit_and_then_goes_back() {
+    let mut r = open_with(&list(&[], &[]));
+    r.key("A");
+    r.keys(&["Down", "Down", "1", "2", "Enter"]);
+    assert!(r.shows(" > Team       12"), "{:?}", r.texts);
+    r.keys(&["4", "Esc"]);
+    assert!(
+        r.shows(" > Team       12"),
+        "the team as it was: {:?}",
+        r.texts
+    );
+    // The name, by its letter: Esc puts back the empty name.
+    r.keys(&["N", "Q", "Esc"]);
+    assert!(r.shows("(the zone picks)"), "{:?}", r.texts);
+    // Delete clears the team, and Esc puts it back too.
+    r.keys(&["Up", "Up", "Up", "Up", "Delete"]);
+    assert!(
+        r.shows(" > Team       _") || r.shows(" > Team        "),
+        "{:?}",
+        r.texts
+    );
+    r.key("Esc");
+    assert!(r.shows(" > Team       12"), "{:?}", r.texts);
+    r.key("Esc");
+    assert!(r.shows("Bots in"), "{:?}", r.texts);
+    assert!(r.sent().is_empty());
+}
+
+/// The client ends the capture on Esc; after an Esc that undid an edit, the
+/// window's key takes the keys back instead of closing the window.
+#[test]
+fn after_an_esc_the_windows_key_takes_the_keys_again() {
+    let mut r = open_with(&list(&[], &[]));
+    r.key("A");
+    r.keys(&["N", "Q", "Esc"]);
+    let o = r.script.release_keys(oss_sandbox::Release::Esc, r.now);
+    r.take(&o);
+    r.run(10);
+    assert!(!r.script.api().has_capture());
+    assert!(r.shows("B takes the keys again"), "{:?}", r.texts);
+    r.key("B");
+    assert!(r.script.api().has_edit_capture(), "taken again");
+    assert!(r.shows("-= New bot =-"), "still open: {:?}", r.texts);
+    // Held again, B closes it.
+    r.key("B");
+    assert!(r.texts.is_empty(), "{:?}", r.texts);
+}
+
+/// In the list Up/Down pick a bot, Delete asks before removing it, and
+/// Enter opens its Set form.
+#[test]
+fn the_list_picks_removes_and_sets_a_bot_by_key() {
+    let mut r = open_with(&list(&["Ann", "Bo"], &[]));
+    assert!(r.row("Ann").starts_with("+>"), "{}", r.row("Ann"));
+    assert!(r.shows("Del remove"), "{:?}", r.texts);
+    r.key("Down");
+    assert!(r.row("Bo").starts_with("+>"), "{}", r.row("Bo"));
+    assert!(r.row("Ann").starts_with("+ "), "{}", r.row("Ann"));
+    // Delete asks; N keeps the bot.
+    r.key("Delete");
+    assert!(r.shows("Remove Bo from this arena?"), "{:?}", r.texts);
+    r.key("N");
+    assert!(r.sent().is_empty());
+    // Delete and Enter remove it.
+    r.keys(&["Delete", "Enter"]);
+    let mut want = vec![REMOVE_REQ, 2];
+    want.extend_from_slice(b"Bo");
+    assert_eq!(r.sent(), vec![want]);
+    // The zone's new list: the pick, on the bot gone, falls back to Ann.
+    // Enter opens her form, Right raises the priority and Enter applies it.
+    r.ext(&list(&["Ann"], &[]));
+    assert!(r.row("Ann").starts_with("+>"), "{}", r.row("Ann"));
+    r.key("Enter");
+    assert!(r.shows("-= Ann =-"), "{:?}", r.texts);
+    r.keys(&["Down", "Right", "Enter"]);
+    let mut want = vec![SET_REQ, 3];
+    want.extend_from_slice(b"Ann");
+    want.extend_from_slice(&[1, 0, 6, 0]);
+    assert_eq!(r.sent(), vec![want]);
+}
+
+/// A list the player may only look at: no marker, and Delete and Enter do
+/// nothing.
+#[test]
+fn a_view_only_list_takes_no_edits() {
+    let mut payload = list(&["Ann"], &[]);
+    payload[1] = 0;
+    let mut r = open_with(&payload);
+    assert!(r.row("Ann").starts_with("+ "), "{}", r.row("Ann"));
+    r.keys(&["Down", "Delete", "Enter"]);
+    assert!(r.sent().is_empty());
+    assert!(r.shows("Bots in"), "{:?}", r.texts);
+    assert!(r.shows("Esc close"), "{:?}", r.texts);
+}
+
+/// Every button drawn at 640x400, as (button, panel) rectangles.
+fn boxes_at_640(r: &mut Run) -> Vec<([f64; 4], [f64; 4])> {
+    let o = r
+        .script
+        .draw(Layer::Hud, Screen::new(640.0, 400.0, 1.0), r.now);
+    let mut panel = [0.0; 4];
+    let mut out = Vec::new();
+    for e in &o.effects {
+        if let Effect::Draw { op, .. } = e {
+            match op {
+                DrawOp::Panel { x, y, w, h, .. } => panel = [*x, *y, *w, *h],
+                DrawOp::Button { x, y, w, h, .. } => out.push(([*x, *y, *w, *h], panel)),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// #416: at 640 wide the new-bot form's nine foot buttons wrap onto a
+/// second row inside the window instead of running off its right edge.
+#[test]
+fn the_foot_buttons_stay_inside_the_window_at_640() {
+    let mut r = open_with(&list(&["Ann"], &[]));
+    for view in [None, Some("A"), Some("Esc"), Some("M")] {
+        if let Some(k) = view {
+            r.key(k);
+        }
+        let boxes = boxes_at_640(&mut r);
+        assert!(!boxes.is_empty());
+        for ([x, y, w, h], [px, py, pw, ph]) in boxes {
+            assert!(
+                x >= px && x + w <= px + pw && y >= py && y + h <= py + ph,
+                "{view:?}: button {:?} outside the window {:?}",
+                [x, y, w, h],
+                [px, py, pw, ph]
+            );
+        }
+    }
+}
+
+/// #416: with the zone's senses shown, a list row is longer than the
+/// window's usual width; the window widens, so no row runs under its Set
+/// and Remove buttons.
+#[test]
+fn the_set_and_remove_buttons_never_cover_a_row() {
+    let mut r = open_with(&list4(1, &["Kestrel", "Sparrow"], &[0x00], 0));
+    let o = r
+        .script
+        .draw(Layer::Hud, Screen::new(640.0, 400.0, 1.0), r.now);
+    let mut rows = Vec::new();
+    let mut sets = Vec::new();
+    for e in &o.effects {
+        if let Effect::Draw { op, .. } = e {
+            match op {
+                DrawOp::Text { x, y, text, .. }
+                    if text.contains("Javelin") || text.contains("Spider") =>
+                {
+                    rows.push((*x, *y, text.clone()))
+                }
+                DrawOp::Button { x, label, .. } if label == "Set" => sets.push(*x),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!((rows.len(), sets.len()), (2, 2), "{rows:?} {sets:?}");
+    // The sandbox's text is 8 pixels a character.
+    for (x, _, text) in &rows {
+        let end = x + 8.0 * text.chars().count() as f64;
+        assert!(
+            sets.iter().all(|s| end <= *s),
+            "{text:?} ends at {end}, Set at {sets:?}"
+        );
+    }
 }
