@@ -270,7 +270,7 @@ fn a_patrol_routes_round_a_corridor_wall_and_flying_straight_does_not() {
         }
         let mut reached = false;
         for _ in 0..6000 {
-            let me = Me::from_ship(&world.ships[0], 0);
+            let me = Me::in_world(&world, 0, 0);
             let input = brain.input(&me, &[]).unwrap_or_default();
             world.step(&[input]);
             let p = world.ships[0].pos.pixels();
@@ -309,7 +309,7 @@ fn a_bounce_shot_flown_in_the_simulation_hits_behind_cover() {
     place(&mut world, 0, 8000, 8000);
     place(&mut world, 1, 8000, 7800);
     world.ships[0].caps |= oss_sim::cap::BOUNCING_BULLETS;
-    let me = Me::from_ship(&world.ships[0], 0);
+    let me = Me::in_world(&world, 0, 0);
     let e = crate::behave::Other {
         pid: 1,
         freq: 1,
@@ -382,6 +382,17 @@ fn a_brain_finds_a_far_enemy_across_a_wall_within_30_s() {
     assert!(found >= 9, "found in {found} of 10\n{table}");
 }
 
+/// The `find` scenario for a minute: once it has found the weaver, a brain
+/// flying at where it will be (not where it is) gets into range and kills it.
+/// Flying at where it was, it killed it in none of these ten fights.
+#[test]
+fn a_brain_catches_a_far_weaving_enemy_it_found() {
+    let p = pilots(&["brain,skill=normal,at=416:600", "probe:weave,at=624:600"]);
+    let r = run(&arena("find"), &p, Net::default(), 60, 1, 10);
+    let brain = &r.pilots[0].1;
+    assert!(brain.kills >= 2, "{} kills\n{}", brain.kills, r.table());
+}
+
 /// A patrol pressed on a wall backs off and re-routes ([`Brain`]'s
 /// unsticking) instead of grinding on it: a minute of four waypoints on
 /// `pillars` (with routes and without) and `corridors` (without, so it meets
@@ -407,7 +418,7 @@ fn a_patrol_does_not_grind_on_walls() {
             .with_map(m, pathing.then_some(grid));
         let (mut walls, mut reached, mut last) = (0, 0, 0);
         for _ in 0..6000 {
-            let me = Me::from_ship(&world.ships[0], 0);
+            let me = Me::in_world(&world, 0, 0);
             let input = brain.input(&me, &[]).unwrap_or_default();
             walls += world
                 .step(&[input])
