@@ -804,7 +804,7 @@ fn pilot_input(
             brain.set_arms(arms_of(world, i));
             brain.set_threat(d.dodge.as_ref().is_some_and(Dodger::dodging));
             perception.advance(now_ms);
-            let me = Me::from_ship(ship, ship.freq as i16);
+            let me = Me::in_world(world, i, ship.freq as i16);
             let others = perception.others(me.x, me.y, me.freq, now_ms);
             brain.set_radar(perception.radar(me.freq, now_ms));
             let blind = brain
@@ -820,7 +820,7 @@ fn pilot_input(
             };
             // As the live bot: never fire in a safe zone.
             let ship = &world.ships[i];
-            let me = Me::from_ship(ship, ship.freq as i16);
+            let me = Me::in_world(world, i, ship.freq as i16);
             crate::safety::hold_fire(&world.map, me.x, me.y, me.vx, me.vy, input)
         }
         PilotKind::Script(s) => {
@@ -840,7 +840,7 @@ fn pilot_input(
 /// How far round (turns, negative left) and how far away (pixels) the nearest
 /// live enemy of ship `i` is.
 fn nearest_enemy(world: &World, i: usize) -> Option<(f64, f64)> {
-    let me = Me::from_ship(&world.ships[i], 0);
+    let me = Me::in_world(world, i, 0);
     world
         .ships
         .iter()
@@ -879,7 +879,7 @@ fn count_safety(world: &World, i: usize, input: &ShipInput, m: &mut Metrics) {
     if !ship.is_alive() {
         return;
     }
-    let me = Me::from_ship(ship, ship.freq as i16);
+    let me = Me::in_world(world, i, ship.freq as i16);
     if !crate::safety::safe_at(&world.map, me.x, me.y) {
         return;
     }

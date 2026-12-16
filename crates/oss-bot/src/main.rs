@@ -1256,7 +1256,7 @@ impl Bot {
                         Arms::new(&world.settings, s.kind, s.guns, s.bombs)
                             .bouncing(s.has(oss_sim::cap::BOUNCING_BULLETS)),
                     );
-                    let me = behave::Me::from_ship(s, freq);
+                    let me = behave::Me::in_world(world, 0, freq);
                     brain.set_threat(self.dodger.dodging());
                     // A chasing bot with no enemy, near or on its radar, roams.
                     let chosen = brain
@@ -1287,7 +1287,7 @@ impl Bot {
             // Whatever its brain, dodger or random walk chose, a bot never
             // fires in a safe zone: that stops it dead (oss_bot::safety).
             let input = if opts.manoeuvre.is_none() {
-                let me = behave::Me::from_ship(&world.ships[0], freq);
+                let me = behave::Me::in_world(world, 0, freq);
                 oss_bot::safety::hold_fire(&world.map, me.x, me.y, me.vx, me.vy, input)
             } else {
                 input
@@ -2215,7 +2215,7 @@ mod tests {
         ship.pos = Pos::from_pixels(512, 640);
         ship.vel = Vel::from_wire(1500, -300);
         ship.rotation = 10_000;
-        let me = behave::Me::from_ship(ship, 3);
+        let me = behave::Me::in_world(&world, 0, 3);
         assert_eq!((me.x, me.y, me.freq), (512.0, 640.0, 3));
         assert_eq!((me.vx, me.vy), (150.0, -30.0));
         assert!((me.heading - 0.25).abs() < 1e-9, "a quarter turn: right");
@@ -2233,7 +2233,7 @@ mod tests {
         world.ships[0].vel = Vel::default();
         for _ in 0..ticks {
             let input = brain
-                .input(&behave::Me::from_ship(&world.ships[0], 0), others)
+                .input(&behave::Me::in_world(&world, 0, 0), others)
                 .unwrap_or_default();
             world.step(&[input]);
         }
@@ -2256,7 +2256,7 @@ mod tests {
         world.ships[0].vel = Vel::default();
         for _ in 0..12_000 {
             let input = brain
-                .input(&behave::Me::from_ship(&world.ships[0], 0), &[])
+                .input(&behave::Me::in_world(&world, 0, 0), &[])
                 .unwrap_or_default();
             world.step(&[input]);
             if brain.waypoint() != last {
