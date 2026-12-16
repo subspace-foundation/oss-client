@@ -8,10 +8,6 @@ local SEEN = {}      -- pids in view last tick
 local QUIET = 0      -- seconds before the next blip may play
 local CONTACT_GAP = 1.0
 
-function on_load()
-  print('Chimes: listening')
-end
-
 function on_arena_enter(name)
   oss.sound('sounds/arena.wav', 0.8)
   SHIP, SEEN = nil, {}

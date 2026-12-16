@@ -47,6 +47,11 @@ from spec commit `b22373d` (subspace-extensions#187).
 page at 0.2.0, for `tests/matchmaking.rs`) are from spec commit `1e4a80e`
 (subspace-extensions#115).
 
+`shop/messages.json`, `shop/handle.json` and `shop/rewards.json` (the shop
+page, for `tests/shop.rs`) are from spec commit `7861cb3` (0.2.1), and
+`shop/messages.json` again from `005fc96` (0.3.0: item keys,
+subspace-extensions#217).
+
 `source_file` names (`lua-sandbox/<name>.lua`) resolve to `fixtures/` here.
 The server module API vectors (`lua-server-api/`) are not vendored: the client
 has no server profile. All of it is synthetic test data made for the spec.

@@ -103,6 +103,31 @@ A pack that fails its checks or its script is reported in the game's packs conso
 page: `start_preview` and `reload_pack` return before the game looks at it. The preview needs the
 scripts build (the WASI SDK) for anything but a pack without Lua.
 
+## Loading screen
+
+A page can keep a loading screen of its own over the game's canvas, from Enter until the arena is
+on screen, by defining `globalThis.ossLoadingStage`. The game calls it once each time where it has
+got to changes; a page without it is fine (nothing happens), as with `ossGameEnded`.
+
+```js
+globalThis.ossLoadingStage = (stage, detail, percent) => {
+  // stage: what is happening; detail: the game's status line; percent: 0-100, or -1 for none
+};
+```
+
+| `stage` | When |
+|---|---|
+| `connect` | the game is opening the connection to the zone (again, after a zone sends it on to another) |
+| `signin` | connected; the login is on its way |
+| `enter` | logged in, or the zone's registration form sent: entering the arena |
+| `download` | the arena's map and LVZ files are being fetched (`percent` rises) or read from the cache |
+| `prompt` | the zone waits on a question shown over the game (creating the name, its registration form): take the loading screen down until another stage comes |
+| `playing` | in the arena (`detail` empty, `percent` 100): take the loading screen down |
+
+`detail` is the line the game's own connecting screen shows ("Logging in...", "Downloading
+arena.lvl..."). A stage can be told more than once in a row when only `detail` or `percent` changed;
+nothing is told twice unchanged.
+
 ## Configure
 
 `config.json`, beside `index.html`:

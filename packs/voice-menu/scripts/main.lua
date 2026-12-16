@@ -78,7 +78,6 @@ function on_load()
       break
     end
   end
-  print('Voice Menu: ' .. (key and ('press ' .. key) or 'no free key to open it'))
 end
 
 local function close()
