@@ -159,6 +159,7 @@ pub fn content_hash(files: &BTreeMap<String, Vec<u8>>) -> ([u8; 32], String) {
 
 fn is_pack_id(s: &str) -> bool {
     (1..=64).contains(&s.len())
+        && !s.starts_with('.')
         && s.bytes().all(|b| {
             b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
         })
@@ -292,7 +293,7 @@ fn invalid_pack_id(f: &str, at: &str, v: &str) -> PackError {
         "invalid_pack_id",
         Some(at),
         format!(
-            "{f} \"{v}\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+            "{f} \"{v}\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
         ),
     )
 }
