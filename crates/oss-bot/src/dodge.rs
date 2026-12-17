@@ -175,6 +175,7 @@ pub struct Dodger {
     /// The movement it flies until the next plan, if not the goal's.
     plan: Option<(bool, bool, bool, bool, bool)>,
     next_plan: u32,
+    last_repel: Option<u32>,
     /// Time spent planning, and plans made (for the bench's CPU cost).
     pub spent: Duration,
     pub plans: u32,
@@ -194,6 +195,7 @@ impl Dodger {
             synced_tick: 0,
             plan: None,
             next_plan: 0,
+            last_repel: None,
             spent: Duration::ZERO,
             plans: 0,
             dodges: 0,
@@ -209,10 +211,72 @@ impl Dodger {
     /// The controls to fly this tick: `goal`, or a manoeuvre that dodges.
     /// `me` is the bot's ship's index in `world`.
     pub fn adjust(&mut self, world: &World, me: usize, goal: ShipInput) -> ShipInput {
-        if !self.knobs.is_on() || !world.ships.get(me).is_some_and(|s| s.is_alive()) {
+        if !world.ships.get(me).is_some_and(|s| s.is_alive()) {
             self.plan = None;
             return goal;
         }
+        let input = if self.knobs.is_on() {
+            self.dodge(world, me, goal)
+        } else {
+            self.plan = None;
+            goal
+        };
+        if self.lethal_volley(world, me, input) {
+            self.last_repel = Some(world.tick);
+            return ShipInput {
+                repel: true,
+                gun: false,
+                bomb: false,
+                ..input
+            };
+        }
+        input
+    }
+
+    fn lethal_volley(&mut self, world: &World, me: usize, input: ShipInput) -> bool {
+        let ship = &world.ships[me];
+        let settings = &world.settings;
+        if ship.items.repels == 0
+            || settings.repel_distance == 0
+            || settings.repel_speed == 0
+            || world.projectiles.is_empty()
+            || !oss_sim::ship::tick_after(world.tick.wrapping_add(1), ship.next_repel_tick)
+            || self
+                .last_repel
+                .is_some_and(|t| world.tick.wrapping_sub(t) < settings.repel_time.max(50))
+        {
+            return false;
+        }
+        // Count only noticed enemy fire the repel can reach now. Like
+        // the sim, measure reach along each axis.
+        let mut base = Snapshot::of(world, me, self.notice_ms);
+        let center = ship.pos.pixels();
+        base.shots.retain(|p| {
+            let pos = p.pos.pixels();
+            p.freq != ship.freq
+                && p.owner != ship.id
+                && matches!(
+                    p.kind,
+                    oss_sim::ProjectileKind::Bullet | oss_sim::ProjectileKind::Bomb
+                )
+                && pos.x.abs_diff(center.x) <= settings.repel_distance
+                && pos.y.abs_diff(center.y) <= settings.repel_distance
+        });
+        if base.shots.is_empty() {
+            return false;
+        }
+        // 400 ms is about five tiles at sandbox bullet speed.
+        let course = ShipInput {
+            gun: false,
+            bomb: false,
+            toggle_multifire: false,
+            ..input
+        };
+        let outcome = fly(self.scratch(world), &base, course, course, 40);
+        outcome.damage * 1000.0 > f64::from(ship.energy)
+    }
+
+    pub(crate) fn dodge(&mut self, world: &World, me: usize, goal: ShipInput) -> ShipInput {
         if world.tick.wrapping_sub(self.next_plan) < u32::MAX / 2 {
             let started = Instant::now();
             self.plan = self.choose(world, me, goal);
@@ -574,5 +638,53 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(Dodger::new(k, 0.0).adjust(&w, 0, goal), goal);
+    }
+
+    #[test]
+    fn items_repel_a_lethal_bomb_once() {
+        let mut w = world(false);
+        w.ships[1].pos = Pos::from_pixels(8000, 7930);
+        w.step(&[
+            ShipInput::default(),
+            ShipInput {
+                bomb: true,
+                ..Default::default()
+            },
+        ]);
+        assert!(!w.projectiles.is_empty());
+        w.ships[0].items.repels = 0;
+        w.ships[0].energy = 50_000;
+        let mut d = Dodger::new(DodgeKnobs::default(), 0.0);
+        let still = ShipInput::default();
+        assert!(!d.adjust(&w, 0, still).repel);
+        w.ships[0].items.repels = 2;
+        let input = d.adjust(&w, 0, still);
+        assert!(input.repel);
+        let mut same = w.clone();
+        same.tick += 60;
+        assert!(!d.adjust(&same, 0, still).repel);
+        assert!(
+            w.step(&[input])
+                .iter()
+                .any(|e| matches!(e, Event::Repelled { ship: 1, .. }))
+        );
+        assert_eq!(w.ships[0].items.repels, 1);
+    }
+
+    #[test]
+    fn items_ignore_one_bullet_but_sum_the_volley() {
+        let mut w = world(false);
+        w.ships[1].pos = Pos::from_pixels(8000, 7940);
+        w.settings.exact_damage = true;
+        w.ships[1].guns = 1;
+        shot_at(&mut w, 0);
+        w.ships[0].items.repels = 1;
+        w.ships[0].energy = (w.settings.bullet_damage_level * 1000) as i32;
+        let mut d = Dodger::new(DodgeKnobs::default(), 0.0);
+        assert!(!d.adjust(&w, 0, ShipInput::default()).repel);
+        let mut second = w.projectiles[0].clone();
+        second.id += 1;
+        w.projectiles.push(second);
+        assert!(d.adjust(&w, 0, ShipInput::default()).repel);
     }
 }
