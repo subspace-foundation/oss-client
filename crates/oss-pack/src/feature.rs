@@ -232,6 +232,7 @@ pub fn version(s: &str) -> Option<[u64; 3]> {
 
 fn is_id(s: &str) -> bool {
     (1..=64).contains(&s.len())
+        && !s.starts_with('.')
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
 }
@@ -392,7 +393,8 @@ fn invalid_id(f: &str, v: &str) -> Bad {
         "invalid_id",
         Some(f),
         format!(
-            "{f} \"{v}\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+            "{f} \"{v}\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" \
+             (at most 64). The id must not start with \".\"."
         ),
     )
 }

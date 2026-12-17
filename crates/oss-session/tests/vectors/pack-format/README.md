@@ -1,7 +1,7 @@
 # Pack-format conformance vectors (vendored)
 
 Copied unchanged from the Open SubSpace extension spec repository,
-`subspace-foundation/subspace-extensions`, at commit `5ce6b0f` (the pack-format
+`subspace-foundation/subspace-extensions`, at commit `c9b20b9` (pack-format 0.6.0; the pack-format
 page was added in `e9bc219`):
 
 - `manifest.json`, `archive.json`, `content-hash.json` from
