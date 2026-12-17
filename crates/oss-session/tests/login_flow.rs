@@ -104,6 +104,8 @@ struct Zone {
     pack_archives: Vec<([u8; 32], Vec<u8>)>,
     /// Hashes asked for with `PACK_WANT`, in order.
     pack_wants: Vec<[u8; 32]>,
+    /// Answer no `PACK_WANT` at all: a zone that drops the request.
+    silent_pack_wants: bool,
     /// An archive written into this cache as the zone reads the `CAPS`: a pack
     /// the client holds but did not list.
     cache_after_caps: Option<(std::path::PathBuf, [u8; 32], Vec<u8>)>,
@@ -136,7 +138,11 @@ impl Zone {
                     server.send(&ADDR, f, true);
                 }
             }
-            if let oss_proto::ext::Message::PackWant { sha256 } = frame.message {
+            if let oss_proto::ext::Message::PackWant { sha256 } = frame.message
+                && self.silent_pack_wants
+            {
+                self.pack_wants.push(sha256);
+            } else if let oss_proto::ext::Message::PackWant { sha256 } = frame.message {
                 use oss_proto::ext::{CONTROL, Frame, Message, Via};
                 self.pack_wants.push(sha256);
                 match self.pack_archives.iter().find(|(h, _)| *h == sha256) {
@@ -952,15 +958,6 @@ fn logs_in_enters_arena_downloads_map_and_plays() {
         Some(String::from_utf8_lossy(NEWS).as_ref())
     );
     assert!(map_ready);
-    // The map's sized transfer reaches the session slice by slice: the
-    // progress the player sees, and what keeps a PACK_WANT from being given
-    // up on while the zone is still sending.
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, SessionEvent::TransferProgress { .. })),
-        "the map's transfer reports progress"
-    );
     assert_eq!(client.state(), State::Playing);
     assert_eq!(client.pid(), Some(5));
     assert_eq!(client.player(9).map(|p| p.name.as_str()), Some("other"));
@@ -1379,6 +1376,79 @@ fn visit_with_packs(zone: &mut Zone, cache: &std::path::Path) -> Vec<SessionEven
     assert!(playing, "the player flies whatever happens to the pack");
     assert_eq!(client.state(), State::Playing);
     packs
+}
+
+/// A zone that never answers a `PACK_WANT` but is still sending a sized
+/// transfer (here the news file, 50 s after the request) keeps the request
+/// waiting: the transfer's slices reach the session through its network
+/// events and restart the quiet period. Only 60 s after the last slice does
+/// the session give up, with the reason the player is shown.
+#[test]
+fn a_sized_transfer_from_the_zone_keeps_an_unanswered_pack_want_waiting() {
+    use oss_session::PACK_WANT_QUIET_MS;
+    let sha = [0x5A; 32];
+    let mut zone = Zone {
+        caps_ack: Some(ack_listing(sha)),
+        silent_pack_wants: true,
+        ..Default::default()
+    };
+    let mut now = 1_000u64;
+    let mut server = vie_server();
+    let cfg = SessionConfig {
+        name: "patient".into(),
+        want_lvz: true,
+        ..Default::default()
+    };
+    let mut client = Session::new(cfg, now, 0x9AD);
+    let mut failed = Vec::new();
+    let mut asked_at = None;
+    let mut slice_at = None;
+    while now < 1_000 + 3 * PACK_WANT_QUIET_MS {
+        for ev in step(&mut client, &mut server, &mut zone, &mut now) {
+            match ev {
+                SessionEvent::MapNeeded { .. } => client.download_map(),
+                SessionEvent::PackFailed { reason, .. } => failed.push((now, reason)),
+                _ => {}
+            }
+        }
+        if asked_at.is_none() && !zone.pack_wants.is_empty() {
+            asked_at = Some(now);
+        }
+        if let Some(asked) = asked_at
+            && slice_at.is_none()
+            && now >= asked + PACK_WANT_QUIET_MS - 10_000
+        {
+            let mut p = Vec::new();
+            IncomingFile {
+                name: FixedStr::default(),
+                data: zlib(NEWS),
+            }
+            .encode(&mut p);
+            server.connection_mut(&ADDR).unwrap().send_sized(p);
+            slice_at = Some(now);
+        }
+        if !failed.is_empty() {
+            break;
+        }
+    }
+    let asked = asked_at.expect("the pack was asked for");
+    let slice = slice_at.expect("the transfer was sent");
+    assert_eq!(zone.pack_wants, [sha], "asked once");
+    let [(when, reason)] = &failed[..] else {
+        panic!("one give-up: {failed:?}");
+    };
+    assert!(
+        *when >= slice + PACK_WANT_QUIET_MS,
+        "given up too early: {} ms after the request but only {} ms after the transfer",
+        when - asked,
+        when - slice
+    );
+    assert!(
+        *when < slice + PACK_WANT_QUIET_MS + 1_000,
+        "given up soon after the quiet period"
+    );
+    assert!(reason.contains("did not answer"), "{reason}");
+    assert_eq!(client.state(), State::Playing, "the player kept flying");
 }
 
 /// The first visit downloads the pack over a sized transfer, checks it and
