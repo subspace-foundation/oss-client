@@ -89,6 +89,6 @@ Mode `max` measures what the client offers, which is 1200 unless `MAX_DATAGRAM_O
 - It writes `results.tsv` and every log to the work folder.
 - Nothing leaves the machine.
 
-CI runs the desktop 1 MiB case at 100 ms and fails over 5 s (`PACKDL_MAX_MS`).
+CI runs the desktop 1 MiB case at 100 ms and fails over 5 s (`PACKDL_MAX_MS`). It runs in mode `max` through a 1280-byte path that drops larger packets, so the client's own offer sets the datagram size, and an offer above 1252 fails the download.
 
 The browser keeps up to 256 MiB of packs and maps across zones (`store::BROWSER_MAX_BYTES`), or less if the browser's quota for the page leaves less room. The page then says so once in the console. So one download per pack version serves every zone that offers it.
