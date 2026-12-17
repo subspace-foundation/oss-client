@@ -313,6 +313,11 @@ pub struct Online {
     /// `NO_SCORES` reports it there -- so those lines are kept here and the game
     /// takes them with [`Online::take_early_chat`] when it starts.
     early_chat: Vec<SessionEvent>,
+    /// The zone's last arena or server line on this connection since the
+    /// arena was last ready to play: what it said while the player was being
+    /// let in, cleared once they are. Not carried over a redirect, which is
+    /// another zone. `closed_error` shows it when the zone hangs up.
+    zone_said: Option<String>,
     /// The extension events (grant, packs, pack data) that arrive while the
     /// connecting screen is up, kept for the game screen: see [`HeldForGame`].
     held: HeldForGame,
@@ -470,6 +475,7 @@ impl Online {
             attach: opts.attach.clone(),
             files: Vec::new(),
             early_chat: Vec::new(),
+            zone_said: None,
             held: HeldForGame::default(),
             downloads: Downloads::default(),
             progress: None,
@@ -517,6 +523,7 @@ impl Online {
             attach: None,
             files: Vec::new(),
             early_chat: Vec::new(),
+            zone_said: None,
             held: HeldForGame::default(),
             downloads: Downloads::default(),
             progress: None,
@@ -563,6 +570,7 @@ impl Online {
             attach: None,
             files: Vec::new(),
             early_chat: Vec::new(),
+            zone_said: None,
             held: HeldForGame::default(),
             downloads: Downloads::default(),
             progress: None,
@@ -614,6 +622,9 @@ impl Online {
             }
             #[cfg(test)]
             Source::Detached => {}
+        }
+        if self.ready() {
+            self.zone_said = None;
         }
         let mut out = self.held.release();
         let mut redirect = None;
@@ -790,40 +801,12 @@ impl Online {
                         log::warn!("couldn't cache the zone news: {e}");
                     }
                 }
-                SessionEvent::Closed(reason) => {
-                    // Logged before anything else is decided. A disconnect used to
-                    // reach only the login screen, so the log simply stopped
-                    // mid-session with no reason in it -- which looks complete, and
-                    // is worse than no log at all. Diagnosing one meant
-                    // screenshotting the window: no use to anyone reading the log
-                    // afterwards, and impossible headless.
-                    log::warn!("disconnected from {}: {reason:?}", self.server);
-                    if self.error.is_none() {
-                        let handshake = matches!(reason, oss_session::Reason::HandshakeFailed(_));
-                        self.error = Some(if handshake && self.pinned {
-                            format!(
-                                "{} didn't prove the OpenSec key on record. If the zone really \
-                             changed its key, remove its line from known_servers.txt.",
-                                self.server
-                            )
-                        } else if let oss_session::Reason::HandshakeFailed(why) = reason {
-                            // The handshake's own sentence, rather than the
-                            // debug form of the reason wrapped around it. A
-                            // connection setup can now fail for a reason the
-                            // player can act on -- a zone that will not encrypt
-                            // needs `--security none` to reach, deliberately --
-                            // and that reading should not need the source.
-                            format!("Couldn't connect to {}: {why}.", self.server)
-                        } else {
-                            format!("Disconnected ({reason:?})")
-                        });
-                    }
-                }
+                SessionEvent::Closed(reason) => self.on_closed(*reason),
                 // Keep chat that arrives before the game screen exists; see
                 // `early_chat`. `ready()` needs the arena, its settings and its
                 // files, so anything the zone says during login would otherwise
                 // be dropped by the connecting screen.
-                SessionEvent::Chat { .. } if !self.ready() => self.early_chat.push(ev.clone()),
+                SessionEvent::Chat { .. } if !self.ready() => self.hold_chat(&ev),
                 _ => {}
             }
             out.push(ev);
@@ -887,6 +870,68 @@ impl Online {
                     "The zone sent you on to {server}, which couldn't be reached: {e}"
                 ));
             }
+        }
+    }
+
+    /// Keeps a chat line that arrived before the arena is ready (see
+    /// `early_chat`), and notes the zone's own lines in `zone_said`.
+    fn hold_chat(&mut self, ev: &SessionEvent) {
+        use oss_proto::common::chat_type;
+        if let SessionEvent::Chat { kind, text, .. } = ev
+            && matches!(*kind, chat_type::ARENA | chat_type::SERVER_ERROR)
+            && let Some(line) = error_line(text)
+        {
+            self.zone_said = Some(line);
+        }
+        self.early_chat.push(ev.clone());
+    }
+
+    /// The connection has ended: logs why and sets the error the player is
+    /// shown, unless an earlier one (a refused login, say) already says why.
+    fn on_closed(&mut self, reason: oss_session::Reason) {
+        // Logged before anything else is decided. A disconnect used to
+        // reach only the login screen, so the log simply stopped
+        // mid-session with no reason in it -- which looks complete, and
+        // is worse than no log at all. Diagnosing one meant
+        // screenshotting the window: no use to anyone reading the log
+        // afterwards, and impossible headless.
+        log::warn!("disconnected from {}: {reason:?}", self.server);
+        if self.error.is_some() {
+            return;
+        }
+        let handshake = matches!(reason, oss_session::Reason::HandshakeFailed(_));
+        self.error = Some(if handshake && self.pinned {
+            format!(
+                "{} didn't prove the OpenSec key on record. If the zone really \
+                 changed its key, remove its line from known_servers.txt.",
+                self.server
+            )
+        } else if let oss_session::Reason::HandshakeFailed(why) = reason {
+            // The handshake's own sentence, rather than the
+            // debug form of the reason wrapped around it. A
+            // connection setup can now fail for a reason the
+            // player can act on -- a zone that will not encrypt
+            // needs `--security none` to reach, deliberately --
+            // and that reading should not need the source.
+            format!("Couldn't connect to {}: {why}.", self.server)
+        } else {
+            self.closed_error(reason)
+        });
+    }
+
+    /// What the player is told when the connection ends for `reason`, other
+    /// than a failed handshake. When the zone hangs up while letting the
+    /// player in, what it said last (`zone_said`) is likely why: a
+    /// zone with no arena to let them into says so and then disconnects them,
+    /// as the protocol has no message that refuses arena entry (pack-format
+    /// 0.8.0). That line would otherwise be held back unseen, so it is shown,
+    /// as the zone's last message rather than as a certain reason.
+    fn closed_error(&self, reason: oss_session::Reason) -> String {
+        match &self.zone_said {
+            Some(line) if reason == oss_session::Reason::Remote && !self.ready() => {
+                format!("The zone closed the connection. Its last message: \"{line}\"")
+            }
+            _ => format!("Disconnected ({reason:?})"),
         }
     }
 
@@ -1095,6 +1140,36 @@ fn cap_max_datagram(
     caps
 }
 
+/// The most characters of a zone's line shown in an error.
+const ERROR_LINE_CHARS: usize = 200;
+
+/// A zone's chat line made fit to show in an error, or `None` when nothing is
+/// left. It comes off the wire, so it may hold anything up to a full packet:
+/// control, direction-formatting and zero-width characters are dropped, runs of whitespace
+/// become one space, and a line over [`ERROR_LINE_CHARS`] is cut on a
+/// character boundary and ends in an ellipsis.
+fn error_line(text: &str) -> Option<String> {
+    let kept: String = text
+        .chars()
+        .filter(|&c| {
+            c.is_whitespace()
+                || !(c.is_control()
+                    || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'))
+        })
+        .collect();
+    let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() <= ERROR_LINE_CHARS {
+        return Some(line);
+    }
+    let mut cut: String = line.chars().take(ERROR_LINE_CHARS - 1).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    Some(cut)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1178,6 +1253,110 @@ mod tests {
             from_work: false,
             from_school: false,
             sex: None,
+        }
+    }
+
+    /// A zone that says why and then hangs up while letting the player in is
+    /// heard: its last arena or server line, held back while connecting, is
+    /// in the error the player sees (oss-client#499). A player's chat is not
+    /// the zone's, a connection this end closed or that timed out keeps its
+    /// own message, and an error already set (a refused login) wins.
+    #[test]
+    fn a_zone_that_hangs_up_while_connecting_is_heard() {
+        use oss_proto::common::chat_type;
+        use oss_session::Reason;
+        let mut net = Online::detached(Session::new(SessionConfig::default(), 0, 1));
+        net.on_closed(Reason::Remote);
+        assert_eq!(net.error.as_deref(), Some("Disconnected (Remote)"));
+
+        let mut net = Online::detached(Session::new(SessionConfig::default(), 0, 1));
+        net.hold_chat(&chat(chat_type::ARENA, "Welcome to the test zone."));
+        net.hold_chat(&chat(
+            chat_type::ARENA,
+            " Arena 0 requires add-on packs you don't have. There is no other arena to join. ",
+        ));
+        net.hold_chat(&chat(chat_type::PUBLIC, "anyone here?"));
+        net.hold_chat(&chat(chat_type::ARENA, "  "));
+        assert_eq!(
+            net.early_chat.len(),
+            4,
+            "every line is still kept for the game"
+        );
+        net.on_closed(Reason::Remote);
+        assert_eq!(
+            net.error.as_deref(),
+            Some(
+                "The zone closed the connection. Its last message: \"Arena 0 requires add-on \
+                 packs you don't have. There is no other arena to join.\""
+            )
+        );
+        assert_eq!(net.closed_error(Reason::Timeout), "Disconnected (Timeout)");
+        assert_eq!(net.closed_error(Reason::Local), "Disconnected (Local)");
+
+        let mut net = Online::detached(Session::new(SessionConfig::default(), 0, 1));
+        net.hold_chat(&chat(chat_type::SERVER_ERROR, "You have been kicked."));
+        assert_eq!(
+            net.closed_error(Reason::Remote),
+            "The zone closed the connection. Its last message: \"You have been kicked.\""
+        );
+        net.error = Some("No account named 'Ada' on this zone.".into());
+        net.on_closed(Reason::Remote);
+        assert_eq!(
+            net.error.as_deref(),
+            Some("No account named 'Ada' on this zone."),
+            "an earlier error wins"
+        );
+    }
+
+    /// The zone's line comes off the wire, so it is made fit to show before
+    /// it reaches an error: control, direction-formatting and zero-width
+    /// characters go, whitespace runs (newlines included) become one space,
+    /// and a line of up to a full packet is cut to at most 200 characters on a
+    /// character boundary.
+    #[test]
+    fn the_zone_line_is_cleaned_and_capped() {
+        use oss_proto::common::chat_type;
+        use oss_session::Reason;
+        let mut net = Online::detached(Session::new(SessionConfig::default(), 0, 1));
+        net.hold_chat(&chat(
+            chat_type::ARENA,
+            "No\u{1b}[31m arena\r\nfor\tyou\u{0}\u{7}.\u{202e}gnissim\u{202c}\u{61c}\u{200b}\u{feff}  ",
+        ));
+        assert_eq!(
+            net.closed_error(Reason::Remote),
+            "The zone closed the connection. Its last message: \"No[31m arena for you.gnissim\""
+        );
+
+        let mut net = Online::detached(Session::new(SessionConfig::default(), 0, 1));
+        net.hold_chat(&chat(chat_type::ARENA, "\u{1b}\u{7}\r\n"));
+        assert!(net.zone_said.is_none(), "nothing left to show");
+
+        // Multi-byte characters, so a cut on a byte count would split one.
+        let long = "é".repeat(150) + &"x".repeat(450);
+        let mut net = Online::detached(Session::new(SessionConfig::default(), 0, 1));
+        net.hold_chat(&chat(chat_type::SERVER_ERROR, &long));
+        let said = net.zone_said.clone().unwrap();
+        assert_eq!(said.chars().count(), 200);
+        assert!(said.starts_with(&"é".repeat(150)));
+        assert!(said.ends_with('…'));
+        assert_eq!(
+            net.closed_error(Reason::Remote),
+            format!("The zone closed the connection. Its last message: \"{said}\"")
+        );
+        let exactly = "y".repeat(200);
+        assert_eq!(
+            super::error_line(&exactly).as_deref(),
+            Some(exactly.as_str())
+        );
+    }
+
+    fn chat(kind: u8, text: &str) -> SessionEvent {
+        SessionEvent::Chat {
+            kind,
+            pid: -1,
+            name: None,
+            text: text.into(),
+            sound: 0,
         }
     }
 
