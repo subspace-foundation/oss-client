@@ -32,7 +32,7 @@ pub const AIMED: f64 = 1.0 / 40.0;
 pub const THRUST_ARC: f64 = 1.0 / 8.0;
 /// Slower than this (pixels per second), a guarding bot at rest in its region stops braking.
 pub const AT_REST: f64 = 40.0;
-/// The fastest a bot means to fly, in pixels per second (the ship's own top speed may be lower).
+/// Fallback speed in pixels per second when the ship's top speed is unknown.
 pub const CRUISE: f64 = 400.0;
 /// Nearing where it is going, a bot means to fly this many pixels per second for each pixel
 /// left, so it slows down and stops there.
@@ -992,15 +992,24 @@ fn fly_at(me: &Me, wx: f64, wy: f64, settled: Option<f64>) -> ShipInput {
     face(me, heading.rem_euclid(1.0), true)
 }
 
+/// Scale the requested speed so a sandbox Warbird (325 px/s) still asks for 400 px/s.
+fn cruise(me: &Me) -> f64 {
+    if me.top_speed > 0.0 {
+        me.top_speed * (CRUISE / 325.0)
+    } else {
+        CRUISE
+    }
+}
+
 /// The velocity that takes the bot to a point and stops it `stop` pixels short: towards it, at
-/// most [`CRUISE`], slower as it nears.
+/// most its cruise speed, slower as it nears.
 fn towards(me: &Me, x: f64, y: f64, stop: f64) -> (f64, f64) {
     let dist = distance(me, x, y);
     let left = (dist - stop).max(0.0);
     if dist < 1.0 {
         return (0.0, 0.0);
     }
-    let speed = (left * ARRIVE_RATE).min(CRUISE);
+    let speed = (left * ARRIVE_RATE).min(cruise(me));
     ((x - me.x) / dist * speed, (y - me.y) / dist * speed)
 }
 
@@ -1088,7 +1097,7 @@ fn hold_range(me: &Me, e: &Other, x: f64, y: f64, reserve: f64) -> (f64, f64) {
     if dist >= keep || closing_speed(me, e) <= 0.0 {
         return towards(me, x, y, keep);
     }
-    let speed = ((dist - keep) * ARRIVE_RATE).max(-CRUISE);
+    let speed = ((dist - keep) * ARRIVE_RATE).max(-cruise(me));
     ((x - me.x) / dist * speed, (y - me.y) / dist * speed)
 }
 
@@ -1248,6 +1257,37 @@ mod tests {
             burner_speed: 325.0,
             ..me(x, y, heading)
         }
+    }
+
+    #[test]
+    fn cruise_scales_with_ship_speed_in_both_directions() {
+        for top_speed in [250.0, 400.0] {
+            let at = Me {
+                top_speed,
+                vx: 100.0,
+                thrust: 5.0,
+                ..me(0.0, 0.0, 0.0)
+            };
+            let expected = 400.0 * top_speed / 325.0;
+            assert!((towards(&at, 1000.0, 0.0, 0.0).0 - expected).abs() < 1e-9);
+            let e = enemy(1, 50.0, 0.0);
+            assert!((hold_range(&at, &e, e.x, e.y, 0.0).0 + expected).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn warbird_cruises_at_about_400() {
+        let settings = oss_sim::ArenaSettings::sandbox();
+        let at = Me {
+            top_speed: f64::from(settings.ships[0].maximum_speed) / 10.0,
+            ..me(0.0, 0.0, 0.0)
+        };
+        assert!((cruise(&at) - 400.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn unknown_top_speed_falls_back_to_400() {
+        assert_eq!(cruise(&me(0.0, 0.0, 0.0)), 400.0);
     }
 
     #[test]
