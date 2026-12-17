@@ -182,6 +182,7 @@ Esc, then P, opens the **Packs** menu. It lists every pack the zone offers, and 
 | Up / Down | Picks a pack |
 | Enter or Space | Turns an optional pack off, or back on |
 | M | Mutes the pack's sounds, or plays them again |
+| L | Opens the pack's Look page (below) |
 | C, then C again | Empties the pack cache |
 | Esc | Closes the menu |
 
@@ -192,6 +193,27 @@ connection, and on another zone, until you turn it back on.
 
 Emptying the cache removes the downloaded packs from disk. Packs in use keep running; the
 next connection downloads what its zone offers again.
+
+### Look page
+
+L on a pack opens its **Look** page: the settings of the pack's look that the pack lets you
+change for yourself, to make it easier to read. These are colours, switches, sizes and volume;
+everything else stays as the zone set it. Each line shows the value in effect, and `*` marks
+your own. Your changes are kept on your machine for each zone (in the browser, in the page's
+storage) and never sent; the pack sees them at once.
+
+| Key | Does |
+|---|---|
+| Up / Down | Picks a setting |
+| Left / Right | Changes it: a switch on or off, a size by 5%, volume by 10%, a colour to the next |
+| 1 to 4 | On team colours: the Deuteranopia, Protanopia, Tritanopia or High contrast palette |
+| Del or Backspace | Puts the setting back to the zone's |
+| R, then R again | Puts every setting back to the zone's look |
+| Esc | Back to the list |
+
+![A pack's Look page, team colours set to the Deuteranopia palette](images/look-page.png)
+
+![The same page in the browser, 640 pixels wide](images/look-page-640.png)
 
 ## The zone browser
 

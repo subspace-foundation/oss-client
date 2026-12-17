@@ -1,7 +1,8 @@
 //! The Packs menu (Esc, then P): the zone's packs and `--pack` packs, what
 //! each is doing and why, and the player's switches -- an optional pack on
-//! or off, a pack's sounds muted, the pack cache cleared. The list and its
-//! rules are [`crate::game::pack_list`]; this is the screen and the keys.
+//! or off, a pack's sounds muted, the pack cache cleared, and each pack's
+//! Look page (L). The list and its rules are [`crate::game::pack_list`],
+//! the page's [`crate::game::look_page`]; this is the screen and the keys.
 
 use std::path::PathBuf;
 
@@ -10,6 +11,7 @@ use winit::keyboard::KeyCode;
 
 use super::Sandbox;
 use crate::game::input::Stroke;
+use crate::game::look_page::{self, Edit, Key, LookPage};
 use crate::game::pack_list::{Choice, PackList, Row, State, size_text};
 use crate::game::view::{Canvas, color};
 use crate::gfx::Renderer;
@@ -106,15 +108,97 @@ impl Sandbox {
         self.pack_list.select_first();
         self.pack_list.clear_armed = false;
         self.pack_list.clear_data_armed = false;
+        self.pack_list.look = None;
         self.pack_list.cache = crate::game::online::pack_cache().usage();
+    }
+
+    /// The picked pack and its `pack_idx`, if it is here.
+    fn picked_pack(&self) -> Option<(Pack, u16)> {
+        let row = self.pack_list.rows.get(self.pack_list.selected)?;
+        let pack = self
+            .packs
+            .iter()
+            .find(|p| p.manifest.pack_id == row.pack_id)?;
+        Some((pack.clone(), row.pack_idx))
+    }
+
+    /// The open Look page's settings, with their values in effect.
+    fn look_items(&self, page: &LookPage) -> Vec<look_page::Item> {
+        match self.picked_pack() {
+            Some((pack, idx)) if pack.manifest.pack_id == page.pack_id => {
+                self.pack_host.look_items(&pack, idx)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Opens the picked pack's Look page, if it is here.
+    fn open_look(&mut self) {
+        let Some((pack, _)) = self.picked_pack() else {
+            self.message("That pack is not here yet.".to_string(), color::YELLOW);
+            return;
+        };
+        self.sync_pack_zone();
+        self.pack_list.clear_armed = false;
+        self.pack_list.clear_data_armed = false;
+        self.pack_list.look = Some(LookPage::new(&pack.manifest.pack_id, &pack.manifest.name));
+    }
+
+    /// Keys while a Look page is up.
+    fn look_input(&mut self, strokes: &[Stroke]) {
+        for stroke in strokes {
+            let key = match stroke.key {
+                Some(KeyCode::ArrowUp) => Some(Key::Up),
+                Some(KeyCode::ArrowDown) => Some(Key::Down),
+                Some(KeyCode::ArrowLeft) => Some(Key::Left),
+                Some(KeyCode::ArrowRight) => Some(Key::Right),
+                _ => match stroke.first_press() {
+                    Some(KeyCode::Escape) => Some(Key::Back),
+                    Some(KeyCode::Backspace | KeyCode::Delete) => Some(Key::Clear),
+                    Some(KeyCode::KeyR) => Some(Key::Reset),
+                    Some(KeyCode::Digit1 | KeyCode::Numpad1) => Some(Key::Preset(0)),
+                    Some(KeyCode::Digit2 | KeyCode::Numpad2) => Some(Key::Preset(1)),
+                    Some(KeyCode::Digit3 | KeyCode::Numpad3) => Some(Key::Preset(2)),
+                    Some(KeyCode::Digit4 | KeyCode::Numpad4) => Some(Key::Preset(3)),
+                    _ => None,
+                },
+            };
+            let Some(key) = key else { continue };
+            let Some(mut page) = self.pack_list.look.take() else {
+                return;
+            };
+            let items = self.look_items(&page);
+            let edit = page.input(key, &items);
+            let id = page.pack_id.clone();
+            let name = page.pack_name.clone();
+            self.pack_list.look = Some(page);
+            let out = match edit {
+                None => continue,
+                Some(Edit::Back) => {
+                    self.pack_list.look = None;
+                    return;
+                }
+                Some(Edit::Set(k, v)) => self.pack_host.set_look_override(&id, &k, Some(v)),
+                Some(Edit::Clear(k)) => self.pack_host.set_look_override(&id, &k, None),
+                Some(Edit::ResetAll) => {
+                    self.message(format!("{name} has the zone's look again."), color::YELLOW);
+                    self.pack_host.reset_look(&id)
+                }
+            };
+            self.pack_requests(out);
+        }
     }
 
     /// Keys while the list is up. Up and Down pick a pack, Enter or Space
     /// turns an optional one on or off, M mutes it, K lets it take a letter
-    /// menu key or not, C (twice) clears the cache, and Esc puts the list
+    /// menu key or not, L opens its Look page, C (twice) clears the cache, and Esc puts the list
     /// away.
     pub(super) fn packs_panel_input(&mut self, strokes: &[Stroke]) {
-        for stroke in strokes {
+        if self.pack_list.look.is_some() {
+            self.look_input(strokes);
+            return;
+        }
+        for (i, stroke) in strokes.iter().enumerate() {
             let choice = match stroke.key {
                 Some(KeyCode::ArrowUp) => {
                     self.pack_list.select(-1);
@@ -134,6 +218,12 @@ impl Sandbox {
                     }
                     Some(KeyCode::KeyM) => self.pack_list.mute_selected(),
                     Some(KeyCode::KeyK) => self.pack_list.letter_key_selected(),
+                    Some(KeyCode::KeyL) => {
+                        self.open_look();
+                        // The rest of the keys go to the page.
+                        self.look_input(&strokes[i + 1..]);
+                        return;
+                    }
                     Some(KeyCode::KeyC) => self.pack_list.clear_cache(),
                     Some(KeyCode::KeyD) => self.pack_list.clear_data(),
                     _ => None,
@@ -214,6 +304,11 @@ impl Sandbox {
 
     /// The list, over the game as the zone news is.
     pub(super) fn draw_packs_panel(&mut self, c: &Canvas, r: &mut Renderer) {
+        if let Some(page) = self.pack_list.look.clone() {
+            let items = self.look_items(&page);
+            look_page::draw(c, r, &page, &items);
+            return;
+        }
         let stopped: Vec<(String, String)> = self
             .pack_host
             .stopped()
@@ -282,6 +377,16 @@ impl Sandbox {
             .get(list.selected)
             .map(|row| self.pack_host.saved_size(&row.pack_id) as u64);
         let mut y = c.view_h - 16.0 - 3.0 * 12.0;
+        // An opaque strip to the window's edges, so the chat under the foot
+        // does not show.
+        c.rect(
+            r,
+            0.0,
+            y - 4.0,
+            c.view_w,
+            c.view_h - y + 4.0,
+            [0.0, 0.0, 0.0, 1.0],
+        );
         for (colour, text) in foot_lines(list, saved, width) {
             c.text(r, 16.0, y, colour, &text);
             y += 12.0;
@@ -381,7 +486,7 @@ fn first_shown(picked: usize, visible: usize, total: usize) -> usize {
 const VERSION_W: usize = 9;
 
 /// The menu's key line. 69 characters, so it is whole at 640 wide (76).
-const FOOT_KEYS: &str = "Up/Down pick  Enter on/off  M mute  K letter  D clear data  C clear cache";
+const FOOT_KEYS: &str = "Enter on/off  M mute  K letter  L look  D clear data  C clear cache";
 
 /// Where the ^ and v scroll markers are drawn across a view this wide.
 fn marker_x(view_w: f32) -> f32 {
@@ -829,6 +934,61 @@ mod tests {
         assert!(running(&s, "example.arena-clock"));
     }
 
+    /// #381: L opens the picked pack's Look page. Its keys set and clear the
+    /// player's overrides, which the pack's script sees, R twice puts the
+    /// zone's look back, and Esc goes back to the list.
+    #[test]
+    fn the_look_page_changes_and_resets_a_packs_look() {
+        use crate::game::input::{InputState, Stroke};
+        use oss_session::look::Toml;
+        use winit::keyboard::KeyCode;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let mut s = super::Sandbox::for_test();
+        s.load_local_pack(&examples.join("npc-hud"));
+        let mut input = InputState::default();
+        s.update(&mut input);
+        let id = "foundation.npc-hud";
+        assert!(s.pack_host.is_running(id));
+        s.open_packs();
+        let keys = |s: &mut super::Sandbox, k: &[KeyCode]| {
+            let strokes: Vec<Stroke> = k.iter().map(|k| Stroke::press(*k)).collect();
+            s.packs_panel_input(&strokes);
+        };
+        keys(&mut s, &[KeyCode::KeyL]);
+        let page = s.pack_list.look.clone().expect("the page is open");
+        let items = s.look_items(&page);
+        let shown: Vec<&str> = items.iter().map(|i| i.setting.key.as_str()).collect();
+        assert_eq!(
+            shown[..5],
+            ["hostile", "neutral", "friendly", "elite", "numbers"]
+        );
+        assert!(items.iter().all(|i| i.setting.player && !i.mine));
+
+        // The first colour steps on; Down four times and Left turns the
+        // damage numbers off.
+        keys(&mut s, &[KeyCode::ArrowRight]);
+        keys(&mut s, &[KeyCode::ArrowDown; 4]);
+        keys(&mut s, &[KeyCode::ArrowLeft]);
+        let o = s.pack_host.look_overrides(id);
+        assert!(matches!(o.0.get("hostile"), Some(Toml::Str(_))), "{o:?}");
+        assert_eq!(o.0.get("numbers"), Some(&Toml::Bool(false)));
+        let items = s.look_items(&s.pack_list.look.clone().unwrap());
+        assert!(items[0].mine && items[4].mine && !items[1].mine);
+        assert!(s.pack_host.is_running(id), "the pack took the change");
+
+        // Del clears the picked one; R twice clears the rest.
+        keys(&mut s, &[KeyCode::Delete]);
+        assert_eq!(s.pack_host.look_overrides(id).0.len(), 1);
+        keys(&mut s, &[KeyCode::KeyR]);
+        assert_eq!(s.pack_host.look_overrides(id).0.len(), 1, "asks first");
+        keys(&mut s, &[KeyCode::KeyR]);
+        assert!(s.pack_host.look_overrides(id).0.is_empty());
+
+        keys(&mut s, &[KeyCode::Escape]);
+        assert!(s.pack_list.look.is_none());
+        assert!(s.pack_list.open, "back to the list, not closed");
+    }
+
     /// #428: a long version is cut to its column, so the state word after
     /// it stays where the other rows have theirs.
     #[test]
@@ -886,7 +1046,9 @@ mod tests {
         let [_, _, (_, keys)] = foot_lines(&list, None, foot_width(640.0));
         assert_eq!(keys, FOOT_KEYS, "whole, not cut");
         assert!(
-            keys.contains("D clear data") && keys.contains("C clear cache"),
+            keys.contains("D clear data")
+                && keys.contains("C clear cache")
+                && keys.contains("L look"),
             "{keys}"
         );
     }

@@ -253,6 +253,8 @@ pub struct PackList {
     pub open: bool,
     /// "Show cosmetics" is off: cosmetic packs are held back.
     pub cosmetics_hidden: bool,
+    /// The picked pack's Look page, shown in place of the list (L).
+    pub look: Option<crate::game::look_page::LookPage>,
 }
 
 impl PackList {
