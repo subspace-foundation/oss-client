@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import warnings
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -255,6 +256,25 @@ class Spending(Served):
 
 
 class ThreeD(Served):
+    def test_http_errors_are_closed(self):
+        Fake.routes[("GET", "/task")] = [(402, {}), (500, {"message": "boom"})]
+        os.environ["HUNYUAN3D_URL"] = self.url
+        out = os.path.join(self.tmp, "ship.glb")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", ResourceWarning)
+            for kind, message in [(providers.ProviderError, "402: the account is out of credits"),
+                                  (providers.TransientError, "500: boom")]:
+                with self.assertRaisesRegex(kind, message) as err:
+                    providers.http_json("GET", self.url + "/task")
+                self.assertIs(type(err.exception), kind)
+                self.assertTrue(err.exception.__context__.closed)
+            with self.assertRaisesRegex(providers.ProviderError, "failed: HTTP 404") as err:
+                providers.download(self.url + "/missing", out)
+            self.assertTrue(err.exception.__context__.closed)
+            with self.quiet(), self.assertRaisesRegex(providers.ProviderError, "HTTP 404") as err:
+                hunyuan.generate("", out, image=__file__)
+            self.assertTrue(err.exception.__context__.closed)
+
     def test_meshy_creates_polls_and_downloads(self):
         os.environ["MESHY_API_KEY"] = FAKE_KEY
         Fake.routes[("POST", "/openapi/v2/text-to-3d")] = [(202, {"id": "t1"})]
