@@ -254,9 +254,6 @@ mod tests {
         }
     }
 
-    /// The step down reopens the link; once the new opening has its endpoint,
-    /// the driver reports the new link's limit with it, before the session
-    /// does anything (its CAPS goes out under the next mechanism).
     /// A link that failed while opening, so it never had an endpoint.
     struct FailedOpening;
 
@@ -290,6 +287,9 @@ mod tests {
         assert!(error.to_string().contains("only 400 bytes"), "{error}");
     }
 
+    /// The step down reopens the link; once the new opening has its endpoint,
+    /// the driver reports the new link's limit with it, before the session
+    /// does anything (its CAPS goes out under the next mechanism).
     #[test]
     fn a_reopened_link_s_limit_reaches_the_session_with_its_new_endpoint() {
         let now = std::rc::Rc::new(std::cell::Cell::new(0));

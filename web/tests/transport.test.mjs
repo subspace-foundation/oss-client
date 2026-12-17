@@ -33,6 +33,9 @@ test("below 512 the session can't play, and says so", () => {
   assert.equal(datagramLimit(1211, LEAST_DATAGRAM), 512);
   assert.throws(() => datagramLimit(1211, 511), /only 511 bytes; the game needs 512/);
   assert.throws(() => datagramLimit(400, 1152), /only 400 bytes/);
+  // a gateway limit that isn't a whole number is no limit at all
+  assert.throws(() => datagramLimit(1211, NaN), /Invalid UDP endpoint/);
+  assert.throws(() => datagramLimit(1211, 1100.5), /Invalid UDP endpoint/);
   // a gateway that says 0 has said it, and carries nothing
   assert.throws(() => datagramLimit(1211, 0), /only 0 bytes/);
   const zero = Uint8Array.of(127, 0, 0, 1, 0x13, 0x88, 0, 0);

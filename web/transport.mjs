@@ -27,6 +27,7 @@ export class LinkTooSmall extends Error {
 // usable is taken to carry UNSAID_DATAGRAM too. Throws LinkTooSmall below LEAST_DATAGRAM.
 export function datagramLimit(maxDatagramSize, gatewayLimit = UNSAID_DATAGRAM) {
   const browser = Number.isFinite(maxDatagramSize) && maxDatagramSize > 0 ? Math.floor(maxDatagramSize) : UNSAID_DATAGRAM;
+  if (!Number.isInteger(gatewayLimit)) throw new Error("Invalid UDP endpoint.");
   const limit = Math.min(MAX_DATAGRAM, browser, gatewayLimit);
   if (limit < LEAST_DATAGRAM) {
     throw new LinkTooSmall(`This connection carries datagrams of only ${limit} bytes; the game needs ${LEAST_DATAGRAM}.`);
