@@ -140,9 +140,14 @@ pub fn pin_slot(slot: &str) -> Result<(), String> {
     if Slot::from_name(slot).is_some() {
         return Ok(());
     }
+    // A pack id as the key can carry it: lower-case letters, digits and
+    // `-`, `_` or `.` (the key is read in lower case, and `=`, `;` or `#`
+    // would end it).
     let panel = slot.split_once(':').filter(|(pack, name)| {
         !pack.is_empty()
-            && !pack.contains(char::is_whitespace)
+            && pack.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_' | b'.')
+            })
             && (1..=32).contains(&name.len())
             && name
                 .bytes()
@@ -186,8 +191,13 @@ pub fn anchor_name(a: Anchor) -> &'static str {
     ["tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br"][a as usize]
 }
 
-/// Reads [`pin_text`]'s form back.
+/// Reads [`pin_text`]'s form back. A pin says something: an empty one is
+/// refused, since a part counts as the player's only once they placed,
+/// resized, turned or hid it.
 pub fn parse_pin(v: &str) -> Result<Pin, String> {
+    if v.trim().is_empty() {
+        return Err("a pin needs at=, a size, row or hidden".into());
+    }
     let mut pin = Pin::default();
     let size = |v: &str| {
         v.parse::<i32>()
@@ -1271,15 +1281,22 @@ mod tests {
         assert_eq!(pin.size.side, Some(96));
         assert!(pin.hidden && !pin.row);
         assert_eq!(pin_text(&pin), "at=tr,-8,60 side=96 hidden");
-        assert_eq!(parse_pin("").expect("an empty pin"), Pin::default());
-        for bad in ["at=xx,0,0", "at=tl,0,0,0", "half=0", "half=x", "sideways"] {
+        for bad in [
+            "",
+            "  ",
+            "at=xx,0,0",
+            "at=tl,0,0,0",
+            "half=0",
+            "half=x",
+            "sideways",
+        ] {
             assert!(parse_pin(bad).is_err(), "{bad}");
         }
         let (c, warnings) = Config::parse(
             "[hud]\npin.radar = at=bl,0,0\npin.nonsense = hidden\n\
-             pin.pack:bad-name = hidden\npin.pack:ok_1 = w=40\n",
+             pin.pack:bad-name = hidden\npin.pack:ok_1 = w=40\npin.chat = \n",
         );
-        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
         assert_eq!(
             c.hud.pins.keys().collect::<Vec<_>>(),
             ["pack:ok_1", "radar"]

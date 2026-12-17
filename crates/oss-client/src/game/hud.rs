@@ -2,7 +2,6 @@
 //! (left), weapon/toggle icons and timed effects (right), radar with the map square
 //! above it (bottom right), messages (bottom left).
 
-use oss_proto::objects::reference;
 use oss_sandbox::hud_slots::{Anchor, By, Classic, Placed, Rect, Resolved, Slot, State, resolve};
 use oss_sim::{Ship, TileMap, cap, ship::active, tile, toggle};
 
@@ -153,9 +152,9 @@ const ICON_PITCH: f32 = 25.0;
 const ITEM_ICONS: f32 = 7.0;
 const WEAPON_ICONS: f32 = 6.0;
 const ICON_W: f32 = 26.0;
-/// The chat line's height, and what the log keeps below its last row.
+/// The chat line's height, and the room the log keeps under its last row.
 pub(super) const CHAT_LINE: f32 = 12.0;
-pub(super) const CHAT_FOOT: f32 = 16.0;
+const CHAT_FOOT: f32 = 4.0;
 
 fn whole(x: f32, y: f32, w: f32, h: f32) -> Rect {
     let (x, y) = (x.floor(), y.floor());
@@ -177,12 +176,15 @@ pub fn classic(
 ) -> Classic {
     let (w, h) = (c.view_w, c.view_h);
     let centre = (w / 2.0).floor();
+    // The gauge as drawn: the bar (with its art), or the frame alone.
     let fit = gauge(w, statbox_right(s));
-    let half = match fit.bar_half {
-        Some(half) => half,
-        None if fit.frame => FRAME_HALF,
-        None => 0.0,
+    let bar = fit.bar_half.filter(|_| s.art.gradient.w > 0).unwrap_or(0.0);
+    let frame = if fit.frame && s.art.hlthbar.w > 0 {
+        FRAME_HALF
+    } else {
+        0.0
     };
+    let half = bar.max(frame);
     let settings = &s.world.settings.ships[s.me().kind as usize % 8];
     let digits = (settings.maximum_energy.max(1).ilog10() + 1) as f32;
     let top = icons_top(c);
@@ -219,9 +221,11 @@ pub fn classic(
         Slot::StatBox,
         whole(statbox.0, statbox.1, statbox.2, statbox.3),
     );
+    // From reference 7, the row the tab strip and ticker take, down to the
+    // log's last row: its rows and that one, a line each.
     set(
         Slot::Chat,
-        whole(0.0, chat_top, chat_w, h - chat_top.floor()),
+        whole(0.0, chat_top, chat_w, h - CHAT_FOOT - chat_top.floor()),
     );
     set(
         Slot::CentreNote,
@@ -518,9 +522,30 @@ const STATBOX_GAP: f32 = 8.0;
 /// nothing to keep in step. The anchor is set when the list is drawn, which is
 /// after the HUD, so this is the previous frame's: the gauge catches up with a
 /// change of view one frame later.
+///
+/// That is the list where the client puts it. While the player (or a pack)
+/// has moved it, it squeezes the gauge only where it still reaches the
+/// gauge's band at the top of the screen from the left half; anywhere else
+/// it is out of the gauge's way. LVZ reference 3 moves with the list, so it
+/// is not read here: the corner the list was drawn at is.
 fn statbox_right(s: &Sandbox) -> f32 {
-    s.screen_refs[usize::from(reference::STATS_BOX)].0
+    match s.hud_layout.moved(Slot::StatBox) {
+        None => s.statbox_corner.0,
+        Some(m) if s.hud_layout.shown(Slot::StatBox) => {
+            let centre = (s.hud_layout.classic.screen.0 / 2) as f32;
+            let (left, right) = (m.x as f32, (m.x + m.w) as f32);
+            if (m.y as f32) < GAUGE_H && left < centre {
+                right
+            } else {
+                0.0
+            }
+        }
+        Some(_) => 0.0,
+    }
 }
+
+/// The gauge's height: the `hlthbar` frame's, 28.
+const GAUGE_H: f32 = 28.0;
 
 /// What of the top-centre gauge there is room to draw.
 #[derive(Debug, PartialEq)]
@@ -657,13 +682,11 @@ fn draw_energy(s: &Sandbox, c: &Canvas, r: &mut Renderer) -> f32 {
             }
         }
     }
-    // `energy_below`'s half width: the bar as drawn while the slot is the
-    // client's (0 when there is no room for it), else the slot's `w // 2`,
-    // and 0 while it is not shown.
-    match layout.moved(Slot::EnergyBar) {
-        _ if !layout.shown(Slot::EnergyBar) => 0.0,
+    // `energy_below`'s half width: the slot's `w // 2`, and 0 while it is
+    // not shown (lua-client-api, "Refs").
+    match &layout.resolved {
+        Some(r) => oss_sandbox::hud_slots::energy_half_width(r) as f32,
         None => bar_half.unwrap_or(0.0),
-        Some(m) => (m.w / 2) as f32,
     }
 }
 
@@ -740,11 +763,14 @@ fn draw_items(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
             if count > 0 {
                 c.ui(r, icon(index), x, y, None, white);
                 if count > 1 && a.icondoor.w > 0 {
+                    // Beside the icon in the column; in a row, where the next
+                    // icon is 25 along, inside its own bottom-right corner.
+                    let (tx, ty) = if row { (15.0, 11.0) } else { (23.0, 5.0) };
                     c.ui(
                         r,
                         a.icondoor.frame(11, 13, count.min(10) as u32),
-                        x + 23.0,
-                        y + 5.0,
+                        x + tx,
+                        y + ty,
                         None,
                         white,
                     );
@@ -1536,7 +1562,7 @@ mod tests {
                     r(1894, 496, 26, 150),
                     r(1594, 754, 320, 320),
                     r(0, 0, 0, 0),
-                    r(0, 932, 1588, 148),
+                    r(0, 932, 1588, 144),
                     r(768, 480, 384, 12),
                 ],
             ),
@@ -1551,7 +1577,7 @@ mod tests {
                     r(1254, 291, 26, 150),
                     r(1062, 502, 212, 212),
                     r(0, 0, 0, 0),
-                    r(0, 608, 1060, 112),
+                    r(0, 608, 1060, 108),
                     r(448, 300, 384, 12),
                 ],
             ),
@@ -1573,6 +1599,63 @@ mod tests {
             }
             assert_eq!(moved, refs, "{size:?}: no reference moves");
         }
+    }
+
+    /// The player list squeezes the gauge where the client puts it, and
+    /// stops squeezing it once the player moves it out of the gauge's band;
+    /// and `energy_below`'s half width is the slot's `w // 2` either way,
+    /// the frame's half when only the frame fits.
+    #[test]
+    fn a_moved_player_list_no_longer_squeezes_the_gauge() {
+        use oss_sandbox::hud_slots::energy_half_width;
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+        // A list reaching to 562: 70 of room, too little for the bar
+        // (BAR_HALF_MIN), enough for the frame.
+        s.statbox_corner = (562.0, 100.0);
+        s.statbox_rect = Some((0.0, 0.0, 562.0, 100.0));
+        let (classic, _) = s.classic_hud(&c);
+        assert_eq!(
+            classic.rects[Slot::EnergyBar as usize],
+            Rect::new(582, 0, 116, 28)
+        );
+        let layout = Layout::new(classic, &State::default());
+        assert_eq!(energy_half_width(layout.resolved.as_ref().unwrap()), 58);
+        // Pinned to the bottom left, out of the gauge's way: the whole bar.
+        let mut state = State::default();
+        state.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("at=bl,0,0").unwrap(),
+        );
+        s.hud_layout = Layout::new(classic, &state);
+        let (classic, _) = s.classic_hud(&c);
+        assert_eq!(
+            classic.rects[Slot::EnergyBar as usize],
+            Rect::new(400, 0, 480, 28)
+        );
+        // Pinned to the top right, where it once took the gauge away.
+        state.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("at=tr,0,0").unwrap(),
+        );
+        s.hud_layout = Layout::new(classic, &state);
+        let (classic, _) = s.classic_hud(&c);
+        assert_eq!(classic.rects[Slot::EnergyBar as usize].w, 480);
+        // Hidden, it takes nothing.
+        state.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("hidden").unwrap(),
+        );
+        s.hud_layout = Layout::new(classic, &state);
+        assert_eq!(s.classic_hud(&c).0.rects[Slot::EnergyBar as usize].w, 480);
+        // Still in the band from the left: it still squeezes.
+        state.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("at=tl,0,10").unwrap(),
+        );
+        s.hud_layout = Layout::new(classic, &state);
+        assert_eq!(s.classic_hud(&c).0.rects[Slot::EnergyBar as usize].w, 116);
     }
 
     /// A pinned part moves, resizes or turns as the pin says, and the LVZ

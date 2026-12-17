@@ -168,7 +168,13 @@ impl Sandbox {
             }),
             "hide" | "show" => checked().map(|part| {
                 let hide = verb.eq_ignore_ascii_case("hide");
-                self.hud.pins.entry(part.clone()).or_default().hidden = hide;
+                let pin = self.hud.pins.entry(part.clone()).or_default();
+                pin.hidden = hide;
+                // Shown with nothing else changed is no pin at all: the part
+                // is the client's (or a pack's) again.
+                if *pin == oss_sandbox::hud_slots::Pin::default() {
+                    self.hud.pins.remove(&part);
+                }
                 format!("HUD: {part} {}", if hide { "hidden" } else { "shown" })
             }),
             "unpin" => checked().map(|part| match self.hud.pins.remove(&part) {
@@ -367,13 +373,26 @@ mod tests {
         s.hud_command("hide example-pack:score");
         assert!(s.hud.pins["example-pack:score"].hidden);
         s.hud_command("show example-pack:score");
-        assert!(!s.hud.pins["example-pack:score"].hidden);
+        assert!(
+            !s.hud.pins.contains_key("example-pack:score"),
+            "nothing left to pin"
+        );
+        s.hud_command("pin example-pack:score w=40");
+        s.hud_command("hide example-pack:score");
+        s.hud_command("show example-pack:score");
+        assert_eq!(
+            s.hud.pins["example-pack:score"].size.w,
+            Some(40),
+            "the size stays"
+        );
         assert!(s.hud_command("unpin radar").contains("no longer pinned"));
         assert!(!s.hud.pins.contains_key("radar"));
         s.hud_changed = false;
         for bad in [
             "pin nonsense",
+            "pin chat",
             "pin chat lines=x",
+            "pin bad=pack:x hidden",
             "hide pack:Bad-Name",
             "packs maybe",
             "fly",

@@ -2020,6 +2020,9 @@ impl App {
         let Some(ui) = self.settings.as_mut() else {
             return;
         };
+        // The settings window doesn't edit the HUD layout, and its copy may
+        // be older than a pin set with `?hud` while it was open.
+        ui.cfg.hud = self.options.saved.hud.clone();
         let cfg = ui.cfg.clone();
         self.options.saved = cfg.clone();
         let path = self.options.settings_path.clone();

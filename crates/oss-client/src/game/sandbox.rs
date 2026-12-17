@@ -138,7 +138,7 @@ pub struct Sandbox {
     pub(super) statbox_corner: (f32, f32),
     /// The stat box's own rect as last drawn, `(x, y, w, h)`, before any
     /// move: its classic HUD slot. `None` while it is closed.
-    statbox_rect: Option<(f32, f32, f32, f32)>,
+    pub(super) statbox_rect: Option<(f32, f32, f32, f32)>,
     /// Where each HUD part is this frame (see [`hud::Layout`]).
     pub(super) hud_layout: hud::Layout,
     pub(super) lvz: Lvz,
@@ -4168,7 +4168,8 @@ impl Sandbox {
         self.link_spots.clear();
         // The log stops short of the radar, as in Continuum, and wraps there,
         // while its slot is the client's. In a slot someone moved or resized
-        // it fills the slot: as many rows as fit above the typing line, as
+        // it fills the slot: its last row on the slot's last line, a row on
+        // each line above but the top one (the tab strip's and ticker's), as
         // many columns as fit across.
         let (x0, mut y, width, mut rows) = match self.hud_layout.moved(Slot::Chat) {
             None => (
@@ -4179,13 +4180,9 @@ impl Sandbox {
             ),
             Some(m) => (
                 m.x as f32,
-                (m.y + m.h) as f32 - hud::CHAT_FOOT,
+                (m.y + m.h) as f32 - hud::CHAT_LINE,
                 ((m.w - 4) / 8).max(16) as usize,
-                if self.menu {
-                    self.chat.visible_rows(c.view_h, true)
-                } else {
-                    (m.h / hud::CHAT_LINE as i32 - 1).max(1) as usize
-                },
+                (m.h / hud::CHAT_LINE as i32 - 1).max(1) as usize,
             ),
         };
         if !self.chat.input.is_empty() {
