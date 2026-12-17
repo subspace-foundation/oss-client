@@ -531,10 +531,11 @@ const STATBOX_GAP: f32 = 8.0;
 fn statbox_right(s: &Sandbox) -> f32 {
     match s.hud_layout.moved(Slot::StatBox) {
         None => s.statbox_corner.0,
+        // A closed list has an empty rect where it would be: it takes no room.
         Some(m) if s.hud_layout.shown(Slot::StatBox) => {
             let centre = (s.hud_layout.classic.screen.0 / 2) as f32;
             let (left, right) = (m.x as f32, (m.x + m.w) as f32);
-            if (m.y as f32) < GAUGE_H && left < centre {
+            if m.w > 0 && (m.y as f32) < GAUGE_H && left < centre {
                 right
             } else {
                 0.0
@@ -1656,6 +1657,16 @@ mod tests {
         );
         s.hud_layout = Layout::new(classic, &state);
         assert_eq!(s.classic_hud(&c).0.rects[Slot::EnergyBar as usize].w, 116);
+        // Pinned in the band, then closed (F2): nothing there to make room for.
+        state.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("at=tl,600,0").unwrap(),
+        );
+        s.statbox_corner = (0.0, 0.0);
+        s.statbox_rect = None;
+        let (closed, _) = s.classic_hud(&c);
+        s.hud_layout = Layout::new(closed, &state);
+        assert_eq!(s.classic_hud(&c).0.rects[Slot::EnergyBar as usize].w, 480);
     }
 
     /// A pinned part moves, resizes or turns as the pin says, and the LVZ

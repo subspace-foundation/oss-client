@@ -4292,7 +4292,12 @@ impl Sandbox {
         // The help ticker takes the row above the log (and above the tab
         // strip when that shows), the log's width.
         let ticker_y = if strip { y - 12.0 } else { y };
-        if self.hud_layout.drawn(Slot::Chat) {
+        // In a slot someone moved, only while its line is inside the slot.
+        let ticker_fits = self
+            .hud_layout
+            .moved(Slot::Chat)
+            .is_none_or(|m| ticker_y >= m.y as f32);
+        if self.hud_layout.drawn(Slot::Chat) && ticker_fits {
             self.draw_ticker(c, r, x0, ticker_y, width);
         }
         self.log_spot = log_drawn.then(|| {

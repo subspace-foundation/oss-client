@@ -162,6 +162,7 @@ impl Sandbox {
             }
             "pin" => checked().and_then(|part| {
                 let pin = crate::config::parse_pin(fields)?;
+                crate::config::pin_fits(&part, &pin)?;
                 let text = crate::config::pin_text(&pin);
                 self.hud.pins.insert(part.clone(), pin);
                 Ok(format!("HUD: {part} pinned {text}").trim_end().to_string())
@@ -392,6 +393,9 @@ mod tests {
             "pin nonsense",
             "pin chat",
             "pin chat lines=x",
+            "pin radar row",
+            "pin radar half=100",
+            "pin example-pack:score side=90",
             "pin bad=pack:x hidden",
             "hide pack:Bad-Name",
             "packs maybe",

@@ -158,6 +158,33 @@ pub fn pin_slot(slot: &str) -> Result<(), String> {
         .ok_or_else(|| format!("unknown HUD part `{slot}`"))
 }
 
+/// Whether `pin` changes something on `part` (a name [`pin_slot`] took):
+/// each field is one the part has, so a pin never takes a part from the
+/// client only to leave it as it was. `half` is the energy bar's, `side`
+/// the radar's, `lines` and `width` the chat's, `row` the item and weapon
+/// columns', `w` and `h` a panel's; a place and `hidden` go on any part.
+pub fn pin_fits(part: &str, pin: &Pin) -> Result<(), String> {
+    let slot = Slot::from_name(part);
+    let z = &pin.size;
+    let fields = [
+        ("half", z.half.is_some(), slot == Some(Slot::EnergyBar)),
+        ("side", z.side.is_some(), slot == Some(Slot::Radar)),
+        ("lines", z.lines.is_some(), slot == Some(Slot::Chat)),
+        ("width", z.width.is_some(), slot == Some(Slot::Chat)),
+        (
+            "row",
+            pin.row,
+            matches!(slot, Some(Slot::Items | Slot::Weapons)),
+        ),
+        ("w", z.w.is_some(), slot.is_none()),
+        ("h", z.h.is_some(), slot.is_none()),
+    ];
+    match fields.iter().find(|(_, set, fits)| *set && !fits) {
+        Some((field, ..)) => Err(format!("{part} has no `{field}`")),
+        None => Ok(()),
+    }
+}
+
 /// A pin's text: `at=tc,0,40 half=120 row hidden`.
 pub fn pin_text(pin: &Pin) -> String {
     let mut parts = Vec::new();
@@ -579,9 +606,12 @@ impl Config {
                 ("hud", "packs_change_hud") => flag(value).map(|b| c.hud.packs_on = b),
                 ("hud", pin) if pin.starts_with("pin.") => {
                     let slot = &pin["pin.".len()..];
-                    pin_slot(slot).and_then(|()| parse_pin(value)).map(|p| {
-                        c.hud.pins.insert(slot.to_owned(), p);
-                    })
+                    pin_slot(slot)
+                        .and_then(|()| parse_pin(value))
+                        .and_then(|p| pin_fits(slot, &p).map(|()| p))
+                        .map(|p| {
+                            c.hud.pins.insert(slot.to_owned(), p);
+                        })
                 }
                 ("profile", "banner") => {
                     c.banner = (!value.is_empty()).then(|| value.to_string());
@@ -1294,9 +1324,10 @@ mod tests {
         }
         let (c, warnings) = Config::parse(
             "[hud]\npin.radar = at=bl,0,0\npin.nonsense = hidden\n\
-             pin.pack:bad-name = hidden\npin.pack:ok_1 = w=40\npin.chat = \n",
+             pin.pack:bad-name = hidden\npin.pack:ok_1 = w=40\npin.chat = \n\
+             pin.radar = row\npin.items = w=10\n",
         );
-        assert_eq!(warnings.len(), 3, "{warnings:?}");
+        assert_eq!(warnings.len(), 5, "{warnings:?}");
         assert_eq!(
             c.hud.pins.keys().collect::<Vec<_>>(),
             ["pack:ok_1", "radar"]
