@@ -24,7 +24,8 @@ export class LinkTooSmall extends Error {
 // limit or the browser's own (`datagrams.maxDatagramSize`, read once the session is ready) when
 // smaller. A gateway's limit is taken as it said it (0 included); only a gateway that said none
 // (`undefined`, the 6-byte record) is taken to carry UNSAID_DATAGRAM. A browser that says nothing
-// usable is taken to carry UNSAID_DATAGRAM too. Throws LinkTooSmall below LEAST_DATAGRAM.
+// usable is taken to carry UNSAID_DATAGRAM too. Throws LinkTooSmall below LEAST_DATAGRAM, and
+// "Invalid UDP endpoint." for a gateway limit that isn't a whole number.
 export function datagramLimit(maxDatagramSize, gatewayLimit = UNSAID_DATAGRAM) {
   const browser = Number.isFinite(maxDatagramSize) && maxDatagramSize > 0 ? Math.floor(maxDatagramSize) : UNSAID_DATAGRAM;
   if (!Number.isInteger(gatewayLimit)) throw new Error("Invalid UDP endpoint.");
