@@ -35,7 +35,8 @@
 #   PACKDL_MTU_MODE "drop" (default) or "fragment" (latency-proxy.py's MTU)
 #   PACKDL_TIMEOUT  seconds to wait for one download (default 180)
 #   PACKDL_MAX_MS   fail if any download takes longer than this (default: no
-#                   limit). CI runs 1 MiB, large, 100 ms with 5000.
+#                   limit). CI runs 1 MiB, max, 100 ms with 5000, through a
+#                   1280-byte drop path with PACKDL_TIMEOUT 30.
 # Prints a table and writes it to <workdir>/results.tsv. Needs cargo and
 # python3. Exits non-zero if a download fails or is over PACKDL_MAX_MS.
 set -euo pipefail
