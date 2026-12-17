@@ -501,6 +501,14 @@ impl Run {
     }
 
     fn hud(&mut self) {
+        // Supply the client HUD places the shop reads each frame.
+        let (w, h) = self.screen;
+        let (left, _, bottom) = weapon_column(w, h);
+        let mut refs = [(0.0, 0.0); 12];
+        refs[6] = ((w / 2.0).floor() as f32, 28.0);
+        refs[9] = (0.0, radar_text_top(w, h).0 as f32);
+        refs[11] = (left as f32, bottom as f32);
+        oss_sandbox::client::publish_hud_refs(refs, 240.0);
         let o = self.script.draw(
             Layer::Hud,
             Screen::new(self.screen.0, self.screen.1, self.ui_scale),

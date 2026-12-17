@@ -26,10 +26,12 @@ pub struct RadarCache {
 }
 
 pub fn draw(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
+    let mut half_width = 0.0;
     if !s.spectating {
-        draw_energy(s, c, r);
+        half_width = draw_energy(s, c, r);
         draw_items(s, c, r);
     }
+    oss_sandbox::client::publish_hud_refs(s.screen_refs, half_width);
     draw_radar(s, c, r);
     draw_messages(s, c, r);
 }
@@ -344,7 +346,7 @@ fn gauge(view_w: f32, list_right: f32) -> Gauge {
     }
 }
 
-fn draw_energy(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
+fn draw_energy(s: &Sandbox, c: &Canvas, r: &mut Renderer) -> f32 {
     let me = s.me();
     let a = &s.art;
     let settings = &s.world.settings.ships[me.kind as usize];
@@ -358,9 +360,8 @@ fn draw_energy(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
     let frac = (energy / ship_max).clamp(0.0, 1.0);
 
     let fit = gauge(c.view_w, statbox_right(s));
-    if g.w > 0
-        && let Some(half) = fit.bar_half
-    {
+    let bar_half = fit.bar_half.filter(|_| g.w > 0);
+    if let Some(half) = bar_half {
         // Background track, current-max track, then the pulsing energy bar.
         let top_w = ship_max / max_possible * half;
         c.ui(
@@ -421,6 +422,7 @@ fn draw_energy(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
             }
         }
     }
+    bar_half.unwrap_or(0.0)
 }
 
 /// Icon index in `Icons.bm2` for the gun indicator, or `None` without guns.
@@ -1213,6 +1215,19 @@ mod tests {
         assert!(clock.ends_with("am") || clock.ends_with("pm"), "{clock}");
         assert!(clock.contains(':'), "{clock}");
         assert_eq!(square, "A1");
+    }
+
+    #[test]
+    fn lvz_energy_matches_the_ui_ref_vectors() {
+        let art = crate::game::art::Art::default();
+        for (size, corner, x) in [
+            ((1440, 900), (140.0, 33.0), 720.0),
+            ((1024, 768), (430.0, 190.0), 512.0),
+        ] {
+            let c = Canvas::new(&art, TextureId::for_test(0), size, 1, (0.0, 0.0));
+            let refs = screen_refs(&c, corner, 0.0, false, "");
+            assert_eq!(refs[6], (x, 28.0));
+        }
     }
 
     /// Every number here comes from watching the real Continuum at a client area of

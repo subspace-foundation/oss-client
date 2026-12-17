@@ -456,6 +456,8 @@ pub(super) struct Packs {
     /// The screen's size and scale at each layer's last draw: a change makes
     /// every pack's hook for that layer due.
     screen_size: [Option<(f64, f64, f64)>; pack_fx::LAYERS],
+    /// [`oss_sandbox::client::hud_refs_changes`] at the last HUD draw.
+    hud_refs_seen: u64,
     /// The zone's command list, as `oss.commands()` returns it.
     commands: Vec<Command>,
     /// The zone's settings for each `pack_idx` in this arena.
@@ -565,6 +567,7 @@ impl Default for Packs {
             tick_due: 0.0,
             ships: HashMap::new(),
             screen_size: [None; pack_fx::LAYERS],
+            hud_refs_seen: 0,
             commands: Vec::new(),
             settings: BTreeMap::new(),
             arena: None,
@@ -1776,8 +1779,14 @@ impl Packs {
             self.before_hud();
         }
         let size = Some((screen.width, screen.height, screen.scale));
-        let resized = self.screen_size[slot] != size;
+        let mut resized = self.screen_size[slot] != size;
         self.screen_size[slot] = size;
+        if layer == Layer::Hud {
+            // `ui.ref`'s points moved (the HUD changed): like a screen change.
+            let refs = oss_sandbox::client::hud_refs_changes();
+            resized |= self.hud_refs_seen != refs;
+            self.hud_refs_seen = refs;
+        }
         for p in &mut self.list {
             p.redraw[slot] |= resized;
             if !p.script.is_running() {
@@ -5413,6 +5422,47 @@ end";
         pack.manifest.pack_id = id.into();
         pack.manifest.name = id.into();
         pack
+    }
+
+    /// A HUD hook that reads `ui.ref` runs again when the HUD's points move,
+    /// not on every tick (#395).
+    #[test]
+    fn a_hud_reading_ui_ref_runs_when_the_points_move_not_every_tick() {
+        let mut packs = Packs::default();
+        let mut pack = named_pack(
+            "test.refs",
+            "local n = 0\nfunction on_draw_hud(g)\n  local _ = g.ref('energy_below')\n  n = n + 1\n  g.rect(n, 0, 4, 4)\nend",
+        );
+        pack.manifest.api_version = 2;
+        packs.start(&pack, 1, reserved());
+        let runs = |packs: &Packs| match packs.list[0].hud.first() {
+            Some(DrawOp::Rect { x, .. }) => *x as u32,
+            other => panic!("{other:?}"),
+        };
+        let mut points = [(0.0, 0.0); 12];
+        points[6] = (320.0, 28.0);
+        let me = player(1, 1);
+        let frame = |packs: &mut Packs, points: [(f32, f32); 12], half: f32| {
+            oss_sandbox::client::publish_hud_refs(points, half);
+            packs.tick(
+                super::TICK_SECS,
+                Some(me.clone()),
+                std::slice::from_ref(&me),
+                Shown::default(),
+                Some("Arena One"),
+                &reserved(),
+            );
+            packs.draw_hooks(Layer::Hud, SCREEN);
+        };
+        for _ in 0..5 {
+            frame(&mut packs, points, 240.0);
+        }
+        assert_eq!(runs(&packs), 1, "drew once, then kept it");
+        // the energy bar goes (spectating): the points moved, so it runs once
+        frame(&mut packs, points, 0.0);
+        assert_eq!(runs(&packs), 2);
+        frame(&mut packs, points, 0.0);
+        assert_eq!(runs(&packs), 2);
     }
 
     /// Draw hooks run after a call into the pack, on a screen change, and
