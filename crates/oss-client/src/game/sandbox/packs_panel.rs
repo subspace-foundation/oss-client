@@ -12,7 +12,9 @@ use winit::keyboard::KeyCode;
 use super::Sandbox;
 use crate::game::input::Stroke;
 use crate::game::look_page::{self, Edit, Key, LookPage};
-use crate::game::pack_list::{Choice, PackList, Row, State, size_text};
+use crate::game::pack_list::{
+    Choice, MARKER_GAP, PackList, Row, State, first_shown, marker_x, size_text,
+};
 use crate::game::view::{Canvas, color};
 use crate::gfx::Renderer;
 
@@ -470,31 +472,11 @@ fn menu_lines(list: &PackList) -> Vec<Line> {
     lines
 }
 
-/// The first line to draw so that line `picked` shows in a window of
-/// `visible` lines out of `total`: the top, until the pick would fall off
-/// the bottom; then the pick on the last line shown.
-fn first_shown(picked: usize, visible: usize, total: usize) -> usize {
-    let visible = visible.max(1);
-    if total <= visible || picked < visible {
-        0
-    } else {
-        (picked + 1 - visible).min(total - visible)
-    }
-}
-
 /// The longest version a row shows: a longer one is cut.
 const VERSION_W: usize = 9;
 
 /// The menu's key line. 69 characters, so it is whole at 640 wide (76).
 const FOOT_KEYS: &str = "Enter on/off  M mute  K letter  L look  D clear data  C clear cache";
-
-/// Where the ^ and v scroll markers are drawn across a view this wide.
-fn marker_x(view_w: f32) -> f32 {
-    view_w - 40.0
-}
-
-/// Columns between a row's end and the scroll markers.
-const MARKER_GAP: usize = 4;
 
 /// How many characters a pack's row may take in a view this wide: from the
 /// rows' left edge (16) to [`MARKER_GAP`] columns before the markers.
