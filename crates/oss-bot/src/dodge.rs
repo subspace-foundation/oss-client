@@ -393,7 +393,7 @@ fn fly(
         out.end.0 + f64::from(v.x) / 10.0 * ROOM_S,
         out.end.1 + f64::from(v.y) / 10.0 * ROOM_S,
     );
-    let radius = scratch.settings.ships[ship.kind as usize].radius_pixels();
+    let radius = scratch.settings.ships[usize::from(ship.kind.min(7))].radius_pixels();
     out.cornered = !out.died && !crate::path::flyable(&scratch.map, out.end, on, radius);
     out
 }

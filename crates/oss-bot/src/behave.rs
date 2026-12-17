@@ -52,7 +52,7 @@ const DEFAULT_RESERVE: f64 = 0.3;
 /// pixels.
 pub const LOW_ENERGY_ROOM: f64 = 240.0;
 /// How far ahead, in seconds, a bot keeping its range checks that the way it is going is
-/// clear of walls ([`clear_of_walls`]).
+/// clear of walls.
 pub const WALL_LOOK_S: f64 = 0.6;
 /// Within this of the velocity it wants (pixels per second), a bot stops thrusting.
 pub const MATCHED: f64 = 30.0;
