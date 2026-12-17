@@ -22,10 +22,12 @@ export class LinkTooSmall extends Error {
 
 // The largest datagram this session sends and asks the zone for: MAX_DATAGRAM, or the gateway's
 // limit or the browser's own (`datagrams.maxDatagramSize`, read once the session is ready) when
-// smaller. Throws when that is below LEAST_DATAGRAM.
+// smaller. A gateway's limit is taken as it said it (0 included); only a gateway that said none
+// (`undefined`, the 6-byte record) is taken to carry UNSAID_DATAGRAM. A browser that says nothing
+// usable is taken to carry UNSAID_DATAGRAM too. Throws LinkTooSmall below LEAST_DATAGRAM.
 export function datagramLimit(maxDatagramSize, gatewayLimit = UNSAID_DATAGRAM) {
-  const said = (n) => (Number.isFinite(n) && n > 0 ? Math.floor(n) : UNSAID_DATAGRAM);
-  const limit = Math.min(MAX_DATAGRAM, said(maxDatagramSize), said(gatewayLimit));
+  const browser = Number.isFinite(maxDatagramSize) && maxDatagramSize > 0 ? Math.floor(maxDatagramSize) : UNSAID_DATAGRAM;
+  const limit = Math.min(MAX_DATAGRAM, browser, gatewayLimit);
   if (limit < LEAST_DATAGRAM) {
     throw new LinkTooSmall(`This connection carries datagrams of only ${limit} bytes; the game needs ${LEAST_DATAGRAM}.`);
   }

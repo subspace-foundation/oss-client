@@ -40,6 +40,16 @@ pub trait DatagramLink {
         None
     }
 
+    /// Why the link has failed, once it has, whether or not it ever had an
+    /// endpoint: a link that fails while opening (a gateway that can't be
+    /// reached, or carries too little for the game) has none, and the driver
+    /// asks this first so the failure still reaches the caller. `Ok` (the
+    /// default) for a link that reports its failures from `recv` and `send`
+    /// alone.
+    fn failure(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Starts again from a fresh local endpoint, which the server will meet as
     /// a client it has never seen (the security step-down; see
     /// [`Session::take_fresh_endpoint`]). It may finish later: until then
@@ -102,7 +112,9 @@ impl<L: DatagramLink, C: Clock> Driver<L, C> {
     pub fn pump(&mut self, session: &mut Session) -> io::Result<()> {
         // Before anything the session might do, including sending its login:
         // the link is the only thing that knows the endpoint, and telling it
-        // here means no caller has to remember to.
+        // here means no caller has to remember to. A link that failed before
+        // it had one says so here, or the caller would wait on it forever.
+        self.link.failure()?;
         if !self.report_endpoint(session) {
             return Ok(());
         }
@@ -123,6 +135,7 @@ impl<L: DatagramLink, C: Clock> Driver<L, C> {
     /// whatever it kept from the last one, including a goodbye it sends later,
     /// goes to the old endpoint, which is closed. The login reports the new one.
     pub fn send_pending(&mut self, session: &mut Session) -> io::Result<()> {
+        self.link.failure()?;
         if !self.report_endpoint(session) {
             return Ok(());
         }
@@ -244,6 +257,39 @@ mod tests {
     /// The step down reopens the link; once the new opening has its endpoint,
     /// the driver reports the new link's limit with it, before the session
     /// does anything (its CAPS goes out under the next mechanism).
+    /// A link that failed while opening, so it never had an endpoint.
+    struct FailedOpening;
+
+    impl DatagramLink for FailedOpening {
+        fn recv(&mut self, _: &mut [u8]) -> io::Result<Option<usize>> {
+            Ok(None)
+        }
+        fn send(&mut self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn endpoint(&self) -> Option<(u32, u16)> {
+            None
+        }
+        fn failure(&self) -> io::Result<()> {
+            Err(io::Error::other("carries datagrams of only 400 bytes"))
+        }
+        fn reopen(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A link that fails before it has an endpoint ends the pump with its
+    /// error, so the game can show it, rather than leaving it waiting.
+    #[test]
+    fn a_link_that_failed_while_opening_ends_the_pump_with_its_error() {
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        let mut d = Driver::new(FailedOpening, Zero);
+        let error = d.pump(&mut s).expect_err("the failure");
+        assert!(error.to_string().contains("only 400 bytes"), "{error}");
+        let error = d.send_pending(&mut s).expect_err("the failure");
+        assert!(error.to_string().contains("only 400 bytes"), "{error}");
+    }
+
     #[test]
     fn a_reopened_link_s_limit_reaches_the_session_with_its_new_endpoint() {
         let now = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -268,6 +314,7 @@ mod tests {
         // while the new opening is pending, nothing is reported
         d.pump(&mut s).expect("pump");
         assert_eq!(s.local_endpoint(), (0xC000_0201, 40_001));
+        assert_eq!(s.link_max_datagram, Some(1152));
         d.link_mut().open = true;
         d.pump(&mut s).expect("pump");
         assert_eq!(s.local_endpoint(), (0xC000_0201, 40_002));

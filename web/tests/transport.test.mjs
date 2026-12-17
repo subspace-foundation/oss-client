@@ -33,6 +33,10 @@ test("below 512 the session can't play, and says so", () => {
   assert.equal(datagramLimit(1211, LEAST_DATAGRAM), 512);
   assert.throws(() => datagramLimit(1211, 511), /only 511 bytes; the game needs 512/);
   assert.throws(() => datagramLimit(400, 1152), /only 400 bytes/);
+  // a gateway that says 0 has said it, and carries nothing
+  assert.throws(() => datagramLimit(1211, 0), /only 0 bytes/);
+  const zero = Uint8Array.of(127, 0, 0, 1, 0x13, 0x88, 0, 0);
+  assert.equal(parseRecord(zero).gatewayLimit, 0);
   // its own error, which the page shows as it is (not as an unreachable gateway)
   assert.throws(() => datagramLimit(400, 1152), (e) => e instanceof LinkTooSmall && e.name === "LinkTooSmall");
 });
