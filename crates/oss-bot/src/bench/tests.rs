@@ -457,3 +457,26 @@ fn a_patrol_does_not_grind_on_walls() {
         );
     }
 }
+
+/// Run separately so the sandbox ladder always uses its original settings.
+#[test]
+#[ignore = "requires the classic SVS arena configuration"]
+fn svs_ship_comparison() {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bench/svs.conf"))
+        .unwrap();
+    let settings = conf::load(&text).unwrap().settings;
+    for ship in [1, 2, 5] {
+        for map in ["open", "pillars", "corridors"] {
+            let a = Arena::built(map, settings.clone()).unwrap();
+            for target in ["jink", "probe:stationary"] {
+                let p = pilots(&[&format!("brain,skill=normal,ship={ship}"), target]);
+                let r = run(&a, &p, Net::default(), 60, 1, 10);
+                let m = &r.pilots[0].1;
+                println!(
+                    "ship {ship} {map} {target}: {} kills, {} walls",
+                    m.kills, m.wall_hits
+                );
+            }
+        }
+    }
+}

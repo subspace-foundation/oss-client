@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use crate::aim::{Aim, AimKnobs, Arms, fire};
-use crate::goals::{CHOOSE_TICKS, Goal, SHIP_RADIUS, Situation, retreat_point, sight_spot};
+use crate::goals::{CHOOSE_TICKS, Goal, Situation, retreat_point, sight_spot};
 use crate::path::{CELL_PX, PathGrid, crosses_safe, flyable, next_visible};
 use crate::safety::{exit, hold_fire, safe_at};
 use oss_formats::RegionBitmap;
@@ -23,7 +23,7 @@ pub const MAX_WAYPOINTS: usize = 64;
 pub const WAYPOINT_REACHED: f64 = 64.0;
 /// Closer than this to its target, a chasing bot stops thrusting, so it does not ram it.
 pub const CHASE_CLOSE: f64 = 160.0;
-/// The bot fires when its target is nearer than this and in front of it.
+/// Fallback range in pixels without weapon settings.
 pub const FIRE_RANGE: f64 = 640.0;
 /// Within this of the heading it wants (in turns), the bot stops turning. A ship turns in
 /// steps of 1/40 of a turn, so a finer tolerance would only make it waver.
@@ -34,8 +34,7 @@ pub const THRUST_ARC: f64 = 1.0 / 8.0;
 pub const AT_REST: f64 = 40.0;
 /// Fallback speed in pixels per second when the ship's top speed is unknown.
 pub const CRUISE: f64 = 400.0;
-/// Nearing where it is going, a bot means to fly this many pixels per second for each pixel
-/// left, so it slows down and stops there.
+/// Velocity gain for tracking a moving target or a route without engine settings.
 pub const ARRIVE_RATE: f64 = 1.0;
 /// The furthest ahead a chasing bot leads its target, in seconds: past this the target's
 /// course is a guess.
@@ -104,9 +103,9 @@ pub struct Me {
     /// Energy now and at most, in points.
     pub energy: f64,
     pub max_energy: f64,
-    /// Its top speed, and its top speed on afterburner, in pixels per second, from the
-    /// arena's settings for its ship; 0 when not known.
+    /// MaximumSpeed in pixels per second, or zero when unknown.
     pub top_speed: f64,
+    /// Afterburner speed if it improves on the current engine, otherwise zero.
     pub burner_speed: f64,
     /// How fast its engine speeds it up, in pixels per second per second; 0 when not known.
     pub thrust: f64,
@@ -130,8 +129,12 @@ impl Me {
             energy: f64::from(ship.energy.max(0)) / 1000.0,
             max_energy: f64::from(ship.stats.max_energy),
             // Settings speeds are in pixels per 10 seconds, like the wire's.
-            top_speed: f64::from(ship.stats.speed) / 10.0,
-            burner_speed: f64::from(settings.maximum_speed) / 10.0,
+            top_speed: f64::from(settings.maximum_speed) / 10.0,
+            burner_speed: if ship.stats.speed < settings.maximum_speed {
+                f64::from(settings.maximum_speed) / 10.0
+            } else {
+                0.0
+            },
             // Thrust is the speed gained per 10 ms tick, in pixels per 10 seconds.
             thrust: f64::from(ship.stats.thrust) * 10.0,
             radius: settings.radius_pixels(),
@@ -370,7 +373,7 @@ impl Brain {
         // nor bound for: then the route, which goes round when it can.
         let detour =
             crosses_safe(map, at, (x, y)) && !safe_at(map, me.x, me.y) && !safe_at(map, x, y);
-        if !detour && flyable(map, at, (x, y), SHIP_RADIUS) {
+        if !detour && flyable(map, at, (x, y), me.radius) {
             nav.route.clear();
             return (x, y);
         }
@@ -387,12 +390,15 @@ impl Brain {
         {
             nav.route.remove(0);
         }
-        next_visible(map, at, &nav.route, SHIP_RADIUS).unwrap_or((x, y))
+        next_visible(map, at, &nav.route, me.radius).unwrap_or((x, y))
     }
 
     /// Fly to a point, round walls with a route.
     fn go(&mut self, me: &Me, x: f64, y: f64) -> ShipInput {
         let (sx, sy) = self.travel(me, x, y);
+        if !matches!(self.behaviour, Behaviour::Chase) && me.thrust > 0.0 {
+            return arrive(me, sx, sy);
+        }
         go_to(me, sx, sy, 0.0)
     }
 
@@ -425,7 +431,7 @@ impl Brain {
     /// and walks at random rather than into a wall.
     fn hunt(&mut self, me: &Me) -> Option<ShipInput> {
         // As after a retreat: well past its reserve before it goes looking.
-        let ready = (self.reserve() + crate::goals::RECOVER).min(0.95);
+        let ready = (self.reserve() + crate::goals::RECOVER).min(0.99);
         if me.max_energy > 0.0 && me.energy < ready * me.max_energy {
             return None;
         }
@@ -437,7 +443,7 @@ impl Brain {
             .filter(|b| {
                 map.as_deref().is_none_or(|m| {
                     !safe_at(m, b.x, b.y)
-                        && (routes || flyable(m, (me.x, me.y), (b.x, b.y), SHIP_RADIUS))
+                        && (routes || flyable(m, (me.x, me.y), (b.x, b.y), me.radius))
                 })
             })
             .copied()
@@ -523,7 +529,7 @@ impl Brain {
         }
         let on_wall = self
             .known_map()
-            .is_some_and(|m| m.box_collides(me.x as i32, me.y as i32, SHIP_RADIUS + WALL_NEAR_PX));
+            .is_some_and(|m| m.box_collides(me.x as i32, me.y as i32, me.radius + WALL_NEAR_PX));
         let s = &mut self.stuck;
         if !on_wall {
             s.ticks = STUCK_TICKS;
@@ -576,6 +582,7 @@ impl Brain {
             return attack(me, e, self.keeps_back());
         };
         let f = fire(me, e, arms, &aim.knobs, aim.error(), self.map.as_deref());
+        let range = fire_range(arms);
         let reserve = aim.knobs.reserve;
         let keeps = self.keeps_back();
         let (ix, iy) = intercept(me, e);
@@ -591,10 +598,10 @@ impl Brain {
             Some(heading) => facing(me, heading, wx, wy),
             None => fly_at(me, wx, wy, Some(bearing(me, e.x, e.y))),
         };
-        input.afterburner = input.forward && burns(me, e, reserve);
-        input.gun = f.gun;
+        input.afterburner = input.forward && burns(me, e, reserve, range);
+        input.gun = f.gun && distance(me, e.x, e.y) <= range;
         input.bomb = f.bomb;
-        self.fired(f.gun || f.bomb);
+        self.fired(input.gun || input.bomb);
         input
     }
 
@@ -609,8 +616,13 @@ impl Brain {
             return (enemies.any(|e| in_sights(me, e)), false);
         };
         let map = self.map.as_deref();
+        let range = fire_range(arms);
         let f = enemies
-            .map(|e| fire(me, e, arms, &aim.knobs, aim.error(), map))
+            .map(|e| {
+                let mut f = fire(me, e, arms, &aim.knobs, aim.error(), map);
+                f.gun &= distance(me, e.x, e.y) <= range;
+                f
+            })
             .find(|f| f.gun || f.bomb)
             .unwrap_or_default();
         self.fired(f.gun || f.bomb);
@@ -992,7 +1004,14 @@ fn fly_at(me: &Me, wx: f64, wy: f64, settled: Option<f64>) -> ShipInput {
     face(me, heading.rem_euclid(1.0), true)
 }
 
-/// Scale the requested speed so a sandbox Warbird (325 px/s) still asks for 400 px/s.
+/// Leave five percent of the projectile lifetime in reserve.
+fn fire_range(arms: &Arms) -> f64 {
+    arms.gun
+        .or(arms.bomb)
+        .map_or(FIRE_RANGE, |weapon| weapon.speed * weapon.life_s * 0.95)
+}
+
+/// Request 400 px/s for a 325 px/s Warbird. The sim caps actual speed.
 fn cruise(me: &Me) -> f64 {
     if me.top_speed > 0.0 {
         me.top_speed * (CRUISE / 325.0)
@@ -1011,6 +1030,30 @@ fn towards(me: &Me, x: f64, y: f64, stop: f64) -> (f64, f64) {
     }
     let speed = (left * ARRIVE_RATE).min(cruise(me));
     ((x - me.x) / dist * speed, (y - me.y) / dist * speed)
+}
+
+/// Brake for a fixed waypoint. Use
+/// reverse thrust when already facing the destination, avoiding a half turn.
+fn arrive(me: &Me, x: f64, y: f64) -> ShipInput {
+    let dist = distance(me, x, y);
+    // Aim just inside the waypoint, allowing for whole-pixel positions
+    // and the distance covered on the tick braking starts.
+    let left = (dist - WAYPOINT_REACHED / 4.0).max(0.0);
+    let speed = (2.0 * me.thrust * left).sqrt().min(cruise(me));
+    let scale = speed / dist.max(1.0);
+    let (wx, wy) = ((x - me.x) * scale, (y - me.y) * scale);
+    let heading = bearing(me, x, y);
+    if turn(me.heading, heading).abs() <= AIMED {
+        let h = me.heading * std::f64::consts::TAU;
+        let along = me.vx * h.sin() - me.vy * h.cos();
+        if along > speed + me.thrust / 200.0 {
+            return ShipInput {
+                backward: true,
+                ..Default::default()
+            };
+        }
+    }
+    fly_at(me, wx, wy, Some(heading))
 }
 
 /// Fly to a point.
@@ -1130,9 +1173,9 @@ fn clear_of_walls(me: &Me, map: &TileMap, wx: f64, wy: f64) -> (f64, f64) {
 /// Whether a bot chasing `e` afterburns: when it is out of range and getting away, the
 /// afterburner is faster than the ship, and the bot has energy to spare over its `reserve`
 /// (a share of its maximum).
-fn burns(me: &Me, e: &Other, reserve: f64) -> bool {
+fn burns(me: &Me, e: &Other, reserve: f64, range: f64) -> bool {
     let dist = distance(me, e.x, e.y);
-    if dist <= FIRE_RANGE || me.burner_speed <= me.top_speed || me.max_energy <= 0.0 {
+    if dist <= range || me.burner_speed <= 0.0 || me.max_energy <= 0.0 {
         return false;
     }
     let opening = ((e.vx - me.vx) * (e.x - me.x) + (e.vy - me.vy) * (e.y - me.y)) / dist;
@@ -1152,7 +1195,7 @@ fn attack(me: &Me, e: &Other, keeps: f64) -> ShipInput {
     } else {
         fly_at(me, wx, wy, Some(heading))
     };
-    input.afterburner = input.forward && burns(me, e, DEFAULT_RESERVE);
+    input.afterburner = input.forward && burns(me, e, DEFAULT_RESERVE, FIRE_RANGE);
     input.gun = in_sights(me, e);
     input
 }
@@ -1273,6 +1316,58 @@ mod tests {
             let e = enemy(1, 50.0, 0.0);
             assert!((hold_range(&at, &e, e.x, e.y, 0.0).0 + expected).abs() < 1e-9);
         }
+    }
+
+    #[test]
+    fn each_ship_uses_its_own_engine_and_gun() {
+        use oss_sim::{ArenaSettings, Pos, Vel, World};
+        let mut settings = ArenaSettings::sandbox();
+        for (i, s) in settings.ships.iter_mut().enumerate() {
+            s.maximum_speed = 2500 + i as u32 * 100;
+            s.bullet_speed = 2000 + i as u32 * 100;
+            s.maximum_thrust = 15 + i as u32;
+        }
+        let mut world = World::new(TileMap::empty(), settings, 1);
+        for kind in 0..8 {
+            let index = world.add_ship(kind as u16, kind, 0);
+            world.step(&vec![ShipInput::default(); index + 1]);
+            let s = &world.settings.ships[index];
+            let ship = &mut world.ships[index];
+            ship.pos = Pos::from_pixels(8192, 8192);
+            ship.rotation = 10000;
+            ship.vel = Vel::from_wire(s.maximum_speed as i32, 0);
+            let mut start = Me::in_world(&world, index, 0);
+            start.burner_speed = 500.0;
+            assert_eq!(
+                cruise(&start),
+                f64::from(s.maximum_speed) / 10.0 * (CRUISE / 325.0)
+            );
+            let arms = Arms::new(&world.settings, kind, 1, 0);
+            let reach =
+                f64::from(s.bullet_speed) * f64::from(world.settings.bullet_alive_time) / 1000.0;
+            assert!((fire_range(&arms) - 0.95 * reach).abs() < 1e-8);
+            let mut inputs = vec![ShipInput::default(); index + 1];
+            let mut brain = Brain::new(Behaviour::Patrol(vec![(8792, 8192)]), None).unwrap();
+            for _ in 0..600 {
+                let at = Me::in_world(&world, index, 0);
+                assert!(at.x <= 8792.0, "ship {kind} overshot: {at:?}");
+                inputs[index] = brain.input(&at, &[]).unwrap();
+                world.step(&inputs);
+            }
+            let at = Me::in_world(&world, index, 0);
+            assert!(
+                distance(&at, 8792.0, 8192.0) < WAYPOINT_REACHED && at.vx.abs() < 2.0,
+                "ship {kind}: {at:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gunless_ship_uses_bomb_reach() {
+        let settings = oss_sim::ArenaSettings::sandbox();
+        let arms = Arms::new(&settings, 1, 0, 1);
+        let bomb = arms.bomb.unwrap();
+        assert_eq!(fire_range(&arms), bomb.speed * bomb.life_s * 0.95);
     }
 
     #[test]
@@ -1740,7 +1835,7 @@ mod tests {
                 m.set(512, y, 1);
             }
         }
-        let grid = Arc::new(PathGrid::new(&m, SHIP_RADIUS));
+        let grid = Arc::new(PathGrid::new(&m, crate::goals::SHIP_RADIUS));
         (Arc::new(m), grid)
     }
 
