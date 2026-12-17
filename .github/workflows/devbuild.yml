@@ -101,8 +101,11 @@ name: Dev build
 #   * `--locked` is on the cargo invocation, as in release.yml, so the committed
 #     Cargo.lock is what gets built.
 #
-# Platform coverage, stated with its gaps. Same three runners as ci.yml and
-# release.yml, with the same caveats:
+# Platform coverage, stated with its gaps. This builds on ubuntu-24.04,
+# windows-latest and macos-latest (arm64). release.yml builds on ubuntu-22.04,
+# windows-latest, macos-latest and macos-15-intel; ci.yml tests on
+# ubuntu-24.04, windows-latest, macos-26-intel and ubuntu-24.04-arm, so the
+# arm64 macOS build here is not tested natively anywhere (#502).
 #
 #   * Linux x86-64, Windows x86-64 and macOS arm64, built on the host runner.
 #     Nothing is cross-compiled.
