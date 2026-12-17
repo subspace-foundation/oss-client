@@ -952,6 +952,15 @@ fn logs_in_enters_arena_downloads_map_and_plays() {
         Some(String::from_utf8_lossy(NEWS).as_ref())
     );
     assert!(map_ready);
+    // The map's sized transfer reaches the session slice by slice: the
+    // progress the player sees, and what keeps a PACK_WANT from being given
+    // up on while the zone is still sending.
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SessionEvent::TransferProgress { .. })),
+        "the map's transfer reports progress"
+    );
     assert_eq!(client.state(), State::Playing);
     assert_eq!(client.pid(), Some(5));
     assert_eq!(client.player(9).map(|p| p.name.as_str()), Some("other"));

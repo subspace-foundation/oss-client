@@ -1031,9 +1031,11 @@ pub const PACK_WANT_QUIET_MS: u64 = 60_000;
 
 /// How long a `PACK_WANT` may stay unanswered at all, progress or not, before
 /// the session gives up on it: the spec's optional overall limit, so a zone
-/// that keeps sending other transfers cannot hold one open for ever. Ten
-/// minutes is far longer than the largest pack (16 MiB) takes at a 100 ms
-/// round trip, about 30 s by docs/pack-downloads.md's rates.
+/// that keeps sending other transfers cannot hold one open for ever. The
+/// largest pack is 4 MiB ([`pack::MAX_ARCHIVE`]): about 7 s on the desktop or
+/// 48 s on a classic connection at a 100 ms round trip (docs/pack-downloads.md).
+/// Even queued behind a 16 MiB sized transfer on a classic link at 200 ms it
+/// takes under 8 minutes, so ten leaves room.
 pub const PACK_WANT_LIMIT_MS: u64 = 600_000;
 
 impl Session {
@@ -1489,8 +1491,19 @@ impl Session {
             })
             .collect();
         for (sha, why) in given_up {
-            if let Some((listing, _)) = self.answered(&sha) {
-                self.pack_failed(listing, why);
+            // Off the wanted list and onto the failed one even when the
+            // listing is gone, so the hash is never asked for again.
+            self.packs_wanted.remove(&sha);
+            let listing = self
+                .ext_grant
+                .as_ref()
+                .and_then(|g| g.packs.iter().find(|p| p.pack.sha256 == sha).cloned());
+            match listing {
+                Some(listing) => self.pack_failed(listing, why),
+                None => {
+                    log::warn!("gave up on pack {}: {why}", pack::hex(&sha));
+                    self.packs_failed.insert(sha);
+                }
             }
         }
     }
