@@ -6004,6 +6004,23 @@ mod tests {
                 .any(|e| matches!(e, SessionEvent::PackFailed { .. })),
             "the late answer changes nothing"
         );
+        // nor does a late archive: the pack stays inactive this session
+        let blob = ext::Frame::control(ext::Message::PackBlob {
+            sha256: [0x11; 32],
+            zip: b"a late archive".to_vec(),
+        });
+        s.handle_packet(
+            3 * PACK_WANT_QUIET_MS,
+            &blob.encode(ext::Via::DATAGRAM).unwrap(),
+        );
+        let late = drained(&mut s);
+        assert!(
+            !late.iter().any(|e| matches!(
+                e,
+                SessionEvent::PackFailed { .. } | SessionEvent::PackReady { .. }
+            )),
+            "{late:?}"
+        );
     }
 
     /// Progress of any sized transfer from the zone restarts the quiet
