@@ -13,13 +13,17 @@
 //! [`BotPacks::settings`], and its `oss.configure` requests come back as
 //! [`Out::Configure`].
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::time::Instant;
 
 use oss_sandbox::client::{
-    ClientApi, ClientState, Command, Pack as Script, PackSettings, Player, Screen, UiEvent,
+    ClientApi, ClientState, Command, Look as PackLook, LookSet, LookSource, Pack as Script,
+    PackSettings, Player, Screen, UiEvent,
 };
 use oss_sandbox::{DrawOp, Effect, ErrorClass, Layer, Limits, Outcome};
+use oss_session::look;
 use oss_session::pack::Pack;
 
 /// The `pack_idx` a pack the zone does not list sends on. A zone never
@@ -29,6 +33,85 @@ pub const LOCAL_PACK_IDX: u16 = 0xFFFE;
 
 /// The screen a bot's packs draw on: 1024 by 768 pixels at UI scale 1.
 pub const SCREEN: Screen = Screen::new(1024.0, 768.0, 1.0);
+
+/// A look value in Lua's shape (lua-client-api "Look").
+fn look_lua(v: &look::Value) -> oss_sandbox::Value {
+    use oss_sandbox::Value as V;
+    match v {
+        look::Value::Color(s) | look::Value::Text(s) | look::Value::Id(s) => V::str(s),
+        look::Value::Int(i) | look::Value::Volume(i) => V::Number(*i as f64),
+        look::Value::Number(x) | look::Value::Scale(x) => V::Number(*x),
+        look::Value::Bool(b) => V::Bool(*b),
+        look::Value::Anchor(a) => V::Object(BTreeMap::from([
+            ("anchor".to_string(), V::str(&a.anchor)),
+            ("dx".to_string(), V::Number(a.dx as f64)),
+            ("dy".to_string(), V::Number(a.dy as f64)),
+        ])),
+        look::Value::Teams(v) => V::Array(v.iter().map(look_lua).collect()),
+    }
+}
+
+/// A pack's look for its script (lua-client-api "Look"): the zone's
+/// `look.` keys, then the defaults, as `oss-client` resolves it. A bot has
+/// no player overrides, so none are resolved; a zone value that is not
+/// valid is skipped and logged once.
+fn look_source(pack: &Pack) -> LookSource {
+    let loaded = pack.look();
+    if loaded.settings.is_empty() && loaded.variants.is_empty() {
+        return LookSource::default();
+    }
+    let pack_id = pack.manifest.pack_id.clone();
+    let logged: RefCell<BTreeSet<(String, Vec<u8>)>> = RefCell::default();
+    let f = move |held: Option<&PackSettings>| {
+        let entries = held.map(|h| &h.entries);
+        let values: Vec<look::Value> = loaded
+            .settings
+            .iter()
+            .map(|s| {
+                let key = format!("look.{}", s.key);
+                if let Some(text) = entries.and_then(|e| e.get(&key))
+                    && std::str::from_utf8(text)
+                        .ok()
+                        .and_then(|t| look::read_value(s, &loaded.variants, t))
+                        .is_none()
+                    && logged.borrow_mut().insert((key.clone(), text.clone()))
+                {
+                    log::warn!(
+                        "[{pack_id}] the zone's {key} is not a valid value; its default is used"
+                    );
+                }
+                look::resolve(s, &loaded.variants, entries, None)
+            })
+            .collect();
+        let mut sets: Vec<LookSet> = Vec::new();
+        for v in &loaded.variants {
+            if sets.iter().any(|s| s.set == v.set) {
+                continue;
+            }
+            let id = look::chosen_variant(&loaded, &values, &v.set).unwrap_or(&v.id);
+            let chosen = loaded
+                .variants
+                .iter()
+                .find(|c| c.set == v.set && c.id == id)
+                .unwrap_or(v);
+            sets.push(LookSet {
+                set: v.set.clone(),
+                chosen: chosen.dir.clone(),
+                default: v.dir.clone(),
+            });
+        }
+        PackLook {
+            values: loaded
+                .settings
+                .iter()
+                .zip(&values)
+                .map(|(s, v)| (s.key.clone(), look_lua(v)))
+                .collect(),
+            sets,
+        }
+    };
+    LookSource(Some(Rc::new(f)))
+}
 
 /// Something a pack did that the bot carries out or reports.
 #[derive(Debug, Clone, PartialEq)]
@@ -139,6 +222,8 @@ impl BotPacks {
         let api = ClientApi::new(ClientState {
             pack_idx,
             api_version: pack.manifest.api_version,
+            look: look_source(pack),
+            pack_paths: pack.files.keys().cloned().collect(),
             images: oss_assets::image_sizes(&pack.files),
             sounds,
             me: self.me.clone(),
@@ -492,7 +577,7 @@ impl Running {
 
 #[cfg(test)]
 mod tests {
-    use super::{BotPacks, Out, visible_players};
+    use super::{BotPacks, Out, PackSettings, visible_players};
 
     fn example() -> oss_session::pack::Pack {
         let dir =
@@ -553,6 +638,28 @@ mod tests {
             source.as_bytes().to_vec(),
         )]);
         pack.entry = Some("scripts/main.lua".into());
+        pack
+    }
+
+    /// A pack with a look: a `skin` variant set (its first variant the
+    /// default) and a `title` text setting, for the look tests below.
+    fn look_pack(source: &str) -> oss_session::pack::Pack {
+        let mut pack = script(source);
+        pack.manifest.look = oss_session::look::LookDecl::parse(
+            "[[variant]]\n\
+             set = \"skin\"\nid = \"plain\"\nname = \"Plain\"\ndir = \"assets/plain\"\n\
+             [[variant]]\n\
+             set = \"skin\"\nid = \"gold\"\nname = \"Gold\"\ndir = \"assets/gold\"\n\
+             [[setting]]\n\
+             key = \"title\"\ntype = \"text\"\nname = \"Title\"\ndefault = \"Default\"\n\
+             [[setting]]\n\
+             key = \"skin\"\ntype = \"variant\"\nname = \"Skin\"\nfrom = \"skin\"\n",
+        )
+        .expect("the look is valid");
+        pack.files
+            .insert("assets/plain/marker.txt".into(), b"plain".to_vec());
+        pack.files
+            .insert("assets/gold/marker.txt".into(), b"gold".to_vec());
         pack
     }
 
@@ -780,5 +887,49 @@ mod tests {
         // A new list redraws the menu with it.
         packs.set_commands(vec![command("find", "<name>", "", "")]);
         assert!(drawn(&mut packs).contains("Zone Commands (1)"));
+    }
+
+    /// oss-client#477: a bot-run pack with a look reads the zone's
+    /// `look.<key>` values through `oss.look()`, as it does in the client.
+    #[test]
+    fn a_bot_pack_reads_the_zones_look_through_oss_look() {
+        let src = "function on_ext() print(oss.look().title) end";
+        let mut packs = BotPacks::default();
+        packs.start(&look_pack(src), 1);
+        assert_eq!(printed(&packs.ext(1, b"x")), ["Default"]);
+        packs.settings(
+            Some(1),
+            Some(PackSettings {
+                revision: 1,
+                entries: std::collections::BTreeMap::from([(
+                    "look.title".to_string(),
+                    b"Zone title".to_vec(),
+                )]),
+                can_configure: false,
+            }),
+        );
+        assert_eq!(printed(&packs.ext(1, b"x")), ["Zone title"]);
+    }
+
+    /// oss-client#477: `oss.variant_path` works under a bot: it picks the
+    /// variant the look chooses, among the pack's file paths.
+    #[test]
+    fn oss_variant_path_works_under_a_bot() {
+        let src = "function on_ext() print(oss.variant_path('skin', 'marker.txt')) end";
+        let mut packs = BotPacks::default();
+        packs.start(&look_pack(src), 1);
+        assert_eq!(printed(&packs.ext(1, b"x")), ["assets/plain/marker.txt"]);
+        packs.settings(
+            Some(1),
+            Some(PackSettings {
+                revision: 1,
+                entries: std::collections::BTreeMap::from([(
+                    "look.skin".to_string(),
+                    b"gold".to_vec(),
+                )]),
+                can_configure: false,
+            }),
+        );
+        assert_eq!(printed(&packs.ext(1, b"x")), ["assets/gold/marker.txt"]);
     }
 }
