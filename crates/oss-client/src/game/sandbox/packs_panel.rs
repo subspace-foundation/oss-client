@@ -377,6 +377,16 @@ impl Sandbox {
             .get(list.selected)
             .map(|row| self.pack_host.saved_size(&row.pack_id) as u64);
         let mut y = c.view_h - 16.0 - 3.0 * 12.0;
+        // An opaque strip to the window's edges, so the chat under the foot
+        // does not show.
+        c.rect(
+            r,
+            0.0,
+            y - 4.0,
+            c.view_w,
+            c.view_h - y + 4.0,
+            [0.0, 0.0, 0.0, 1.0],
+        );
         for (colour, text) in foot_lines(list, saved, width) {
             c.text(r, 16.0, y, colour, &text);
             y += 12.0;

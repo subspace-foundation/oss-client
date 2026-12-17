@@ -169,10 +169,10 @@ impl LookPage {
         }
     }
 
-    /// The page's lines: a heading, then a line for each setting (its name
-    /// and its value, with `*` for the player's own), each with its colour
-    /// and the swatches drawn after it.
-    pub fn lines(&self, items: &[Item]) -> Vec<Line> {
+    /// The page's lines, cut to `width` columns: a line for each setting (its
+    /// name and its value, with `*` for the player's own), each with its
+    /// colour and the swatches drawn after it, which take room too.
+    pub fn lines(&self, items: &[Item], width: usize) -> Vec<Line> {
         items
             .iter()
             .enumerate()
@@ -181,40 +181,89 @@ impl LookPage {
                 let mark = if picked { ">" } else { " " };
                 let own = if item.mine { "*" } else { " " };
                 let name = &item.setting.name;
+                let swatches = swatches(&item.value);
+                let room = width.saturating_sub(swatch_columns(swatches.len()));
+                let text = format!("{mark}{own}{name:<24} {}", shown(&item.value));
                 Line {
                     colour: if picked { color::YELLOW } else { color::WHITE },
-                    text: format!("{mark}{own}{name:<24} {}", shown(&item.value)),
-                    swatches: swatches(&item.value),
+                    text: text.chars().take(room).collect(),
+                    swatches,
                 }
             })
             .collect()
     }
 
-    /// The foot: the picked setting's help, or a pending reset's question;
-    /// then the keys.
-    pub fn foot(&self, items: &[Item]) -> [String; 2] {
-        let first = if self.reset_armed {
-            format!(
+    /// The foot, each line with its colour and at most `width` columns:
+    /// the picked setting's help, or a pending reset's question (each
+    /// wrapped to two lines at most); the presets, on team colours; then
+    /// the keys.
+    pub fn foot(&self, items: &[Item], width: usize) -> Vec<(u32, String)> {
+        let item = items.get(self.selected);
+        let mut out = Vec::new();
+        if self.reset_armed {
+            let ask = format!(
                 "Press R again to put every setting of {} back to the zone's look.",
                 self.pack_name
-            )
+            );
+            out.extend(wrap(&ask, width, 2).into_iter().map(|l| (color::YELLOW, l)));
+        } else if let Some(help) = item.and_then(|i| i.setting.help.as_deref()) {
+            out.extend(wrap(help, width, 2).into_iter().map(|l| (color::WHITE, l)));
+        }
+        let teams = item.is_some_and(|i| {
+            matches!(i.setting.kind, Kind::Color { .. }) && i.setting.per_team.is_some()
+        });
+        let keys = if teams {
+            out.push((color::WHITE, cut(PRESET_KEYS, width)));
+            "Up/Down pick  1-4 preset  Del zone's  R reset all  Esc back"
         } else {
-            items
-                .get(self.selected)
-                .and_then(|i| i.setting.help.clone())
-                .unwrap_or_default()
+            "Up/Down pick  Left/Right change  Del zone's  R reset all  Esc back"
         };
-        let keys = match items
-            .get(self.selected)
-            .map(|i| (&i.setting.kind, i.setting.per_team))
-        {
-            Some((Kind::Color { .. }, Some(_))) => {
-                "1 Deuteranopia 2 Protanopia 3 Tritanopia 4 High contrast  Del zone's  R reset  Esc back"
-            }
-            _ => "Left/Right change  Del zone's  R reset all  Esc back",
-        };
-        [first, keys.to_string()]
+        out.push((color::WHITE, cut(keys, width)));
+        out
     }
+}
+
+/// The presets' keys, on a setting of team colours.
+const PRESET_KEYS: &str = "1 Deuteranopia  2 Protanopia  3 Tritanopia  4 High contrast";
+
+/// Columns of text across the page at `view_w` pixels, as the Packs list
+/// has them.
+pub fn columns(view_w: f32) -> usize {
+    ((view_w - 32.0) / 8.0).max(16.0) as usize
+}
+
+/// The columns `n` swatches take after a line: a space, then 14 pixels each.
+fn swatch_columns(n: usize) -> usize {
+    if n == 0 { 0 } else { 1 + (n * 14).div_ceil(8) }
+}
+
+fn cut(s: &str, width: usize) -> String {
+    s.chars().take(width).collect()
+}
+
+/// `text` in lines of at most `width` columns, broken at spaces, at most
+/// `max` of them; the last is cut if there is more.
+fn wrap(text: &str, width: usize, max: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let len = line.chars().count();
+        if len > 0 && len + 1 + word.chars().count() > width {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    if lines.len() > max {
+        let rest = lines.split_off(max - 1).join(" ");
+        lines.push(rest);
+    }
+    lines.into_iter().map(|l| cut(&l, width)).collect()
 }
 
 /// One line of the page.
@@ -300,6 +349,7 @@ fn step(s: &Setting, v: &Value, dir: i64) -> Option<Toml> {
 
 /// Draws the page over the game, as the Packs list is.
 pub fn draw(c: &Canvas, r: &mut Renderer, page: &LookPage, items: &[Item]) {
+    let width = columns(c.view_w);
     c.rect(
         r,
         8.0,
@@ -308,13 +358,8 @@ pub fn draw(c: &Canvas, r: &mut Renderer, page: &LookPage, items: &[Item]) {
         c.view_h - 16.0,
         [0.0, 0.0, 0.0, 0.9],
     );
-    c.text(
-        r,
-        16.0,
-        16.0,
-        color::YELLOW,
-        &format!("Look: {} (* is yours; Esc back)", page.pack_name),
-    );
+    let title = format!("Look: {} (* is yours; Esc back)", page.pack_name);
+    c.text(r, 16.0, 16.0, color::YELLOW, &cut(&title, width));
     let mut y = 36.0;
     if items.is_empty() {
         c.text(
@@ -322,10 +367,10 @@ pub fn draw(c: &Canvas, r: &mut Renderer, page: &LookPage, items: &[Item]) {
             16.0,
             y,
             color::WHITE,
-            "This pack has nothing you can change.",
+            &cut("This pack has nothing you can change.", width),
         );
     }
-    for line in page.lines(items) {
+    for line in page.lines(items, width) {
         c.text(r, 16.0, y, line.colour, &line.text);
         let mut x = 16.0 + (line.text.chars().count() as f32 + 1.0) * 8.0;
         for s in &line.swatches {
@@ -335,14 +380,21 @@ pub fn draw(c: &Canvas, r: &mut Renderer, page: &LookPage, items: &[Item]) {
         }
         y += 14.0;
     }
-    let [first, keys] = page.foot(items);
-    let colour = if page.reset_armed {
-        color::YELLOW
-    } else {
-        color::WHITE
-    };
-    c.text(r, 16.0, c.view_h - 16.0 - 2.0 * 12.0, colour, &first);
-    c.text(r, 16.0, c.view_h - 16.0 - 12.0, color::WHITE, &keys);
+    // The foot, on an opaque strip to the window's edges, so the chat under
+    // it does not show.
+    let foot = page.foot(items, width);
+    let top = c.view_h - 16.0 - foot.len() as f32 * 12.0;
+    c.rect(
+        r,
+        0.0,
+        top - 4.0,
+        c.view_w,
+        c.view_h - top + 4.0,
+        [0.0, 0.0, 0.0, 1.0],
+    );
+    for (i, (colour, text)) in foot.iter().enumerate() {
+        c.text(r, 16.0, top + i as f32 * 12.0, *colour, text);
+    }
 }
 
 #[cfg(test)]
@@ -458,7 +510,12 @@ mod tests {
         // On a setting that is not a team's colours, presets do nothing.
         page.selected = 2;
         assert_eq!(page.input(Key::Preset(0), &items), None);
-        assert!(page.foot(&items)[1].starts_with("Left/Right"));
+        let foot = page.foot(&items, 76);
+        assert_eq!(foot[0].1, "Arrows at the screen's edge.");
+        assert!(
+            foot[1].1.starts_with("Up/Down pick  Left/Right"),
+            "{foot:?}"
+        );
     }
 
     #[test]
@@ -515,7 +572,7 @@ mod tests {
         );
         assert_eq!(page.input(Key::Reset, &items), None);
         assert!(page.reset_armed);
-        assert!(page.foot(&items)[0].contains("Press R again"));
+        assert!(page.foot(&items, 76)[0].1.contains("Press R again"));
         assert_eq!(page.input(Key::Reset, &items), Some(Edit::ResetAll));
         // Any other key disarms it.
         page.input(Key::Reset, &items);
@@ -529,7 +586,7 @@ mod tests {
         let mut items = items();
         items[2].mine = true;
         let page = LookPage::new("p", "P");
-        let lines = page.lines(&items);
+        let lines = page.lines(&items, 76);
         assert!(lines[0].text.starts_with("> Team colours"));
         assert_eq!(lines[0].swatches.len(), 2);
         assert_eq!(lines[0].colour, color::YELLOW);
@@ -538,6 +595,81 @@ mod tests {
         assert!(lines[2].text.ends_with("on"));
         assert!(lines[3].text.ends_with("100%"));
         assert!(lines[4].text.ends_with("100%"));
-        assert_eq!(page.foot(&items)[0], "", "team colours have no help");
+        let foot = page.foot(&items, 76);
+        assert_eq!(foot.len(), 2, "team colours have no help: {foot:?}");
+        assert_eq!(foot[0].1, PRESET_KEYS);
+        assert!(foot[1].1.contains("1-4 preset"));
+    }
+
+    /// The review of #489: at 640 pixels wide (76 columns) every line of the
+    /// page fits, with eight team colours, a long name and long help; the
+    /// keys and presets are whole, and long text wraps rather than running
+    /// off the screen.
+    #[test]
+    fn the_page_fits_640_wide() {
+        let width = columns(640.0);
+        assert_eq!(width, 76);
+        let decl = look::LookDecl::parse(
+            "[[setting]]\nkey = \"teams\"\nname = \"Team colours for every one of the eight teams\"\n\
+             type = \"color\"\nplayer = true\nper_team = 8\n\
+             default = [\"#111111\", \"#222222\", \"#333333\", \"#444444\", \"#555555\", \"#666666\", \"#777777\", \"#888888\"]\n\
+             help = \"Each team's colour on the radar, the scoreboard and the names over ships, team 0 first; a preset sets all eight at once.\"\n\
+             [[setting]]\nkey = \"arrows\"\nname = \"Arrows\"\ntype = \"bool\"\nplayer = true\n\
+             default = true\n",
+        )
+        .unwrap();
+        let loaded = decl.load(std::iter::empty());
+        assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        let items: Vec<Item> = loaded
+            .settings
+            .iter()
+            .map(|s| Item {
+                setting: s.clone(),
+                value: s.default.clone(),
+                mine: true,
+            })
+            .collect();
+        let mut page = LookPage::new("p", "A pack with a rather long name for its Look page");
+        for line in page.lines(&items, width) {
+            let used = line.text.chars().count() + swatch_columns(line.swatches.len());
+            assert!(used <= width, "{used}: {line:?}");
+        }
+        assert_eq!(page.lines(&items, width)[0].swatches.len(), 8);
+
+        let foot = page.foot(&items, width);
+        assert!(
+            foot.iter().all(|(_, l)| l.chars().count() <= width),
+            "{foot:?}"
+        );
+        assert_eq!(foot.len(), 4, "help in two lines, presets, keys: {foot:?}");
+        assert!(
+            foot[1].1.ends_with("eight at once."),
+            "wrapped whole: {foot:?}"
+        );
+        assert_eq!(foot[2].1, PRESET_KEYS);
+        assert!(foot[3].1.ends_with("R reset all  Esc back"), "{foot:?}");
+
+        page.input(Key::Reset, &items);
+        let foot = page.foot(&items, width);
+        assert!(
+            foot.iter().all(|(_, l)| l.chars().count() <= width),
+            "{foot:?}"
+        );
+        assert!(foot[1].1.ends_with("back to the zone's look."), "{foot:?}");
+
+        page.selected = 1;
+        page.reset_armed = false;
+        let foot = page.foot(&items, width);
+        assert_eq!(foot.len(), 1);
+        assert!(foot[0].1.ends_with("R reset all  Esc back"), "{foot:?}");
+    }
+
+    #[test]
+    fn long_text_wraps_at_spaces_and_the_last_line_is_cut() {
+        assert_eq!(wrap("aa bb cc", 5, 3), ["aa bb", "cc"]);
+        assert_eq!(wrap("aa bb cc dd", 5, 2), ["aa bb", "cc dd"]);
+        assert_eq!(wrap("aa bb cc dd ee", 5, 2), ["aa bb", "cc dd"]);
+        assert_eq!(wrap("abcdefgh", 5, 2), ["abcde"]);
+        assert_eq!(wrap("", 5, 2), Vec::<String>::new());
     }
 }
