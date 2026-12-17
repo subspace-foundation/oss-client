@@ -58,7 +58,8 @@ def generate(prompt, out_glb, options=None, log=print, image=None):
         with _open(req, 1800, local=True) as r:
             return save_response(r, out_glb, NAME, magic=GLB_MAGIC)
     except urllib.error.HTTPError as e:
-        raise ProviderError(f"hunyuan answered HTTP {e.code} (its log says why)") from None
+        with e:
+            raise ProviderError(f"hunyuan answered HTTP {e.code} (its log says why)") from None
     except ProviderError:
         raise
     except (urllib.error.URLError, TimeoutError, OSError) as e:
