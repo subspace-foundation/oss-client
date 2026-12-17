@@ -29,6 +29,19 @@ That puts `oss-pack` and `oss-bot` in `target/release/`. `oss-pack run --server`
 `oss-bot`, and looks for it beside `oss-pack` first. The examples below assume
 `target/release` is on your `PATH`; otherwise write `target/release/oss-pack`.
 
+## Script language
+
+Pack scripts run in Luau. The LuaLS check assumes Lua 5.1. To work in both:
+
+- Luau has no bitwise operators (`&`, `|`, `~`, `<<`, `>>`), and the sandbox has no
+  `bit32`. Use arithmetic, such as `n % 2` to read the lowest bit.
+- The sandbox has no `utf8` library. Use `string.byte` and `string.sub` for byte
+  operations. A UTF-8 character can span several bytes.
+- There is no `string.pack` or `string.unpack`. Build binary strings with
+  `string.char` and read them with `string.byte`.
+- Floor division (`a // b`) runs in Luau but fails the LuaLS check. Use
+  `math.floor(a / b)`.
+
 ## 1. Start from a template
 
 ```bash
