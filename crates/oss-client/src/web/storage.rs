@@ -7,7 +7,9 @@
 //! goes back to the page (`globalThis.ossStorage`, see `play.mjs`), which
 //! writes it behind. If the page has no storage (a private window, a browser
 //! that refuses it), nothing is handed in and nothing is written: packs and
-//! maps are just downloaded again on the next visit.
+//! maps are just downloaded again on the next visit. A page with no bridge at
+//! all (the offline pack preview) keeps everything in memory for the visit,
+//! and writes succeed without a word ([`crate::game::page_store`]).
 //!
 //! Entries are grouped into areas: `packs` (one for every zone the page
 //! reaches), `maps/<zone>`, `settings` and `pack-data` (packs' saved data,
@@ -17,71 +19,57 @@
 //! line, as a damaged file is on the desktop.
 
 use std::collections::BTreeMap;
-use std::io;
 use std::sync::{Arc, Mutex};
 
-use oss_session::store::{BlobStore, MemoryStore, Stored};
+use oss_session::store::Stored;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
+use crate::game::page_store::{Page, PageStore};
+
 /// One area of the page's storage: a copy in memory, written through to the
-/// page.
+/// page's bridge if it has one ([`crate::game::page_store`]).
+pub(crate) type WebStore = PageStore;
+
+/// The page's storage bridge, `globalThis.ossStorage`.
 #[derive(Debug)]
-pub(crate) struct WebStore {
-    area: String,
-    copy: MemoryStore,
-}
+struct Bridge;
 
-impl BlobStore for WebStore {
-    fn read(&self, key: &str) -> Option<Vec<u8>> {
-        self.copy.read(key)
-    }
-
-    /// Kept in memory for this visit either way; an error says the page
-    /// could not take it to keep for the next one.
-    fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
-        self.copy.write(key, bytes)?;
-        let used = self.copy.used_ms(key).unwrap_or(0);
-        js_put(&self.area, key, bytes, used as f64).map_err(|e| {
-            let why = e
-                .as_string()
+impl Page for Bridge {
+    fn put(&self, area: &str, key: &str, bytes: &[u8], used_ms: u64) -> Result<(), String> {
+        js_put(area, key, bytes, used_ms as f64).map_err(|e| {
+            e.as_string()
                 .or_else(|| {
                     e.dyn_ref::<js_sys::Error>()
                         .map(|e| String::from(e.message()))
                 })
-                .unwrap_or_else(|| "this browser is not keeping data for this page".into());
-            io::Error::other(why)
+                .unwrap_or_else(|| "this browser is not keeping data for this page".into())
         })
     }
 
-    fn remove(&self, key: &str) -> io::Result<()> {
-        self.copy.remove(key)?;
-        let _ = js_remove(&self.area, key);
-        Ok(())
+    fn remove(&self, area: &str, key: &str) {
+        let _ = js_remove(area, key);
     }
 
-    fn list(&self) -> Vec<Stored> {
-        self.copy.list()
+    fn touch(&self, area: &str, key: &str, used_ms: u64) {
+        let _ = js_touch(area, key, used_ms as f64);
     }
+}
 
-    fn touch(&self, key: &str) {
-        self.copy.touch(key);
-        if let Some(used) = self.copy.used_ms(key) {
-            let _ = js_touch(&self.area, key, used as f64);
-        }
-    }
+/// The page's bridge, if the page defines one. The game's own page
+/// (`play.mjs`) does before the game starts; a page that only previews a
+/// pack (`preview.html`) does not, and its areas are memory alone.
+fn bridge() -> Option<Arc<dyn Page>> {
+    let defined = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("ossStorage"))
+        .is_ok_and(|v| v.is_object());
+    defined.then(|| Arc::new(Bridge) as Arc<dyn Page>)
 }
 
 static AREAS: Mutex<BTreeMap<String, Arc<WebStore>>> = Mutex::new(BTreeMap::new());
 
 /// The store for `area`, made empty the first time it is asked for.
 pub(crate) fn area(name: &str) -> Arc<WebStore> {
-    let make = || {
-        Arc::new(WebStore {
-            area: name.to_owned(),
-            copy: MemoryStore::new(),
-        })
-    };
+    let make = || Arc::new(PageStore::new(name, bridge()));
     match AREAS.lock() {
         Ok(mut areas) => areas.entry(name.to_owned()).or_insert_with(make).clone(),
         // Poisoned: a store that keeps nothing beyond this call.
@@ -203,7 +191,7 @@ pub fn stored(area: &str, key: &str, bytes: Vec<u8>, used_ms: f64) {
     } else {
         0
     };
-    self::area(area).copy.insert(key, bytes, used);
+    self::area(area).insert(key, bytes, used);
 }
 
 #[wasm_bindgen]

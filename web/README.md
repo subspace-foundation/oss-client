@@ -88,6 +88,11 @@ game.fire("kill.mine", "");             // a preview event for the pack's hooks
   - `flag_victory` (`arg` `"<freq> <points>"`);
   - `arena` (`arg` the text of an arena message).
 
+The preview keeps nothing between visits. Packs' saved data, window places and look overrides are
+kept in memory for the visit, as in a private window, because the page has no storage bridge
+(`globalThis.ossStorage`, which `play.mjs` defines for the game's own page). A page that wants
+them kept defines that bridge before it starts the game.
+
   The rival and the other player aren't in the arena: they carry only a pid, a name, a ship and a
   freq, and `oss.visible_players()` doesn't list them. An unknown kind throws.
 - **`globalThis.ossPreviewStats(json)`**, if the page defines it, gets a JSON array about once a
