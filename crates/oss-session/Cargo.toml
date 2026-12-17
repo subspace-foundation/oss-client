@@ -16,6 +16,8 @@ oss-net.workspace = true
 oss-formats.workspace = true
 oss-sim.workspace = true
 oss-assets.workspace = true
+# The look a pack's script reads (`look::source`) is in the sandbox's types.
+oss-sandbox.workspace = true
 flate2 = "1"
 log = "0.4"
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
