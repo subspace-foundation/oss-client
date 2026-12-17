@@ -5422,7 +5422,7 @@ end";
         let mut points = [(0.0, 0.0); 12];
         points[6] = (320.0, 28.0);
         let me = player(1, 1);
-        let mut frame = |packs: &mut Packs, points: [(f32, f32); 12], half: f32| {
+        let frame = |packs: &mut Packs, points: [(f32, f32); 12], half: f32| {
             oss_sandbox::client::publish_hud_refs(points, half);
             packs.tick(
                 super::TICK_SECS,
