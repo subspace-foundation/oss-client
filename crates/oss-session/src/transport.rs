@@ -32,6 +32,14 @@ pub trait DatagramLink {
     /// them. A driver sends nothing until it does.
     fn endpoint(&self) -> Option<(u32, u16)>;
 
+    /// The largest datagram the link carries each way, when it carries less
+    /// than the session would offer the zone (`max_datagram`): known by the
+    /// time [`DatagramLink::endpoint`] is, and the session offers no more.
+    /// `None` (the default) for a link with no limit of its own, such as UDP.
+    fn max_datagram(&self) -> Option<u16> {
+        None
+    }
+
     /// Starts again from a fresh local endpoint, which the server will meet as
     /// a client it has never seen (the security step-down; see
     /// [`Session::take_fresh_endpoint`]). It may finish later: until then
@@ -73,14 +81,15 @@ impl<L: DatagramLink, C: Clock> Driver<L, C> {
         self.clock.now_ms()
     }
 
-    /// Tells the session the link's endpoint (every time: two stores, and a
-    /// session swapped in under the same driver still hears it). False while
-    /// the link has none.
+    /// Tells the session the link's endpoint and datagram limit (every time:
+    /// a few stores, and a session swapped in under the same driver still
+    /// hears them). False while the link has no endpoint.
     fn report_endpoint(&mut self, session: &mut Session) -> bool {
         let Some((ip, port)) = self.link.endpoint() else {
             return false;
         };
         session.set_local_endpoint(ip, port);
+        session.set_link_max_datagram(self.link.max_datagram());
         true
     }
 
@@ -130,5 +139,57 @@ impl<L: DatagramLink, C: Clock> Driver<L, C> {
             );
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::SessionConfig;
+
+    /// A link that sends nowhere, with an endpoint and a datagram limit.
+    struct Fixed(Option<(u32, u16)>, Option<u16>);
+
+    impl DatagramLink for Fixed {
+        fn recv(&mut self, _: &mut [u8]) -> io::Result<Option<usize>> {
+            Ok(None)
+        }
+        fn send(&mut self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn endpoint(&self) -> Option<(u32, u16)> {
+            self.0
+        }
+        fn max_datagram(&self) -> Option<u16> {
+            self.1
+        }
+        fn reopen(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct Zero;
+
+    impl Clock for Zero {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn the_link_s_datagram_limit_reaches_the_session_with_its_endpoint() {
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        // no endpoint yet: nothing is reported
+        let mut d = Driver::new(Fixed(None, Some(1100)), Zero);
+        d.pump(&mut s).expect("pump");
+        assert_eq!(s.link_max_datagram, None);
+        d.link_mut().0 = Some((0x7f00_0001, 5000));
+        d.pump(&mut s).expect("pump");
+        assert_eq!(s.local_endpoint(), (0x7f00_0001, 5000));
+        assert_eq!(s.link_max_datagram, Some(1100));
+        // a link with no limit of its own (UDP) leaves the offer as it is
+        let mut d = Driver::new(Fixed(Some((1, 2)), None), Zero);
+        d.pump(&mut s).expect("pump");
+        assert_eq!(s.link_max_datagram, None);
     }
 }
