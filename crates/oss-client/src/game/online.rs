@@ -1145,7 +1145,7 @@ const ERROR_LINE_CHARS: usize = 200;
 
 /// A zone's chat line made fit to show in an error, or `None` when nothing is
 /// left. It comes off the wire, so it may hold anything up to a full packet:
-/// control and direction-override characters are dropped, runs of whitespace
+/// control, direction-formatting and zero-width characters are dropped, runs of whitespace
 /// become one space, and a line over [`ERROR_LINE_CHARS`] is cut on a
 /// character boundary and ends in an ellipsis.
 fn error_line(text: &str) -> Option<String> {
@@ -1154,7 +1154,7 @@ fn error_line(text: &str) -> Option<String> {
         .filter(|&c| {
             c.is_whitespace()
                 || !(c.is_control()
-                    || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+                    || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'))
         })
         .collect();
     let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1309,9 +1309,10 @@ mod tests {
     }
 
     /// The zone's line comes off the wire, so it is made fit to show before
-    /// it reaches an error: control and direction-override characters go,
-    /// whitespace runs (newlines included) become one space, and a line of up
-    /// to a full packet is cut to 200 characters on a character boundary.
+    /// it reaches an error: control, direction-formatting and zero-width
+    /// characters go, whitespace runs (newlines included) become one space,
+    /// and a line of up to a full packet is cut to at most 200 characters on a
+    /// character boundary.
     #[test]
     fn the_zone_line_is_cleaned_and_capped() {
         use oss_proto::common::chat_type;
@@ -1319,7 +1320,7 @@ mod tests {
         let mut net = Online::detached(Session::new(SessionConfig::default(), 0, 1));
         net.hold_chat(&chat(
             chat_type::ARENA,
-            "No\u{1b}[31m arena\r\nfor\tyou\u{0}\u{7}.\u{202e}gnissim\u{202c}  ",
+            "No\u{1b}[31m arena\r\nfor\tyou\u{0}\u{7}.\u{202e}gnissim\u{202c}\u{61c}\u{200b}\u{feff}  ",
         ));
         assert_eq!(
             net.closed_error(Reason::Remote),
