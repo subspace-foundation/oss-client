@@ -253,6 +253,8 @@ pub struct PackList {
     pub open: bool,
     /// "Show cosmetics" is off: cosmetic packs are held back.
     pub cosmetics_hidden: bool,
+    /// The picked pack's Look page, shown in place of the list (L).
+    pub look: Option<crate::game::look_page::LookPage>,
 }
 
 impl PackList {
@@ -573,6 +575,28 @@ impl PackList {
         }
     }
 }
+
+/// The first line to draw so that line `picked` shows in a window of
+/// `visible` lines out of `total`: the top, until the pick would fall off
+/// the bottom; then the pick on the last line shown. The Packs list and a
+/// pack's Look page scroll alike.
+pub fn first_shown(picked: usize, visible: usize, total: usize) -> usize {
+    let visible = visible.max(1);
+    if total <= visible || picked < visible {
+        0
+    } else {
+        (picked + 1 - visible).min(total - visible)
+    }
+}
+
+/// Where the ^ and v scroll markers are drawn across a view this wide, on
+/// the Packs list and on a Look page.
+pub fn marker_x(view_w: f32) -> f32 {
+    view_w - 40.0
+}
+
+/// Columns between a line's end and the scroll markers.
+pub const MARKER_GAP: usize = 4;
 
 #[cfg(test)]
 mod tests {

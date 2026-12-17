@@ -34,6 +34,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use super::look_page;
 use super::pack_fx::{self, Fx, Look};
 use super::pack_ui::{self, Paints};
 use super::start_spots::Rect;
@@ -893,12 +894,34 @@ impl Packs {
     }
 
     /// The player's look overrides of a pack for the current zone.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn look_overrides(&self, pack_id: &str) -> look::Overrides {
         if let Some(p) = self.list.iter().find(|p| p.pack_id == pack_id) {
             return p.overrides.borrow().clone();
         }
         self.read_overrides(pack_id)
+    }
+
+    /// What a pack's Look page shows: its player settings (`player = true`),
+    /// each with the value in effect in this arena (the player's override,
+    /// else the zone's `look.<key>`, else the default) and whether that is
+    /// the player's own.
+    pub fn look_items(&self, pack: &Pack, pack_idx: u16) -> Vec<look_page::Item> {
+        let loaded = pack.look();
+        let o = self.look_overrides(&pack.manifest.pack_id);
+        let entries = self.settings.get(&pack_idx).map(|s| &s.entries);
+        look_page::player_settings(&loaded)
+            .into_iter()
+            .map(|s| {
+                let own = o.0.get(&s.key);
+                look_page::Item {
+                    value: look::resolve(s, &loaded.variants, entries, own),
+                    mine: own
+                        .and_then(|v| look::check_value(s, &loaded.variants, v))
+                        .is_some(),
+                    setting: s.clone(),
+                }
+            })
+            .collect()
     }
 
     fn read_overrides(&self, pack_id: &str) -> look::Overrides {
@@ -921,8 +944,7 @@ impl Packs {
 
     /// Changes the player's look overrides of a pack for the current zone
     /// with `change`, keeps them, and tells the pack if what `oss.look()`
-    /// returns changed (`on_look`). The pack's Look page (#381) calls it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// returns changed (`on_look`). The pack's Look page calls it.
     fn change_overrides(
         &mut self,
         pack_id: &str,
@@ -951,7 +973,6 @@ impl Packs {
 
     /// Sets or clears (`None`) the player's override of a pack's look
     /// setting `key`, in `load_look`'s form of a default.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn set_look_override(
         &mut self,
         pack_id: &str,
@@ -969,7 +990,6 @@ impl Packs {
     }
 
     /// Clears every look override of a pack ("Reset to the zone's look").
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn reset_look(&mut self, pack_id: &str) -> Vec<Request> {
         self.change_overrides(pack_id, |o| o.0.clear())
     }
@@ -6806,6 +6826,112 @@ end",
             .filter_map(|l| l.strip_prefix("[Test] ").map(str::to_string))
             .filter(|l| l.starts_with("look "))
             .collect()
+    }
+
+    /// #381: a pack with one setting of each type a player may change, and
+    /// one only the zone may. Its script prints the keys of each `on_look`.
+    fn player_look_pack() -> Pack {
+        let mut pack = script_pack(
+            "function on_look(changed) print('look ' .. table.concat(changed, ',')) end",
+        );
+        pack.manifest.look = oss_session::look::LookDecl::parse(
+            "\
+            [[setting]]\nkey = \"teams\"\nname = \"Teams\"\ntype = \"color\"\nplayer = true\n\
+            per_team = 2\ndefault = [\"#F5D04A\", \"#4AA8F5\"]\n\
+            [[setting]]\nkey = \"marker\"\nname = \"Marker\"\ntype = \"color\"\nplayer = true\n\
+            default = \"#FFFFFF\"\n\
+            [[setting]]\nkey = \"arrows\"\nname = \"Arrows\"\ntype = \"bool\"\nplayer = true\n\
+            default = true\n\
+            [[setting]]\nkey = \"size\"\nname = \"Size\"\ntype = \"scale\"\nplayer = true\n\
+            [[setting]]\nkey = \"volume\"\nname = \"Volume\"\ntype = \"volume\"\nplayer = true\n\
+            [[setting]]\nkey = \"banner\"\nname = \"Banner\"\ntype = \"text\"\ndefault = \"\"\n",
+        )
+        .unwrap();
+        assert!(
+            pack.look().problems.is_empty(),
+            "{:?}",
+            pack.look().problems
+        );
+        pack
+    }
+
+    /// #381: the Look page offers exactly the player settings; each change
+    /// it makes reaches `on_look`; Reset clears every override and names the
+    /// keys that changed back; and the overrides last a restart, kept in a
+    /// folder and in the browser's storage alike.
+    #[test]
+    fn the_look_page_changes_reach_the_pack_reset_and_last_a_restart() {
+        use crate::game::look_page::{Edit, Key, LookPage};
+        let pack = player_look_pack();
+        let root = std::env::temp_dir().join(format!("oss-look-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let page_store = Arc::new(MemoryStore::new());
+        for folder in [true, false] {
+            let fresh = || {
+                let mut packs = on_test_clock();
+                if folder {
+                    packs.set_data_root(Some(root.clone()));
+                } else {
+                    packs.set_data_store(page_store.clone());
+                }
+                packs.set_zone(Some("zone.test:5000"));
+                packs.start(&pack, 4, always_reserved());
+                packs
+            };
+            let mut packs = fresh();
+            let items = packs.look_items(&pack, 4);
+            let keys: Vec<&str> = items.iter().map(|i| i.setting.key.as_str()).collect();
+            assert_eq!(keys, ["teams", "marker", "arrows", "size", "volume"]);
+
+            // Each change the page makes, carried out as the Packs menu does.
+            let mut page = LookPage::new("test.script", "Test");
+            let mut press = |packs: &mut Packs, key: Key, at: usize| {
+                page.selected = at;
+                let items = packs.look_items(&pack, 4);
+                match page.input(key, &items) {
+                    Some(Edit::Set(k, v)) => packs.set_look_override("test.script", &k, Some(v)),
+                    Some(Edit::ResetAll) => packs.reset_look("test.script"),
+                    other => panic!("{other:?}"),
+                };
+            };
+            press(&mut packs, Key::Preset(0), 0);
+            press(&mut packs, Key::Right, 1);
+            press(&mut packs, Key::Left, 2);
+            press(&mut packs, Key::Right, 3);
+            press(&mut packs, Key::Left, 4);
+            assert_eq!(
+                looks(&packs),
+                [
+                    "look teams",
+                    "look marker",
+                    "look arrows",
+                    "look size",
+                    "look volume"
+                ]
+            );
+            assert!(packs.look_items(&pack, 4).iter().all(|i| i.mine));
+
+            // A restart: the overrides are read back, and the page shows them.
+            let mut packs = fresh();
+            assert_eq!(
+                packs.look_overrides("test.script").0.len(),
+                5,
+                "folder: {folder}"
+            );
+            let items = packs.look_items(&pack, 4);
+            assert!(items.iter().all(|i| i.mine), "folder: {folder}");
+            assert_eq!(items[2].value, oss_session::look::Value::Bool(false));
+
+            // Reset, R twice: every key changed back is named, once.
+            page.selected = 0;
+            assert_eq!(page.input(Key::Reset, &items), None);
+            assert_eq!(page.input(Key::Reset, &items), Some(Edit::ResetAll));
+            packs.reset_look("test.script");
+            assert_eq!(looks(&packs), ["look teams,marker,arrows,size,volume"]);
+            assert!(packs.look_overrides("test.script").0.is_empty());
+            assert!(!fresh().look_items(&pack, 4).iter().any(|i| i.mine));
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
