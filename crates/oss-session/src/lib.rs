@@ -2179,9 +2179,9 @@ impl Session {
         }
         let mut offer = ext::Caps {
             ext_protocol: ext::PROTO,
-            // No pack script API is implemented yet; the field must be
-            // non-zero, and 1 is the first version.
-            api_version: 1,
+            // The newest pack script API the client runs: a zone serves no
+            // pack with a higher `api_version`.
+            api_version: pack::API_VERSION,
             caps: ext::Capabilities {
                 // A session that fetches nothing has no use for the list,
                 // nor for packs the zone adds later.
@@ -6642,14 +6642,17 @@ mod tests {
         assert!(drained(&mut s).is_empty());
     }
 
-    /// The offer is the protocol plus exactly the configured capabilities,
-    /// and `None` offers nothing.
+    /// The offer is the protocol, the script API the client runs, and
+    /// exactly the configured capabilities, and `None` offers nothing.
     #[test]
     fn the_offer_is_what_the_config_says() {
         let mut s = Session::new(SessionConfig::default(), 0, 1);
         s.offer_extensions();
         let offer = s.ext_offer.clone().unwrap();
         assert_eq!(offer.ext_protocol, ext::PROTO);
+        // A zone serves no pack whose api_version is above the offer's, so
+        // an offer below the API the client runs keeps those packs away.
+        assert_eq!(offer.api_version, pack::API_VERSION);
         assert_eq!(
             offer.caps,
             ext::Capabilities {
