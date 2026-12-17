@@ -51,6 +51,9 @@ const DEFAULT_RESERVE: f64 = 0.3;
 /// The most a bot adds to its fighting distance as its energy runs out below its reserve, in
 /// pixels.
 pub const LOW_ENERGY_ROOM: f64 = 240.0;
+/// How far ahead, in seconds, a bot keeping its range checks that the way it is going is
+/// clear of walls.
+pub const WALL_LOOK_S: f64 = 0.6;
 /// Within this of the velocity it wants (pixels per second), a bot stops thrusting.
 pub const MATCHED: f64 = 30.0;
 /// The map is 1024 tiles of 16 pixels each way.
@@ -107,6 +110,8 @@ pub struct Me {
     pub burner_speed: f64,
     /// How fast its engine speeds it up, in pixels per second per second; 0 when not known.
     pub thrust: f64,
+    /// Half its ship's width, in pixels, from the arena's settings.
+    pub radius: i32,
 }
 
 impl Me {
@@ -129,6 +134,7 @@ impl Me {
             burner_speed: f64::from(settings.maximum_speed) / 10.0,
             // Thrust is the speed gained per 10 ms tick, in pixels per 10 seconds.
             thrust: f64::from(ship.stats.thrust) * 10.0,
+            radius: settings.radius_pixels(),
         }
     }
 
@@ -574,6 +580,10 @@ impl Brain {
         let keeps = self.keeps_back();
         let (ix, iy) = intercept(me, e);
         let (wx, wy) = hold_range(me, e, ix, iy, keeps);
+        let (wx, wy) = match self.map.as_deref() {
+            Some(map) => clear_of_walls(me, map, wx, wy),
+            None => (wx, wy),
+        };
         let mut input = match f.heading {
             // A shot can reach it: aim first, and thrust (forward or back)
             // only when facing along the way it needs to change course anyway:
@@ -1082,6 +1092,32 @@ fn hold_range(me: &Me, e: &Other, x: f64, y: f64, reserve: f64) -> (f64, f64) {
     ((x - me.x) / dist * speed, (y - me.y) / dist * speed)
 }
 
+/// A velocity near `(wx, wy)` that does not carry the ship into a wall in the next
+/// [`WALL_LOOK_S`]: the wanted one if the way is clear, else the least turn off it (an eighth,
+/// a quarter, then three eighths of a turn, either way) that is clear, else stopping. Backing
+/// off a target in reverse, the ship cannot see what is behind it.
+fn clear_of_walls(me: &Me, map: &TileMap, wx: f64, wy: f64) -> (f64, f64) {
+    // Speeding up evenly from its velocity now to the wanted one.
+    let clear = |vx: f64, vy: f64| {
+        let ahead = (
+            me.x + (me.vx + vx) * 0.5 * WALL_LOOK_S,
+            me.y + (me.vy + vy) * 0.5 * WALL_LOOK_S,
+        );
+        crate::path::flyable(map, (me.x, me.y), ahead, me.radius)
+    };
+    if wx.hypot(wy) < 1.0 || clear(wx, wy) {
+        return (wx, wy);
+    }
+    for eighths in [1.0, -1.0, 2.0, -2.0, 3.0, -3.0] {
+        let (s, c) = (eighths * std::f64::consts::FRAC_PI_4).sin_cos();
+        let (vx, vy) = (wx * c - wy * s, wx * s + wy * c);
+        if clear(vx, vy) {
+            return (vx, vy);
+        }
+    }
+    (0.0, 0.0)
+}
+
 /// Whether a bot chasing `e` afterburns: when it is out of range and getting away, the
 /// afterburner is faster than the ship, and the bot has energy to spare over its `reserve`
 /// (a share of its maximum).
@@ -1138,6 +1174,7 @@ mod tests {
             top_speed: 0.0,
             burner_speed: 0.0,
             thrust: 0.0,
+            radius: 14,
         }
     }
 
@@ -1152,6 +1189,45 @@ mod tests {
             turn: 0.0,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn backing_off_with_a_wall_close_behind_it_slides_along_it() {
+        // A wall 60 px below the ship, across 40 tiles.
+        let mut map = TileMap::empty();
+        for x in 480..520 {
+            map.set(x, 510, 1);
+        }
+        let m = me(8000.0, 8100.0, 0.0);
+        let (vx, vy) = clear_of_walls(&m, &map, 0.0, 300.0);
+        assert!(vy.abs() < 1.0 && vx.abs() > 200.0, "({vx}, {vy})");
+        assert!(crate::path::flyable(
+            &map,
+            (m.x, m.y),
+            (m.x + vx * 0.3, m.y + vy * 0.3),
+            m.radius
+        ));
+        // In the open, or going away from the wall, it keeps the way it wants.
+        assert_eq!(clear_of_walls(&m, &map, 0.0, -300.0), (0.0, -300.0));
+        assert_eq!(
+            clear_of_walls(&m, &TileMap::empty(), 0.0, 300.0),
+            (0.0, 300.0)
+        );
+    }
+
+    #[test]
+    fn hemmed_in_backing_off_it_stops() {
+        // Walls below, left and right, close by.
+        let mut map = TileMap::empty();
+        for x in 490..512 {
+            map.set(x, 504, 1);
+        }
+        for y in 490..505 {
+            map.set(496, y, 1);
+            map.set(503, y, 1);
+        }
+        let m = me(8000.0, 8000.0, 0.0);
+        assert_eq!(clear_of_walls(&m, &map, 0.0, 300.0), (0.0, 0.0));
     }
 
     #[test]

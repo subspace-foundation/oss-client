@@ -324,7 +324,8 @@ nothing.
 The client writes the store beside its settings file, in `pack-data/<zone>/pack-<pack id>.dat`,
 within two seconds of a change and when the pack stops. The Packs menu shows each pack's
 saved size, and D (pressed twice) deletes it for the current zone. Offline, the zone is
-`offline`. In oss-bot and `oss-pack run` the store lasts only the run. The zone never sees
+`offline`. The browser client keeps it in the page's storage instead (IndexedDB, the
+`pack-data` area, never evicted), with the same limits; a private window keeps it for the visit. In oss-bot and `oss-pack run` the store lasts only the run. The zone never sees
 it unless the pack sends it.
 
 ## Drawing and keys

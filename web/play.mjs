@@ -132,14 +132,15 @@ setInterval(() => {
 }, 1000);
 
 // ---- what the game keeps between visits (IndexedDB) ------------------------------------------
-// Downloaded packs, maps and the settings. The game works on a copy in memory: as it loads, the page
-// hands it what this zone needs (the packs, the settings, this zone's maps), and the game hands back
-// each change, written here behind it. Two object stores, both keyed "area\nkey": blobs holds
-// { area, key, bytes, used }, meta holds { area, key, len, used } so the page can see what it keeps
-// without reading it. A use updates meta only, so meta's `used` is the one that counts. Before the
-// hand-over the game says what to drop (unused for long, or over its size cap; see
-// storage_evictions). Without storage (a private window, a browser that refuses it, one too slow
-// to answer) the game still plays; it just downloads again next time.
+// Downloaded packs, maps, the settings and packs' own data (saved data, window places and look
+// overrides: the "pack-data" area, never evicted). The game works on a copy in memory: as it loads,
+// the page hands it what this zone needs (the packs, the settings, packs' data, this zone's maps),
+// and the game hands back each change, written here behind it. Two object stores, both keyed
+// "area\nkey": blobs holds { area, key, bytes, used }, meta holds { area, key, len, used } so the
+// page can see what it keeps without reading it. A use updates meta only, so meta's `used` is the
+// one that counts. Before the hand-over the game says what to drop (unused for long, or over its
+// size cap; see storage_evictions). Without storage (a private window, a browser that refuses it,
+// one too slow to answer) the game still plays; it just downloads again next time.
 const DB_NAME = "oss-client";
 const BLOBS = "blobs";
 const META = "meta";
