@@ -254,6 +254,14 @@ fn module_manifest_rules() {
              [[setting]]\nkey = \"S\"\ntype = \"stops\"\nlabel = \"S\"\npath = \"Route\"\n",
         ),
         (
+            "a pack id starting with a dot",
+            "id = \"r\"\nname = \"x\"\nversion = \"0.1.0\"\napi = \"0.4.0\"\npack = \".x\"\n",
+        ),
+        (
+            "a hud id of ..",
+            "id = \"r\"\nname = \"x\"\nversion = \"0.1.0\"\napi = \"0.4.0\"\nhud = \"..\"\n",
+        ),
+        (
             "show_if on itself",
             "id = \"r\"\nname = \"x\"\nversion = \"0.1.0\"\napi = \"0.4.0\"\n\
              [[setting]]\nkey = \"N\"\ntype = \"bool\"\nlabel = \"N\"\ndefault = true\n\

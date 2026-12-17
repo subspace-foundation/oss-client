@@ -359,8 +359,10 @@ fn valid_key(k: &str) -> bool {
     (1..=64).contains(&k.len()) && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
+/// A pack id, as in pack-format: never starting with "." (so never "." or "..").
 fn is_pack_id(v: &str) -> bool {
     (1..=64).contains(&v.len())
+        && !v.starts_with('.')
         && v.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
 }
