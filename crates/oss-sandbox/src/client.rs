@@ -359,6 +359,62 @@ pub struct Command {
     pub targets: Vec<String>,
 }
 
+type HudRefs = ([(f32, f32); 12], f32);
+
+// The renderer and the pack hooks run on the same thread, in that order.
+thread_local! {
+    static HUD_REFS: std::cell::Cell<Option<HudRefs>> = const { std::cell::Cell::new(None) };
+}
+
+/// Publish this frame's points in LVZ order and the drawn energy bar's half-width.
+pub fn publish_hud_refs(points: [(f32, f32); 12], half_width: f32) {
+    HUD_REFS.set(Some((points, half_width)));
+}
+
+#[cfg(feature = "lua")]
+fn hud_ref(screen: Screen, name: LuaValue) -> mlua::Result<MultiValue> {
+    const NAMES: [&str; 12] = [
+        "top_left",
+        "center",
+        "bottom_right",
+        "stat_box",
+        "specials_top",
+        "specials_bottom",
+        "energy_below",
+        "chat_top",
+        "radar",
+        "radar_text",
+        "weapons_top",
+        "weapons_bottom",
+    ];
+    let LuaValue::String(name) = name else {
+        return Err(mlua::Error::runtime("ui.ref: expected a string"));
+    };
+    let index = NAMES
+        .iter()
+        .position(|n| n.as_bytes() == &*name.as_bytes())
+        .ok_or_else(|| mlua::Error::runtime("ui.ref: unknown name"))?;
+    let (x, y, half) = if let Some((points, half)) = HUD_REFS.get() {
+        let (x, y) = points[index];
+        (x as f64, y as f64, half as f64)
+    } else {
+        let center = (screen.width / 2.0).floor();
+        match index {
+            1 => (center, (screen.height / 2.0).floor(), 0.0),
+            2 => (screen.width, screen.height, 0.0),
+            6 => (center, 28.0, 240.0),
+            _ => (0.0, 0.0, 0.0),
+        }
+    };
+    let mut values = MultiValue::with_capacity(3);
+    values.push_back(LuaValue::Number(x));
+    values.push_back(LuaValue::Number(y));
+    if index == 6 {
+        values.push_back(LuaValue::Number(half));
+    }
+    Ok(values)
+}
+
 /// The screen a drawing context covers: the HUD's size in HUD units (window
 /// pixels over the UI scale), the font, and the camera.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2531,6 +2587,18 @@ fn context_maker(
                         None => MultiValue::from_vec(vec![LuaValue::Nil]),
                     },
                 )
+            })?,
+        )?;
+    }
+    if layer == Layer::Hud {
+        let inner = inner.clone();
+        let check = live.clone();
+        ctx.raw_set(
+            "ref",
+            lua.create_function(move |_, (g, name): (u64, LuaValue)| {
+                let screen = check(g)?;
+                inner.borrow_mut().live_read = true;
+                hud_ref(screen, name)
             })?,
         )?;
     }
