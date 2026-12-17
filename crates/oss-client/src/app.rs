@@ -862,6 +862,7 @@ impl App {
                         s.set_cosmetics(self.options.cosmetics);
                         s.lighting_caps = self.options.lighting;
                         s.display = self.options.display;
+                        s.hud = self.options.saved.hud.clone();
                         s.banner_file = self.options.banner.clone();
                         s.banner_hold = self.options.banner_hold;
                         Screen::Game(Box::new(s))
@@ -1526,6 +1527,7 @@ impl App {
                             s.set_cosmetics(self.options.cosmetics);
                             s.lighting_caps = self.options.lighting;
                             s.display = self.options.display;
+                            s.hud = self.options.saved.hud.clone();
                             s.banner_file = self.options.banner.clone();
                             s.banner_hold = self.options.banner_hold;
                             run.screen = Screen::Game(Box::new(s));
@@ -1723,6 +1725,7 @@ impl App {
                     s.set_cosmetics(self.options.cosmetics);
                     s.lighting_caps = self.options.lighting;
                     s.display = self.options.display;
+                    s.hud = self.options.saved.hud.clone();
                     s.banner_file = self.options.banner.clone();
                     s.banner_hold = self.options.banner_hold;
                     run.screen = Screen::Game(Box::new(s));
@@ -1998,11 +2001,15 @@ fn save_display(options: &mut Options, display: crate::config::Display) {
     let _ = text;
 }
 
-/// After the game's update: saves a display switch the player flipped, and
-/// says whether the game is being left. The save comes first, so a switch
-/// flipped on the way out is kept.
+/// After the game's update: saves a display switch the player flipped, or
+/// the HUD layout they changed, and says whether the game is being left.
+/// The save comes first, so a switch flipped on the way out is kept.
 fn settle_display(options: &mut Options, game: &mut Sandbox) -> bool {
-    if std::mem::take(&mut game.display_changed) {
+    let hud = std::mem::take(&mut game.hud_changed);
+    if hud {
+        options.saved.hud = game.hud.clone();
+    }
+    if std::mem::take(&mut game.display_changed) || hud {
         save_display(options, game.display);
     }
     game.leave
@@ -2081,6 +2088,7 @@ impl App {
                 game.set_cosmetics(cfg.cosmetics);
                 game.lighting_caps = cfg.lighting;
                 game.display = cfg.display;
+                game.hud = cfg.hud.clone();
                 game.banner_file = self.options.banner.clone();
                 game.banner_hold = self.options.banner_hold;
             }
@@ -2242,6 +2250,32 @@ mod tests {
 
     /// A display switch flipped in the same frame as leaving the game is
     /// still written to the settings file.
+    /// A HUD pin the player set (`?hud pin`) is written to the settings
+    /// file with the rest of it, and read back from there.
+    #[test]
+    fn a_hud_pin_is_saved() {
+        let dir = std::env::temp_dir().join(format!("oss-client-hud-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp folder");
+        let file = dir.join("settings.ini");
+        std::fs::write(&file, "[video]\nscale = 2\n").expect("written");
+        let args = ["--config", file.to_str().expect("a path")];
+        let mut o = crate::cli::options(args.iter().map(|s| s.to_string()))
+            .expect("parsed")
+            .expect("not --help");
+        let mut game = Sandbox::for_test();
+        let pin = crate::config::parse_pin("at=bl,0,-40 side=96").expect("a pin");
+        game.hud.pins.insert("radar".into(), pin);
+        game.hud_changed = true;
+        assert!(!settle_display(&mut o, &mut game), "not leaving");
+        let text = std::fs::read_to_string(&file).expect("read back");
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(text.contains("pin.radar = at=bl,0,-40 side=96"), "{text}");
+        assert!(text.contains("scale = 2"), "the rest kept: {text}");
+        let (back, _) = crate::config::Config::parse(&text);
+        assert_eq!(back.hud.pins.get("radar"), Some(&pin));
+        assert!(!game.hud_changed);
+    }
+
     #[test]
     fn a_switch_flipped_while_leaving_is_saved() {
         let dir = std::env::temp_dir().join(format!("oss-client-b250-{}", std::process::id()));

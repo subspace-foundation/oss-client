@@ -13,6 +13,7 @@ use web_time::Instant;
 
 use oss_assets::AssetDirs;
 use oss_proto::objects::layer;
+use oss_sandbox::hud_slots::{self as slots, Slot};
 use oss_session::sim::{arena_world, own_position, remote_state, remote_weapon, weapon_for};
 use oss_session::{SPECTATOR, SessionEvent, chat_type};
 use oss_sim::{
@@ -135,6 +136,11 @@ pub struct Sandbox {
     /// F12 frame-rate line starts looking for clear space). `(0.0, 0.0)` while the
     /// player list is hidden.
     pub(super) statbox_corner: (f32, f32),
+    /// The stat box's own rect as last drawn, `(x, y, w, h)`, before any
+    /// move: its classic HUD slot. `None` while it is closed.
+    statbox_rect: Option<(f32, f32, f32, f32)>,
+    /// Where each HUD part is this frame (see [`hud::Layout`]).
+    pub(super) hud_layout: hud::Layout,
     pub(super) lvz: Lvz,
     /// Packs ready to use: downloaded from the zone or loaded with `--pack`.
     /// Their scripts run in `pack_host`.
@@ -218,6 +224,10 @@ pub struct Sandbox {
     pub display: crate::config::Display,
     /// A display switch was flipped; the app saves them.
     pub display_changed: bool,
+    /// `[hud]`: the player's own HUD layout and "Let packs change my HUD".
+    pub hud: crate::config::Hud,
+    /// The player changed `hud`; the app saves it.
+    pub hud_changed: bool,
     /// Your banner's file (`[profile] banner`), sent to each arena you enter
     /// and with Esc+B.
     pub banner_file: Option<std::path::PathBuf>,
@@ -658,6 +668,8 @@ impl Sandbox {
             statbox_moved: false,
             statbox_pick: None,
             statbox_corner: (0.0, 0.0),
+            statbox_rect: None,
+            hud_layout: hud::Layout::default(),
             lvz: Lvz::default(),
             packs: Vec::new(),
             pack_sheets: std::collections::HashMap::new(),
@@ -702,6 +714,8 @@ impl Sandbox {
             lighting_caps: Default::default(),
             display: Default::default(),
             display_changed: false,
+            hud: Default::default(),
+            hud_changed: false,
             banner_file: None,
             banner_due: false,
             banners: banner_seq::Banners::default(),
@@ -1297,12 +1311,39 @@ impl Sandbox {
         }
     }
 
+    /// The HUD's classic slots on `ui` (see [`hud::classic`]), and the top
+    /// of the chat log, LVZ reference 7.
+    pub(super) fn classic_hud(&self, ui: &Canvas) -> (slots::Classic, f32) {
+        let chat_top = ui.view_h - 16.0 - self.chat.visible_rows(ui.view_h, false) as f32 * 12.0;
+        let cols = chat_width(ui, hud::radar_shown(self));
+        (
+            hud::classic(self, ui, self.statbox_rect, chat_top, cols),
+            chat_top,
+        )
+    }
+
+    /// What the HUD's slots are laid out from besides their classic rects:
+    /// the player's pins and "Let packs change my HUD".
+    fn hud_state(&self) -> slots::State {
+        slots::State {
+            pack_slots: None,
+            packs_on: self.hud.packs_on,
+            pins: self.hud.pins.clone(),
+            claims: Vec::new(),
+            panels: Vec::new(),
+        }
+    }
+
     /// The kill notice in the middle of the screen, while it lasts: above
     /// the ship, clear of it.
     fn draw_centre_note(&mut self, c: &Canvas, r: &mut Renderer) {
         match &self.centre_note {
             Some((text, colour, until)) if self.clock < *until => {
-                c.text_center(r, c.view_w / 2.0, c.view_h / 2.0 - 60.0, *colour, text);
+                if self.hud_layout.drawn(Slot::CentreNote) {
+                    let (dx, dy) = self.hud_layout.offset(Slot::CentreNote);
+                    let (x, y) = (c.view_w / 2.0 + dx, c.view_h / 2.0 - 60.0 + dy);
+                    c.text_center(r, x, y, *colour, text);
+                }
             }
             Some(_) => self.centre_note = None,
             None => {}
@@ -3888,8 +3929,9 @@ impl Sandbox {
             cam,
         );
         ui.tints = tints;
-        let chat_top = ui.view_h - 16.0 - self.chat.visible_rows(ui.view_h, false) as f32 * 12.0;
         self.radar_line = hud::radar_text(ui.cam.0, ui.cam.1);
+        let (classic, chat_top) = self.classic_hud(&ui);
+        self.hud_layout = hud::Layout::new(classic, &self.hud_state());
         self.screen_refs = hud::screen_refs(
             &ui,
             self.statbox_corner,
@@ -3897,6 +3939,7 @@ impl Sandbox {
             self.spectating,
             &self.radar_line,
         );
+        self.hud_layout.move_refs(&mut self.screen_refs);
         // Lighting only where a zone's pack turns it on, and the player hasn't
         // turned it off; otherwise the world is drawn as it always was.
         let lit = self.lit_by.is_some() && self.lighting_caps.any();
@@ -4023,16 +4066,25 @@ impl Sandbox {
             // screen origin, on top of reference 0, rather than leaving it where the
             // box last was.
             self.statbox_corner = (0.0, 0.0);
+            self.statbox_rect = None;
             return;
         };
         let (x, y, w, h) = l.rect;
         self.statbox_corner = (x + w + 3.0, y + h);
+        self.statbox_rect = Some((x, y, w + 3.0, h));
+        if !self.hud_layout.drawn(Slot::StatBox) {
+            return;
+        }
+        // Moved as a whole while the player or a pack has its slot.
+        let (dx, dy) = self.hud_layout.offset(Slot::StatBox);
+        let (x, y) = (x + dx, y + dy);
         // Continuum's panel and rule, out of `colors.bm2`, as the Esc menu is.
         c.panel(r, x, y, w + 3.0, h);
-        c.separator(r, x, l.separator, w + 3.0);
+        c.separator(r, x, l.separator + dy, w + 3.0);
         let tile = statbox::MARKER_TILE;
         let tiles = self.art.spectate.frame_count(tile, tile);
         for &(mx, my, m) in &l.markers {
+            let (mx, my) = (mx + dx, my + dy);
             if m.tile() < tiles {
                 let frame = self.art.spectate.frame(tile, tile, m.tile());
                 c.ui(r, frame, mx, my, None, [1.0; 4]);
@@ -4048,7 +4100,7 @@ impl Sandbox {
             c.rect(r, mx + 1.0, my + 1.0, 5.0, 5.0, colour);
         }
         for &(pid, bx, by) in &l.banners {
-            self.draw_banner(c, r, Place::List, pid, bx, by, 1.0, 0.0);
+            self.draw_banner(c, r, Place::List, pid, bx + dx, by + dy, 1.0, 0.0);
         }
         for t in &l.texts {
             let width = t.text.chars().count() as f32 * 8.0;
@@ -4057,7 +4109,7 @@ impl Sandbox {
                 statbox::Align::Right => t.x - width,
                 statbox::Align::Center => (t.x - width / 2.0).floor(),
             };
-            c.text(r, x, t.y, t.color, &t.text);
+            c.text(r, x + dx, t.y + dy, t.color, &t.text);
         }
     }
 
@@ -4114,10 +4166,28 @@ impl Sandbox {
 
     fn draw_log(&mut self, c: &Canvas, r: &mut Renderer) {
         self.link_spots.clear();
-        let mut y = c.view_h - 16.0;
-        // The log stops short of the radar, as in Continuum, and wraps there.
-        let width = chat_width(c, hud::radar_shown(self));
-        let mut rows = self.chat.visible_rows(c.view_h, self.menu);
+        // The log stops short of the radar, as in Continuum, and wraps there,
+        // while its slot is the client's. In a slot someone moved or resized
+        // it fills the slot: as many rows as fit above the typing line, as
+        // many columns as fit across.
+        let (x0, mut y, width, mut rows) = match self.hud_layout.moved(Slot::Chat) {
+            None => (
+                0.0,
+                c.view_h - 16.0,
+                chat_width(c, hud::radar_shown(self)),
+                self.chat.visible_rows(c.view_h, self.menu),
+            ),
+            Some(m) => (
+                m.x as f32,
+                (m.y + m.h) as f32 - hud::CHAT_FOOT,
+                ((m.w - 4) / 8).max(16) as usize,
+                if self.menu {
+                    self.chat.visible_rows(c.view_h, true)
+                } else {
+                    (m.h / hud::CHAT_LINE as i32 - 1).max(1) as usize
+                },
+            ),
+        };
         if !self.chat.input.is_empty() {
             let line = &self.chat.input;
             // The line being typed wraps too, but cuts at the edge instead of at a
@@ -4134,7 +4204,7 @@ impl Sandbox {
                 };
                 c.text(
                     r,
-                    4.0,
+                    x0 + 4.0,
                     y + i as f32 * 12.0,
                     colour,
                     &format!("{part}{cursor}"),
@@ -4149,7 +4219,7 @@ impl Sandbox {
                 .and_then(|n| chat::command_hint(line, n.session.commands()));
             if let Some(hint) = hint {
                 let shown: String = hint.chars().take(width).collect();
-                c.text(r, 4.0, y, COMMAND_HINT, &shown);
+                c.text(r, x0 + 4.0, y, COMMAND_HINT, &shown);
                 rows = rows.saturating_sub(1);
                 y -= 12.0;
             }
@@ -4164,25 +4234,28 @@ impl Sandbox {
         // Esc+F5 hides the log (the line being typed stays); the menu shows it
         // anyway, as it puts the whole log on screen.
         let chat_banners = self.banners.shows(Place::Chat);
-        let shown = if self.log_shown() {
+        // A pack that took the slot draws the log itself, and one the player
+        // hid shows only the line being typed, as Esc+F5 does.
+        let shown = if self.log_shown() && self.hud_layout.drawn(Slot::Chat) {
             self.chat.lines_with_banners(width, rows, chat_banners)
         } else {
             Vec::new()
         };
-        let strip = strip && self.log_shown();
+        let log_drawn = self.log_shown() && self.hud_layout.drawn(Slot::Chat);
+        let strip = strip && log_drawn;
         let log_bottom = y + 12.0;
         for line in shown.iter().rev() {
             if !line.prefix.is_empty() {
-                c.text(r, 4.0, y, line.prefix_color, &line.prefix);
+                c.text(r, x0 + 4.0, y, line.prefix_color, &line.prefix);
                 // The banner sits 2 pixels before the name, in the slot the
                 // column gained for it.
                 if chat_banners && let Some(pid) = line.pid {
                     let pad = line.prefix.chars().take_while(|&ch| ch == ' ').count();
-                    let name_x = 4.0 + pad as f32 * 8.0;
+                    let name_x = x0 + 4.0 + pad as f32 * 8.0;
                     self.draw_banner(c, r, Place::Chat, pid, name_x - 14.0, y + 2.0, 1.0, 0.0);
                 }
             }
-            let x = 4.0 + line.prefix.chars().count() as f32 * 8.0;
+            let x = x0 + 4.0 + line.prefix.chars().count() as f32 * 8.0;
             c.text(r, x, y, line.color, &line.text);
             for (a, b, url) in &line.links {
                 let (lx, lw) = (x + *a as f32 * 8.0, (*b - *a) as f32 * 8.0);
@@ -4193,7 +4266,7 @@ impl Sandbox {
             y -= 12.0;
         }
         if strip {
-            let mut x = 4.0;
+            let mut x = x0 + 4.0;
             for tab in chat::Tab::ALL {
                 let label = if self.chat.unread(tab) {
                     format!("{}*", tab.label())
@@ -4222,10 +4295,12 @@ impl Sandbox {
         // The help ticker takes the row above the log (and above the tab
         // strip when that shows), the log's width.
         let ticker_y = if strip { y - 12.0 } else { y };
-        self.draw_ticker(c, r, ticker_y, width);
-        self.log_spot = self.log_shown().then(|| {
+        if self.hud_layout.drawn(Slot::Chat) {
+            self.draw_ticker(c, r, x0, ticker_y, width);
+        }
+        self.log_spot = log_drawn.then(|| {
             let top = y.min(log_bottom);
-            Rect::new(0.0, top, 4.0 + width as f32 * 8.0, log_bottom - top)
+            Rect::new(x0, top, 4.0 + width as f32 * 8.0, log_bottom - top)
         });
         // The spectator line sits where the arena list's box does; the list is
         // what the player has just asked for, so it has the place to itself.

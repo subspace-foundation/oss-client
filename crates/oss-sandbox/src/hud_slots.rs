@@ -9,7 +9,7 @@
 //! its slot. [`events`] compares two results for the `on_hud_slot` calls, and
 //! [`refs`] gives the `ui.ref` points on the resolved slots.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The slots of the slot table, in `HUD_POLICY` bit order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -300,7 +300,7 @@ pub struct State {
     /// "Let packs change my HUD".
     pub packs_on: bool,
     /// The player's pins: a slot's name, or `<pack id>:<name>` for a panel.
-    pub pins: HashMap<String, Pin>,
+    pub pins: BTreeMap<String, Pin>,
     pub claims: Vec<Claim>,
     pub panels: Vec<Panel>,
 }
@@ -310,7 +310,7 @@ impl Default for State {
         State {
             pack_slots: None,
             packs_on: true,
-            pins: HashMap::new(),
+            pins: BTreeMap::new(),
             claims: Vec::new(),
             panels: Vec::new(),
         }

@@ -19,7 +19,10 @@
 //! Ctrl+F1 = 'on my way to %coord
 //! ```
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use oss_sandbox::hud_slots::{Anchor, Pin, Place, Slot};
 
 use oss_session::security::{MechanismPolicy, MechanismRegistry};
 use winit::keyboard::KeyCode;
@@ -81,6 +84,148 @@ pub struct Cosmetics {
     /// and no `cosmetic = true` pack runs. Saved as `show_cosmetics`, the
     /// other way round; the old `stock_ships = true` still reads as hidden.
     pub hidden: bool,
+}
+
+/// `[hud]`: the player's own HUD layout (lua-client-api, "The player's
+/// side"). Kept on this machine and never sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hud {
+    /// "Let packs change my HUD": on by default.
+    pub packs_on: bool,
+    /// The player's pins, by slot name, or `<pack id>:<panel>` for a pack's
+    /// panel. Pins on the game's own slots hold in every zone; a panel's are
+    /// keyed by its pack and name, so they hold in every zone too.
+    pub pins: BTreeMap<String, Pin>,
+}
+
+impl Default for Hud {
+    fn default() -> Self {
+        Self {
+            packs_on: true,
+            pins: BTreeMap::new(),
+        }
+    }
+}
+
+impl Hud {
+    /// `on` or `off` (or any word [`flag`] reads) for "Let packs change my
+    /// HUD".
+    pub fn packs_word(word: &str) -> Option<bool> {
+        flag(word).ok()
+    }
+
+    /// The `[hud]` section, with comments; parsing it gives back `self`.
+    fn to_text(&self) -> String {
+        let mut s = format!(
+            "[hud]\n\
+             ; Packs may move, resize, hide or draw the HUD's parts themselves.\n\
+             packs_change_hud = {}\n\
+             ; Your own places for HUD parts, which beat every pack: `?hud` sets them.\n\
+             ; pin.<part> = at=<anchor>,<dx>,<dy> and any of half=, side=, lines=,\n\
+             ; width=, w=, h=, row, hidden. Anchors: tl tc tr ml mc mr bl bc br.\n\
+             ; Parts: {}, or <pack id>:<panel> for a pack's panel.\n",
+            self.packs_on,
+            Slot::ALL.map(Slot::name).join(" ")
+        );
+        for (slot, pin) in &self.pins {
+            s += &format!("pin.{slot} = {}\n", pin_text(pin));
+        }
+        s + "\n"
+    }
+}
+
+/// Whether `slot` names a HUD slot a pin can be on: one in the slot table,
+/// or a pack's panel, `<pack id>:<name>`.
+pub fn pin_slot(slot: &str) -> Result<(), String> {
+    if Slot::from_name(slot).is_some() {
+        return Ok(());
+    }
+    let panel = slot.split_once(':').filter(|(pack, name)| {
+        !pack.is_empty()
+            && !pack.contains(char::is_whitespace)
+            && (1..=32).contains(&name.len())
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    });
+    panel
+        .map(drop)
+        .ok_or_else(|| format!("unknown HUD part `{slot}`"))
+}
+
+/// A pin's text: `at=tc,0,40 half=120 row hidden`.
+pub fn pin_text(pin: &Pin) -> String {
+    let mut parts = Vec::new();
+    if let Some(p) = pin.place {
+        parts.push(format!("at={},{},{}", anchor_name(p.anchor), p.dx, p.dy));
+    }
+    let z = &pin.size;
+    for (key, v) in [
+        ("half", z.half),
+        ("side", z.side),
+        ("lines", z.lines),
+        ("width", z.width),
+        ("w", z.w),
+        ("h", z.h),
+    ] {
+        if let Some(v) = v {
+            parts.push(format!("{key}={v}"));
+        }
+    }
+    if pin.row {
+        parts.push("row".into());
+    }
+    if pin.hidden {
+        parts.push("hidden".into());
+    }
+    parts.join(" ")
+}
+
+/// The anchor's name in a look anchor.
+pub fn anchor_name(a: Anchor) -> &'static str {
+    ["tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br"][a as usize]
+}
+
+/// Reads [`pin_text`]'s form back.
+pub fn parse_pin(v: &str) -> Result<Pin, String> {
+    let mut pin = Pin::default();
+    let size = |v: &str| {
+        v.parse::<i32>()
+            .ok()
+            .filter(|n| (1..=10_000).contains(n))
+            .ok_or_else(|| format!("expected a size 1-10000, got `{v}`"))
+    };
+    for word in v.split_whitespace() {
+        let word = word.to_ascii_lowercase();
+        match word.split_once('=') {
+            None if word == "row" => pin.row = true,
+            None if word == "hidden" => pin.hidden = true,
+            Some(("at", place)) => {
+                let mut it = place.split(',');
+                let anchor = it.next().and_then(Anchor::from_name);
+                let mut offset = || {
+                    it.next().map_or(Some(0), |n| {
+                        n.trim().parse::<i32>().ok().filter(|n| n.abs() <= 10_000)
+                    })
+                };
+                let (dx, dy) = (offset(), offset());
+                match (anchor, dx, dy, it.next()) {
+                    (Some(anchor), Some(dx), Some(dy), None) => {
+                        pin.place = Some(Place { anchor, dx, dy });
+                    }
+                    _ => return Err(format!("expected at=<anchor>,<dx>,<dy>, got `{word}`")),
+                }
+            }
+            Some(("half", n)) => pin.size.half = Some(size(n)?),
+            Some(("side", n)) => pin.size.side = Some(size(n)?),
+            Some(("lines", n)) => pin.size.lines = Some(size(n)?),
+            Some(("width", n)) => pin.size.width = Some(size(n)?),
+            Some(("w", n)) => pin.size.w = Some(size(n)?),
+            Some(("h", n)) => pin.size.h = Some(size(n)?),
+            _ => return Err(format!("unknown pin field `{word}`")),
+        }
+    }
+    Ok(pin)
 }
 
 /// The display switches on the Esc menu (Esc+F3, F4, F5 and F8, as in the
@@ -260,6 +405,8 @@ pub struct Config {
     pub lighting: LightingCaps,
     /// `[display]`: the Esc menu's display switches.
     pub display: Display,
+    /// `[hud]`: the player's own HUD layout.
+    pub hud: Hud,
     /// `[profile] banner`: the file holding your banner, a 12x8 picture
     /// sent to each arena while you are a spectator there (the only time a
     /// zone takes one) and again with Esc+B. `None` for none.
@@ -294,6 +441,7 @@ impl Default for Config {
             cosmetics: Cosmetics::default(),
             lighting: LightingCaps::default(),
             display: Display::default(),
+            hud: Hud::default(),
             banner: None,
             banner_hold: crate::game::banner_seq::DEFAULT_HOLD,
         }
@@ -418,6 +566,13 @@ impl Config {
                 }
                 ("display", "chat_banners") => flag(value).map(|b| c.display.chat_banners = b),
                 ("display", "ship_banners") => flag(value).map(|b| c.display.ship_banners = b),
+                ("hud", "packs_change_hud") => flag(value).map(|b| c.hud.packs_on = b),
+                ("hud", pin) if pin.starts_with("pin.") => {
+                    let slot = &pin["pin.".len()..];
+                    pin_slot(slot).and_then(|()| parse_pin(value)).map(|p| {
+                        c.hud.pins.insert(slot.to_owned(), p);
+                    })
+                }
                 ("profile", "banner") => {
                     c.banner = (!value.is_empty()).then(|| value.to_string());
                     Ok(())
@@ -627,6 +782,7 @@ impl Config {
             self.display.chat_banners,
             self.display.ship_banners
         );
+        s += &self.hud.to_text();
         s += &format!(
             "[profile]\n\
              ; Your banner: a 12x8 PNG or BMP, matched to the game's colours, sent to\n\
@@ -1052,6 +1208,41 @@ mod tests {
             },
             banner: Some("banners/mine.png".into()),
             banner_hold: 25,
+            hud: Hud {
+                packs_on: false,
+                pins: [
+                    (
+                        "energy_bar".to_string(),
+                        Pin {
+                            place: Some(Place {
+                                anchor: Anchor::BC,
+                                dx: -12,
+                                dy: -40,
+                            }),
+                            size: oss_sandbox::hud_slots::Size {
+                                half: Some(120),
+                                ..Default::default()
+                            },
+                            ..Pin::default()
+                        },
+                    ),
+                    (
+                        "items".to_string(),
+                        Pin {
+                            row: true,
+                            ..Pin::default()
+                        },
+                    ),
+                    (
+                        "example-pack:score".to_string(),
+                        Pin {
+                            hidden: true,
+                            ..Pin::default()
+                        },
+                    ),
+                ]
+                .into(),
+            },
             ..Config::default()
         };
         assert_eq!(
@@ -1059,6 +1250,40 @@ mod tests {
             custom
         );
         assert_eq!(Config::default().banner, None, "no banner unless set");
+    }
+
+    /// `[hud]`: "Let packs change my HUD" is on and nothing is pinned by
+    /// default; a pin's text reads back, and a bad part or field is skipped
+    /// with a warning rather than read as something else.
+    #[test]
+    fn hud_pins() {
+        let d = Config::default();
+        assert!(d.hud.packs_on && d.hud.pins.is_empty());
+        let pin = parse_pin("at=tr,-8,60 side=96 hidden").expect("read");
+        assert_eq!(
+            pin.place,
+            Some(Place {
+                anchor: Anchor::TR,
+                dx: -8,
+                dy: 60
+            })
+        );
+        assert_eq!(pin.size.side, Some(96));
+        assert!(pin.hidden && !pin.row);
+        assert_eq!(pin_text(&pin), "at=tr,-8,60 side=96 hidden");
+        assert_eq!(parse_pin("").expect("an empty pin"), Pin::default());
+        for bad in ["at=xx,0,0", "at=tl,0,0,0", "half=0", "half=x", "sideways"] {
+            assert!(parse_pin(bad).is_err(), "{bad}");
+        }
+        let (c, warnings) = Config::parse(
+            "[hud]\npin.radar = at=bl,0,0\npin.nonsense = hidden\n\
+             pin.pack:bad-name = hidden\npin.pack:ok_1 = w=40\n",
+        );
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert_eq!(
+            c.hud.pins.keys().collect::<Vec<_>>(),
+            ["pack:ok_1", "radar"]
+        );
     }
 
     /// The Esc menu's display switches are on by default, and a file with
