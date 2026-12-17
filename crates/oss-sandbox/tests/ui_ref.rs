@@ -1,6 +1,6 @@
 #![cfg(feature = "lua")]
 
-use oss_sandbox::client::{ClientApi, ClientState, Screen, publish_hud_refs};
+use oss_sandbox::client::{ClientApi, ClientState, Screen, hud_refs_changes, publish_hud_refs};
 use oss_sandbox::{DrawOp, Effect, ErrorClass, Layer, Limits, Script, Value};
 use serde_json::Value as Json;
 
@@ -131,6 +131,22 @@ fn energy_follows_the_latest_frame() {
             out.result.unwrap(),
             [720.0, y as f64, half as f64].map(Value::Number)
         );
-        assert!(script.api().read_live());
+        assert!(!script.api().read_live(), "ui.ref is not a live read");
     }
+}
+
+/// A change of the published points counts once; the same points again don't.
+#[test]
+fn a_change_of_the_points_is_counted_once() {
+    let mut points = [(0.0, 0.0); 12];
+    points[6] = (720.0, 28.0);
+    publish_hud_refs(points, 240.0);
+    let seen = hud_refs_changes();
+    publish_hud_refs(points, 240.0);
+    assert_eq!(hud_refs_changes(), seen);
+    publish_hud_refs(points, 0.0);
+    assert_eq!(hud_refs_changes(), seen + 1);
+    points[6] = (720.0, 12.0);
+    publish_hud_refs(points, 0.0);
+    assert_eq!(hud_refs_changes(), seen + 2);
 }

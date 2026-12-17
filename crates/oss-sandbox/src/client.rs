@@ -364,11 +364,26 @@ type HudRefs = ([(f32, f32); 12], f32);
 // The renderer and the pack hooks run on the same thread, in that order.
 thread_local! {
     static HUD_REFS: std::cell::Cell<Option<HudRefs>> = const { std::cell::Cell::new(None) };
+    static HUD_REFS_CHANGES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Publish this frame's points in LVZ order and the drawn energy bar's half-width.
+///
+/// The points move with the screen and with the HUD itself (the energy bar
+/// is hidden while spectating, for one), so a change counts in
+/// [`hud_refs_changes`]: the client runs HUD hooks again when it moves, the
+/// way it does after a screen change, instead of on every tick.
 pub fn publish_hud_refs(points: [(f32, f32); 12], half_width: f32) {
-    HUD_REFS.set(Some((points, half_width)));
+    let refs = Some((points, half_width));
+    if HUD_REFS.get() != refs {
+        HUD_REFS.set(refs);
+        HUD_REFS_CHANGES.set(HUD_REFS_CHANGES.get().wrapping_add(1));
+    }
+}
+
+/// How many times the published HUD points have changed on this thread.
+pub fn hud_refs_changes() -> u64 {
+    HUD_REFS_CHANGES.get()
 }
 
 #[cfg(feature = "lua")]
@@ -2591,13 +2606,13 @@ fn context_maker(
         )?;
     }
     if layer == Layer::Hud {
-        let inner = inner.clone();
         let check = live.clone();
         ctx.raw_set(
             "ref",
             lua.create_function(move |_, (g, name): (u64, LuaValue)| {
+                // Not a live read: the client runs the hook again when the
+                // published points change ([`hud_refs_changes`]).
                 let screen = check(g)?;
-                inner.borrow_mut().live_read = true;
                 hud_ref(screen, name)
             })?,
         )?;
