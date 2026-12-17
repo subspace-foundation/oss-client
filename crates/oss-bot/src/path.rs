@@ -10,7 +10,9 @@
 //! are not on the grid: it only routes, and the look-ahead
 //! ([`crate::dodge`]) has them. A cell with a safe tile in it costs more to
 //! enter ([`SAFE_STEP`]), so a route goes round a safe zone when the way
-//! round isn't much longer, and through it only when it must.
+//! round isn't much longer, and through it only when it must. A cell near a
+//! wall costs more to enter too ([`WALL_STEP`], less the further the wall), so
+//! a route keeps to the middle of a corridor and gives corners a wide berth.
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -28,14 +30,23 @@ pub const MAX_EXPANDED: usize = 40_000;
 /// What entering a cell with a safe tile in it adds to a route, in tenths of
 /// a cell: as much as four more cells of open space.
 pub const SAFE_STEP: u32 = 40;
+/// What entering a cell next to one with a wall in it (or the map's edge) adds
+/// to a route, in tenths of a cell; a cell further off adds less, falling off
+/// linearly with distance, and one [`CLEAR_CELLS`] or more away
+/// nothing.
+pub const WALL_STEP: u32 = 4;
+/// Extra room for steering past corners when taking a shortcut, in pixels.
+const SHORTCUT_MARGIN: i32 = 32;
+/// How far, in cells, a wall makes a cell cost more to enter.
+pub const CLEAR_CELLS: u8 = 3;
 
 /// Which cells a ship can pass, and where in each it fits.
 #[derive(Debug, Clone)]
 pub struct PathGrid {
     /// For each cell, a spot (pixels) a ship fits at, if any.
     spots: Vec<Option<(f32, f32)>>,
-    /// For each cell, whether a tile in it is safe.
-    safe: Vec<bool>,
+    /// Extra cost of entering each cell near walls or in a safe zone.
+    extra: Vec<u32>,
     map: TileMap,
     radius: i32,
 }
@@ -49,39 +60,19 @@ impl PathGrid {
     /// passable if the ship fits at the centre of one of its tiles, the one
     /// nearest the cell's centre first.
     pub fn new(map: &TileMap, radius: i32) -> Self {
-        let mut order: Vec<(i32, i32)> = (0..CELL_TILES)
-            .flat_map(|y| (0..CELL_TILES).map(move |x| (x, y)))
-            .collect();
-        let mid = f64::from(CELL_TILES - 1) / 2.0;
-        order.sort_by(|a, b| {
-            let d = |p: &(i32, i32)| (f64::from(p.0) - mid).hypot(f64::from(p.1) - mid);
-            d(a).total_cmp(&d(b))
-        });
-        let spots = (0..CELLS * CELLS)
-            .map(|i| {
-                let (cx, cy) = (i % CELLS, i / CELLS);
-                order.iter().find_map(|&(tx, ty)| {
-                    let (px, py) = (
-                        (cx * CELL_TILES + tx) * 16 + 8,
-                        (cy * CELL_TILES + ty) * 16 + 8,
-                    );
-                    (!map.box_collides(px, py, radius)).then_some((px as f32, py as f32))
-                })
-            })
-            .collect();
-        let safe = (0..CELLS * CELLS)
-            .map(|i| {
-                let (cx, cy) = (i % CELLS, i / CELLS);
-                (0..CELL_TILES).any(|ty| {
-                    (0..CELL_TILES).any(|tx| {
-                        map.get(cx * CELL_TILES + tx, cy * CELL_TILES + ty) == oss_sim::tile::SAFE
-                    })
-                })
+        let spots = spots(map, radius);
+        let (safe, walled) = tiles(map);
+        let extra = clearance(&spots, &walled)
+            .into_iter()
+            .zip(safe)
+            .map(|(d, safe)| {
+                let wall = WALL_STEP * u32::from(CLEAR_CELLS - d) / u32::from(CLEAR_CELLS - 1);
+                wall + if safe { SAFE_STEP } else { 0 }
             })
             .collect();
         Self {
             spots,
-            safe,
+            extra,
             map: map.clone(),
             radius,
         }
@@ -119,7 +110,7 @@ impl PathGrid {
 
     /// The cells a ship can go to from `(cx, cy)`, and what each step costs
     /// in tenths of a cell: eight ways, no corner cutting, no thin wall
-    /// crossed, and more into a cell with a safe tile.
+    /// crossed, and more near walls or into a cell with a safe tile.
     fn steps(&self, cx: i32, cy: i32) -> impl Iterator<Item = (i32, i32, u32)> + '_ {
         const WAYS: [(i32, i32); 8] = [
             (1, 0),
@@ -148,18 +139,13 @@ impl PathGrid {
             {
                 return None;
             }
-            let step = if dx != 0 && dy != 0 { 14 } else { 10 }
-                + if self.safe[index(nx, ny)] {
-                    SAFE_STEP
-                } else {
-                    0
-                };
+            let step = if dx != 0 && dy != 0 { 14 } else { 10 } + self.extra[index(nx, ny)];
             Some((nx, ny, step))
         })
     }
 
     /// How far a ship flies from `from` to each of `to` (pixels) by the
-    /// grid, safe zones costing as [`route`](Self::route) counts them; `None`
+    /// grid, walls and safe zones costing as [`route`](Self::route) counts them; `None`
     /// for a point it can't reach, or not within `limit` pixels of flying.
     /// One search from `from` serves them all.
     pub fn lengths(&self, from: (f64, f64), to: &[(f64, f64)], limit: f64) -> Vec<Option<f64>> {
@@ -271,6 +257,102 @@ impl PathGrid {
     }
 }
 
+/// For each cell, a spot a ship of half-size `radius` fits at: the centre of
+/// one of its tiles, the one nearest the cell's centre first.
+fn spots(map: &TileMap, radius: i32) -> Vec<Option<(f32, f32)>> {
+    let mut order: Vec<(i32, i32)> = (0..CELL_TILES)
+        .flat_map(|y| (0..CELL_TILES).map(move |x| (x, y)))
+        .collect();
+    let mid = f64::from(CELL_TILES - 1) / 2.0;
+    order.sort_by(|a, b| {
+        let d = |p: &(i32, i32)| (f64::from(p.0) - mid).hypot(f64::from(p.1) - mid);
+        d(a).total_cmp(&d(b))
+    });
+    (0..CELLS * CELLS)
+        .map(|i| {
+            let (cx, cy) = (i % CELLS, i / CELLS);
+            order.iter().find_map(|&(tx, ty)| {
+                let (px, py) = (
+                    (cx * CELL_TILES + tx) * 16 + 8,
+                    (cy * CELL_TILES + ty) * 16 + 8,
+                );
+                (!map.box_collides(px, py, radius)).then_some((px as f32, py as f32))
+            })
+        })
+        .collect()
+}
+
+/// For each cell, whether a tile in it is safe, and whether one is solid: one
+/// pass over the map's tiles, row by row, a cell's width at a time.
+fn tiles(map: &TileMap) -> (Vec<bool>, Vec<bool>) {
+    let n = (CELLS * CELLS) as usize;
+    let (mut safe, mut solid) = (vec![false; n], vec![false; n]);
+    let width = CELL_TILES as usize;
+    for (ty, row) in map
+        .cells()
+        .as_chunks::<{ oss_sim::MAP_TILES }>()
+        .0
+        .iter()
+        .enumerate()
+    {
+        let cells = (ty / width) * CELLS as usize;
+        for (cx, run) in row.chunks_exact(width).enumerate() {
+            if run.iter().all(|&id| id == 0) {
+                continue;
+            }
+            let c = cells + cx;
+            for &id in run {
+                safe[c] |= id == oss_sim::tile::SAFE;
+                solid[c] |= oss_sim::is_solid_id(id);
+            }
+        }
+    }
+    (safe, solid)
+}
+
+/// For each cell, how far (in cells, eight ways) the nearest cell with a wall
+/// in it is (a solid tile, or no spot for a ship), the map's edge counting as
+/// one just outside it, up to [`CLEAR_CELLS`]. A wall cell is 0, and a ship
+/// may still pass it if the wall is thin. Two sweeps over the grid, once per
+/// map: down and right from the walls above and to the left, then up and left
+/// from those below and to the right.
+fn clearance(spots: &[Option<(f32, f32)>], solid: &[bool]) -> Vec<u8> {
+    // The grid with a border of wall cells round it: the map's edge.
+    let side = (CELLS + 2) as usize;
+    let mut d = vec![0u8; side * side];
+    for cy in 0..CELLS as usize {
+        for cx in 0..CELLS as usize {
+            let i = cy * CELLS as usize + cx;
+            if spots[i].is_some() && !solid[i] {
+                d[(cy + 1) * side + cx + 1] = CLEAR_CELLS;
+            }
+        }
+    }
+    for y in 1..side - 1 {
+        for x in 1..side - 1 {
+            let i = y * side + x;
+            let near = d[i - 1]
+                .min(d[i - side - 1])
+                .min(d[i - side])
+                .min(d[i - side + 1]);
+            d[i] = d[i].min(near + 1);
+        }
+    }
+    for y in (1..side - 1).rev() {
+        for x in (1..side - 1).rev() {
+            let i = y * side + x;
+            let near = d[i + 1]
+                .min(d[i + side + 1])
+                .min(d[i + side])
+                .min(d[i + side - 1]);
+            d[i] = d[i].min(near + 1);
+        }
+    }
+    (1..side - 1)
+        .flat_map(|y| d[y * side + 1..y * side + side - 1].iter().copied())
+        .collect()
+}
+
 /// Whether the straight line from `a` to `b` (pixels) passes through a safe
 /// tile, checked every 8 pixels.
 pub fn crosses_safe(map: &TileMap, a: (f64, f64), b: (f64, f64)) -> bool {
@@ -292,20 +374,26 @@ pub fn flyable(map: &TileMap, a: (f64, f64), b: (f64, f64), radius: i32) -> bool
     })
 }
 
-/// The furthest point of `route` a ship at `from` can fly to straight; the
-/// first if it can fly to none.
+/// The furthest visible point ahead with room to turn, falling back to
+/// ordinary visibility, then the first point if none is visible.
 pub fn next_visible(
     map: &TileMap,
     from: (f64, f64),
     route: &[(f64, f64)],
     radius: i32,
 ) -> Option<(f64, f64)> {
-    // Only a few ahead: a long route's far end is rarely in sight.
-    route
-        .iter()
-        .take(12)
-        .rev()
-        .find(|&&p| flyable(map, from, p, radius))
+    // Limit how far a shortcut can skip ahead on a wide turn.
+    // Prefer a shortcut with room to turn. In a tight passage the ship
+    // may only fit at its actual radius.
+    let visible = |r| {
+        route
+            .iter()
+            .take(10)
+            .rev()
+            .find(|&&p| flyable(map, from, p, r))
+    };
+    visible(radius + SHORTCUT_MARGIN)
+        .or_else(|| visible(radius))
         .or(route.first())
         .copied()
 }
@@ -322,6 +410,120 @@ mod tests {
             map.set(512, y, 1);
         }
         map
+    }
+
+    /// A corridor 32 tiles (8 cells) wide, between walls along tile rows 400
+    /// and 432, from tile column 300 to 700.
+    fn corridor() -> TileMap {
+        let mut map = TileMap::empty();
+        for x in 300..700 {
+            map.set(x, 400, 1);
+            map.set(x, 432, 1);
+        }
+        map
+    }
+
+    #[test]
+    fn a_route_along_a_corridor_keeps_to_its_middle() {
+        let grid = PathGrid::new(&corridor(), 14);
+        // From one end to the other, both points close by the upper wall.
+        let y = 404.0 * 16.0;
+        let route = grid.route((320.0 * 16.0, y), (680.0 * 16.0, y)).unwrap();
+        // Along its middle stretch the route keeps to the corridor's middle
+        // cells (rows 103 to 105), clear of both walls, not along the wall.
+        let middle: Vec<f64> = route
+            .iter()
+            .filter(|p| (400.0 * 16.0..600.0 * 16.0).contains(&p.0))
+            .map(|p| p.1)
+            .collect();
+        assert!(!middle.is_empty(), "{route:?}");
+        for y in middle {
+            assert!(
+                (103.0 * CELL_PX..106.0 * CELL_PX).contains(&y),
+                "{y} in {route:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn lengths_charge_for_both_a_wall_and_a_safe_tile() {
+        let mut map = corridor();
+        map.set(404, 404, oss_sim::tile::SAFE);
+        let grid = PathGrid::new(&map, 14);
+        let from = grid.spot(100, 101).unwrap();
+        let to = grid.spot(101, 101).unwrap();
+        let cost = f64::from(10 + WALL_STEP + SAFE_STEP) * CELL_PX / 10.0;
+        assert_eq!(grid.lengths(from, &[to], 1000.0), [Some(cost)]);
+    }
+
+    #[test]
+    fn shortcuts_leave_room_to_turn_when_possible() {
+        let map = wall();
+        let from = (8000.0, 7650.0);
+        let route = [(8160.0, 7550.0), (8400.0, 7650.0)];
+        assert_eq!(next_visible(&map, from, &route, 14), Some(route[0]));
+        let tight = [(8160.0, 7650.0), route[1]];
+        assert_eq!(next_visible(&map, from, &tight, 14), Some(tight[1]));
+    }
+
+    #[test]
+    fn weighing_the_walls_takes_the_grid_under_twice_as_long_to_build() {
+        // A 1024 x 1024 map with walls every 16 tiles. The grid as it was took
+        // a copy of the map, the spots, and a look at each cell's tiles for a
+        // safe one; with the
+        // walls weighed (that look also notes solid tiles, then a sweep out
+        // from them), it takes under twice that.
+        let mut map = TileMap::empty();
+        for i in (0..1024).step_by(16) {
+            for j in 0..1024 {
+                if j % 64 > 8 {
+                    map.set(i, j, 1);
+                    map.set(j, i, 1);
+                }
+            }
+        }
+        let best = |f: &mut dyn FnMut()| {
+            (0..5)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    f();
+                    t.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        let built = best(&mut || {
+            std::hint::black_box(PathGrid::new(&map, 14));
+        });
+        let before = best(&mut || {
+            std::hint::black_box(map.clone());
+            std::hint::black_box(spots(&map, 14));
+            let safe: Vec<bool> = (0..CELLS * CELLS)
+                .map(|i| {
+                    let (cx, cy) = (i % CELLS, i / CELLS);
+                    (0..CELL_TILES).any(|ty| {
+                        (0..CELL_TILES).any(|tx| {
+                            map.get(cx * CELL_TILES + tx, cy * CELL_TILES + ty)
+                                == oss_sim::tile::SAFE
+                        })
+                    })
+                })
+                .collect();
+            std::hint::black_box(safe);
+        });
+        // The grid that stored distances and priced each step during search.
+        let distances = best(&mut || {
+            let spots = spots(&map, 14);
+            let (safe, solid) = tiles(&map);
+            let clearance = clearance(&spots, &solid);
+            std::hint::black_box((spots, safe, clearance, map.clone()));
+        });
+        eprintln!("grid {built:?}, distances {distances:?}, unweighted {before:?}");
+        assert!(
+            built < distances * 2,
+            "grid {built:?}, distances {distances:?}"
+        );
+        assert!(built < before * 2, "grid {built:?}, before {before:?}");
     }
 
     #[test]
