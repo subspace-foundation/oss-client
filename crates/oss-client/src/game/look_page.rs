@@ -11,6 +11,7 @@
 
 use oss_session::look::{self, Kind, Setting, Toml, Value};
 
+use super::pack_list::{MARKER_GAP, first_shown, marker_x};
 use super::view::{Canvas, color};
 use crate::gfx::Renderer;
 
@@ -221,7 +222,56 @@ impl LookPage {
         out.push((color::WHITE, cut(keys, width)));
         out
     }
+
+    /// Which of `n` settings show in a view this big, as the Packs list
+    /// scrolls: the room runs from [`TOP`] to above the tallest foot
+    /// ([`FOOT_LINES`]), so it stays put as the pick's help changes. A list
+    /// longer than the room scrolls with the pick, and its lines then end
+    /// [`MARKER_GAP`] columns before the ^ and v markers.
+    pub fn window(&self, n: usize, view_w: f32, view_h: f32) -> Window {
+        let bottom = view_h - 16.0 - FOOT_LINES as f32 * 12.0 - 4.0;
+        let room = (((bottom - TOP) / LINE_H).max(1.0)) as usize;
+        let shown = n.min(room);
+        let picked = self.selected.min(n.saturating_sub(1));
+        let first = first_shown(picked, room, n);
+        let scrolls = n > room;
+        let width = if scrolls {
+            let to_marker = ((marker_x(view_w) - 16.0) / 8.0).max(0.0) as usize;
+            to_marker.saturating_sub(MARKER_GAP).max(1)
+        } else {
+            columns(view_w)
+        };
+        Window {
+            first,
+            shown,
+            width,
+            up: first > 0,
+            down: first + shown < n,
+        }
+    }
 }
+
+/// The settings a Look page shows, from [`LookPage::window`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    /// The first setting shown.
+    pub first: usize,
+    /// How many are shown from it.
+    pub shown: usize,
+    /// The columns each line may take.
+    pub width: usize,
+    /// There are settings above (^) or below (v) the ones shown.
+    pub up: bool,
+    pub down: bool,
+}
+
+/// Where the first setting's line is drawn, and each line's height.
+const TOP: f32 = 36.0;
+const LINE_H: f32 = 14.0;
+
+/// The most lines the foot takes: the help or the reset question (two at
+/// most), the presets and the keys.
+const FOOT_LINES: usize = 4;
 
 /// The presets' keys, on a setting of team colours.
 const PRESET_KEYS: &str = "1 Deuteranopia  2 Protanopia  3 Tritanopia  4 High contrast";
@@ -360,7 +410,7 @@ pub fn draw(c: &Canvas, r: &mut Renderer, page: &LookPage, items: &[Item]) {
     );
     let title = format!("Look: {} (* is yours; Esc back)", page.pack_name);
     c.text(r, 16.0, 16.0, color::YELLOW, &cut(&title, width));
-    let mut y = 36.0;
+    let mut y = TOP;
     if items.is_empty() {
         c.text(
             r,
@@ -370,7 +420,9 @@ pub fn draw(c: &Canvas, r: &mut Renderer, page: &LookPage, items: &[Item]) {
             &cut("This pack has nothing you can change.", width),
         );
     }
-    for line in page.lines(items, width) {
+    let win = page.window(items.len(), c.view_w, c.view_h);
+    let lines = page.lines(items, win.width);
+    for line in lines.iter().skip(win.first).take(win.shown) {
         c.text(r, 16.0, y, line.colour, &line.text);
         let mut x = 16.0 + (line.text.chars().count() as f32 + 1.0) * 8.0;
         for s in &line.swatches {
@@ -378,7 +430,14 @@ pub fn draw(c: &Canvas, r: &mut Renderer, page: &LookPage, items: &[Item]) {
             c.rect(r, x + 1.0, y + 1.0, 8.0, 8.0, *s);
             x += 14.0;
         }
-        y += 14.0;
+        y += LINE_H;
+    }
+    if win.up {
+        c.text(r, marker_x(c.view_w), TOP, color::WHITE, "^");
+    }
+    if win.down {
+        let last = TOP + (win.shown - 1) as f32 * LINE_H;
+        c.text(r, marker_x(c.view_w), last, color::WHITE, "v");
     }
     // The foot, on an opaque strip to the window's edges, so the chat under
     // it does not show.
@@ -662,6 +721,93 @@ mod tests {
         let foot = page.foot(&items, width);
         assert_eq!(foot.len(), 1);
         assert!(foot[0].1.ends_with("R reset all  Esc back"), "{foot:?}");
+    }
+
+    /// #491: a look with more player settings than fit at 640x480 (a look
+    /// may have 32; 26 fit).
+    fn many_items(n: usize) -> Vec<Item> {
+        let toml: String = (1..=n)
+            .map(|i| {
+                format!(
+                    "[[setting]]\nkey = \"s{i}\"\nname = \"Switch number {i}\"\ntype = \"bool\"\n\
+                     player = true\ndefault = true\nhelp = \"Turns part {i} of the panel on or off.\"\n"
+                )
+            })
+            .collect();
+        let loaded = look::LookDecl::parse(&toml)
+            .unwrap()
+            .load(std::iter::empty());
+        assert!(loaded.problems.is_empty(), "{:?}", loaded.problems);
+        player_settings(&loaded)
+            .into_iter()
+            .map(|s| Item {
+                setting: s.clone(),
+                value: s.default.clone(),
+                mine: false,
+            })
+            .collect()
+    }
+
+    /// The pixel row of the lowest list line's bottom, for a window.
+    fn list_end(w: &Window) -> f32 {
+        TOP + w.shown as f32 * LINE_H
+    }
+
+    /// #491: at 640x480, a list longer than the room above the foot scrolls
+    /// with the pick, as the Packs list does: no line runs under the foot's
+    /// strip, the ^ and v markers say there is more, and the lines end
+    /// before the markers.
+    #[test]
+    fn a_long_settings_list_scrolls_above_the_foot_at_640x480() {
+        let items = many_items(32);
+        let mut page = LookPage::new("p", "Many switches");
+        let w = page.window(items.len(), 640.0, 480.0);
+        assert!(w.shown < items.len(), "the fixture must not fit: {w:?}");
+        assert!(w.shown >= 20, "most of the screen is used: {w:?}");
+        assert_eq!((w.first, w.up, w.down), (0, false, true));
+        // The foot's strip starts 4 pixels above its first line; the tallest
+        // foot has FOOT_LINES lines.
+        assert!(list_end(&w) <= 480.0 - 16.0 - FOOT_LINES as f32 * 12.0 - 4.0);
+        let marker_col = ((marker_x(640.0) - 16.0) / 8.0) as usize;
+        assert!(w.width + MARKER_GAP <= marker_col, "{w:?}");
+        for line in page.lines(&items, w.width) {
+            assert!(line.text.chars().count() <= w.width, "{line:?}");
+        }
+
+        // Down to the last setting: the list follows the pick.
+        for _ in 0..items.len() {
+            page.input(Key::Down, &items);
+            let w = page.window(items.len(), 640.0, 480.0);
+            assert!(
+                (w.first..w.first + w.shown).contains(&page.selected),
+                "pick {} off {w:?}",
+                page.selected
+            );
+            assert!(page.foot(&items, w.width).len() <= FOOT_LINES);
+        }
+        let w = page.window(items.len(), 640.0, 480.0);
+        assert_eq!(page.selected, items.len() - 1);
+        assert_eq!(w.first, items.len() - w.shown);
+        assert_eq!((w.up, w.down), (true, false));
+
+        // Back up to the top.
+        for _ in 0..items.len() {
+            page.input(Key::Up, &items);
+        }
+        assert_eq!(page.window(items.len(), 640.0, 480.0).first, 0);
+    }
+
+    /// A list that fits is not scrolled and keeps the whole width.
+    #[test]
+    fn a_short_settings_list_does_not_scroll() {
+        let items = items();
+        let page = LookPage::new("p", "P");
+        let w = page.window(items.len(), 640.0, 480.0);
+        assert_eq!(
+            (w.first, w.shown, w.up, w.down),
+            (0, items.len(), false, false)
+        );
+        assert_eq!(w.width, columns(640.0));
     }
 
     #[test]
