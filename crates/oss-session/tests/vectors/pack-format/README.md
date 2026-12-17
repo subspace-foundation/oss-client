@@ -19,6 +19,9 @@ commit `0af2ccb` (subspace-extensions#81).
 `look.json` and `look-values.json` (the pack-format page at 0.5.0: `[[variant]]`,
 `[[setting]]` and the `load_look` and `read_look_value` operations) are from spec
 commit `ddf34c2` (subspace-extensions#173).
+`look.json` was refreshed from spec commit `f93ebb9` (the pack-format page at
+0.9.0: an `int` setting's `min` and `max` lie in the 32-bit range;
+subspace-extensions#250).
 
 `archive_file` names in `archive.json` (`pack-format/<name>.zip`) resolve to
 `fixtures/<name>.zip` here. All of it is synthetic test data made for the spec.
