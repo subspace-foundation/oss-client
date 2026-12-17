@@ -1,0 +1,479 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.16.0",
+  "description": "ui.ref: the game's HUD places in HUD units, at two view sizes, with the test host's defaults and the errors.",
+  "cases": [
+    {
+      "id": "ref-test-host-defaults",
+      "description": "With no refs given, the test host's defaults: the corners and centre from the HUD's size, the energy bar at 28 with half width 240, the rest at 0, 0.",
+      "section": "the-games-hud-places",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  for _, n in ipairs({'top_left', 'center', 'bottom_right', 'stat_box', 'specials_top', 'specials_bottom', 'energy_below', 'chat_top', 'radar', 'radar_text', 'weapons_top', 'weapons_bottom'}) do\n    local x, y, w = ui.ref(n)\n    out[#out + 1] = x\n    out[#out + 1] = y\n    if w then out[#out + 1] = w end\n  end\n  return table.unpack(out)\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                0,
+                0,
+                640,
+                400,
+                1280,
+                800,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                640,
+                28,
+                240,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ref-view-1440x900",
+      "description": "A 1440 by 900 HUD at scale 1: every place as the context gives it, in the table's order.",
+      "section": "the-games-hud-places",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  for _, n in ipairs({'top_left', 'center', 'bottom_right', 'stat_box', 'specials_top', 'specials_bottom', 'energy_below', 'chat_top', 'radar', 'radar_text', 'weapons_top', 'weapons_bottom'}) do\n    local x, y, w = ui.ref(n)\n    out[#out + 1] = x\n    out[#out + 1] = y\n    if w then out[#out + 1] = w end\n  end\n  return table.unpack(out)\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1440,
+                  "height": 900,
+                  "scale": 1,
+                  "refs": {
+                    "top_left": [
+                      0,
+                      0
+                    ],
+                    "center": [
+                      720,
+                      450
+                    ],
+                    "bottom_right": [
+                      1440,
+                      900
+                    ],
+                    "stat_box": [
+                      140,
+                      33
+                    ],
+                    "specials_top": [
+                      24,
+                      300
+                    ],
+                    "specials_bottom": [
+                      24,
+                      470
+                    ],
+                    "energy_below": [
+                      720,
+                      28,
+                      240
+                    ],
+                    "chat_top": [
+                      0,
+                      790
+                    ],
+                    "radar": [
+                      1262,
+                      722
+                    ],
+                    "radar_text": [
+                      1190,
+                      706
+                    ],
+                    "weapons_top": [
+                      1416,
+                      300
+                    ],
+                    "weapons_bottom": [
+                      1416,
+                      450
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                0,
+                0,
+                720,
+                450,
+                1440,
+                900,
+                140,
+                33,
+                24,
+                300,
+                24,
+                470,
+                720,
+                28,
+                240,
+                0,
+                790,
+                1262,
+                722,
+                1190,
+                706,
+                1416,
+                300,
+                1416,
+                450
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ref-view-1024x768",
+      "description": "A 1024 by 768 HUD with the stat box wide: the energy bar squeezed to a half width of 80.",
+      "section": "the-games-hud-places",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  for _, n in ipairs({'top_left', 'center', 'bottom_right', 'stat_box', 'specials_top', 'specials_bottom', 'energy_below', 'chat_top', 'radar', 'radar_text', 'weapons_top', 'weapons_bottom'}) do\n    local x, y, w = ui.ref(n)\n    out[#out + 1] = x\n    out[#out + 1] = y\n    if w then out[#out + 1] = w end\n  end\n  return table.unpack(out)\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1024,
+                  "height": 768,
+                  "scale": 1,
+                  "refs": {
+                    "top_left": [
+                      0,
+                      0
+                    ],
+                    "center": [
+                      512,
+                      384
+                    ],
+                    "bottom_right": [
+                      1024,
+                      768
+                    ],
+                    "stat_box": [
+                      430,
+                      190
+                    ],
+                    "specials_top": [
+                      24,
+                      240
+                    ],
+                    "specials_bottom": [
+                      24,
+                      410
+                    ],
+                    "energy_below": [
+                      512,
+                      28,
+                      80
+                    ],
+                    "chat_top": [
+                      0,
+                      660
+                    ],
+                    "radar": [
+                      880,
+                      624
+                    ],
+                    "radar_text": [
+                      832,
+                      608
+                    ],
+                    "weapons_top": [
+                      1000,
+                      240
+                    ],
+                    "weapons_bottom": [
+                      1000,
+                      390
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                0,
+                0,
+                512,
+                384,
+                1024,
+                768,
+                430,
+                190,
+                24,
+                240,
+                24,
+                410,
+                512,
+                28,
+                80,
+                0,
+                660,
+                880,
+                624,
+                832,
+                608,
+                1000,
+                240,
+                1000,
+                390
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ref-bar-under-energy",
+      "description": "A pack places a bar under the energy bar, as wide as the bar.",
+      "section": "the-games-hud-places",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local x, y, half = ui.ref('energy_below')\n  ui.rect(x - half, y + 4, half * 2, 6, { fill = true, color = 'red' })\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1440,
+                  "height": 900,
+                  "scale": 1,
+                  "refs": {
+                    "energy_below": [
+                      720,
+                      28,
+                      240
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "rect",
+                    "x": 480,
+                    "y": 32,
+                    "w": 480,
+                    "h": 6,
+                    "color": "red",
+                    "fill": true
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "ref-unknown-name",
+      "description": "A name not in the table is a runtime error.",
+      "section": "the-games-hud-places",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) return ui.ref('scoreboard') end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ref-not-string",
+      "description": "A name that is not a string is a runtime error.",
+      "section": "the-games-hud-places",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) return ui.ref(6) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "ref-world-context-nil",
+      "description": "On the world context ref is nil.",
+      "section": "the-games-hud-places",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_world(g) return g.ref == nil end",
+        "steps": [
+          {
+            "call": "on_draw_world",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

@@ -359,6 +359,77 @@ pub struct Command {
     pub targets: Vec<String>,
 }
 
+type HudRefs = ([(f32, f32); 12], f32);
+
+// The renderer and the pack hooks run on the same thread, in that order.
+thread_local! {
+    static HUD_REFS: std::cell::Cell<Option<HudRefs>> = const { std::cell::Cell::new(None) };
+    static HUD_REFS_CHANGES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Publish this frame's points in LVZ order and the drawn energy bar's half-width.
+///
+/// The points move with the screen and with the HUD itself (the energy bar
+/// is hidden while spectating, for one), so a change counts in
+/// [`hud_refs_changes`]: the client runs HUD hooks again when it moves, the
+/// way it does after a screen change, instead of on every tick.
+pub fn publish_hud_refs(points: [(f32, f32); 12], half_width: f32) {
+    let refs = Some((points, half_width));
+    if HUD_REFS.get() != refs {
+        HUD_REFS.set(refs);
+        HUD_REFS_CHANGES.set(HUD_REFS_CHANGES.get().wrapping_add(1));
+    }
+}
+
+/// How many times the published HUD points have changed on this thread.
+pub fn hud_refs_changes() -> u64 {
+    HUD_REFS_CHANGES.get()
+}
+
+#[cfg(feature = "lua")]
+fn hud_ref(screen: Screen, name: LuaValue) -> mlua::Result<MultiValue> {
+    const NAMES: [&str; 12] = [
+        "top_left",
+        "center",
+        "bottom_right",
+        "stat_box",
+        "specials_top",
+        "specials_bottom",
+        "energy_below",
+        "chat_top",
+        "radar",
+        "radar_text",
+        "weapons_top",
+        "weapons_bottom",
+    ];
+    let LuaValue::String(name) = name else {
+        return Err(mlua::Error::runtime("ui.ref: expected a string"));
+    };
+    let index = NAMES
+        .iter()
+        .position(|n| n.as_bytes() == &*name.as_bytes())
+        .ok_or_else(|| mlua::Error::runtime("ui.ref: unknown name"))?;
+    let (x, y, half) = if let Some((points, half)) = HUD_REFS.get() {
+        let (x, y) = points[index];
+        (x as f64, y as f64, half as f64)
+    } else {
+        let center = (screen.width / 2.0).floor();
+        match index {
+            1 => (center, (screen.height / 2.0).floor(), 0.0),
+            2 => (screen.width, screen.height, 0.0),
+            6 => (center, 28.0, 240.0),
+            _ => (0.0, 0.0, 0.0),
+        }
+    };
+    let mut values = MultiValue::with_capacity(3);
+    values.push_back(LuaValue::Number(x));
+    values.push_back(LuaValue::Number(y));
+    if index == 6 {
+        values.push_back(LuaValue::Number(half));
+    }
+    Ok(values)
+}
+
 /// The screen a drawing context covers: the HUD's size in HUD units (window
 /// pixels over the UI scale), the font, and the camera.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -2531,6 +2602,18 @@ fn context_maker(
                         None => MultiValue::from_vec(vec![LuaValue::Nil]),
                     },
                 )
+            })?,
+        )?;
+    }
+    if layer == Layer::Hud {
+        let check = live.clone();
+        ctx.raw_set(
+            "ref",
+            lua.create_function(move |_, (g, name): (u64, LuaValue)| {
+                // Not a live read: the client runs the hook again when the
+                // published points change ([`hud_refs_changes`]).
+                let screen = check(g)?;
+                hud_ref(screen, name)
             })?,
         )?;
     }
