@@ -874,7 +874,10 @@ impl Online {
     }
 
     /// Keeps a chat line that arrived before the arena is ready (see
-    /// `early_chat`), and notes the zone's own lines in `zone_said`.
+    /// `early_chat`), until the game screen has started, and notes the zone's
+    /// own lines in `zone_said`. Once the game runs, it shows every line
+    /// `pump()` returns, so a line during an in-game arena change or redirect
+    /// is not kept twice.
     fn hold_chat(&mut self, ev: &SessionEvent) {
         use oss_proto::common::chat_type;
         if let SessionEvent::Chat { kind, text, .. } = ev
@@ -883,7 +886,9 @@ impl Online {
         {
             self.zone_said = Some(line);
         }
-        self.early_chat.push(ev.clone());
+        if !self.held.started {
+            self.early_chat.push(ev.clone());
+        }
     }
 
     /// The connection has ended: logs why and sets the error the player is
@@ -1254,6 +1259,26 @@ mod tests {
             from_school: false,
             sex: None,
         }
+    }
+
+    /// Once the game screen has started, chat during an arena change is not
+    /// kept for it again (oss-client#500): the game shows what `pump()`
+    /// returns, and nothing would ever take the copy. The zone's own line is
+    /// still noted for a hang-up.
+    #[test]
+    fn chat_after_the_game_started_is_not_kept_again() {
+        use oss_proto::common::chat_type;
+        let mut net = Online::detached(Session::new(SessionConfig::default(), 0, 1));
+        net.hold_chat(&chat(chat_type::ARENA, "Welcome to the test zone."));
+        assert_eq!(net.take_early_chat().len(), 1);
+        net.game_started();
+        net.hold_chat(&chat(chat_type::ARENA, "Entering the new arena."));
+        net.hold_chat(&chat(chat_type::PUBLIC, "anyone here?"));
+        assert!(
+            net.early_chat.is_empty(),
+            "nothing is kept once the game runs"
+        );
+        assert_eq!(net.zone_said.as_deref(), Some("Entering the new arena."));
     }
 
     /// A zone that says why and then hangs up while letting the player in is
