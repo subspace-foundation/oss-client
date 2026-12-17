@@ -5,8 +5,13 @@
 //! shows it taking damage or hitting a wall, it tries a handful of other
 //! manoeuvres (hold, thrust, reverse, turn and thrust, afterburner) and flies
 //! the one that takes the least damage, then hits the fewest walls, then ends
-//! nearest where the goal would have. The same search keeps it out of its own
-//! bombs' blasts.
+//! nearest where the goal would have. A manoeuvre that ends heading into a
+//! wall (one it would hit within [`ROOM_S`] at the speed it ends with) counts
+//! as a wall hit too: past the end of the look-ahead the bot would meet it.
+//! When the bot is drifting or backing off, that alone makes it change course;
+//! flying forward, its brain is steering and it does not. It keeps to the
+//! manoeuvre it is flying unless another is clearly better ([`KEEP_COURSE`]).
+//! The same search keeps it out of its own bombs' blasts.
 //!
 //! The copy holds what the bot's world holds: the ships, drifting with no
 //! controls (they are there so that bombs go off near them, as they will),
@@ -29,6 +34,13 @@ pub const RESYNC_TICKS: u32 = 1000;
 pub const BOMB_CHECK_MS: u32 = 1500;
 /// How much a wall hit counts against a manoeuvre, in damage points.
 pub const WALL_COST: f64 = 40.0;
+/// How far past the end of the look-ahead, in seconds of flying on at the
+/// speed it ends with, a manoeuvre's way must be clear of walls.
+pub const ROOM_S: f64 = 0.3;
+/// How much less, in damage points, the manoeuvre it is already flying
+/// counts: so that it keeps to one of two near-equal ones rather than
+/// switching between them every plan and doing neither.
+pub const KEEP_COURSE: f64 = 10.0;
 /// How much dying counts, in damage points.
 pub const DEATH_COST: f64 = 100_000.0;
 /// How far from where the goal would end a manoeuvre may end for the same
@@ -129,6 +141,8 @@ pub struct Outcome {
     pub damage: f64,
     pub died: bool,
     pub walls: u32,
+    /// Whether it ended heading into a wall within [`ROOM_S`].
+    pub cornered: bool,
     /// Where the ship ended, in pixels.
     pub end: (f64, f64),
 }
@@ -139,11 +153,14 @@ impl Outcome {
         self.damage
             + if self.died { DEATH_COST } else { 0.0 }
             + f64::from(self.walls) * WALL_COST
+            + if self.cornered { WALL_COST } else { 0.0 }
             + off / PX_PER_POINT
     }
 
-    fn clean(&self) -> bool {
-        self.damage == 0.0 && !self.died && self.walls == 0
+    /// Whether it needs no dodging: no damage, no death, no wall hit, and,
+    /// if `room` matters, no wall ahead at the end.
+    fn clean(&self, room: bool) -> bool {
+        self.damage == 0.0 && !self.died && self.walls == 0 && !(room && self.cornered)
     }
 }
 
@@ -270,6 +287,7 @@ impl Dodger {
         };
         let ticks = (horizon / 10).max(1);
         let tries = usize::from(self.knobs.candidates.saturating_sub(1)).min(MANOEUVRES.len());
+        let flying = self.plan;
         let scratch = self.scratch(world);
         let goal_input = ShipInput {
             gun: false,
@@ -277,14 +295,18 @@ impl Dodger {
             ..goal
         };
         let g = fly(scratch, &base, goal_input, goal_input, ticks);
-        if g.clean() {
+        // Flying forward, the bot sees where it is going (its brain steers
+        // round walls); drifting or backing off, it does not, and ending with
+        // no room ahead is a reason to change course.
+        if g.clean(!goal_input.forward) {
             return None;
         }
         let mut best = (g.cost(g.end), None);
         for &m in &MANOEUVRES[..tries] {
+            let keep = if flying == Some(m) { KEEP_COURSE } else { 0.0 };
             let m = with_moves(goal_input, m);
             let o = fly(scratch, &base, m, m, ticks);
-            let c = o.cost(g.end);
+            let c = o.cost(g.end) - keep;
             if c < best.0 {
                 best = (
                     c,
@@ -344,6 +366,7 @@ fn fly(
         damage: 0.0,
         died: false,
         walls: 0,
+        cornered: false,
         end: (0.0, 0.0),
     };
     for k in 0..ticks {
@@ -362,8 +385,16 @@ fn fly(
             break;
         }
     }
-    let p = scratch.ships[base.me].pos.pixels();
+    let ship = &scratch.ships[base.me];
+    let (p, v) = (ship.pos.pixels(), ship.vel.to_wire());
     out.end = (f64::from(p.x), f64::from(p.y));
+    // The wire's speeds are in pixels per 10 seconds.
+    let on = (
+        out.end.0 + f64::from(v.x) / 10.0 * ROOM_S,
+        out.end.1 + f64::from(v.y) / 10.0 * ROOM_S,
+    );
+    let radius = scratch.settings.ships[ship.kind as usize].radius_pixels();
+    out.cornered = !out.died && !crate::path::flyable(&scratch.map, out.end, on, radius);
     out
 }
 
@@ -470,6 +501,30 @@ mod tests {
         };
         assert!(fly(DodgeKnobs::OFF) > 0, "drifting, it hits the wall");
         assert_eq!(fly(DodgeKnobs::default()), 0);
+    }
+
+    #[test]
+    fn a_course_that_ends_heading_into_a_wall_loses_to_one_that_ends_in_the_open() {
+        // Drifting down at 200 px/s, it would reach the wall 146 px below
+        // just after its 600 ms look-ahead: no hit within it, but no room.
+        let mut w = world(true);
+        w.ships[0].vel = Vel::new(0, 2000 * 1000);
+        let base = Snapshot::of(&w, 0, 0.0);
+        let mut scratch = w.clone();
+        let drift = fly(
+            &mut scratch,
+            &base,
+            ShipInput::default(),
+            ShipInput::default(),
+            60,
+        );
+        assert_eq!(drift.walls, 0, "no hit within the look-ahead");
+        assert!(drift.cornered, "but it ends heading into the wall");
+        let mut d = Dodger::new(DodgeKnobs::default(), 0.0);
+        let input = d.adjust(&w, 0, ShipInput::default());
+        assert_eq!(d.dodges, 1, "it changes course");
+        let chosen = fly(&mut scratch, &base, input, input, 60);
+        assert!(!chosen.cornered && chosen.walls == 0, "{chosen:?}");
     }
 
     #[test]

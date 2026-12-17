@@ -1,8 +1,8 @@
 # The bench ladder's ratings, from oss-bot bench ladder --games 400 --baseline-out <file>.
-easy 929
-normal 1132
-hard 1281
-expert 1468
-stand 780
-jink 750
-circle 660
+easy 917
+normal 1130
+hard 1349
+expert 1596
+stand 730
+jink 678
+circle 599
