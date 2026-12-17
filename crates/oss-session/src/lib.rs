@@ -349,7 +349,11 @@ pub const POSITION_RATE_OFFER: u8 = 2;
 pub const STEER_SEND_TICKS: u32 = POSITION_RATE_OFFER as u32;
 
 /// The `max_datagram` the session offers by default, in bytes: the size that
-/// avoids IP fragmentation on almost every network. A front end on a path that
+/// avoids IP fragmentation on almost every network. It fits in one packet on a
+/// path with IPv6's minimum MTU (1280 bytes), in IPv4 and IPv6 alike. 1400, the
+/// most the spec allows, was measured: about 13% faster where the path carries
+/// it, but on a 1280-byte path that does not fragment it cuts the player off
+/// (`docs/pack-downloads.md`). A front end on a path that
 /// carries less offers less in [`SessionConfig::extensions`]; behind a
 /// WebSocket relay that is at most the relay's own datagram limit (1024 for
 /// oss-core's relay).
@@ -4827,6 +4831,46 @@ mod tests {
         assert_eq!(after_caps, classic.connection().limits());
         assert_eq!(s.connection().limits(), classic.connection().limits());
         assert_eq!(s.max_datagram(), None);
+    }
+
+    /// The default `max_datagram` offer bounds the datagrams both ways: the
+    /// zone grants at most the offer, and a grant above it is ignored. So it
+    /// stays within what a path with IPv6's minimum MTU, 1280 bytes, carries
+    /// in one packet: 1232 bytes once the IPv6 (40) and UDP (8) headers are
+    /// in. Offering 1400 stalls a pack download on such a path whenever the
+    /// larger datagrams are not fragmented (`docs/pack-downloads.md`).
+    #[test]
+    fn the_default_offer_fits_a_1280_byte_path() {
+        const PATH_MTU: usize = 1280;
+        const IPV6_AND_UDP_HEADERS: usize = 40 + 8;
+        let offer = SessionConfig::default()
+            .extensions
+            .unwrap()
+            .max_datagram
+            .unwrap();
+        assert!(usize::from(offer) + IPV6_AND_UDP_HEADERS <= PATH_MTU);
+
+        let mut s = Session::new(SessionConfig::default(), 0, 1);
+        s.offer_extensions();
+        let (accept, _) = s.connection().limits();
+        assert_eq!(accept.max_datagram, usize::from(offer));
+
+        // A zone that grants 1400 anyway is ignored: the session stays classic.
+        let ack = ext::CapsAck {
+            ext_protocol: 1,
+            caps: ext::Capabilities {
+                max_datagram: Some(1400),
+                ..ext::Capabilities::default()
+            },
+            packs: Vec::new(),
+        };
+        let frame = ext::Frame::control(ext::Message::CapsAck(ack))
+            .encode(ext::Via::DATAGRAM)
+            .unwrap();
+        s.handle_packet(0, &frame);
+        assert_eq!(s.max_datagram(), None);
+        let (_, send) = s.connection().limits();
+        assert_eq!(send.max_datagram, 512);
     }
 
     /// The default offer carries `position_rate` with the shortest delay the

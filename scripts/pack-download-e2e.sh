@@ -4,10 +4,12 @@
 # docs/pack-downloads.md:
 #
 #   for each datagram mode (large: the zone grants max_datagram, 1200 B, as it
-#   does a desktop client by default; browser: MaxDatagram = 1024, what the
-#   browser client is granted, since it offers no more than its WebTransport
-#   gateway carries; classic: MaxDatagram = 0, the 512-byte datagrams a session
-#   without max_datagram gets), each pack size and each round trip, one oss-bot with an
+#   does a desktop client by default; max: MaxDatagram = 1400, the most the
+#   spec allows, so the zone grants whatever the client offers; browser:
+#   MaxDatagram = 1024, what the browser client is granted, since it offers no
+#   more than its WebTransport gateway carries; classic: MaxDatagram = 0, the
+#   512-byte datagrams a session without max_datagram gets), each pack size
+#   and each round trip, one oss-bot with an
 #   empty pack cache logs in to a zone that offers that one pack, and the
 #   session logs the time from PACK_WANT to the checked archive, with the
 #   datagram size and window the zone sends with. One pack per run, so no
@@ -23,9 +25,15 @@
 #                   repository), with oss-core beside it as it expects
 #   PACKDL_PORT     the zone's port (default 5390; the zone also uses the port
 #                   after it); the proxy listens on it + 10
-#   PACKDL_MODES    datagram modes, of "large browser classic" (default all)
+#   PACKDL_MODES    datagram modes, of "large max browser classic" (default
+#                   "large browser classic")
 #   PACKDL_SIZES    pack sizes in MiB (default "1 2.5 4")
 #   PACKDL_RTTS     round trips the proxy adds, in ms (default "40 100 200")
+#   PACKDL_LOSS     percent of datagrams the proxy drops, each way (default 0)
+#   PACKDL_MTU      the path's MTU, IPv4 (default: none, as on loopback). Set,
+#                   a datagram that doesn't fit is dropped or fragmented, by
+#   PACKDL_MTU_MODE "drop" (default) or "fragment" (latency-proxy.py's MTU)
+#   PACKDL_TIMEOUT  seconds to wait for one download (default 180)
 #   PACKDL_MAX_MS   fail if any download takes longer than this (default: no
 #                   limit). CI runs 1 MiB, large, 100 ms with 5000.
 # Prints a table and writes it to <workdir>/results.tsv. Needs cargo and
@@ -40,6 +48,10 @@ proxy_port=$((port + 10))
 modes=${PACKDL_MODES:-large browser classic}
 sizes=${PACKDL_SIZES:-1 2.5 4}
 rtts=${PACKDL_RTTS:-40 100 200}
+loss=${PACKDL_LOSS:-0}
+mtu=${PACKDL_MTU:-}
+mtu_mode=${PACKDL_MTU_MODE:-drop}
+timeout=${PACKDL_TIMEOUT:-180}
 max_ms=${PACKDL_MAX_MS:-}
 mkdir -p "$work"
 work=$(cd "$work" && pwd)
@@ -129,9 +141,12 @@ start_server() {
 	done
 	fail "oss-server did not start; see $work/$1.log"
 }
-# start_proxy <rtt ms> <log>: half the round trip each way, no jitter, no loss.
+# start_proxy <rtt ms> <log>: half the round trip each way, no jitter,
+# PACKDL_LOSS percent lost, and PACKDL_MTU if set.
 start_proxy() {
-	python3 "$repo/scripts/latency-proxy.py" "$proxy_port" "127.0.0.1:$port" "$(($1 / 2))" 0 0 1 "$2.csv" >"$2" 2>&1 &
+	local path=()
+	[ -n "$mtu" ] && path=("$mtu" "$mtu_mode")
+	python3 "$repo/scripts/latency-proxy.py" "$proxy_port" "127.0.0.1:$port" "$(($1 / 2))" 0 "$loss" 1 "$2.csv" ${path[@]+"${path[@]}"} >"$2" 2>&1 &
 	proxy_pid=$!
 	for _ in $(seq 1 50); do
 		grep -q listening "$2" 2>/dev/null && return 0
@@ -140,14 +155,14 @@ start_proxy() {
 	fail "the latency proxy did not start; see $2"
 }
 # measure <log> <pack id>: one bot through the proxy, stopped once the pack is
-# downloaded and checked (or after 180 s). Prints "<ms> <datagram> <window>".
+# downloaded and checked (or after PACKDL_TIMEOUT s). Prints "<ms> <datagram> <window>".
 measure() {
 	local log=$1 pid=$2 bot_pid line
 	rm -rf "$work/bot-packs"
 	"$bot" --server "127.0.0.1:$proxy_port" --name "Download-test" --new-user -v \
-		--pack-cache "$work/bot-packs" --duration 180 >"$log" 2>&1 &
+		--pack-cache "$work/bot-packs" --duration "$timeout" >"$log" 2>&1 &
 	bot_pid=$!
-	for _ in $(seq 1 1800); do
+	for _ in $(seq 1 $((timeout * 10))); do
 		line=$(grep -m 1 "pack $pid 0.1.0 downloaded: " "$log" 2>/dev/null || true)
 		[ -n "$line" ] && break
 		grep -q "pack $pid 0.1.0 is inactive" "$log" 2>/dev/null && break
@@ -170,9 +185,10 @@ bad=0
 for mode in $modes; do
 	case $mode in
 	large) ceiling='' ;;
+	max) ceiling=1400 ;;
 	browser) ceiling=1024 ;;
 	classic) ceiling=0 ;;
-	*) fail "unknown mode $mode (large, browser or classic)" ;;
+	*) fail "unknown mode $mode (large, max, browser or classic)" ;;
 	esac
 	for size in $sizes; do
 		pid=$(id "$size")
