@@ -79,7 +79,7 @@ globalThis.openGateway = () => {
       bridge.maxDatagram = link.maxDatagram;
       bridge.boundPort = link.boundPort;
     })
-    .catch((error) => failed(new Error(
+    .catch((error) => failed(error?.name === "LinkTooSmall" ? error : new Error(
       `Couldn't reach the zone's gateway (${error?.message ?? error}). It may be down or full, ` +
       "or not set up to accept this page's address.")));
   return bridge;

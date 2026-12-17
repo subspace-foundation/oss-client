@@ -131,6 +131,12 @@ jobs:
       # CI would go red for a formatting fault in a different one.
       - run: cargo fmt --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The client without default features (`scripts` off), test targets
+      # included. The wasm job's clippy step builds it without them too, but
+      # not its tests, so warnings only that build has went unnoticed (#520).
+      - name: clippy, oss-client without default features, all targets
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo clippy -p oss-client --no-default-features --all-targets -- -D warnings
       - run: cargo test --workspace
       # The shipped pack zip must be the folder beside it, byte for byte:
       # oss-pack makes the same zip from the same files.
