@@ -47,23 +47,25 @@ To stay near 3 s at 100 ms, a required pack would need to be about **1.7 MiB on 
 
 ## Why the desktop offers 1200, not 1400
 
-Measured on 17 December 2026, on the same Mac, with oss-client and oss-server at main (oss-core 6359b55). Each cell is a 2.5 MiB pack at 100 ms round trip, the median of 7 runs, with the zone's `MaxDatagram` at 1400 (mode `max`), so the zone grants whatever the client offers. The 1400 rows are the same client with `MAX_DATAGRAM_OFFER` set to 1400.
+Measured on 16 December 2026, on the same Mac, with oss-client 32765a3, oss-server 87361ed and oss-core 6359b55. Each cell is a 2.5 MiB pack at 100 ms round trip, the median of 7 runs (with the range when it was wide), with the zone's `MaxDatagram` at 1400 (mode `max`), so the zone grants whatever the client offers. The 1400 column is the same client with `MAX_DATAGRAM_OFFER` set to 1400.
 
-The 1280-byte path is the proxy's MTU model (`scripts/latency-proxy.py`). A 1200-byte datagram is 1228 bytes on the wire in IPv4 and 1248 in IPv6, so it fits. A 1400-byte one is 1428 bytes, so it doesn't.
+The 1280-byte path is the proxy's MTU model (`scripts/latency-proxy.py`). A 1200-byte datagram is 1228 bytes on the wire in IPv4 and 1248 in IPv6, so it fits. A 1400-byte one is 1428 bytes in IPv4 and 1448 in IPv6, so it doesn't.
 - **Not fragmented**: the large datagram is lost. That happens when the sender sets don't-fragment (Linux does for UDP by default) and no ICMP "fragmentation needed" reaches it, and an IPv6 router always does it.
 - **Fragmented**: the datagram goes as two IPv4 fragments, and arrives only if both do.
 
 | Path | Offer 1200 | Offer 1400 |
 |---|---|---|
-| Loopback, no MTU limit | 4.36 s | 3.78 s |
+| No MTU limit | 4.36 s | 3.78 s |
 | 1280-byte path, not fragmented | 4.35 s | **never**: all 960 large datagrams lost, and the zone dropped the player after 26 s |
 | 1280-byte path, fragmented | (fits, as above) | 3.76 s |
-| Loopback, 2% loss each way | 6.1 s (5.2–12.9) | 4.9 s (4.2–5.9) |
+| No MTU limit, 2% loss each way | 6.1 s (5.2–12.9) | 4.9 s (4.2–5.9) |
 | 1280-byte path, fragmented, 2% loss each way | 5.4 s (5.2–13.9) | 8.7 s (5.9–37.1) |
+
+With 2% loss the runs spread widely. The two 1200 cells under loss are the same condition, because 1200 fits and is never fragmented. Their medians differ by 0.7 s, which is noise. Only differences well beyond that mean anything, like the 1400 column's 8.7 s and its 37 s run.
 
 **Decision: the desktop keeps offering 1200.**
 - 1400 is about 13% faster only on a path that carries 1428-byte packets whole.
-- On a 1280-byte path that doesn't fragment, the player is cut off as soon as the first large datagram is sent, not just slowed. The transport can't step back from that: a granted limit never shrinks.
+- On a 1280-byte path that doesn't fragment, everything stalls from the first large datagram, and the zone drops the player. The transport can't step back from that: a granted limit never shrinks.
 - Where the path fragments, losing either fragment loses the datagram. At 2% loss that more than cancels the gain, and the slowest runs get much slower.
 - 1200 fits a 1280-byte path in IPv4 and in IPv6 with room to spare. `the_default_offer_fits_a_1280_byte_path` (oss-session) keeps it there.
 
@@ -79,6 +81,8 @@ PACKDL_MODES=browser PACKDL_SIZES=2.5 PACKDL_RTTS="100 150" scripts/pack-downloa
 PACKDL_MODES=max PACKDL_SIZES=2.5 PACKDL_RTTS=100 PACKDL_MTU=1280 PACKDL_MTU_MODE=drop PACKDL_TIMEOUT=60 \
   scripts/pack-download-e2e.sh /tmp/pd-mtu    # through a 1280-byte path; PACKDL_LOSS=2 adds loss
 ```
+
+Mode `max` measures what the client offers, which is 1200 unless `MAX_DATAGRAM_OFFER` is changed. The 1400 column above was measured with a build where it was 1400.
 
 - It needs an oss-server checkout beside this repository (or `OSS_SERVER_DIR`) with oss-core beside it, plus cargo and python3.
 - The whole table takes about ten minutes, mostly the classic rows.
