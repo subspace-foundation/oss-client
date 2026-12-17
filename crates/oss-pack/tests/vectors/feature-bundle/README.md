@@ -26,6 +26,12 @@ pack choice keys and their count, and `[owner]` entries naming them.
 page at 0.10.0): an id may not start with `.`, which rules out `.` and `..`
 (`invalid_id`); `a.b` and `x.` stay valid.
 
+`look.json` and the `fixtures/look-owner-*` fixtures from subspace-extensions
+`1bec347` (the feature-bundle page at 0.8.0), unchanged since: `[owner]
+settings` naming the pack's look settings as `look.<key>`, their shape and
+their fit with the pack (step 13.6). The other files above already match
+0.8.0. The NPC packs of 0.9.0 are not vendored here.
+
 `archive_file` names in the vectors (`feature-bundle/<name>.feature.zip`)
 resolve to `fixtures/<name>.feature.zip` here. All of it is synthetic test
 data made for the spec, and every key in `signature.json` is an invented test
