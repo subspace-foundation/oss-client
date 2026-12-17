@@ -22,6 +22,7 @@ pub mod client;
 pub mod graphics;
 #[cfg(feature = "lua")]
 mod guards;
+pub mod hud_slots;
 pub mod sound;
 pub mod store;
 mod value;

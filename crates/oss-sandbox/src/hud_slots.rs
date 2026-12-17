@@ -1,0 +1,696 @@
+//! Who owns each HUD slot and where it is: lua-client-api 0.18.0's
+//! [HUD slots](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/lua-client-api.md#hud-slots-api-2)
+//! and its `hud_slots` operation.
+//!
+//! Everything here is in whole HUD units. [`resolve`] takes the classic
+//! rects the client draws its parts in, the player's pins, the packs'
+//! requests and panels and the zone's `HUD_POLICY`, and gives every slot's
+//! rect, whether it is shown and who has it, and whether each request got
+//! its slot. [`events`] compares two results for the `on_hud_slot` calls, and
+//! [`refs`] gives the `ui.ref` points on the resolved slots.
+
+use std::collections::HashMap;
+
+/// The slots of the slot table, in `HUD_POLICY` bit order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Slot {
+    EnergyBar,
+    EnergyNumber,
+    Effects,
+    Status,
+    Items,
+    Weapons,
+    Radar,
+    StatBox,
+    Chat,
+    CentreNote,
+}
+
+impl Slot {
+    /// Every slot, in table order.
+    pub const ALL: [Slot; 10] = [
+        Slot::EnergyBar,
+        Slot::EnergyNumber,
+        Slot::Effects,
+        Slot::Status,
+        Slot::Items,
+        Slot::Weapons,
+        Slot::Radar,
+        Slot::StatBox,
+        Slot::Chat,
+        Slot::CentreNote,
+    ];
+
+    /// The slot's name in the API.
+    pub fn name(self) -> &'static str {
+        [
+            "energy_bar",
+            "energy_number",
+            "effects",
+            "status",
+            "items",
+            "weapons",
+            "radar",
+            "stat_box",
+            "chat",
+            "centre_note",
+        ][self as usize]
+    }
+
+    /// The slot named `name`, if it is in the table.
+    pub fn from_name(name: &str) -> Option<Slot> {
+        Slot::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// The point of its rect that stays put when it is resized or turned
+    /// without a place.
+    pub fn home(self) -> Anchor {
+        use Anchor::*;
+        [TC, TR, TR, TR, ML, MR, BR, TL, BL, MC][self as usize]
+    }
+}
+
+/// A look anchor's name: a row (top, middle, bottom) and a column (left,
+/// centre, right).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    TL,
+    TC,
+    TR,
+    ML,
+    MC,
+    MR,
+    BL,
+    BC,
+    BR,
+}
+
+impl Anchor {
+    pub fn from_name(name: &str) -> Option<Anchor> {
+        use Anchor::*;
+        Some(match name {
+            "tl" => TL,
+            "tc" => TC,
+            "tr" => TR,
+            "ml" => ML,
+            "mc" => MC,
+            "mr" => MR,
+            "bl" => BL,
+            "bc" => BC,
+            "br" => BR,
+            _ => return None,
+        })
+    }
+
+    /// 0, 1 or 2 for top, middle, bottom.
+    fn row(self) -> u8 {
+        self as u8 / 3
+    }
+
+    /// 0, 1 or 2 for left, centre, right.
+    fn col(self) -> u8 {
+        self as u8 % 3
+    }
+}
+
+/// A look anchor with its offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub anchor: Anchor,
+    pub dx: i32,
+    pub dy: i32,
+}
+
+/// A rect in whole HUD units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    /// Whether the two share any area; rects that only touch do not.
+    pub fn overlaps(&self, o: &Rect) -> bool {
+        self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
+    }
+
+    /// The rect's point named like an anchor.
+    pub fn point(&self, a: Anchor) -> (i32, i32) {
+        let x = [self.x, self.x + self.w / 2, self.x + self.w][a.col() as usize];
+        let y = [self.y, self.y + self.h / 2, self.y + self.h][a.row() as usize];
+        (x, y)
+    }
+
+    /// Cut to a `sw` x `sh` screen and moved onto it.
+    fn on_screen(self, sw: i32, sh: i32) -> Rect {
+        let (w, h) = (self.w.min(sw), self.h.min(sh));
+        Rect::new(self.x.clamp(0, sw - w), self.y.clamp(0, sh - h), w, h)
+    }
+}
+
+/// A `w` x `h` rect at a look anchor on an `sw` x `sh` screen, kept on screen.
+pub fn place(p: Place, w: i32, h: i32, sw: i32, sh: i32) -> Rect {
+    let (w, h) = (w.min(sw), h.min(sh));
+    let x = [0, (sw - w).div_euclid(2), sw - w][p.anchor.col() as usize] + p.dx;
+    let y = [0, (sh - h).div_euclid(2), sh - h][p.anchor.row() as usize] + p.dy;
+    Rect::new(x, y, w, h).on_screen(sw, sh)
+}
+
+/// Who draws a slot taken by a pack.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Draw {
+    Classic,
+    Own,
+    Hidden,
+}
+
+/// A slot's size fields, or a panel's `w` and `h`. Fields a slot does not
+/// have are ignored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Size {
+    pub half: Option<i32>,
+    pub side: Option<i32>,
+    pub lines: Option<i32>,
+    pub width: Option<i32>,
+    pub w: Option<i32>,
+    pub h: Option<i32>,
+}
+
+/// A pack's request for a slot (`oss.hud_take`'s `how`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct How {
+    pub draw: Draw,
+    pub place: Option<Place>,
+    pub size: Size,
+    pub row: bool,
+}
+
+impl Default for How {
+    fn default() -> How {
+        How {
+            draw: Draw::Classic,
+            place: None,
+            size: Size::default(),
+            row: false,
+        }
+    }
+}
+
+/// The player's pin on a slot or a panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pin {
+    pub place: Option<Place>,
+    pub size: Size,
+    pub row: bool,
+    pub hidden: bool,
+}
+
+/// Where a request ranks in the owner order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rank {
+    Required,
+    Style,
+    Pack,
+}
+
+/// A pack's request, in the order the packs load.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub pack: String,
+    pub rank: Rank,
+    pub slot: Slot,
+    pub how: How,
+}
+
+/// Why a request does not have its slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    Player,
+    PlayerOff,
+    ZonePack,
+    Style,
+    Earlier,
+    ZoneRule,
+}
+
+impl Why {
+    pub fn name(self) -> &'static str {
+        match self {
+            Why::Player => "player",
+            Why::PlayerOff => "player_off",
+            Why::ZonePack => "zone_pack",
+            Why::Style => "style",
+            Why::Earlier => "earlier",
+            Why::ZoneRule => "zone_rule",
+        }
+    }
+
+    fn lost_to(rank: Rank) -> Why {
+        match rank {
+            Rank::Required => Why::ZonePack,
+            Rank::Style => Why::Style,
+            Rank::Pack => Why::Earlier,
+        }
+    }
+}
+
+/// A pack's panel, in the order the packs load and then the order added.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Panel {
+    pub pack: String,
+    pub name: String,
+    pub w: i32,
+    pub h: i32,
+    pub min: (i32, i32),
+    pub max: (i32, i32),
+    pub place: Place,
+    pub boxed: bool,
+}
+
+impl Panel {
+    /// The slot name, `<pack id>:<name>`.
+    pub fn key(&self) -> String {
+        format!("{}:{}", self.pack, self.name)
+    }
+}
+
+/// The classic HUD: where the client draws each part with nothing moved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Classic {
+    pub screen: (i32, i32),
+    /// Each slot's rect, in table order.
+    pub rects: [Rect; 10],
+    /// Where `radar_text` is from the radar's top right.
+    pub radar_text: (i32, i32),
+    /// The height of one chat line.
+    pub chat_line: i32,
+}
+
+/// What [`resolve`] works from, besides the classic HUD.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    /// The zone's `pack_slots`, or `None` when it sent no `HUD_POLICY`.
+    pub pack_slots: Option<u16>,
+    /// "Let packs change my HUD".
+    pub packs_on: bool,
+    /// The player's pins: a slot's name, or `<pack id>:<name>` for a panel.
+    pub pins: HashMap<String, Pin>,
+    pub claims: Vec<Claim>,
+    pub panels: Vec<Panel>,
+}
+
+impl Default for State {
+    fn default() -> State {
+        State {
+            pack_slots: None,
+            packs_on: true,
+            pins: HashMap::new(),
+            claims: Vec::new(),
+            panels: Vec::new(),
+        }
+    }
+}
+
+/// Who has a slot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum By {
+    Classic,
+    Player,
+    Pack(String),
+}
+
+/// Where a slot is and who has it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placed {
+    pub rect: Rect,
+    pub shown: bool,
+    pub by: By,
+    /// For a slot in the table held by a pack: how it is drawn.
+    pub draw: Option<Draw>,
+    /// The item or weapon column drawn as a row.
+    pub row: bool,
+    /// A panel with the box frame.
+    pub boxed: bool,
+}
+
+/// One request's outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub got: bool,
+    pub why: Option<Why>,
+}
+
+/// Every slot and request, resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    /// The slots of the table, in table order.
+    pub slots: Vec<Placed>,
+    /// Each panel, in [`State::panels`] order, with its slot name.
+    pub panels: Vec<(String, Placed)>,
+    /// Each claim's outcome, in [`State::claims`] order.
+    pub claims: Vec<Outcome>,
+}
+
+const ENERGY_HALF: (i32, i32) = (80, 240);
+const RADAR_MIN: i32 = 64;
+const CHAT_LINES: (i32, i32) = (1, 16);
+const CHAT_WIDTH_MIN: i32 = 160;
+/// Kept between a panel that was moved and what it moved for.
+pub const GAP: i32 = 4;
+
+fn sized(slot: Slot, c: &Classic, size: &Size, row: bool) -> (i32, i32, bool) {
+    let r = c.rects[slot as usize];
+    let (mut w, mut h) = (r.w, r.h);
+    match slot {
+        Slot::EnergyBar => {
+            if let Some(half) = size.half {
+                w = 2 * half.clamp(ENERGY_HALF.0, ENERGY_HALF.1);
+            }
+        }
+        Slot::Radar => {
+            if let Some(side) = size.side {
+                let max = (r.w * 3) / 2;
+                let side = side.min(max).max(RADAR_MIN);
+                (w, h) = (side, side);
+            }
+        }
+        Slot::Chat => {
+            if let Some(lines) = size.lines {
+                h = lines.clamp(CHAT_LINES.0, CHAT_LINES.1) * c.chat_line;
+            }
+            if let Some(width) = size.width {
+                w = width.min(c.screen.0).max(CHAT_WIDTH_MIN);
+            }
+        }
+        _ => {}
+    }
+    let turned = row && matches!(slot, Slot::Items | Slot::Weapons);
+    if turned {
+        (w, h) = (h, w);
+    }
+    (w, h, turned)
+}
+
+fn classic_rect(
+    slot: Slot,
+    c: &Classic,
+    how: Option<(&Option<Place>, &Size, bool)>,
+) -> (Rect, bool) {
+    let (sw, sh) = c.screen;
+    let r = c.rects[slot as usize];
+    let Some((place_at, size, row)) = how else {
+        return (r.on_screen(sw, sh), false);
+    };
+    let (w, h, turned) = sized(slot, c, size, row);
+    if let Some(p) = place_at {
+        return (place(*p, w, h, sw, sh), turned);
+    }
+    let home = slot.home();
+    let (hx, hy) = r.point(home);
+    let x = hx - [0, w / 2, w][home.col() as usize];
+    let y = hy - [0, h / 2, h][home.row() as usize];
+    (Rect::new(x, y, w, h).on_screen(sw, sh), turned)
+}
+
+fn panel_size(p: &Panel, size: Option<&Size>) -> (i32, i32) {
+    let w = size.and_then(|s| s.w).unwrap_or(p.w);
+    let h = size.and_then(|s| s.h).unwrap_or(p.h);
+    (w.min(p.max.0).max(p.min.0), h.min(p.max.1).max(p.min.1))
+}
+
+fn free(r: &Rect, taken: &[Rect]) -> bool {
+    !taken.iter().any(|t| r.overlaps(t))
+}
+
+fn slide(start: Rect, vertical: bool, taken: &[Rect], sw: i32, sh: i32) -> Option<Rect> {
+    let (at, len, lim) = if vertical {
+        (start.y, start.h, sh - start.h)
+    } else {
+        (start.x, start.w, sw - start.w)
+    };
+    let mut cands = vec![at];
+    for t in taken {
+        let (tp, tl) = if vertical { (t.y, t.h) } else { (t.x, t.w) };
+        cands.push(tp + tl + GAP);
+        cands.push(tp - len - GAP);
+    }
+    let mut cands: Vec<i32> = cands.into_iter().map(|c| c.clamp(0, lim)).collect();
+    cands.sort_by_key(|&c| ((c - at).abs(), c));
+    cands.dedup();
+    cands.into_iter().find_map(|c| {
+        let r = if vertical {
+            Rect::new(start.x, c, start.w, start.h)
+        } else {
+            Rect::new(c, start.y, start.w, start.h)
+        };
+        free(&r, taken).then_some(r)
+    })
+}
+
+/// Works out every slot, panel and request.
+pub fn resolve(c: &Classic, s: &State) -> Resolved {
+    let (sw, sh) = c.screen;
+    let mask = s.pack_slots.unwrap_or(u16::MAX);
+    let mut outcome = vec![
+        Outcome {
+            got: false,
+            why: None
+        };
+        s.claims.len()
+    ];
+    let mut slots = Vec::with_capacity(Slot::ALL.len());
+    for (bit, slot) in Slot::ALL.into_iter().enumerate() {
+        let mut idx: Vec<usize> = (0..s.claims.len())
+            .filter(|&i| s.claims[i].slot == slot)
+            .collect();
+        idx.sort_by_key(|&i| (s.claims[i].rank, i));
+        let placed = if let Some(pin) = s.pins.get(slot.name()) {
+            for &i in &idx {
+                outcome[i] = Outcome {
+                    got: false,
+                    why: Some(Why::Player),
+                };
+            }
+            let (rect, row) = classic_rect(slot, c, Some((&pin.place, &pin.size, pin.row)));
+            Placed {
+                rect,
+                shown: !pin.hidden,
+                by: By::Player,
+                draw: None,
+                row,
+                boxed: false,
+            }
+        } else {
+            let mut live = Vec::new();
+            for &i in &idx {
+                if !s.packs_on {
+                    outcome[i] = Outcome {
+                        got: false,
+                        why: Some(Why::PlayerOff),
+                    };
+                } else if mask >> bit & 1 == 0 {
+                    outcome[i] = Outcome {
+                        got: false,
+                        why: Some(Why::ZoneRule),
+                    };
+                } else {
+                    live.push(i);
+                }
+            }
+            if let Some(&win) = live.first() {
+                let cl = &s.claims[win];
+                outcome[win] = Outcome {
+                    got: true,
+                    why: None,
+                };
+                for &i in &live[1..] {
+                    outcome[i] = Outcome {
+                        got: false,
+                        why: Some(Why::lost_to(cl.rank)),
+                    };
+                }
+                let (rect, row) =
+                    classic_rect(slot, c, Some((&cl.how.place, &cl.how.size, cl.how.row)));
+                Placed {
+                    rect,
+                    shown: cl.how.draw != Draw::Hidden,
+                    by: By::Pack(cl.pack.clone()),
+                    draw: Some(cl.how.draw),
+                    row,
+                    boxed: false,
+                }
+            } else {
+                let (rect, _) = classic_rect(slot, c, None);
+                Placed {
+                    rect,
+                    shown: true,
+                    by: By::Classic,
+                    draw: None,
+                    row: false,
+                    boxed: false,
+                }
+            }
+        };
+        slots.push(placed);
+    }
+
+    let mut taken: Vec<Rect> = slots.iter().filter(|p| p.shown).map(|p| p.rect).collect();
+    let mut panels: Vec<Option<Placed>> = vec![None; s.panels.len()];
+    // The player's pins first: only kept on screen, never moved.
+    for (i, p) in s.panels.iter().enumerate() {
+        let Some(pin) = s.pins.get(&p.key()) else {
+            continue;
+        };
+        let (w, h) = panel_size(p, Some(&pin.size));
+        let rect = place(pin.place.unwrap_or(p.place), w, h, sw, sh);
+        if !pin.hidden {
+            taken.push(rect);
+        }
+        panels[i] = Some(Placed {
+            rect,
+            shown: !pin.hidden,
+            by: By::Player,
+            draw: None,
+            row: false,
+            boxed: p.boxed,
+        });
+    }
+    // Then each default, kept clear of what is placed.
+    let mut stacks: HashMap<(bool, bool), i32> = HashMap::new();
+    for (i, p) in s.panels.iter().enumerate() {
+        if panels[i].is_some() {
+            continue;
+        }
+        let (w, h) = panel_size(p, None);
+        let start = place(p.place, w, h, sw, sh);
+        let a = p.place.anchor;
+        let axes: &[bool] = match (a.row(), a.col()) {
+            (0 | 2, 1) => &[false],
+            (_, 0 | 2) if a.row() == 1 => &[true],
+            (1, 1) => &[true],
+            _ => &[true, false],
+        };
+        let mut rect = free(&start, &taken).then_some(start);
+        if rect.is_none() {
+            rect = axes.iter().find_map(|&v| slide(start, v, &taken, sw, sh));
+        }
+        let rect = rect.unwrap_or_else(|| {
+            let bottom = a.row() == 2;
+            let left = a.col() == 0;
+            let depth = stacks.entry((bottom, left)).or_insert(0);
+            let x = if left { 0 } else { sw - start.w };
+            let y = if bottom {
+                sh - start.h - *depth
+            } else {
+                *depth
+            };
+            *depth += start.h + GAP;
+            Rect::new(x, y, start.w, start.h).on_screen(sw, sh)
+        });
+        taken.push(rect);
+        panels[i] = Some(Placed {
+            rect,
+            shown: true,
+            by: By::Pack(p.pack.clone()),
+            draw: None,
+            row: false,
+            boxed: p.boxed,
+        });
+    }
+    Resolved {
+        slots,
+        panels: s
+            .panels
+            .iter()
+            .zip(panels)
+            .map(|(p, placed)| (p.key(), placed.expect("every panel is placed")))
+            .collect(),
+        claims: outcome,
+    }
+}
+
+/// An `on_hud_slot` call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub pack: String,
+    pub slot: Slot,
+    pub got: bool,
+    pub why: Option<Why>,
+}
+
+/// The `on_hud_slot` calls a change makes: for each claim in both states
+/// whose `got` changed, in the order of `now`'s claims.
+pub fn events(before: (&State, &Resolved), now: (&State, &Resolved)) -> Vec<Event> {
+    let was: HashMap<(&str, Slot), bool> = before
+        .0
+        .claims
+        .iter()
+        .zip(&before.1.claims)
+        .map(|(c, o)| ((c.pack.as_str(), c.slot), o.got))
+        .collect();
+    now.0
+        .claims
+        .iter()
+        .zip(&now.1.claims)
+        .filter_map(|(c, o)| {
+            let &got = was.get(&(c.pack.as_str(), c.slot))?;
+            (got != o.got).then(|| Event {
+                pack: c.pack.clone(),
+                slot: c.slot,
+                got: o.got,
+                why: o.why,
+            })
+        })
+        .collect()
+}
+
+/// The `ui.ref` names, in LVZ order.
+pub const REF_NAMES: [&str; 12] = [
+    "top_left",
+    "center",
+    "bottom_right",
+    "stat_box",
+    "specials_top",
+    "specials_bottom",
+    "energy_below",
+    "chat_top",
+    "radar",
+    "radar_text",
+    "weapons_top",
+    "weapons_bottom",
+];
+
+/// The `ui.ref` points, in [`REF_NAMES`] order, on the resolved slots.
+pub fn refs(c: &Classic, r: &Resolved) -> [(i32, i32); 12] {
+    use Anchor::*;
+    let (sw, sh) = c.screen;
+    let at = |slot: Slot, a: Anchor| r.slots[slot as usize].rect.point(a);
+    let (rx, ry) = at(Slot::Radar, TR);
+    [
+        (0, 0),
+        (sw / 2, sh / 2),
+        (sw, sh),
+        at(Slot::StatBox, BR),
+        at(Slot::Items, TR),
+        at(Slot::Items, BR),
+        at(Slot::EnergyBar, BC),
+        at(Slot::Chat, TL),
+        at(Slot::Radar, TL),
+        (rx + c.radar_text.0, ry + c.radar_text.1),
+        at(Slot::Weapons, TL),
+        at(Slot::Weapons, BL),
+    ]
+}
+
+/// `energy_below`'s `half_width`: the energy bar slot's `w / 2`, and 0
+/// while it is not shown.
+pub fn energy_half_width(r: &Resolved) -> i32 {
+    let bar = &r.slots[Slot::EnergyBar as usize];
+    if bar.shown { bar.rect.w / 2 } else { 0 }
+}

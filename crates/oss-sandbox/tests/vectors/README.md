@@ -63,3 +63,7 @@ subspace-extensions#217).
 The server module API vectors (`lua-server-api/`) are not vendored: the client
 has no server profile. All of it is synthetic test data made for the spec.
 Refresh by copying the same files again; `tests/vectors.rs` runs every case.
+
+`lua-client-api/hud-slots.json` (the client API page at 0.18.0: HUD slots and
+the `hud_slots` operation) is from spec commit `cb7266d`
+(subspace-extensions#195).
