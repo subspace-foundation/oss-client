@@ -1798,7 +1798,8 @@ mod tests {
     ///
     /// How long one round of that work takes depends on the machine and the
     /// build, so the rounds per call are calibrated first, on a copy of the
-    /// script with the backstop off, for calls of about 20 ms: each second
+    /// script with the backstop off, for calls of about 20 ms (and under 256
+    /// interrupts, so the per-call backstop is never consulted): each second
     /// then takes several calls to pass 250 ms, on a fast machine or a slow
     /// one.
     #[test]
@@ -1837,7 +1838,17 @@ mod tests {
             round < Duration::from_millis(100),
             "one round takes {round:?}: too slow to make several calls in 250 ms"
         );
-        let rounds = (Duration::from_millis(20).as_nanos() / round.as_nanos()).clamp(1, 1000);
+        // and calls that stay under 256 interrupts, where the per-call
+        // backstop first reads the clock, as the fixed 16 rounds did
+        let interrupts = |rounds: f64, probe: &mut Script<Common>| {
+            let before = probe.instructions();
+            assert!(probe.call("f", &n(rounds), 0).result.is_ok());
+            u128::from(probe.instructions() - before)
+        };
+        let one = interrupts(1.0, &mut probe);
+        let per_round = interrupts(2.0, &mut probe).saturating_sub(one).max(1);
+        let most = (255 - one.min(255)) / per_round + 1;
+        let rounds = (Duration::from_millis(20).as_nanos() / round.as_nanos()).clamp(1, most);
 
         let (mut s, load) = Script::load(Common, source, BTreeMap::new(), Limits::default(), 0);
         assert!(load.result.is_ok(), "{load:?}");
