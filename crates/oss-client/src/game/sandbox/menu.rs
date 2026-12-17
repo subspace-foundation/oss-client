@@ -684,10 +684,12 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
 #[cfg(test)]
 mod tests {
     use super::{
-        FREE_LETTERS, MENU_HALF, MenuChoice, MenuRow, PackRow, SHIP_COLUMN, SHIP_ROWS, Spot,
-        flip_display, may_leave, menu_choice, menu_columns, menu_height, menu_keys, menu_row_y,
-        menu_rows_fit, on_off, pack_rows,
+        FREE_LETTERS, MenuChoice, MenuRow, PackRow, SHIP_COLUMN, SHIP_ROWS, Spot, flip_display,
+        may_leave, menu_choice, menu_columns, menu_height, menu_keys, menu_rows_fit, on_off,
+        pack_rows,
     };
+    #[cfg(feature = "scripts")]
+    use super::{MENU_HALF, menu_row_y};
     use crate::config::Display;
     use crate::game::input::{Action, InputState, Stroke};
     use crate::game::sandbox::Sandbox;
@@ -1214,6 +1216,7 @@ mod tests {
 
     /// `n` running packs, `example.p00` up, each printing which it is when
     /// its menu key reaches it, and the Esc menu up.
+    #[cfg(feature = "scripts")]
     fn crowded_menu_up(n: usize) -> (Sandbox, InputState) {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/bots");
         let base = oss_session::pack::load_local(&dir).expect("a pack to start from");
@@ -1246,6 +1249,7 @@ mod tests {
         (s, input)
     }
 
+    #[cfg(feature = "scripts")]
     fn opened(s: &Sandbox) -> Vec<String> {
         s.pack_host
             .console_text()
@@ -1259,6 +1263,7 @@ mod tests {
     /// the key column, five under Spectator and "+4 more (P)". Found from
     /// where [`Sandbox::draw_menu`] draws it, so a click there tests that the
     /// clickable rows match the drawn ones.
+    #[cfg(feature = "scripts")]
     fn drawn_at(s: &mut Sandbox, text: &str) -> (f32, f32) {
         let m = s.lay_out_menu(640.0, 240.0);
         let i = m
@@ -1272,6 +1277,7 @@ mod tests {
 
     /// #428: a pack moved under Spectator still opens by a click on its row
     /// and by its letter.
+    #[cfg(feature = "scripts")]
     #[test]
     fn a_pack_under_spectator_opens_by_click_and_by_key() {
         let (mut s, mut input) = crowded_menu_up(12);
@@ -1307,6 +1313,7 @@ mod tests {
 
     /// #428: "+N more (P)" opens the packs menu, by a click and by P, and
     /// no pack hears it.
+    #[cfg(feature = "scripts")]
     #[test]
     fn plus_more_opens_the_packs_menu_by_click_and_by_key() {
         let p = Spot::Key(Stroke::press(KeyCode::KeyP).typing('p'));
