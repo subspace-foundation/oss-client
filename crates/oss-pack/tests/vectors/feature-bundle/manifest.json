@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "feature-bundle",
-  "spec_version": "0.4.0",
+  "spec_version": "0.10.0",
   "description": "Parsing feature.toml (parse_feature).",
   "cases": [
     {
@@ -387,12 +387,184 @@
           "valid": false,
           "code": "invalid_id",
           "where": "id",
-          "message": "id \"Example.Beacon\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+          "message": "id \"Example.Beacon\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
         }
       },
       "tags": [
         "negative"
       ]
+    },
+    {
+      "id": "id-dot",
+      "description": "id cannot be \".\".",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \".\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_id",
+          "where": "id",
+          "message": "id \".\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-double-dot",
+      "description": "id cannot be \"..\".",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"..\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_id",
+          "where": "id",
+          "message": "id \"..\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-dot-x",
+      "description": "id cannot be \".x\".",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \".x\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_id",
+          "where": "id",
+          "message": "id \".x\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-hidden",
+      "description": "id cannot be \".hidden\".",
+      "section": "manifest-problems",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \".hidden\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_id",
+          "where": "id",
+          "message": "id \".hidden\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-internal-dot",
+      "description": "id may be \"a.b\".",
+      "section": "pack-only-bundles",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"a.b\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"x.\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "a.b",
+            "version": "0.2.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": {
+              "id": "x.",
+              "version": "0.2.0",
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": null,
+              "client_api": ">=0.14",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": null
+          }
+        }
+      }
+    },
+    {
+      "id": "id-trailing-dot",
+      "description": "id may be \"x.\".",
+      "section": "pack-only-bundles",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"x.\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"a.b\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n\n[requires]\nclient_api = \">=0.14\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "feature": {
+            "id": "x.",
+            "version": "0.2.0",
+            "name": "Beacon run",
+            "summary": "Carry the beacon through every gate before time runs out.",
+            "license": "MIT",
+            "authors": [],
+            "homepage": null,
+            "module": null,
+            "pack": {
+              "id": "a.b",
+              "version": "0.2.0",
+              "sha256": "abababababababababababababababababababababababababababababababab",
+              "cosmetic": false
+            },
+            "requires": {
+              "server_api": null,
+              "client_api": ">=0.14",
+              "server": [],
+              "features": []
+            },
+            "uses": {
+              "ledger": null,
+              "store": "none",
+              "scope": [
+                "zone",
+                "arena"
+              ]
+            },
+            "migrate": {},
+            "owner": null
+          }
+        }
+      }
     },
     {
       "id": "invalid-version",
@@ -567,7 +739,87 @@
           "valid": false,
           "code": "invalid_id",
           "where": "pack.id",
-          "message": "pack.id \"beacon hud\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+          "message": "pack.id \"beacon hud\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-id-dot",
+      "description": "pack.id cannot be \".\".",
+      "section": "the-pack",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \".\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_id",
+          "where": "pack.id",
+          "message": "pack.id \".\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-id-double-dot",
+      "description": "pack.id cannot be \"..\".",
+      "section": "the-pack",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \"..\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_id",
+          "where": "pack.id",
+          "message": "pack.id \"..\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-id-dot-x",
+      "description": "pack.id cannot be \".x\".",
+      "section": "the-pack",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \".x\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_id",
+          "where": "pack.id",
+          "message": "pack.id \".x\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-id-hidden",
+      "description": "pack.id cannot be \".hidden\".",
+      "section": "the-pack",
+      "op": "parse_feature",
+      "input": {
+        "feature_toml": "id = \"example.beacon-run\"\nversion = \"0.2.0\"\nname = \"Beacon run\"\nsummary = \"Carry the beacon through every gate before time runs out.\"\nlicense = \"MIT\"\npack = { id = \".hidden\", version = \"0.2.0\", sha256 = \"abababababababababababababababababababababababababababababababab\" }\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_id",
+          "where": "pack.id",
+          "message": "pack.id \".hidden\" is not a valid id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
         }
       },
       "tags": [

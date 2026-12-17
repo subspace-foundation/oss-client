@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "pack-format",
-  "spec_version": "0.3.0",
+  "spec_version": "0.6.0",
   "description": "Validating pack archives, including hostile ones.",
   "cases": [
     {
@@ -601,7 +601,7 @@
           "valid": false,
           "code": "invalid_pack_id",
           "where": "pack_id",
-          "message": "pack_id \"Voice Menu!\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+          "message": "pack_id \"Voice Menu!\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
         }
       },
       "tags": [
