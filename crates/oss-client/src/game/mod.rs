@@ -16,6 +16,7 @@ pub mod intro;
 pub mod lighting;
 pub mod lobby;
 pub mod login;
+pub mod look_page;
 pub mod lvz;
 pub mod netgraph;
 pub mod online;
