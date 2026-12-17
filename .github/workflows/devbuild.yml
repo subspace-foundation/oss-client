@@ -11,8 +11,8 @@ name: Dev build
 # repository's public tag list before anyone meant to announce one.
 #
 # This workflow therefore takes no tag, makes no tag, and makes no release. It
-# builds the same three platforms and uploads the result as a GitHub Actions
-# *artifact*, which lives on that run's own page and expires.
+# builds Linux, Windows and macOS arm64 and uploads the result as a GitHub
+# Actions *artifact*, which lives on that run's own page and expires.
 #
 # Be clear about what that does and does not buy, because it is easy to assume
 # more. THIS REPOSITORY IS PUBLIC, so an artifact here is NOT private: anyone
@@ -101,8 +101,12 @@ name: Dev build
 #   * `--locked` is on the cargo invocation, as in release.yml, so the committed
 #     Cargo.lock is what gets built.
 #
-# Platform coverage, stated with its gaps. Same three runners as ci.yml and
-# release.yml, with the same caveats:
+# Platform coverage, stated with its gaps. This builds on ubuntu-24.04,
+# windows-latest and macos-latest (arm64). release.yml builds on ubuntu-22.04,
+# windows-latest, macos-latest and macos-15-intel; ci.yml tests on
+# ubuntu-24.04, windows-latest, macos-26-intel and ubuntu-24.04-arm, so the
+# arm64 macOS build's tests do not run natively anywhere; release.yml's
+# `--version` run is its only native check (#502).
 #
 #   * Linux x86-64, Windows x86-64 and macOS arm64, built on the host runner.
 #     Nothing is cross-compiled.
