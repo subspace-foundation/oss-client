@@ -879,9 +879,9 @@ impl Online {
         use oss_proto::common::chat_type;
         if let SessionEvent::Chat { kind, text, .. } = ev
             && matches!(*kind, chat_type::ARENA | chat_type::SERVER_ERROR)
-            && !text.trim().is_empty()
+            && let Some(line) = error_line(text)
         {
-            self.zone_said = Some(text.trim().to_string());
+            self.zone_said = Some(line);
         }
         self.early_chat.push(ev.clone());
     }
@@ -1140,6 +1140,36 @@ fn cap_max_datagram(
     caps
 }
 
+/// The most characters of a zone's line shown in an error.
+const ERROR_LINE_CHARS: usize = 200;
+
+/// A zone's chat line made fit to show in an error, or `None` when nothing is
+/// left. It comes off the wire, so it may hold anything up to a full packet:
+/// control and direction-override characters are dropped, runs of whitespace
+/// become one space, and a line over [`ERROR_LINE_CHARS`] is cut on a
+/// character boundary and ends in an ellipsis.
+fn error_line(text: &str) -> Option<String> {
+    let kept: String = text
+        .chars()
+        .filter(|&c| {
+            c.is_whitespace()
+                || !(c.is_control()
+                    || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        })
+        .collect();
+    let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() <= ERROR_LINE_CHARS {
+        return Some(line);
+    }
+    let mut cut: String = line.chars().take(ERROR_LINE_CHARS - 1).collect();
+    cut.truncate(cut.trim_end().len());
+    cut.push('…');
+    Some(cut)
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1275,6 +1305,47 @@ mod tests {
             net.error.as_deref(),
             Some("No account named 'Ada' on this zone."),
             "an earlier error wins"
+        );
+    }
+
+    /// The zone's line comes off the wire, so it is made fit to show before
+    /// it reaches an error: control and direction-override characters go,
+    /// whitespace runs (newlines included) become one space, and a line of up
+    /// to a full packet is cut to 200 characters on a character boundary.
+    #[test]
+    fn the_zone_line_is_cleaned_and_capped() {
+        use oss_proto::common::chat_type;
+        use oss_session::Reason;
+        let mut net = Online::detached(Session::new(SessionConfig::default(), 0, 1));
+        net.hold_chat(&chat(
+            chat_type::ARENA,
+            "No\u{1b}[31m arena\r\nfor\tyou\u{0}\u{7}.\u{202e}gnissim\u{202c}  ",
+        ));
+        assert_eq!(
+            net.closed_error(Reason::Remote),
+            "The zone closed the connection. Its last message: \"No[31m arena for you.gnissim\""
+        );
+
+        let mut net = Online::detached(Session::new(SessionConfig::default(), 0, 1));
+        net.hold_chat(&chat(chat_type::ARENA, "\u{1b}\u{7}\r\n"));
+        assert!(net.zone_said.is_none(), "nothing left to show");
+
+        // Multi-byte characters, so a cut on a byte count would split one.
+        let long = "é".repeat(150) + &"x".repeat(450);
+        let mut net = Online::detached(Session::new(SessionConfig::default(), 0, 1));
+        net.hold_chat(&chat(chat_type::SERVER_ERROR, &long));
+        let said = net.zone_said.clone().unwrap();
+        assert_eq!(said.chars().count(), 200);
+        assert!(said.starts_with(&"é".repeat(150)));
+        assert!(said.ends_with('…'));
+        assert_eq!(
+            net.closed_error(Reason::Remote),
+            format!("The zone closed the connection. Its last message: \"{said}\"")
+        );
+        let exactly = "y".repeat(200);
+        assert_eq!(
+            super::error_line(&exactly).as_deref(),
+            Some(exactly.as_str())
         );
     }
 
