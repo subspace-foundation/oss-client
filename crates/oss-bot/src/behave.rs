@@ -23,7 +23,7 @@ pub const MAX_WAYPOINTS: usize = 64;
 pub const WAYPOINT_REACHED: f64 = 64.0;
 /// Closer than this to its target, a chasing bot stops thrusting, so it does not ram it.
 pub const CHASE_CLOSE: f64 = 160.0;
-/// The bot fires when its target is nearer than this and in front of it.
+/// Range for scripted pilots and brains without weapon settings.
 pub const FIRE_RANGE: f64 = 640.0;
 /// Within this of the heading it wants (in turns), the bot stops turning. A ship turns in
 /// steps of 1/40 of a turn, so a finer tolerance would only make it waver.
@@ -32,11 +32,6 @@ pub const AIMED: f64 = 1.0 / 40.0;
 pub const THRUST_ARC: f64 = 1.0 / 8.0;
 /// Slower than this (pixels per second), a guarding bot at rest in its region stops braking.
 pub const AT_REST: f64 = 40.0;
-/// The fastest a bot means to fly, in pixels per second (the ship's own top speed may be lower).
-pub const CRUISE: f64 = 400.0;
-/// Nearing where it is going, a bot means to fly this many pixels per second for each pixel
-/// left, so it slows down and stops there.
-pub const ARRIVE_RATE: f64 = 1.0;
 /// The furthest ahead a chasing bot leads its target, in seconds: past this the target's
 /// course is a guess.
 pub const MAX_LEAD_S: f64 = 2.0;
@@ -115,6 +110,25 @@ pub struct Me {
 }
 
 impl Me {
+    fn cruise(&self) -> f64 {
+        // Leave 2% of MaximumSpeed in reserve for manoeuvring.
+        let maximum = self.burner_speed.max(self.top_speed);
+        if maximum > 0.0 { maximum * 0.98 } else { 400.0 }
+    }
+
+    fn matched(&self) -> f64 {
+        MATCHED.min(self.cruise() * 0.02)
+    }
+
+    fn arrival_speed(&self, left: f64) -> f64 {
+        let speed = if self.thrust > 0.0 {
+            (2.0 * self.thrust * left).sqrt()
+        } else {
+            left
+        };
+        speed.min(self.cruise())
+    }
+
     /// What a brain sees of its own ship, on team `freq`, with its ship's `settings` (the
     /// arena's, for its kind of ship).
     pub fn from_ship(ship: &oss_sim::Ship, settings: &oss_sim::ShipSettings, freq: i16) -> Self {
@@ -229,6 +243,7 @@ pub struct Brain {
     /// Its ship's weapons and how it aims them. Without them it fires
     /// straight at an enemy in front of it.
     arms: Option<(Arms, Aim)>,
+    fire_range: f64,
     /// Ticks since its aim error was last drawn.
     since_draw: u32,
     /// Its goals ([`crate::goals`]); without them it keeps to its behaviour.
@@ -319,6 +334,7 @@ impl Brain {
             next: 0,
             region,
             arms: None,
+            fire_range: FIRE_RANGE,
             since_draw: 0,
             goals: None,
             map: None,
@@ -560,11 +576,14 @@ impl Brain {
     /// ship's `arms`; `seed` draws its aim errors.
     pub fn with_arms(mut self, arms: Arms, knobs: AimKnobs, seed: u32) -> Self {
         self.arms = Some((arms, Aim::new(knobs, seed)));
+        self.set_arms(arms);
         self
     }
 
     /// Updates its ship's weapons (after a ship change or a prize).
     pub fn set_arms(&mut self, arms: Arms) {
+        // Leave a tenth of the range for errors in the target's motion.
+        self.fire_range = arms.gun.map_or(0.0, |gun| gun.speed * gun.life_s * 0.9);
         if let Some((a, _)) = &mut self.arms {
             *a = arms;
         }
@@ -573,25 +592,42 @@ impl Brain {
     /// Fight `e`: with arms, lead aim and discipline; without, today's aim.
     fn attack(&mut self, me: &Me, e: &Other) -> ShipInput {
         let Some((arms, aim)) = &mut self.arms else {
-            return attack(me, e, self.keeps_back());
+            return attack(me, e, self.keeps_back(), self.fire_range);
         };
-        let f = fire(me, e, arms, &aim.knobs, aim.error(), self.map.as_deref());
+        let dist = distance(me, e.x, e.y);
+        let available = arms_in_range(*arms, dist, self.fire_range);
+        let f = fire(
+            me,
+            e,
+            &available,
+            &aim.knobs,
+            aim.error(),
+            self.map.as_deref(),
+        );
         let reserve = aim.knobs.reserve;
+        let lead = aim.knobs.lead;
         let keeps = self.keeps_back();
         let (ix, iy) = intercept(me, e);
-        let (wx, wy) = hold_range(me, e, ix, iy, keeps);
+        let keep = fighting_distance(me, e, keeps, self.fire_range);
+        let (wx, wy) = hold_range(me, e, ix, iy, keep);
         let (wx, wy) = match self.map.as_deref() {
             Some(map) => clear_of_walls(me, map, wx, wy),
             None => (wx, wy),
         };
-        let mut input = match f.heading {
+        // With partial lead a fast target can pull away while we turn to aim.
+        // Close first if the unaccounted motion in one second exceeds our radius.
+        let speed = e.vx.hypot(e.vy);
+        let distant = speed >= me.cruise()
+            && speed * (1.0 - lead) > f64::from(me.radius)
+            && dist > self.fire_range * 0.5;
+        let mut input = match f.heading.filter(|_| !distant || f.gun || f.bomb) {
             // A shot can reach it: aim first, and thrust (forward or back)
             // only when facing along the way it needs to change course anyway:
             // backing off, in reverse, keeps its aim.
             Some(heading) => facing(me, heading, wx, wy),
             None => fly_at(me, wx, wy, Some(bearing(me, e.x, e.y))),
         };
-        input.afterburner = input.forward && burns(me, e, reserve);
+        input.afterburner = input.forward && burns(me, e, reserve, self.fire_range);
         input.gun = f.gun;
         input.bomb = f.bomb;
         self.fired(f.gun || f.bomb);
@@ -606,11 +642,14 @@ impl Brain {
     ) -> (bool, bool) {
         let Some((arms, aim)) = &mut self.arms else {
             let mut enemies = enemies;
-            return (enemies.any(|e| in_sights(me, e)), false);
+            return (enemies.any(|e| in_sights(me, e, self.fire_range)), false);
         };
         let map = self.map.as_deref();
         let f = enemies
-            .map(|e| fire(me, e, arms, &aim.knobs, aim.error(), map))
+            .map(|e| {
+                let available = arms_in_range(*arms, distance(me, e.x, e.y), self.fire_range);
+                fire(me, e, &available, &aim.knobs, aim.error(), map)
+            })
             .find(|f| f.gun || f.bomb)
             .unwrap_or_default();
         self.fired(f.gun || f.bomb);
@@ -749,18 +788,17 @@ impl Brain {
                 // The retreat point is picked for the room to fly to it, so
                 // it is not routed: a route there, round walls, kept it in
                 // the fight longer in the bench.
-                let Some(e) = nearest(me, enemies.iter()).copied() else {
-                    return Some(go_to(me, x, y, 0.0));
-                };
-                // It backs away facing the nearest enemy, so it can turn
-                // its guns on it, and holds fire, to recharge.
-                let mut i = self.attack(me, &e);
-                let (cx, cy) = ((x - me.x) - me.vx, (y - me.y) - me.vy);
-                let along = (cx.atan2(-cy) / std::f64::consts::TAU).rem_euclid(1.0);
-                i.forward = turn(me.heading, along).abs() < THRUST_ARC;
-                i.backward = turn(me.heading, along + 0.5).abs() < 0.25;
-                i.gun = false;
-                i.bomb = false;
+                // Keep the guns quiet while recharging. Reverse when that
+                // takes less turning than thrusting forwards.
+                let (wx, wy) = towards(me, x, y, 0.0);
+                let (cx, cy) = (wx - me.vx, wy - me.vy);
+                let along = cx.atan2(-cy) / std::f64::consts::TAU;
+                let reverse = turn(me.heading, along).abs() > 0.25;
+                let heading = if reverse { along + 0.5 } else { along };
+                let mut i = face(me, heading, cx.hypot(cy) >= me.matched());
+                if reverse {
+                    std::mem::swap(&mut i.forward, &mut i.backward);
+                }
                 Some(i)
             }
             Goal::Reposition(pid) => {
@@ -982,7 +1020,7 @@ fn face(me: &Me, heading: f64, thrust: bool) -> ShipInput {
 /// the two are near enough, it turns to face `settled` (or stays as it is) and does not thrust.
 fn fly_at(me: &Me, wx: f64, wy: f64, settled: Option<f64>) -> ShipInput {
     let (cx, cy) = (wx - me.vx, wy - me.vy);
-    if cx.hypot(cy) < MATCHED {
+    if cx.hypot(cy) < me.matched() {
         return match settled {
             Some(h) => face(me, h, false),
             None => ShipInput::default(),
@@ -993,26 +1031,53 @@ fn fly_at(me: &Me, wx: f64, wy: f64, settled: Option<f64>) -> ShipInput {
 }
 
 /// The velocity that takes the bot to a point and stops it `stop` pixels short: towards it, at
-/// most [`CRUISE`], slower as it nears.
+/// most cruise speed, slower as it nears.
 fn towards(me: &Me, x: f64, y: f64, stop: f64) -> (f64, f64) {
     let dist = distance(me, x, y);
     let left = (dist - stop).max(0.0);
     if dist < 1.0 {
         return (0.0, 0.0);
     }
-    let speed = (left * ARRIVE_RATE).min(CRUISE);
+    let speed = me.arrival_speed(left);
     ((x - me.x) / dist * speed, (y - me.y) / dist * speed)
 }
 
 /// Fly to a point.
 fn go_to(me: &Me, x: f64, y: f64, stop: f64) -> ShipInput {
-    let (wx, wy) = towards(me, x, y, stop);
+    // Stop a ship radius short, allowing two ticks to engage reverse thrust.
+    let speed = me.vx.hypot(me.vy);
+    let (wx, wy) = towards(me, x, y, stop + f64::from(me.radius) + speed * 0.02);
+    let (dx, dy) = (me.vx - wx, me.vy - wy);
+    let heading = dx.atan2(-dy) / std::f64::consts::TAU;
+    // When already lined up, match to within half a tick of thrust.
+    if me.thrust > 0.0 && dx.hypot(dy) > me.thrust * 0.005 {
+        if turn(me.heading, heading).abs() <= AIMED {
+            return ShipInput {
+                backward: true,
+                ..Default::default()
+            };
+        }
+        if turn(me.heading, heading + 0.5).abs() <= AIMED {
+            return ShipInput {
+                forward: true,
+                ..Default::default()
+            };
+        }
+    }
     fly_at(me, wx, wy, Some(bearing(me, x, y)))
 }
 
+/// Leave bombs available when a target is beyond gun range.
+fn arms_in_range(mut arms: Arms, dist: f64, range: f64) -> Arms {
+    if dist >= range {
+        arms.gun = None;
+    }
+    arms
+}
+
 /// Whether an enemy is in range and the bot faces it.
-fn in_sights(me: &Me, e: &Other) -> bool {
-    distance(me, e.x, e.y) < FIRE_RANGE && turn(me.heading, bearing(me, e.x, e.y)).abs() <= AIMED
+fn in_sights(me: &Me, e: &Other, range: f64) -> bool {
+    distance(me, e.x, e.y) < range && turn(me.heading, bearing(me, e.x, e.y)).abs() <= AIMED
 }
 
 /// Where to fly to catch an enemy: where it will be when the bot gets there, flying at its
@@ -1031,14 +1096,18 @@ fn intercept(me: &Me, e: &Other) -> (f64, f64) {
     let own = if me.top_speed > 0.0 {
         me.top_speed
     } else {
-        CRUISE
+        me.cruise()
     };
-    let t = (dist / (own + speed)).min(MAX_LEAD_S);
+    // A fleeing ship adds to the time to catch it. Cut across its turn.
+    let approach = if towards_me < 0.0 {
+        (me.cruise() + towards_me).max(1.0)
+    } else {
+        own + speed
+    };
+    let t = (dist / approach).min(MAX_LEAD_S);
+    let (dx, dy, _, _) = crate::aim::arc(e.vx, e.vy, e.turn, t);
     let edge = f64::from(MAP_PIXELS - 1);
-    (
-        (e.x + e.vx * t).clamp(0.0, edge),
-        (e.y + e.vy * t).clamp(0.0, edge),
-    )
+    ((e.x + dx).clamp(0.0, edge), (e.y + dy).clamp(0.0, edge))
 }
 
 /// Turn to `heading`, and thrust (forward or back) only when facing along the way it needs to
@@ -1046,7 +1115,7 @@ fn intercept(me: &Me, e: &Other) -> (f64, f64) {
 fn facing(me: &Me, heading: f64, wx: f64, wy: f64) -> ShipInput {
     let (cx, cy) = (wx - me.vx, wy - me.vy);
     let along = (cx.atan2(-cy) / std::f64::consts::TAU).rem_euclid(1.0);
-    let needed = cx.hypot(cy) >= MATCHED;
+    let needed = cx.hypot(cy) >= me.matched();
     let mut i = face(me, heading, false);
     i.forward = needed && turn(heading, along).abs() < THRUST_ARC;
     i.backward = needed && turn(heading, along + 0.5).abs() < THRUST_ARC;
@@ -1059,10 +1128,10 @@ fn closing_speed(me: &Me, e: &Other) -> f64 {
     ((me.vx - e.vx) * (e.x - me.x) + (me.vy - e.vy) * (e.y - me.y)) / dist
 }
 
-/// How far from `e` a bot fights: [`CHASE_CLOSE`], plus the distance it needs to brake from
+/// Fight at a quarter of gun range up to [`CHASE_CLOSE`], plus room to brake from
 /// the speed they close at, plus up to [`LOW_ENERGY_ROOM`] as its energy runs out below its
 /// `reserve` (a share of its maximum).
-fn fighting_distance(me: &Me, e: &Other, reserve: f64) -> f64 {
+fn fighting_distance(me: &Me, e: &Other, reserve: f64, range: f64) -> f64 {
     let closing = closing_speed(me, e);
     let braking = if me.thrust > 0.0 && closing > 0.0 {
         closing * closing / (2.0 * me.thrust)
@@ -1074,13 +1143,12 @@ fn fighting_distance(me: &Me, e: &Other, reserve: f64) -> f64 {
     } else {
         0.0
     };
-    CHASE_CLOSE + braking + spent * LOW_ENERGY_ROOM
+    (range * 0.25).min(CHASE_CLOSE) + braking + spent * LOW_ENERGY_ROOM
 }
 
 /// The velocity that fights `e` from its fighting distance, flying at `(x, y)` (where it is
 /// headed): closer in when further, and backing off when nearer while they still close.
-fn hold_range(me: &Me, e: &Other, x: f64, y: f64, reserve: f64) -> (f64, f64) {
-    let keep = fighting_distance(me, e, reserve);
+fn hold_range(me: &Me, e: &Other, x: f64, y: f64, keep: f64) -> (f64, f64) {
     let dist = distance(me, x, y);
     if dist < 1.0 {
         return (0.0, 0.0);
@@ -1088,7 +1156,7 @@ fn hold_range(me: &Me, e: &Other, x: f64, y: f64, reserve: f64) -> (f64, f64) {
     if dist >= keep || closing_speed(me, e) <= 0.0 {
         return towards(me, x, y, keep);
     }
-    let speed = ((dist - keep) * ARRIVE_RATE).max(-CRUISE);
+    let speed = -me.arrival_speed(keep - dist);
     ((x - me.x) / dist * speed, (y - me.y) / dist * speed)
 }
 
@@ -1121,9 +1189,9 @@ fn clear_of_walls(me: &Me, map: &TileMap, wx: f64, wy: f64) -> (f64, f64) {
 /// Whether a bot chasing `e` afterburns: when it is out of range and getting away, the
 /// afterburner is faster than the ship, and the bot has energy to spare over its `reserve`
 /// (a share of its maximum).
-fn burns(me: &Me, e: &Other, reserve: f64) -> bool {
+fn burns(me: &Me, e: &Other, reserve: f64, range: f64) -> bool {
     let dist = distance(me, e.x, e.y);
-    if dist <= FIRE_RANGE || me.burner_speed <= me.top_speed || me.max_energy <= 0.0 {
+    if dist <= range || me.burner_speed <= me.top_speed || me.max_energy <= 0.0 {
         return false;
     }
     let opening = ((e.vx - me.vx) * (e.x - me.x) + (e.vy - me.vy) * (e.y - me.y)) / dist;
@@ -1132,19 +1200,20 @@ fn burns(me: &Me, e: &Other, reserve: f64) -> bool {
 
 /// Close on an enemy, and fire when it is in front and in range, keeping back `keeps` of its
 /// energy ([`fighting_distance`]).
-fn attack(me: &Me, e: &Other, keeps: f64) -> ShipInput {
+fn attack(me: &Me, e: &Other, keeps: f64, range: f64) -> ShipInput {
     let heading = bearing(me, e.x, e.y);
     let (ix, iy) = intercept(me, e);
-    let (wx, wy) = hold_range(me, e, ix, iy, keeps);
+    let keep = fighting_distance(me, e, keeps, range);
+    let (wx, wy) = hold_range(me, e, ix, iy, keep);
     // Inside its fighting distance it keeps facing the enemy (backing off in
     // reverse); further out it turns to fly where it needs to.
-    let mut input = if distance(me, e.x, e.y) < fighting_distance(me, e, keeps) {
+    let mut input = if distance(me, e.x, e.y) < keep {
         facing(me, heading, wx, wy)
     } else {
         fly_at(me, wx, wy, Some(heading))
     };
-    input.afterburner = input.forward && burns(me, e, DEFAULT_RESERVE);
-    input.gun = in_sights(me, e);
+    input.afterburner = input.forward && burns(me, e, DEFAULT_RESERVE, range);
+    input.gun = in_sights(me, e, range);
     input
 }
 
@@ -1175,6 +1244,50 @@ mod tests {
             burner_speed: 0.0,
             thrust: 0.0,
             radius: 14,
+        }
+    }
+
+    #[test]
+    fn each_ship_cruises_fires_and_brakes_by_its_settings() {
+        use oss_sim::{ArenaSettings, Pos, Vel, World};
+
+        for kind in 0..8 {
+            let mut settings = ArenaSettings::sandbox();
+            let n = u32::from(kind);
+            settings.ships[kind as usize].maximum_speed = 4000 + 100 * n;
+            settings.ships[kind as usize].bullet_speed = 5000 + 100 * n;
+            settings.bullet_alive_time = 200 + n;
+            let mut world = World::new(TileMap::empty(), settings, 1);
+            world.add_ship(1, kind, 0);
+            let k = f64::from(kind);
+            let start = Me::in_world(&world, 0, 0);
+            assert_eq!(start.cruise(), (400.0 + 10.0 * k) * 0.98);
+            let ship = &mut world.ships[0];
+            ship.pos = Pos::from_pixels(8000, 8000);
+            ship.rotation = 10_000;
+            ship.stats.thrust = 17 + n;
+            ship.stats.speed = 4000 + 100 * n;
+            ship.vel = Vel::from_wire(ship.stats.speed as i32, 0);
+            let at = Me::in_world(&world, 0, 0);
+            assert_eq!(towards(&at, 15000.0, 8000.0, 0.0).0, at.top_speed * 0.98);
+            assert_eq!(at.arrival_speed(1.0), (2.0 * at.thrust).sqrt());
+
+            let mut brain = Brain::new(Behaviour::Chase, None).unwrap();
+            brain.set_arms(Arms::new(&world.settings, kind, 1, 0));
+            let range = (500.0 + 10.0 * k) * (2.0 + 0.01 * k) * 0.9;
+            for offset in [-1.0, 1.0] {
+                let target = enemy(2, at.x + range + offset, at.y);
+                assert_eq!(brain.attack(&at, &target).gun, offset < 0.0);
+            }
+
+            for _ in 0..1000 {
+                let at = Me::in_world(&world, 0, 0);
+                assert!(at.x <= 9200.0, "ship {kind} overshot: {at:?}");
+                world.step(&[go_to(&at, 9200.0, 8000.0, 0.0)]);
+            }
+            let at = Me::in_world(&world, 0, 0);
+            assert!(distance(&at, 9200.0, 8000.0) < WAYPOINT_REACHED, "{at:?}");
+            assert!(at.vx.hypot(at.vy) < AT_REST, "{at:?}");
         }
     }
 
@@ -1279,6 +1392,7 @@ mod tests {
                 ..enemy(1, 1000.0, 1000.0)
             },
             DEFAULT_RESERVE,
+            FIRE_RANGE,
         );
         assert!(i.right && !i.left, "{i:?}");
     }
@@ -1295,15 +1409,18 @@ mod tests {
             vy: 300.0,
             ..enemy(1, 1000.0, 1850.0)
         };
-        assert!(fighting_distance(&at, &coming, DEFAULT_RESERVE) > 400.0);
-        let i = attack(&at, &coming, DEFAULT_RESERVE);
+        assert!(fighting_distance(&at, &coming, DEFAULT_RESERVE, FIRE_RANGE) > 400.0);
+        let i = attack(&at, &coming, DEFAULT_RESERVE, FIRE_RANGE);
         assert!(i.backward && !i.forward, "{i:?}");
         assert!(!i.left && !i.right, "it keeps facing it: {i:?}");
         assert!(i.gun, "{i:?}");
         // The same enemy at rest is held at CHASE_CLOSE: no backing off from it.
         let still = enemy(1, 1000.0, 1850.0);
-        assert_eq!(fighting_distance(&at, &still, DEFAULT_RESERVE), CHASE_CLOSE);
-        assert!(!attack(&at, &still, DEFAULT_RESERVE).backward);
+        assert_eq!(
+            fighting_distance(&at, &still, DEFAULT_RESERVE, FIRE_RANGE),
+            CHASE_CLOSE
+        );
+        assert!(!attack(&at, &still, DEFAULT_RESERVE, FIRE_RANGE).backward);
     }
 
     #[test]
@@ -1322,13 +1439,13 @@ mod tests {
             energy: 0.0,
             ..full
         };
-        let d = |m: &Me| fighting_distance(m, &e, DEFAULT_RESERVE);
+        let d = |m: &Me| fighting_distance(m, &e, DEFAULT_RESERVE, FIRE_RANGE);
         assert_eq!(d(&full), CHASE_CLOSE);
         assert_eq!(d(&at_reserve), CHASE_CLOSE);
         assert!(d(&low) > CHASE_CLOSE && d(&low) < d(&empty), "{}", d(&low));
         assert_eq!(d(&empty), CHASE_CLOSE + LOW_ENERGY_ROOM);
         // Keeping nothing back (a brain without goals), it fights as close at any energy.
-        assert_eq!(fighting_distance(&empty, &e, 0.0), CHASE_CLOSE);
+        assert_eq!(fighting_distance(&empty, &e, 0.0, FIRE_RANGE), CHASE_CLOSE);
     }
 
     #[test]
@@ -1365,23 +1482,23 @@ mod tests {
             vy: -200.0,
             ..enemy(1, 1000.0, 1000.0)
         };
-        let i = attack(&at, &away, DEFAULT_RESERVE);
+        let i = attack(&at, &away, DEFAULT_RESERVE, FIRE_RANGE);
         assert!(i.forward && i.afterburner, "{i:?}");
         // Not when the enemy comes back, nor in range, nor low on energy, nor
         // when the afterburner is no faster, nor when not thrusting.
         let back = Other { vy: 200.0, ..away };
-        assert!(!attack(&at, &back, DEFAULT_RESERVE).afterburner);
+        assert!(!attack(&at, &back, DEFAULT_RESERVE, FIRE_RANGE).afterburner);
         let near = Other { y: 1500.0, ..away };
-        assert!(!attack(&at, &near, DEFAULT_RESERVE).afterburner);
+        assert!(!attack(&at, &near, DEFAULT_RESERVE, FIRE_RANGE).afterburner);
         let low = Me {
             energy: 450.0,
             ..at
         };
-        assert!(!attack(&low, &away, DEFAULT_RESERVE).afterburner);
+        assert!(!attack(&low, &away, DEFAULT_RESERVE, FIRE_RANGE).afterburner);
         let unknown = me(1000.0, 2000.0, 0.0);
-        assert!(!attack(&unknown, &away, DEFAULT_RESERVE).afterburner);
+        assert!(!attack(&unknown, &away, DEFAULT_RESERVE, FIRE_RANGE).afterburner);
         let turned = warbird(1000.0, 2000.0, 0.5);
-        let i = attack(&turned, &away, DEFAULT_RESERVE);
+        let i = attack(&turned, &away, DEFAULT_RESERVE, FIRE_RANGE);
         assert!(!i.forward && !i.afterburner, "{i:?}");
     }
 
