@@ -126,6 +126,9 @@ impl Sandbox {
     /// change. Call before loading them.
     pub fn watch_packs(&mut self) {
         self.pack_watch.get_or_insert_with(PackWatch::default);
+        // The pack's author is at work: what scripts print is drawn at the
+        // top as it comes, as errors are (#441).
+        self.pack_host.show_prints(true);
     }
 
     /// Reloads watched packs whose files changed.

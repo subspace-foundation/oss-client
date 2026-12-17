@@ -255,6 +255,8 @@ pub struct PackList {
     pub cosmetics_hidden: bool,
     /// The picked pack's Look page, shown in place of the list (L).
     pub look: Option<crate::game::look_page::LookPage>,
+    /// The Console page (O), when it is open.
+    pub console: Option<crate::game::pack_console::ConsolePage>,
 }
 
 impl PackList {
