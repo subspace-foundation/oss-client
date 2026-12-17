@@ -1795,23 +1795,53 @@ mod tests {
     /// over 200 ms a second in `string.rep`, `upper`, `reverse` and a plain
     /// `find` is stopped, while
     /// staying far under the instruction budget.
+    ///
+    /// How long one round of that work takes depends on the machine and the
+    /// build, so the rounds per call are calibrated first, on a copy of the
+    /// script with the backstop off, for calls of about 20 ms: each second
+    /// then takes several calls to pass 250 ms, on a fast machine or a slow
+    /// one.
     #[test]
     fn native_heavy_work_is_bounded_by_the_wall_clock_backstop() {
-        let (mut s, load) = Script::load(
-            Common,
-            b"function f()\n\
+        let source = b"function f(rounds)\n\
               local n = 0\n\
-              for i = 1, 16 do\n\
+              for i = 1, rounds do\n\
                 local big = string.rep('ab', 131072)\n\
                 n = n + #big:upper():reverse() + (big:find('zz', 1, true) or 0)\n\
               end\n\
               return n\n\
-            end",
+            end";
+        let (mut probe, load) = Script::load(
+            Common,
+            source,
             BTreeMap::new(),
-            Limits::default(),
+            Limits {
+                wall_per_second: None,
+                call_time: None,
+                ..Limits::default()
+            },
             0,
         );
         assert!(load.result.is_ok(), "{load:?}");
+        // the fastest of a few one-round calls
+        let round = (0..5)
+            .map(|_| {
+                let before = probe.cpu_time();
+                assert!(probe.call("f", &n(1.0), 0).result.is_ok());
+                probe.cpu_time() - before
+            })
+            .min()
+            .unwrap()
+            .max(Duration::from_micros(1));
+        assert!(
+            round < Duration::from_millis(100),
+            "one round takes {round:?}: too slow to make several calls in 250 ms"
+        );
+        let rounds = (Duration::from_millis(20).as_nanos() / round.as_nanos()).clamp(1, 1000);
+
+        let (mut s, load) = Script::load(Common, source, BTreeMap::new(), Limits::default(), 0);
+        assert!(load.result.is_ok(), "{load:?}");
+        let rounds = n(rounds as f64);
         for second in 0..3u64 {
             let wall = s.cpu_time();
             let instructions = s.instructions();
@@ -1819,7 +1849,7 @@ mod tests {
             // call within this second until its calls took over 250 ms
             // (the third second's overrun disables it on the way)
             while s.is_running() && s.cpu_time() - wall <= Duration::from_millis(250) {
-                let r = s.call("f", &[], second * 1000 + (k % 1000));
+                let r = s.call("f", &rounds, second * 1000 + (k % 1000));
                 assert!(r.result.is_ok(), "second {second}, call {k}: {r:?}");
                 k += 1;
             }
