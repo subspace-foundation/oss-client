@@ -6,6 +6,8 @@
 //! and clicks send `DIALOG_PICK`, the music follows the fight, and the
 //! drawing stays within its limits with a full screen of units.
 
+mod look_host;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -107,7 +109,16 @@ impl Run {
             .filter(|p| p.starts_with("sounds/"))
             .cloned()
             .collect();
+        // The pack's look, as a client gives it (`oss.look()`).
+        let manifest = std::fs::read_to_string(dir.join("manifest.toml")).unwrap();
+        let loaded = oss_session::look::LookDecl::parse(&manifest)
+            .unwrap()
+            .load(all.keys().map(String::as_str));
+        let look = look_host::source(loaded, |_| None);
+        let pack_paths = all.keys().cloned().collect();
         let mut state = ClientState {
+            look,
+            pack_paths,
             pack_idx: 1,
             me: Some(me()),
             visible_players: vec![me()],

@@ -3289,6 +3289,7 @@ impl Sandbox {
         );
         self.arena_change = true;
         self.playout.clear();
+        self.hidden_alive.clear();
         let mut out = self.pack_host.arena(None);
         // The session dropped the last arena's pack settings.
         out.extend(self.pack_host.settings(None, None));
@@ -5238,7 +5239,9 @@ mod hidden_tests {
                 ..Default::default()
             },
         };
-        s.apply_reports(vec![due], &mut Vec::new());
+        let mut ev = Vec::new();
+        s.apply_reports(vec![due], &mut ev);
+        assert!(explosions(&ev).is_empty(), "a dead report alone is silent");
     }
 
     fn kill_8(s: &mut Sandbox) -> Vec<Event> {
@@ -5299,6 +5302,14 @@ mod hidden_tests {
         let (t, ms) = (s.world.tick, s.world.tick.wrapping_mul(10));
         s.session_events(vec![ship_changed(8, SPECTATOR)], t, ms, &mut ev);
         assert!(explosions(&kill_8(&mut s)).is_empty(), "went to spectator");
+    }
+
+    #[test]
+    fn a_kill_cannot_explode_a_ship_hidden_in_the_previous_arena() {
+        let mut s = with_remote();
+        dead_report(&mut s);
+        s.leave_arena(1);
+        assert!(explosions(&kill_8(&mut s)).is_empty());
     }
 
     /// A Kill exactly [`HIDDEN_KILL_TICKS`] (1 s) after the dead report

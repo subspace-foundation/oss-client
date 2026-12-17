@@ -2,17 +2,20 @@
 //! Runs the vendored `lua-sandbox` and `lua-client-api` conformance vectors
 //! (see `tests/vectors/README.md`) against the sandbox.
 
+mod look_host;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use oss_sandbox::client::{
-    BallSeen, ChatKind, ClientApi, ClientState, Command, FlagSeen, GameEvent, Listed, PackSettings,
-    Player, Scores, Screen, UiEvent, Walls,
+    BallSeen, ChatKind, ClientApi, ClientState, Command, FlagSeen, GameEvent, Listed, LookSource,
+    PackSettings, Player, Scores, Screen, UiEvent, Walls,
 };
 use oss_sandbox::graphics::{Motion, Style, hex_text};
 use oss_sandbox::store::{Saved, Store};
 use oss_sandbox::widgets::{Action, Kind, Places, Widget};
 use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Release, Script, Value};
+use oss_session::look;
 use serde_json::{Value as Json, json};
 
 fn dir() -> PathBuf {
@@ -448,10 +451,67 @@ fn commands(j: &Json) -> Vec<Command> {
 thread_local! {
     /// The host's `glyph_width` for the case being run.
     static GLYPH_WIDTH: std::cell::Cell<f64> = const { std::cell::Cell::new(8.0) };
+    /// The player's look overrides the test host keeps for the case being
+    /// run, in `load_look`'s form of a default.
+    static OVERRIDES: std::cell::RefCell<BTreeMap<String, look::Toml>> =
+        const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+/// A JSON value as manifest TOML; null fields are left out (absent).
+fn toml(j: &Json) -> look::Toml {
+    match j {
+        Json::String(s) => look::Toml::Str(s.clone()),
+        Json::Number(n) => match n.as_i64() {
+            Some(i) => look::Toml::Int(i),
+            None => look::Toml::Float(n.as_f64().unwrap()),
+        },
+        Json::Bool(b) => look::Toml::Bool(*b),
+        Json::Array(a) => look::Toml::List(a.iter().map(toml).collect()),
+        Json::Object(o) => look::Toml::Table(
+            o.iter()
+                .filter(|(_, v)| !v.is_null())
+                .map(|(k, v)| (k.clone(), toml(v)))
+                .collect(),
+        ),
+        Json::Null => look::Toml::Other,
+    }
+}
+
+/// The host's `look`: the settings and variants as `load_look` gives them
+/// (loaded again from a manifest of them), and the player's overrides at
+/// start, which [`OVERRIDES`] then holds.
+fn look_source(j: &Json) -> (LookSource, BTreeSet<String>) {
+    OVERRIDES.with_borrow_mut(|o| {
+        *o = j["overrides"]
+            .as_object()
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), toml(v))).collect())
+            .unwrap_or_default()
+    });
+    if j.is_null() {
+        return (LookSource::default(), BTreeSet::new());
+    }
+    let paths: BTreeSet<String> = j["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap().to_string())
+        .collect();
+    let list = |k: &str| match &j[k] {
+        Json::Array(a) if a.is_empty() => None,
+        v => Some(toml(v)),
+    };
+    let decl = look::LookDecl {
+        variant: list("variants"),
+        setting: list("settings"),
+    };
+    let loaded = decl.load(paths.iter().map(String::as_str));
+    let source = look_host::source(loaded, |k| OVERRIDES.with_borrow(|o| o.get(k).cloned()));
+    (source, paths)
 }
 
 fn client_api(host: &Json) -> ClientApi {
     GLYPH_WIDTH.set(host["glyph_width"].as_f64().unwrap_or(8.0));
+    let (look, pack_paths) = look_source(&host["look"]);
     let strings = |k: &str| {
         host[k]
             .as_array()
@@ -491,6 +551,8 @@ fn client_api(host: &Json) -> ClientApi {
         menu_keys_taken: strings("menu_keys_taken"),
         no_letter_menu_key: host["letter_menu_key"].as_bool() == Some(false),
         settings: settings(&host["settings"]),
+        look,
+        pack_paths,
         api_version: host["api_version"].as_u64().unwrap_or(1) as u8,
         images: host["images"]
             .as_object()
@@ -642,6 +704,19 @@ impl Runner for Script<ClientApi> {
         }
         if kind == "settings" {
             return self.settings_arrived(settings(&data["settings"]), now);
+        }
+        if kind == "look_override" {
+            let key = data["key"].as_str().unwrap().to_string();
+            let value = &data["value"];
+            return self.change_look(
+                || {
+                    OVERRIDES.with_borrow_mut(|o| match value {
+                        Json::Null => o.remove(&key),
+                        v => o.insert(key, toml(v)),
+                    });
+                },
+                now,
+            );
         }
         if kind == "configured" {
             return self.configured(data["status"].as_str().unwrap(), now);
@@ -800,5 +875,6 @@ fn client_pack_api() {
         "lua-client-api/sound-music.json",
         "lua-client-api/follow.json",
         "lua-client-api/capture-edit.json",
+        "lua-client-api/look.json",
     ]);
 }

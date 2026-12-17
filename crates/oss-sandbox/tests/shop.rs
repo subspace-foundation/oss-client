@@ -6,6 +6,8 @@
 //! cools down; every refusal the page defines is shown to the player in
 //! plain words; and what a zone sends cannot stop the pack or ring its sounds.
 
+mod look_host;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -420,7 +422,17 @@ impl Run {
             .cloned()
             .collect();
         let source = main.unwrap_or_else(|| files["scripts/main.lua"].clone());
+        // The pack's look, as a client gives it (`oss.look()`).
+        let manifest = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/shop/manifest.toml"),
+        )
+        .unwrap();
+        let loaded = oss_session::look::LookDecl::parse(&manifest)
+            .unwrap()
+            .load(files.keys().map(String::as_str));
         let mut state = ClientState {
+            look: look_host::source(loaded, |_| None),
+            pack_paths: files.keys().cloned().collect(),
             pack_idx: IDX,
             me: Some(me(0)),
             arena_name: Some("Arena One".into()),
