@@ -503,9 +503,13 @@ pub(super) struct Packs {
     focus_before: Vec<bool>,
 }
 
-/// The most bytes of a kept file of saved data read back: the cap and its
-/// framing (a byte of key length, a type byte and a 4-byte length an entry).
-const MAX_STORED: usize = oss_sandbox::store::MAX_STORE * 2;
+/// The most bytes of a kept file of saved data read back: the largest a
+/// valid store takes written out. Each entry counts at least one byte
+/// toward the cap (its key) and adds at most six of framing (a byte of key
+/// length, a type byte, a 4-byte text length), so a store within the cap is
+/// at most seven times it, after a 64-byte header allowance. Past that a
+/// file was never a store; within it, `Store::from_bytes` checks the limits.
+const MAX_STORED: usize = 64 + oss_sandbox::store::MAX_STORE * 7;
 
 /// The most bytes of a kept file of window places or look overrides read
 /// back; a larger one was never written by the client.
@@ -2675,7 +2679,7 @@ mod tests {
     use oss_session::pack::{Manifest, Pack};
     use oss_sim::{ArenaSettings, ShipInput, TileMap, World};
 
-    use super::{MAX_KEPT, MAX_STORED, Packs, Request, Shown, always_reserved};
+    use super::{MAX_KEPT, MAX_STORED, Packs, Request, Shown, Store, always_reserved};
     use oss_session::store::{BlobStore, MemoryStore};
     use std::sync::Arc;
 
@@ -6934,6 +6938,45 @@ end",
         packs.reset_look("test.look");
         let keys: Vec<String> = page.list().into_iter().map(|e| e.key).collect();
         assert_eq!(keys, ["zone.test_5000 pack-test.script.windows"]);
+    }
+
+    /// The largest saved data on disk for its cap: many entries of two-byte
+    /// keys and empty text, each counting two bytes and taking eight. It is
+    /// kept and read back, in a folder and in the page's storage alike.
+    #[test]
+    fn a_full_store_of_small_entries_is_read_back() {
+        use oss_sandbox::store::{MAX_STORE, Saved};
+        let mut full = Store::default();
+        for i in 0..MAX_STORE / 2 {
+            let key = [(i >> 8) as u8, i as u8];
+            assert!(full.set(&key, Some(Saved::Text(Vec::new()))), "entry {i}");
+        }
+        assert_eq!(full.size(), MAX_STORE);
+        assert!(
+            !full.set(b"z", Some(Saved::Text(Vec::new()))),
+            "the cap is reached"
+        );
+        let on_disk = full.to_bytes().len();
+        assert!(
+            on_disk > 4 * MAX_STORE && on_disk <= MAX_STORED,
+            "{on_disk}"
+        );
+
+        let root = std::env::temp_dir().join(format!("oss-full-store-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let page = Arc::new(MemoryStore::new());
+        for folder in [true, false] {
+            let mut packs = on_test_clock();
+            if folder {
+                packs.set_data_root(Some(root.clone()));
+            } else {
+                packs.set_data_store(page.clone());
+            }
+            packs.set_zone(Some("zone.test:5000"));
+            packs.write_blob("test.full", "dat", Some(&full.to_bytes()));
+            assert_eq!(packs.read_store("test.full"), full, "folder: {folder}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A kept entry that is damaged or larger than the client ever writes is
