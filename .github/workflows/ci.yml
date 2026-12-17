@@ -81,8 +81,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    # The Linux entry keeps the name ubuntu-latest, since "test (ubuntu-latest)"
+        # macOS runs on the x64 image. GitHub's arm64 macOS pool
+        # (`macos-latest`) is short of capacity: a job it cannot place within
+        # about 15 minutes is cancelled with no log ("not acquired by Runner
+        # of type hosted"), which hid most macOS results (#502). arm64 is
+        # tested on Linux instead (`ubuntu-24.04-arm`); aarch64-apple-darwin
+        # itself is built by release.yml but not tested here.
+        os: [ubuntu-latest, windows-latest, macos-26-intel, ubuntu-24.04-arm]
+    # The ubuntu-latest entry keeps that name, since "test (ubuntu-latest)"
     # is a required check, but runs on ubuntu-24.04: some ubuntu-latest (26.04)
     # images have no Ubuntu archive in their apt sources (#317).
     runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
