@@ -7,6 +7,10 @@
 //! `read_look_value` does, and [`text_form`] writes one. A table that breaks
 //! a rule never makes the pack invalid: the pack is left with no variants or
 //! no settings, and [`Look::problems`] says why, for the pack's author.
+//!
+//! [`resolve`] picks the value a setting is drawn with, and [`source`] gives
+//! a pack's script its whole look (lua-client-api "Look"), each value in
+//! Lua's shape by [`lua_value`], for the client and for bots alike.
 
 use crate::pack::{PackError, is_pack_path};
 
@@ -1715,10 +1719,11 @@ mod tests {
             }]
         );
 
-        let player = source(&pack, Some(overrides.clone())).get(Some(&zone));
+        let client = source(&pack, Some(overrides.clone()));
+        let player = client.get(Some(&zone));
         assert_eq!(player.values[2], ("arrows".to_string(), V::Bool(true)));
         overrides.borrow_mut().0.clear();
-        let player = source(&pack, Some(overrides)).get(Some(&zone));
+        let player = client.get(Some(&zone));
         assert_eq!(
             player.values[2],
             ("arrows".to_string(), V::Bool(false)),
