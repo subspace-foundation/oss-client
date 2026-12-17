@@ -43,9 +43,31 @@ The design (subspace-extensions#173) worked these out at 1400-byte datagrams, ab
 - The zone grants 1200 bytes, not 1400: the client offers 1200.
 - The browser gets 1024.
 
-To stay near 3 s at 100 ms, a required pack would need to be about **1.7 MiB on the desktop and 1.4 MiB in the browser**. Two other ways to close some of the gap:
-- the desktop offering 1400, the most `max_datagram` allows (about 17% more per round trip);
-- the gateway carrying 1400.
+To stay near 3 s at 100 ms, a required pack would need to be about **1.7 MiB on the desktop and 1.4 MiB in the browser**. Offering 1400 on the desktop was measured as a way to close some of the gap, and ruled out (next section). The browser gateway's limit is a separate decision.
+
+## Why the desktop offers 1200, not 1400
+
+Measured on 17 December 2026, on the same Mac, with oss-client and oss-server at main (oss-core 6359b55). Each cell is a 2.5 MiB pack at 100 ms round trip, the median of 7 runs, with the zone's `MaxDatagram` at 1400 (mode `max`), so the zone grants whatever the client offers. The 1400 rows are the same client with `MAX_DATAGRAM_OFFER` set to 1400.
+
+The 1280-byte path is the proxy's MTU model (`scripts/latency-proxy.py`). A 1200-byte datagram is 1228 bytes on the wire in IPv4 and 1248 in IPv6, so it fits. A 1400-byte one is 1428 bytes, so it doesn't.
+- **Not fragmented**: the large datagram is lost. That happens when the sender sets don't-fragment (Linux does for UDP by default) and no ICMP "fragmentation needed" reaches it, and an IPv6 router always does it.
+- **Fragmented**: the datagram goes as two IPv4 fragments, and arrives only if both do.
+
+| Path | Offer 1200 | Offer 1400 |
+|---|---|---|
+| Loopback, no MTU limit | 4.36 s | 3.78 s |
+| 1280-byte path, not fragmented | 4.35 s | **never**: all 960 large datagrams lost, and the zone dropped the player after 26 s |
+| 1280-byte path, fragmented | (fits, as above) | 3.76 s |
+| Loopback, 2% loss each way | 6.1 s (5.2–12.9) | 4.9 s (4.2–5.9) |
+| 1280-byte path, fragmented, 2% loss each way | 5.4 s (5.2–13.9) | 8.7 s (5.9–37.1) |
+
+**Decision: the desktop keeps offering 1200.**
+- 1400 is about 13% faster only on a path that carries 1428-byte packets whole.
+- On a 1280-byte path that doesn't fragment, the player is cut off as soon as the first large datagram is sent, not just slowed. The transport can't step back from that: a granted limit never shrinks.
+- Where the path fragments, losing either fragment loses the datagram. At 2% loss that more than cancels the gain, and the slowest runs get much slower.
+- 1200 fits a 1280-byte path in IPv4 and in IPv6 with room to spare. `the_default_offer_fits_a_1280_byte_path` (oss-session) keeps it there.
+
+A zone that knows its players' paths carry more can still grant up to 1400 to a client that offers it. Raising the desktop's own offer would first need a way to find the path's size, or to fall back from a size that stalls.
 
 Cosmetic and optional packs download after the player is flying, so 4 MiB stays reasonable for them: about 7 to 8.5 s at 100 ms.
 
@@ -54,6 +76,8 @@ Cosmetic and optional packs download after the player is flying, so 4 MiB stays 
 ```bash
 scripts/pack-download-e2e.sh /tmp/pack-download        # every mode, size and round trip
 PACKDL_MODES=browser PACKDL_SIZES=2.5 PACKDL_RTTS="100 150" scripts/pack-download-e2e.sh /tmp/pd
+PACKDL_MODES=max PACKDL_SIZES=2.5 PACKDL_RTTS=100 PACKDL_MTU=1280 PACKDL_MTU_MODE=drop PACKDL_TIMEOUT=60 \
+  scripts/pack-download-e2e.sh /tmp/pd-mtu    # through a 1280-byte path; PACKDL_LOSS=2 adds loss
 ```
 
 - It needs an oss-server checkout beside this repository (or `OSS_SERVER_DIR`) with oss-core beside it, plus cargo and python3.
