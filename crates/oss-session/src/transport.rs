@@ -192,4 +192,85 @@ mod tests {
         d.pump(&mut s).expect("pump");
         assert_eq!(s.link_max_datagram, None);
     }
+
+    /// A link whose every opening has an endpoint and a limit of its own, and
+    /// whose reopening finishes only when the test says so.
+    struct Reopening {
+        opened: u16,
+        open: bool,
+    }
+
+    impl DatagramLink for Reopening {
+        fn recv(&mut self, _: &mut [u8]) -> io::Result<Option<usize>> {
+            Ok(None)
+        }
+        fn send(&mut self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn endpoint(&self) -> Option<(u32, u16)> {
+            self.open.then_some((0xC000_0201, 40_000 + self.opened))
+        }
+        fn max_datagram(&self) -> Option<u16> {
+            // the second opening carries less than the first
+            Some(1152 - 52 * (self.opened - 1))
+        }
+        fn reopen(&mut self) -> io::Result<()> {
+            self.opened += 1;
+            self.open = false;
+            Ok(())
+        }
+    }
+
+    struct Manual(std::rc::Rc<std::cell::Cell<u64>>);
+
+    impl Clock for Manual {
+        fn now_ms(&self) -> u64 {
+            self.0.get()
+        }
+    }
+
+    /// A first rung nobody answers, so the step down comes on the clock.
+    struct Unanswered;
+
+    impl oss_net::Handshake for Unanswered {
+        fn on_datagram(&mut self, _: u64, _: &[u8], _: &mut Vec<Vec<u8>>) -> oss_net::Step {
+            oss_net::Step::Pending
+        }
+        fn poll(&mut self, _: u64, _: &mut Vec<Vec<u8>>) -> oss_net::Step {
+            oss_net::Step::Pending
+        }
+    }
+
+    /// The step down reopens the link; once the new opening has its endpoint,
+    /// the driver reports the new link's limit with it, before the session
+    /// does anything (its CAPS goes out under the next mechanism).
+    #[test]
+    fn a_reopened_link_s_limit_reaches_the_session_with_its_new_endpoint() {
+        let now = std::rc::Rc::new(std::cell::Cell::new(0));
+        let link = Reopening {
+            opened: 1,
+            open: true,
+        };
+        let mut d = Driver::new(link, Manual(now.clone()));
+        let hs = oss_net::Fallback::new(
+            Box::new(Unanswered),
+            Box::new(oss_net::VieClientHandshake::with_key(0x8000_5678, 0x01)),
+            300,
+        );
+        let mut s = Session::with_handshake(SessionConfig::default(), 0, Box::new(hs));
+        d.pump(&mut s).expect("pump");
+        assert_eq!(s.link_max_datagram, Some(1152));
+        while d.link().opened == 1 {
+            assert!(now.get() < 5_000, "the step down never came");
+            now.set(now.get() + 10);
+            d.pump(&mut s).expect("pump");
+        }
+        // while the new opening is pending, nothing is reported
+        d.pump(&mut s).expect("pump");
+        assert_eq!(s.local_endpoint(), (0xC000_0201, 40_001));
+        d.link_mut().open = true;
+        d.pump(&mut s).expect("pump");
+        assert_eq!(s.local_endpoint(), (0xC000_0201, 40_002));
+        assert_eq!(s.link_max_datagram, Some(1100));
+    }
 }
