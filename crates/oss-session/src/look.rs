@@ -901,7 +901,7 @@ fn read_kind(
             }
         }
         "int" => {
-            let whole = |v: &Toml| matches!(v, Toml::Int(_));
+            let whole = |v: &Toml| matches!(v, Toml::Int(i) if i32::try_from(*i).is_ok());
             let as_int = |v: Option<&Toml>, d: i64| match v {
                 Some(Toml::Int(x)) => *x,
                 _ => d,
@@ -1389,6 +1389,29 @@ mod tests {
         assert!(read_value(&anchor, &[], "mc,200,-200").is_some());
         assert_eq!(read_value(&anchor, &[], "mc,0,-201"), None);
         assert_eq!(read_value(&anchor, &[], "xx"), None);
+    }
+
+    #[test]
+    fn an_int_bound_stays_inside_32_bits() {
+        let k = "key = \"k\"\nname = \"K\"\ntype = \"int\"\ndefault = 0\n";
+        for field in ["min", "max"] {
+            for bad in [-2147483649i64, 2147483648] {
+                let p = one(&format!("{k}{field} = {bad}")).unwrap_err();
+                let at = format!("setting.1.{field}");
+                assert_eq!(p.code, "setting_range", "{field} = {bad}");
+                assert_eq!(p.at.as_deref(), Some(at.as_str()));
+            }
+        }
+        let s = one(&format!("{k}min = -2147483648\nmax = 2147483647")).unwrap();
+        assert_eq!(
+            s.kind,
+            Kind::Int {
+                min: -2147483648,
+                max: 2147483647,
+                step: 1,
+                unit: None,
+            }
+        );
     }
 
     #[test]
