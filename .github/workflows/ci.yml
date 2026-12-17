@@ -325,12 +325,21 @@ jobs:
         run: oss-client/scripts/pack-list-e2e.sh "$RUNNER_TEMP/pack-list"
       # A 1 MiB pack through a 100 ms round trip must download in under 5 s
       # (docs/pack-downloads.md has the full table and how to make it).
-      - name: Pack download time, 1 MiB at 100 ms
+      # The path carries 1280-byte packets and drops anything larger, like an
+      # IPv6-minimum path that does not fragment. Mode max lets the zone grant
+      # up to 1400, so the client's own max_datagram offer decides the size: an
+      # offer above 1252 (the proxy counts IPv4 and UDP headers, 28 bytes)
+      # loses every large datagram and the download fails. IPv6's tighter
+      # 1232 is held by the_default_offer_fits_a_1280_byte_path in oss-session.
+      - name: Pack download time, 1 MiB at 100 ms through a 1280-byte path
         env:
-          PACKDL_MODES: large
+          PACKDL_MODES: max
           PACKDL_SIZES: "1"
           PACKDL_RTTS: "100"
           PACKDL_MAX_MS: "5000"
+          PACKDL_MTU: "1280"
+          PACKDL_MTU_MODE: drop
+          PACKDL_TIMEOUT: "30"
         run: oss-client/scripts/pack-download-e2e.sh "$RUNNER_TEMP/pack-download"
       - name: Logs
         if: always()
