@@ -215,6 +215,11 @@ storage) and never sent; the pack sees them at once.
 
 ![The same page in the browser, 640 pixels wide](images/look-page-640.png)
 
+A pack with more settings than fit above the keys scrolls them with the pick, as the
+Packs list does: `^` and `v` at the right say there are more above or below.
+
+![A Look page with 32 settings at 640x480, scrolled to the 30th](images/look-page-scroll.png)
+
 ## The zone browser
 
 F3 on the login screen lists zones from the directory servers, with population and ping, and
