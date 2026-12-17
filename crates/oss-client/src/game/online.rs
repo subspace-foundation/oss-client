@@ -815,7 +815,7 @@ impl Online {
                             // and that reading should not need the source.
                             format!("Couldn't connect to {}: {why}.", self.server)
                         } else {
-                            format!("Disconnected ({reason:?})")
+                            self.closed_error(*reason)
                         });
                     }
                 }
@@ -887,6 +887,34 @@ impl Online {
                     "The zone sent you on to {server}, which couldn't be reached: {e}"
                 ));
             }
+        }
+    }
+
+    /// What the player is told when the connection ends for `reason`, other
+    /// than a failed handshake. When the zone hangs up before the game screen
+    /// exists, the last thing it said is held in `early_chat`, where the
+    /// player can't see it. That is usually why it hung up: a zone with no
+    /// arena to let the player into says so and then disconnects them, as no
+    /// message refuses arena entry (pack-format 0.8.0). So the zone's own
+    /// line, an arena or server message, is the error, not the bare reason.
+    fn closed_error(&self, reason: oss_session::Reason) -> String {
+        use oss_proto::common::chat_type;
+        let said = (reason == oss_session::Reason::Remote && !self.ready())
+            .then(|| {
+                self.early_chat.iter().rev().find_map(|ev| match ev {
+                    SessionEvent::Chat { kind, text, .. }
+                        if matches!(*kind, chat_type::ARENA | chat_type::SERVER_ERROR)
+                            && !text.trim().is_empty() =>
+                    {
+                        Some(text.trim())
+                    }
+                    _ => None,
+                })
+            })
+            .flatten();
+        match said {
+            Some(line) => format!("The zone closed the connection: {line}"),
+            None => format!("Disconnected ({reason:?})"),
         }
     }
 
@@ -1179,6 +1207,51 @@ mod tests {
             from_school: false,
             sex: None,
         }
+    }
+
+    /// A zone that says why and then hangs up before the game screen exists
+    /// is heard: its last arena or server line, held back while connecting,
+    /// is the error the player sees (oss-client#499). A player's chat is not
+    /// the zone's reason, and a connection this end closed or that timed out
+    /// keeps its own message.
+    #[test]
+    fn a_zone_that_hangs_up_while_connecting_is_heard() {
+        use oss_proto::common::chat_type;
+        use oss_session::Reason;
+        let chat = |kind: u8, text: &str| SessionEvent::Chat {
+            kind,
+            pid: -1,
+            name: None,
+            text: text.into(),
+            sound: 0,
+        };
+        let mut net = Online::detached(Session::new(SessionConfig::default(), 0, 1));
+        assert_eq!(net.closed_error(Reason::Remote), "Disconnected (Remote)");
+
+        net.early_chat = vec![
+            chat(chat_type::ARENA, "Welcome to the test zone."),
+            chat(
+                chat_type::ARENA,
+                "Arena 0 requires add-on packs you don't have. There is no other arena to join.",
+            ),
+            chat(chat_type::PUBLIC, "anyone here?"),
+        ];
+        assert_eq!(
+            net.closed_error(Reason::Remote),
+            "The zone closed the connection: Arena 0 requires add-on packs you don't have. \
+             There is no other arena to join."
+        );
+        assert_eq!(net.closed_error(Reason::Timeout), "Disconnected (Timeout)");
+        assert_eq!(net.closed_error(Reason::Local), "Disconnected (Local)");
+
+        net.early_chat = vec![chat(chat_type::SERVER_ERROR, " You have been kicked. ")];
+        assert_eq!(
+            net.closed_error(Reason::Remote),
+            "The zone closed the connection: You have been kicked."
+        );
+
+        net.early_chat = vec![chat(chat_type::PUBLIC, "bye"), chat(chat_type::ARENA, "  ")];
+        assert_eq!(net.closed_error(Reason::Remote), "Disconnected (Remote)");
     }
 
     /// Sending the zone's registration form moves the way in to the arena;
