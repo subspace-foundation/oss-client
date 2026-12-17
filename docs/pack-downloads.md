@@ -64,7 +64,7 @@ The 1280-byte path is the proxy's MTU model (`scripts/latency-proxy.py`). A 1200
 With 2% loss the runs spread widely. The two 1200 cells under loss are the same condition, because 1200 fits and is never fragmented. Their medians differ by 0.7 s, which is noise. Only differences well beyond that mean anything, like the 1400 column's 8.7 s and its 37 s run.
 
 **Decision: the desktop keeps offering 1200.**
-- 1400 is about 13% faster only on a path that carries 1428-byte packets whole.
+- 1400 is faster only on a path that carries 1428-byte packets whole (1448 in IPv6): about 13% with no loss.
 - On a 1280-byte path that doesn't fragment, everything stalls from the first large datagram, and the zone drops the player. The transport can't step back from that: a granted limit never shrinks.
 - Where the path fragments, losing either fragment loses the datagram. At 2% loss that more than cancels the gain, and the slowest runs get much slower.
 - 1200 fits a 1280-byte path in IPv4 and in IPv6 with room to spare. `the_default_offer_fits_a_1280_byte_path` (oss-session) keeps it there.
