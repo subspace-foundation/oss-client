@@ -339,7 +339,8 @@ fn a_bundle_with_nothing_to_install_is_refused() {
 }
 
 /// A pack with a look (pack-format 0.5.0): a per-team colour, a banner
-/// variant with two styles, and a scale.
+/// variant with two styles, a scale, an int, a per-team int with no range of
+/// its own, and a number.
 const LOOK_PACK: &str = r##"pack_id = "example.lap-hud"
 version = "1.0.0"
 api_version = 2
@@ -376,6 +377,29 @@ key = "panel_scale"
 type = "scale"
 name = "Panel size"
 max = 1.5
+
+[[setting]]
+key = "laps"
+type = "int"
+name = "Laps shown"
+min = 1
+max = 20
+default = 3
+
+[[setting]]
+key = "lead"
+type = "int"
+name = "Lead marker"
+per_team = 2
+default = [0, 0]
+
+[[setting]]
+key = "fade"
+type = "number"
+name = "Fade time"
+min = 0
+max = 10
+default = 2.5
 "##;
 
 /// A pack-only feature whose `[owner]` lets an arena's owner set the pack's
@@ -429,31 +453,128 @@ fn a_bundle_whose_owner_sets_the_look_builds_signs_and_checks() {
 
 #[test]
 fn a_bundle_whose_owner_look_does_not_fit_the_pack_is_refused() {
+    let mismatch = |k: &str, d: &str| {
+        format!("[owner] settings \"{k}\" does not fit the module: {d} [owner_mismatch]")
+    };
     let cases = [
         // shape, from the manifest alone
-        ("\"look.team-colors\" = {}\n", "bad_owner"),
-        ("\"look.banner\" = {}\n\"look.Banner\" = {}\n", "bad_owner"),
-        // against the pack (step 13.6)
-        ("\"look.trail\" = {}\n", "owner_mismatch"),
+        (
+            "\"look.team-colors\" = {}\n",
+            "owner.settings \"look.team-colors\" is not allowed in [owner]. [bad_owner]"
+                .to_string(),
+        ),
+        (
+            "\"look.banner\" = {}\n\"look.Banner\" = {}\n",
+            "owner.settings \"look.banner\" is not allowed in [owner]. [bad_owner]".to_string(),
+        ),
+        // against the pack (step 13.6), in byte order of the keys
+        (
+            "\"look.trail\" = {}\n",
+            mismatch("look.trail", "the pack has no such look setting."),
+        ),
+        (
+            "\"look.banner\" = { choices = [\"stencil\"] }\n\"look.Trail\" = {}\n",
+            mismatch("look.Trail", "the pack has no such look setting."),
+        ),
         (
             "\"look.banner\" = { choices = [\"stencil\"] }\n",
-            "owner_mismatch",
+            mismatch(
+                "look.banner",
+                "\"stencil\" is not a variant of the set \"banner\".",
+            ),
         ),
         (
             "\"look.team_colors\" = { choices = [\"red\"] }\n",
-            "owner_mismatch",
+            mismatch(
+                "look.team_colors",
+                "choices is not allowed for a color setting.",
+            ),
         ),
-        ("\"look.banner\" = { max = 1 }\n", "owner_mismatch"),
-        ("\"look.panel_scale\" = { max = 2.0 }\n", "owner_mismatch"),
+        (
+            "\"look.banner\" = { max = 1 }\n",
+            mismatch("look.banner", "max is not allowed for a variant setting."),
+        ),
+        (
+            "\"look.panel_scale\" = { max = 2.0 }\n",
+            mismatch(
+                "look.panel_scale",
+                "max is outside the setting's own range.",
+            ),
+        ),
         (
             "\"look.panel_scale\" = { min = 1.25, max = 1.0 }\n",
-            "owner_mismatch",
+            mismatch("look.panel_scale", "min is greater than max."),
+        ),
+        // an int: whole numbers only, within its own range
+        (
+            "\"look.laps\" = { min = 1.5 }\n",
+            mismatch("look.laps", "min is not allowed for a int setting."),
+        ),
+        (
+            "\"look.laps\" = { max = 21 }\n",
+            mismatch("look.laps", "max is outside the setting's own range."),
+        ),
+        // min alone, over the setting's own max
+        (
+            "\"look.laps\" = { min = 21 }\n",
+            mismatch("look.laps", "min is greater than max."),
+        ),
+        // a number: fractions, within its own range
+        (
+            "\"look.fade\" = { min = -0.5 }\n",
+            mismatch("look.fade", "min is outside the setting's own range."),
+        ),
+        // a per-team int without a range of its own: the type's, for each team
+        (
+            "\"look.lead\" = { max = 2147483648 }\n",
+            mismatch("look.lead", "max is outside the setting's own range."),
         ),
     ];
-    for (owner, code) in cases {
+    for (owner, want) in cases {
         let tmp = tempfile::tempdir().unwrap();
         let (feat, pk) = look_feature(tmp.path(), owner);
         let e = feature_dir::build(&feat, Some(&pk)).unwrap_err();
-        assert!(e.message.ends_with(&format!("[{code}]")), "{owner}: {e}");
+        assert_eq!(e.message, want, "{owner}");
     }
+    // and these fit: a fraction for a number, an int's whole numbers, a
+    // per-team int's limits, a look choice of the set's variants
+    let tmp = tempfile::tempdir().unwrap();
+    let (feat, pk) = look_feature(
+        tmp.path(),
+        "\"look.banner\" = { choices = [\"neon\"] }\n\"look.fade\" = { min = 0.5, max = 4.5 }\n\
+         \"look.laps\" = { min = 2, max = 10 }\n\"look.lead\" = { min = -5, max = 5 }\n",
+    );
+    feature_dir::build(&feat, Some(&pk)).unwrap();
+}
+
+/// Without a pack, a `look.` key names no look setting to check it against:
+/// it is checked as any other key, against the module (step 11.6) or, with no
+/// module, against none (step 12), and names no module setting.
+#[test]
+fn a_look_key_without_a_pack_names_no_module_setting() {
+    let want = "[owner] settings \"look.banner\" does not fit the module: the module has no such setting. [owner_mismatch]";
+    // a module and no pack
+    let tmp = tempfile::tempdir().unwrap();
+    let (feat, _) = folders(tmp.path());
+    let text = std::fs::read_to_string(feat.join("feature.toml")).unwrap();
+    write(
+        &feat,
+        "feature.toml",
+        &format!("{text}\n[owner.settings]\n\"look.banner\" = {{}}\n"),
+    );
+    let e = feature_dir::build(&feat, None).unwrap_err();
+    assert_eq!(e.message, want);
+    // neither: a native capability is the server half
+    let tmp = tempfile::tempdir().unwrap();
+    let feat = tmp.path().join("native");
+    write(
+        &feat,
+        "feature.toml",
+        &PACK_ONLY.replace(
+            "client_api = \">=0.14\"\n",
+            "server = [\"lag_kick\"]\n\n[owner.settings]\n\"look.banner\" = {}\n",
+        ),
+    );
+    let e = feature_dir::build(&feat, None).unwrap_err();
+    assert_eq!(e.message, want);
 }

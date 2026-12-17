@@ -760,16 +760,14 @@ fn check_owner(f: &Feature, settings: &[module_toml::Setting]) -> R<()> {
     };
     // entries that name a pack choice are checked against the pack (step
     // 13.5), and since 0.8.0 those that name a look setting too (step 13.6),
-    // when there is a pack to check them against
+    // when the bundle has a pack: without one a `look.` key is checked as
+    // any other, and names no module setting
     for (k, lim) in owner
         .settings
         .iter()
         .filter(|(k, _)| f.pack_choice(k).is_none())
     {
-        if look_key(k).is_some() {
-            if f.pack.is_none() {
-                return Err(owner_mismatch(k, "the pack has no such look setting."));
-            }
+        if look_key(k).is_some() && f.pack.is_some() {
             continue;
         }
         let Some(s) = settings.iter().find(|s| s.key.eq_ignore_ascii_case(k)) else {
@@ -1623,8 +1621,10 @@ fn check_pack(p: &PackRef, at: &str, zip_bytes: &[u8]) -> R<(PackInfo, Look)> {
 /// for an `int`, `number` or `scale` setting, a fraction only for the last
 /// two, each within its own end of the setting's range and `min` at most
 /// `max`; `choices` only for a `choice` setting (its choices' ids) or a
-/// `variant` setting (the ids of its set's variants). A pack whose
-/// `[[setting]]` the pack format refused failed step 2, so its look is whole.
+/// `variant` setting (the ids of its set's variants). A `[[setting]]` the
+/// pack format refused does not fail step 2 (pack-format "Look"): the pack
+/// then has no look settings, so each `look.` key names none
+/// (subspace-extensions#258 asks the spec to say so).
 fn check_owner_look(f: &Feature, look: &Look) -> R<()> {
     let Some(owner) = &f.owner else {
         return Ok(());
