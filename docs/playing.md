@@ -183,6 +183,7 @@ Esc, then P, opens the **Packs** menu. It lists every pack the zone offers, and 
 | Enter or Space | Turns an optional pack off, or back on |
 | M | Mutes the pack's sounds, or plays them again |
 | L | Opens the pack's Look page (below) |
+| O | Opens the Console page (below) |
 | C, then C again | Empties the pack cache |
 | Esc | Closes the menu |
 
@@ -219,6 +220,23 @@ A pack with more settings than fit above the keys scrolls them with the pick, as
 Packs list does: `^` and `v` at the right say there are more above or below.
 
 ![A Look page with 32 settings at 640x480, scrolled to the 30th](images/look-page-scroll.png)
+
+### Console page
+
+O in the Packs menu opens the **Console**: what packs printed and the errors they raised, the
+last 500 lines, newest at the bottom, each with the pack's name. A line too long for the screen
+goes on over indented rows. It is for pack authors; a
+pack's prints never appear over the game unless the client runs with `--pack-watch`.
+
+| Key | Does |
+|---|---|
+| Up / Down | Scrolls a row |
+| Page Up / Page Down | Scrolls a page |
+| Home / End | The oldest line, the newest |
+| E | Errors only, or everything again |
+| Esc | Back to the list |
+
+![The Console page at 640x480 in the browser preview: a pack that failed its checks, its long error wrapped onto a second row](images/pack-console.png)
 
 ## The zone browser
 

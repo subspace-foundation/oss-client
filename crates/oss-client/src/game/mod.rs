@@ -20,6 +20,7 @@ pub mod look_page;
 pub mod lvz;
 pub mod netgraph;
 pub mod online;
+pub mod pack_console;
 pub mod pack_fx;
 pub mod pack_list;
 pub mod pack_ui;

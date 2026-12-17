@@ -1,5 +1,5 @@
 ---@meta
--- lua-sandbox 0.2.0
+-- lua-sandbox 0.4.0
 --
 -- What every Open SubSpace script has besides the base library: timers.
 -- Editor stubs for the Lua language server (LuaLS); the host provides the

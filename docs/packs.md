@@ -184,10 +184,19 @@ cargo run --release -p oss-client -- --sandbox --pack my-pack --pack-watch
 `--pack-watch` reloads the pack whenever a file in it changes.
 
 In the client, every error a script raises (with its line number) appears in red in a console
-at the top of the screen for a few seconds. What a script prints goes only to the log, as
-`oss_client::game::packs` lines (`RUST_LOG=info`): `print()` is for you while you make the pack,
-not for players. Tell players things in the pack's own UI; its keys are listed in the Esc menu,
-so there is no need to print a key hint when it loads.
+at the top of the screen for a few seconds. `print()` is for you while you make the pack, not
+for players, so you see what a script prints in three places:
+
+- **Under `--pack-watch`**, prints appear in that console at the top as they come, beside the
+  errors, each with the pack's name.
+- **The Packs menu's Console page** (Esc, P, then O), in the desktop and browser clients alike,
+  keeps the last 500 lines from every pack, prints and errors, newest at the bottom. Up, Down,
+  Page Up, Page Down, Home and End scroll it, E shows errors only, and Esc goes back.
+- **The log**, as `oss_client::game::packs` lines (`RUST_LOG=info`).
+
+Without `--pack-watch`, players never see prints unless they open the Console page. Tell
+players things in the pack's own UI; its keys are listed in the Esc menu, so there is no need
+to print a key hint when it loads.
 
 To try your pack in a local zone with other ships, `scripts/playtest.sh` starts one, with two
 bots flying in it. Pass your folder to its client after `--`:

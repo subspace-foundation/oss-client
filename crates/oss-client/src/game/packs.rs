@@ -43,6 +43,8 @@ use crate::gfx::{QuadLook, Region, Renderer, TextureId};
 
 /// Lines the console overlay keeps.
 const CONSOLE_LINES: usize = 12;
+/// Lines the Packs menu's Console page keeps, prints included.
+pub(super) const CONSOLE_HISTORY: usize = 500;
 /// How long the console stays up after its newest line, in milliseconds.
 const CONSOLE_SHOW_MS: u64 = 10_000;
 /// Longest console line kept, in bytes.
@@ -60,7 +62,7 @@ const TICK_SECS: f64 = 0.01;
 
 /// A line of the console overlay.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct ConsoleLine {
+pub struct ConsoleLine {
     pub text: String,
     /// An error (drawn red) rather than something the script printed.
     pub error: bool,
@@ -69,17 +71,22 @@ pub(super) struct ConsoleLine {
 /// What pack scripts printed and the errors they raised, newest last.
 ///
 /// Only errors and the host's own notes (a reload) are drawn at the top of
-/// the screen. What a script prints goes to the log and is kept here, but
-/// never shown: a pack tells the player things in its own UI, and its keys
-/// are in the Esc menu, so load-time hints ("press B") were noise.
+/// the screen. What a script prints goes to the log and is kept here for
+/// the pack's author, who reads it on the Packs menu's Console page; it is
+/// not put in front of players (lua-sandbox, "Print"): a pack tells the
+/// player things in its own UI, and its keys are in the Esc menu, so
+/// load-time hints ("press B") were noise. Under `--pack-watch` the author
+/// is at work, so prints are drawn at the top too ([`Console::show_prints`]).
 #[derive(Default)]
 pub(super) struct Console {
-    /// Every line, prints included.
+    /// Every line, prints included: the last [`CONSOLE_HISTORY`].
     lines: VecDeque<ConsoleLine>,
     /// The lines the overlay draws: everything but prints.
     shown: VecDeque<ConsoleLine>,
     /// Host time of the newest shown line.
     last: Option<u64>,
+    /// Prints are drawn at the top too.
+    show_prints: bool,
 }
 
 impl Console {
@@ -89,10 +96,10 @@ impl Console {
         self.add(pack, text, error, true, now);
     }
 
-    /// Adds a line the script printed: kept (and logged by the caller), not
-    /// drawn.
+    /// Adds a line the script printed: kept (and logged by the caller), and
+    /// drawn only with [`Console::show_prints`].
     fn print(&mut self, pack: &str, text: &str, now: u64) {
-        self.add(pack, text, false, false, now);
+        self.add(pack, text, false, self.show_prints, now);
     }
 
     fn add(&mut self, pack: &str, text: &str, error: bool, shown: bool, now: u64) {
@@ -111,10 +118,13 @@ impl Console {
                 text: oss_sandbox::truncate(text, CONSOLE_LINE_BYTES),
                 error,
             };
-            for (list, add) in [(&mut self.shown, shown), (&mut self.lines, true)] {
+            for (list, add, max) in [
+                (&mut self.shown, shown, CONSOLE_LINES),
+                (&mut self.lines, true, CONSOLE_HISTORY),
+            ] {
                 if add {
                     list.push_back(line.clone());
-                    if list.len() > CONSOLE_LINES {
+                    if list.len() > max {
                         list.pop_front();
                     }
                 }
@@ -126,7 +136,6 @@ impl Console {
     }
 
     /// Every line, prints included, oldest first.
-    #[cfg(all(test, feature = "scripts"))]
     pub fn lines(&self) -> impl Iterator<Item = &ConsoleLine> {
         self.lines.iter()
     }
@@ -1136,6 +1145,18 @@ impl Packs {
             }
         }
         out
+    }
+
+    /// Every line packs printed or raised, prints included, oldest first:
+    /// the Packs menu's Console page.
+    pub fn console_lines(&self) -> Vec<ConsoleLine> {
+        self.console.lines().cloned().collect()
+    }
+
+    /// Draws what scripts print at the top of the screen too, as errors are
+    /// (`--pack-watch`: the pack's author is at work).
+    pub fn show_prints(&mut self, on: bool) {
+        self.console.show_prints = on;
     }
 
     /// An error about a pack that is not a script's own (its files could not
@@ -5390,6 +5411,43 @@ end";
             !c.visible(200 + super::CONSOLE_SHOW_MS),
             "prints don't keep it up"
         );
+    }
+
+    /// #441: the Console page's history keeps far more than the overlay,
+    /// prints included, and drops the oldest past [`CONSOLE_HISTORY`].
+    #[test]
+    fn the_console_keeps_a_long_history_for_the_console_page() {
+        let mut c = super::Console::default();
+        for i in 0..super::CONSOLE_HISTORY + 5 {
+            c.print("P", &format!("print {i}"), 100);
+        }
+        c.push("P", "error: boom", true, 200);
+        let all: Vec<String> = c.lines().map(|l| l.text.clone()).collect();
+        assert_eq!(all.len(), super::CONSOLE_HISTORY);
+        assert_eq!(all[0], "[P] print 6");
+        assert_eq!(all.last().unwrap(), "[P] error: boom");
+        assert_eq!(c.shown().count(), 1, "the overlay still has the error only");
+    }
+
+    /// #441: under `--pack-watch` ([`Console::show_prints`]) prints are drawn
+    /// at the top as they come, for the author at work.
+    #[test]
+    fn show_prints_draws_prints_at_the_top() {
+        let mut packs = Packs::default();
+        packs.show_prints(true);
+        packs.console.print("Bots", "Bots: press B", 100);
+        let shown: Vec<String> = packs.console.shown().map(|l| l.text.clone()).collect();
+        assert_eq!(shown, ["[Bots] Bots: press B"]);
+        assert!(packs.console.visible(100));
+        assert_eq!(packs.console_lines().len(), 1);
+        packs.show_prints(false);
+        packs.console.print("Bots", "quiet", 200);
+        assert_eq!(
+            packs.console.shown().count(),
+            1,
+            "off again: kept, not drawn"
+        );
+        assert_eq!(packs.console_lines().len(), 2);
     }
 
     /// Flies `packs` at an uncapped frame rate on the test clock: `fps`

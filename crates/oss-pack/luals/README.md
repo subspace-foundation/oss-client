@@ -18,7 +18,7 @@ contract both the client and the servers implement. `spec/` holds the pages
 they are written from, copied unchanged from the Open SubSpace extension spec
 repository, `subspace-foundation/subspace-extensions`, at commit `ee69224`:
 
-- `lua-sandbox.md`: `lua-sandbox` 0.2.0
+- `lua-sandbox.md`: `lua-sandbox` 0.4.0, copied from commit `a83e331`, printed lines for the script's author
 - `lua-client-api.md`: `lua-client-api` 0.17.1, copied from commit `42a87fd`, the wording fix after the editing capture (0.17.0)
 - `lua-server-api.md`: `lua-server-api` 0.2.0
 

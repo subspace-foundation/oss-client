@@ -1,8 +1,10 @@
 //! The Packs menu (Esc, then P): the zone's packs and `--pack` packs, what
 //! each is doing and why, and the player's switches -- an optional pack on
 //! or off, a pack's sounds muted, the pack cache cleared, and each pack's
-//! Look page (L). The list and its rules are [`crate::game::pack_list`],
-//! the page's [`crate::game::look_page`]; this is the screen and the keys.
+//! Look page (L), and the Console page (O) with what packs printed. The list
+//! and its rules are [`crate::game::pack_list`], the pages'
+//! [`crate::game::look_page`] and [`crate::game::pack_console`]; this is the
+//! screen and the keys.
 
 use std::path::PathBuf;
 
@@ -12,6 +14,7 @@ use winit::keyboard::KeyCode;
 use super::Sandbox;
 use crate::game::input::Stroke;
 use crate::game::look_page::{self, Edit, Key, LookPage};
+use crate::game::pack_console::{self, ConsolePage};
 use crate::game::pack_list::{
     Choice, MARKER_GAP, PackList, Row, State, first_shown, marker_x, size_text,
 };
@@ -111,6 +114,7 @@ impl Sandbox {
         self.pack_list.clear_armed = false;
         self.pack_list.clear_data_armed = false;
         self.pack_list.look = None;
+        self.pack_list.console = None;
         self.pack_list.cache = crate::game::online::pack_cache().usage();
     }
 
@@ -144,6 +148,35 @@ impl Sandbox {
         self.pack_list.clear_armed = false;
         self.pack_list.clear_data_armed = false;
         self.pack_list.look = Some(LookPage::new(&pack.manifest.pack_id, &pack.manifest.name));
+    }
+
+    /// Keys while the Console page is up. Up, Down, Page Up and Page Down
+    /// repeat as they are held.
+    fn console_input(&mut self, strokes: &[Stroke]) {
+        use pack_console::Key as K;
+        let lines = self.pack_host.console_lines();
+        for stroke in strokes {
+            let key = match stroke.key {
+                Some(KeyCode::ArrowUp) => Some(K::Up),
+                Some(KeyCode::ArrowDown) => Some(K::Down),
+                Some(KeyCode::PageUp) => Some(K::PageUp),
+                Some(KeyCode::PageDown) => Some(K::PageDown),
+                _ => match stroke.first_press() {
+                    Some(KeyCode::Home) => Some(K::Oldest),
+                    Some(KeyCode::End) => Some(K::Newest),
+                    Some(KeyCode::KeyE) => Some(K::Errors),
+                    Some(KeyCode::Escape) => Some(K::Back),
+                    _ => None,
+                },
+            };
+            let (Some(key), Some(page)) = (key, self.pack_list.console.as_mut()) else {
+                continue;
+            };
+            if page.input(key, &lines) {
+                self.pack_list.console = None;
+                return;
+            }
+        }
     }
 
     /// Keys while a Look page is up.
@@ -193,9 +226,13 @@ impl Sandbox {
 
     /// Keys while the list is up. Up and Down pick a pack, Enter or Space
     /// turns an optional one on or off, M mutes it, K lets it take a letter
-    /// menu key or not, L opens its Look page, C (twice) clears the cache, and Esc puts the list
-    /// away.
+    /// menu key or not, L opens its Look page, O the Console page, C (twice)
+    /// clears the cache, and Esc puts the list away.
     pub(super) fn packs_panel_input(&mut self, strokes: &[Stroke]) {
+        if self.pack_list.console.is_some() {
+            self.console_input(strokes);
+            return;
+        }
         if self.pack_list.look.is_some() {
             self.look_input(strokes);
             return;
@@ -224,6 +261,13 @@ impl Sandbox {
                         self.open_look();
                         // The rest of the keys go to the page.
                         self.look_input(&strokes[i + 1..]);
+                        return;
+                    }
+                    Some(KeyCode::KeyO) => {
+                        self.pack_list.clear_armed = false;
+                        self.pack_list.clear_data_armed = false;
+                        self.pack_list.console = Some(ConsolePage::default());
+                        self.console_input(&strokes[i + 1..]);
                         return;
                     }
                     Some(KeyCode::KeyC) => self.pack_list.clear_cache(),
@@ -306,6 +350,14 @@ impl Sandbox {
 
     /// The list, over the game as the zone news is.
     pub(super) fn draw_packs_panel(&mut self, c: &Canvas, r: &mut Renderer) {
+        if let Some(page) = self.pack_list.console.as_mut() {
+            // The page scrolls by what fits in the view it is drawn in.
+            page.view = (c.view_w as u32, c.view_h as u32);
+            let page = page.clone();
+            let lines = self.pack_host.console_lines();
+            pack_console::draw(c, r, &page, &lines);
+            return;
+        }
         if let Some(page) = self.pack_list.look.clone() {
             let items = self.look_items(&page);
             look_page::draw(c, r, &page, &items);
@@ -329,7 +381,7 @@ impl Sandbox {
             c.view_h - 16.0,
             [0.0, 0.0, 0.0, 0.9],
         );
-        c.text(r, 16.0, 16.0, color::YELLOW, "Packs (Esc closes)");
+        c.text(r, 16.0, 16.0, color::YELLOW, &truncate(TITLE, width));
         let list = &self.pack_list;
         let top = 36.0;
         // Three lines at the foot: the picked pack's details, its reason or
@@ -478,6 +530,10 @@ const VERSION_W: usize = 9;
 /// The menu's key line. 69 characters, so it is whole at 640 wide (76).
 const FOOT_KEYS: &str = "Enter on/off  M mute  K letter  L look  D clear data  C clear cache";
 
+/// The menu's title, with the keys that are not a pack's: the Console page
+/// (the key line has no room left at 640 wide) and closing.
+const TITLE: &str = "Packs (O console, Esc closes)";
+
 /// How many characters a pack's row may take in a view this wide: from the
 /// rows' left edge (16) to [`MARKER_GAP`] columns before the markers.
 fn row_room(view_w: f32) -> usize {
@@ -552,8 +608,8 @@ fn truncate(s: &str, width: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        FOOT_KEYS, Line, MARKER_GAP, ROW_FIXED, STATE_W, detail_line, first_shown, foot_lines,
-        foot_width, marker_x, menu_lines, name_width, row_line, row_room,
+        FOOT_KEYS, Line, MARKER_GAP, ROW_FIXED, STATE_W, TITLE, detail_line, first_shown,
+        foot_lines, foot_width, marker_x, menu_lines, name_width, row_line, row_room,
     };
     use crate::game::pack_list::{PackList, Row, Source, State};
 
@@ -971,6 +1027,35 @@ mod tests {
         assert!(s.pack_list.open, "back to the list, not closed");
     }
 
+    /// #441: O on the list opens the Console page with what packs printed
+    /// and raised, E keeps the errors only, and Esc goes back to the list.
+    #[test]
+    fn the_console_page_shows_prints_and_errors() {
+        use crate::game::input::Stroke;
+        use winit::keyboard::KeyCode;
+        let mut s = super::Sandbox::for_test();
+        s.pack_host
+            .console_error("Race HUD", "its files could not be read");
+        s.open_packs();
+        let keys = |s: &mut super::Sandbox, k: &[KeyCode]| {
+            let strokes: Vec<Stroke> = k.iter().map(|k| Stroke::press(*k)).collect();
+            s.packs_panel_input(&strokes);
+        };
+        keys(&mut s, &[KeyCode::KeyO]);
+        let page = s.pack_list.console.clone().expect("the page is open");
+        let lines = s.pack_host.console_lines();
+        let (shown, ..) = page.shown(&lines, 640.0, 480.0);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].tag, "[Race HUD] ");
+        assert_eq!(shown[0].text, "its files could not be read");
+
+        keys(&mut s, &[KeyCode::KeyE]);
+        assert!(s.pack_list.console.as_ref().unwrap().errors_only);
+        keys(&mut s, &[KeyCode::Escape]);
+        assert!(s.pack_list.console.is_none());
+        assert!(s.pack_list.open, "back to the list, not closed");
+    }
+
     /// #428: a long version is cut to its column, so the state word after
     /// it stays where the other rows have theirs.
     #[test]
@@ -1033,5 +1118,12 @@ mod tests {
                 && keys.contains("L look"),
             "{keys}"
         );
+    }
+
+    /// #441: the title names the Console page's key, whole at 640 wide.
+    #[test]
+    fn the_title_names_the_console_key() {
+        assert!(TITLE.contains("O console"));
+        assert!(TITLE.chars().count() <= foot_width(640.0));
     }
 }
