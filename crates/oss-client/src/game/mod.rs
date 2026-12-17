@@ -24,6 +24,9 @@ pub mod pack_fx;
 pub mod pack_list;
 pub mod pack_ui;
 pub mod packs;
+// The browser's storage rules: used by `web`, and tested natively.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub mod page_store;
 pub mod palette;
 pub mod playout;
 pub mod preview;
