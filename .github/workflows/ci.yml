@@ -328,7 +328,9 @@ jobs:
       # The path carries 1280-byte packets and drops anything larger, like an
       # IPv6-minimum path that does not fragment. Mode max lets the zone grant
       # up to 1400, so the client's own max_datagram offer decides the size: an
-      # offer above 1252 loses every large datagram and the download fails.
+      # offer above 1252 (the proxy counts IPv4 and UDP headers, 28 bytes)
+      # loses every large datagram and the download fails. IPv6's tighter
+      # 1232 is held by the_default_offer_fits_a_1280_byte_path in oss-session.
       - name: Pack download time, 1 MiB at 100 ms through a 1280-byte path
         env:
           PACKDL_MODES: max
