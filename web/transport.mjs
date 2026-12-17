@@ -3,9 +3,19 @@
 // carries one game datagram per WebTransport datagram (oss-core docs/protocol/webtransport-gateway.md).
 // `certHash` (optional) is the hex SHA-256 of a short-lived self-signed gateway
 // certificate (gateway.py --self-signed), for a gateway without a CA-signed one.
-// The largest datagram the gateway carries each way: oss-net's relay::MAX_DATAGRAM. The game
-// asks the zone for no larger ones in the browser (WEB_MAX_DATAGRAM in src/game/online.rs).
-export const MAX_DATAGRAM = 1024;
+// The largest datagram the gateway carries each way (oss-server deploy/test-zone/gateway,
+// MAX_PACKET; WEB_MAX_DATAGRAM in src/game/online.rs).
+export const MAX_DATAGRAM = 1152;
+// What a browser that doesn't say its own limit is taken to carry: what WebTransport browsers
+// report before the handshake, and what the gateway carried before 1152.
+export const UNSAID_DATAGRAM = 1024;
+
+// The largest datagram this session sends and asks the zone for: the gateway's limit, or the
+// browser's own (`datagrams.maxDatagramSize`, read once the session is ready) when smaller.
+export function datagramLimit(maxDatagramSize) {
+  const said = Number.isFinite(maxDatagramSize) && maxDatagramSize > 0 ? maxDatagramSize : UNSAID_DATAGRAM;
+  return Math.min(MAX_DATAGRAM, Math.floor(said));
+}
 
 export async function connectZone(endpoint, onDatagram, onDisconnect, { certHash } = {}) {
   if (typeof WebTransport === "undefined") {
@@ -56,6 +66,8 @@ export async function connectZone(endpoint, onDatagram, onDisconnect, { certHash
     throw error;
   }
 
+  // After the handshake: browsers report a smaller size before it.
+  const maxDatagram = datagramLimit(transport.datagrams.maxDatagramSize);
   const reader = transport.datagrams.readable.getReader();
   const writer = transport.datagrams.writable.getWriter();
   let closed = false;
@@ -94,10 +106,12 @@ export async function connectZone(endpoint, onDatagram, onDisconnect, { certHash
   return {
     serverIp,
     boundPort,
+    // The game offers the zone no larger max_datagram (src/web/link.rs).
+    maxDatagram,
     // Bound the write backlog: the game's reliable layer resends what is dropped.
     send(datagram) {
       if (closed || pending >= 16) return false;
-      if (datagram.byteLength === 0 || datagram.byteLength > MAX_DATAGRAM) return false;
+      if (datagram.byteLength === 0 || datagram.byteLength > maxDatagram) return false;
       pending++;
       void writer.write(datagram.slice()).catch(disconnect).finally(() => pending--);
       return true;
