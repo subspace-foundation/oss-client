@@ -249,8 +249,9 @@ def http_json(method, url, key=None, body=None, timeout=60, service="the service
         with _open(_request(method, url, key, body, local), timeout, local) as r:
             return json.loads(r.read(4 * 1024 * 1024).decode("utf-8") or "null")
     except urllib.error.HTTPError as e:
-        kind = TransientError if e.code == 429 or e.code >= 500 else ProviderError
-        raise kind(_http_message(service, e.code, e)) from None
+        with e:
+            kind = TransientError if e.code == 429 or e.code >= 500 else ProviderError
+            raise kind(_http_message(service, e.code, e)) from None
     except ProviderError:
         raise
     except (urllib.error.URLError, TimeoutError, OSError) as e:
@@ -331,8 +332,9 @@ def download(url, path, service="the service", magic=None):
         with _open(_request("GET", url), 300) as r:
             return save_response(r, path, service, magic)
     except urllib.error.HTTPError as e:
-        kind = TransientError if e.code == 429 or e.code >= 500 else ProviderError
-        raise kind(f"downloading from {service} failed: HTTP {e.code}") from None
+        with e:
+            kind = TransientError if e.code == 429 or e.code >= 500 else ProviderError
+            raise kind(f"downloading from {service} failed: HTTP {e.code}") from None
     except ProviderError:
         raise
     except (urllib.error.URLError, TimeoutError, OSError) as e:
