@@ -23,6 +23,12 @@ impl Sandbox {
             .as_deref()
             .and_then(std::path::Path::parent)
             .map(|d| d.join("pack-data"));
+        // In a browser there is no folder: the page's storage keeps them.
+        #[cfg(target_arch = "wasm32")]
+        if data.is_none() {
+            self.pack_host
+                .set_data_store(crate::web::storage::pack_data());
+        }
         self.pack_host.set_data_root(data);
         self.pack_list.use_prefs(path);
     }

@@ -1,8 +1,6 @@
 //! The player's mouse and keys on packs' API 2 widgets
 //! (`lua-client-api` "Widgets (API 2)"), and where window places are kept.
 
-use std::path::{Path, PathBuf};
-
 use oss_sandbox::widgets::{Action, Kind, Places, Widget};
 
 use winit::keyboard::KeyCode;
@@ -440,35 +438,20 @@ impl Packs {
             return;
         };
         let pack = p.pack_id.clone();
-        match self.places_path(&pack) {
-            Some(path) => {
-                if let Err(e) = write_places(&path, &places) {
-                    log::warn!(
-                        "pack {pack}: saving its window places to {}: {e}",
-                        path.display()
-                    );
-                }
-            }
-            None => {
-                self.places_memory.insert(pack, places);
-            }
-        }
-    }
-
-    /// A pack's window places, kept beside its saved data in one file of
-    /// its own: the window ids are only ever data in it.
-    fn places_path(&self, pack_id: &str) -> Option<PathBuf> {
-        Some(self.data_path(pack_id)?.with_extension("windows"))
+        let text = places_text(&places);
+        self.write_blob(
+            &pack,
+            "windows",
+            (!text.is_empty()).then_some(text.as_bytes()),
+        );
     }
 
     /// The window places the client remembers for a pack.
     pub(super) fn read_places(&self, pack_id: &str) -> Places {
-        match self.places_path(pack_id) {
-            Some(path) => std::fs::read_to_string(&path)
-                .map(|t| parse_places(&t))
-                .unwrap_or_default(),
-            None => self.places_memory.get(pack_id).cloned().unwrap_or_default(),
-        }
+        self.read_blob(pack_id, "windows", super::MAX_KEPT)
+            .and_then(|d| String::from_utf8(d).ok())
+            .map(|t| parse_places(&t))
+            .unwrap_or_default()
     }
 }
 
@@ -513,15 +496,6 @@ fn parse_places(text: &str) -> Places {
         })
         .collect();
     Places::new(list)
-}
-
-fn write_places(path: &Path, places: &Places) -> std::io::Result<()> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("windows.tmp");
-    std::fs::write(&tmp, places_text(places))?;
-    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
