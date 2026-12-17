@@ -1117,6 +1117,13 @@ fn closing_speed(me: &Me, e: &Other) -> f64 {
 fn fighting_distance(me: &Me, e: &Other, reserve: f64) -> f64 {
     let closing = closing_speed(me, e);
     let braking = if me.thrust > 0.0 && closing > 0.0 {
+        // Near top speed in a head-on pass the enemy contributes to closing speed.
+        // Limit braking so we don't reverse too early if it turns away.
+        let closing = if me.top_speed > 0.0 && me.vx.hypot(me.vy) >= 0.9 * me.top_speed {
+            closing.min(1.35 * me.top_speed)
+        } else {
+            closing
+        };
         closing * closing / (2.0 * me.thrust)
     } else {
         0.0

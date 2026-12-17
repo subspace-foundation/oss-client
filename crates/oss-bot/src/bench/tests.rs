@@ -458,13 +458,18 @@ fn a_patrol_does_not_grind_on_walls() {
     }
 }
 
-/// Run separately so the sandbox ladder always uses its original settings.
 #[test]
-#[ignore = "requires the classic SVS arena configuration"]
+fn svs_damage_is_in_energy_points_after_decoding() {
+    let settings = conf::load(include_str!("svs.conf")).unwrap().settings;
+    assert_eq!(settings.bullet_damage_level, 200);
+    assert_eq!(settings.bullet_damage_upgrade, 100);
+    assert_eq!(settings.bomb_damage_level, 750);
+}
+
+#[test]
+#[ignore = "runs 180 one-minute fights"]
 fn svs_ship_comparison() {
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/bench/svs.conf"))
-        .unwrap();
-    let settings = conf::load(&text).unwrap().settings;
+    let settings = conf::load(include_str!("svs.conf")).unwrap().settings;
     for ship in [1, 2, 5] {
         for map in ["open", "pillars", "corridors"] {
             let a = Arena::built(map, settings.clone()).unwrap();
