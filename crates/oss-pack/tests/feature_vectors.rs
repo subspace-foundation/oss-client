@@ -198,6 +198,14 @@ fn pack_settings_vectors() {
     run_feature_cases("pack-settings.json", 51);
 }
 
+/// feature-bundle 0.8.0: `[owner] settings` naming the pack's look settings
+/// as `look.<key>`, their shape in the manifest and their fit with the pack
+/// (step 13.6).
+#[test]
+fn look_vectors() {
+    run_feature_cases("look.json", 11);
+}
+
 #[test]
 fn resolve_vectors() {
     for c in cases("resolve.json") {
