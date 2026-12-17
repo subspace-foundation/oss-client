@@ -337,3 +337,123 @@ fn a_bundle_with_nothing_to_install_is_refused() {
     assert!(p.message.contains("no module and no pack"), "{p}");
     assert!(p.file.ends_with("feature.toml"), "{p}");
 }
+
+/// A pack with a look (pack-format 0.5.0): a per-team colour, a banner
+/// variant with two styles, and a scale.
+const LOOK_PACK: &str = r##"pack_id = "example.lap-hud"
+version = "1.0.0"
+api_version = 2
+name = "Lap HUD"
+description = "Shows laps under the arena's banner."
+
+[[variant]]
+set = "banner"
+id = "classic"
+name = "Classic"
+dir = "assets/banners/classic"
+
+[[variant]]
+set = "banner"
+id = "neon"
+name = "Neon"
+dir = "assets/banners/neon"
+
+[[setting]]
+key = "team_colors"
+type = "color"
+name = "Team colours"
+per_team = 2
+default = ["#F5D04A", "#4AA8F5"]
+
+[[setting]]
+key = "banner"
+type = "variant"
+from = "banner"
+name = "Banner style"
+
+[[setting]]
+key = "panel_scale"
+type = "scale"
+name = "Panel size"
+max = 1.5
+"##;
+
+/// A pack-only feature whose `[owner]` lets an arena's owner set the pack's
+/// look (feature-bundle 0.8.0), with `owner` as its `[owner.settings]` body.
+fn look_feature(root: &Path, owner: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let pk = root.join("lap-hud");
+    write(&pk, "manifest.toml", LOOK_PACK);
+    write(&pk, "scripts/main.lua", "function on_load() end\n");
+    write(&pk, "assets/banners/classic/style.txt", "classic\n");
+    write(&pk, "assets/banners/neon/style.txt", "neon\n");
+    let feat = root.join("laps");
+    write(
+        &feat,
+        "feature.toml",
+        &format!(
+            "id = \"example.laps\"\nversion = \"1.0.0\"\nname = \"Laps\"\n\
+             summary = \"Laps under the arena's banner.\"\nlicense = \"MIT\"\n\n\
+             [requires]\nclient_api = \">=0.15\"\n\n[owner.settings]\n{owner}"
+        ),
+    );
+    (feat, pk)
+}
+
+#[test]
+fn a_bundle_whose_owner_sets_the_look_builds_signs_and_checks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (feat, pk) = look_feature(
+        tmp.path(),
+        "\"look.Banner\" = { choices = [\"classic\", \"neon\"] }\n\
+         \"look.panel_scale\" = { min = 0.75, max = 1.25 }\n\
+         \"look.team_colors\" = {}\n",
+    );
+    let b = feature_dir::build(&feat, Some(&pk)).unwrap();
+    let owner = b.bundle.feature.owner.as_ref().unwrap();
+    let keys: Vec<&str> = owner.settings.keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        ["look.Banner", "look.panel_scale", "look.team_colors"]
+    );
+    let checked = oss_pack::feature::check(&b.zip).unwrap();
+    assert_eq!(checked.pack.unwrap().path, "pack/example.lap-hud-1.0.0.zip");
+    // Signed and verified like any bundle.
+    let secret = [9u8; 32];
+    let sha = pack::sha256(&b.zip);
+    let file = sign::sign(&sha, &secret);
+    assert_eq!(
+        sign::verify(&sha, file.as_bytes(), &[sign::public_key(&secret)]),
+        Ok(sign::public_key(&secret))
+    );
+}
+
+#[test]
+fn a_bundle_whose_owner_look_does_not_fit_the_pack_is_refused() {
+    let cases = [
+        // shape, from the manifest alone
+        ("\"look.team-colors\" = {}\n", "bad_owner"),
+        ("\"look.banner\" = {}\n\"look.Banner\" = {}\n", "bad_owner"),
+        // against the pack (step 13.6)
+        ("\"look.trail\" = {}\n", "owner_mismatch"),
+        (
+            "\"look.banner\" = { choices = [\"stencil\"] }\n",
+            "owner_mismatch",
+        ),
+        (
+            "\"look.team_colors\" = { choices = [\"red\"] }\n",
+            "owner_mismatch",
+        ),
+        ("\"look.banner\" = { max = 1 }\n", "owner_mismatch"),
+        ("\"look.panel_scale\" = { max = 2.0 }\n", "owner_mismatch"),
+        (
+            "\"look.panel_scale\" = { min = 1.25, max = 1.0 }\n",
+            "owner_mismatch",
+        ),
+    ];
+    for (owner, code) in cases {
+        let tmp = tempfile::tempdir().unwrap();
+        let (feat, pk) = look_feature(tmp.path(), owner);
+        let e = feature_dir::build(&feat, Some(&pk)).unwrap_err();
+        assert!(e.message.ends_with(&format!("[{code}]")), "{owner}: {e}");
+    }
+}

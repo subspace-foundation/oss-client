@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+use oss_session::look::{Kind as LookKind, Look};
 use oss_session::pack;
 use toml::Value;
 
@@ -342,6 +343,14 @@ fn item_ok(s: &str) -> bool {
 
 fn setting_key_ok(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// The look setting an `[owner]` key names (feature-bundle 0.8.0): the key
+/// after `look.`, when it is `look.` and 1 to 24 letters, digits or `_`.
+fn look_key(k: &str) -> Option<&str> {
+    let rest = k.strip_prefix("look.")?;
+    ((1..=24).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        .then_some(rest)
 }
 
 // ---- manifest -------------------------------------------------------------
@@ -683,7 +692,7 @@ fn owner_table(v: Option<&Value>) -> R<Option<Owner>> {
     }
     let mut seen = BTreeSet::new();
     for k in sorted_keys(s) {
-        if !setting_key_ok(k) || !seen.insert(k.to_ascii_lowercase()) {
+        if !(setting_key_ok(k) || look_key(k).is_some()) || !seen.insert(k.to_ascii_lowercase()) {
             return Err(bad_owner("owner.settings", k));
         }
         let e = s[k]
@@ -749,12 +758,20 @@ fn check_owner(f: &Feature, settings: &[module_toml::Setting]) -> R<()> {
     let Some(owner) = &f.owner else {
         return Ok(());
     };
-    // entries that name a pack choice are checked against the pack (step 13.5)
+    // entries that name a pack choice are checked against the pack (step
+    // 13.5), and since 0.8.0 those that name a look setting too (step 13.6),
+    // when there is a pack to check them against
     for (k, lim) in owner
         .settings
         .iter()
         .filter(|(k, _)| f.pack_choice(k).is_none())
     {
+        if look_key(k).is_some() {
+            if f.pack.is_none() {
+                return Err(owner_mismatch(k, "the pack has no such look setting."));
+            }
+            continue;
+        }
         let Some(s) = settings.iter().find(|s| s.key.eq_ignore_ascii_case(k)) else {
             return Err(owner_mismatch(k, "the module has no such setting."));
         };
@@ -1460,8 +1477,9 @@ pub fn check(data: &[u8]) -> R<Bundle> {
     };
     let pack = match (&f.pack, &want) {
         (Some(p), Some(w)) => {
-            let info = check_pack(p, w, &content[w])?;
+            let (info, look) = check_pack(p, w, &content[w])?;
             check_pack_choices(&f, &info)?;
+            check_owner_look(&f, &look)?;
             Some(info)
         }
         _ => None,
@@ -1559,7 +1577,7 @@ fn check_module(f: &Feature, content: &BTreeMap<String, Vec<u8>>) -> R<ModuleInf
     })
 }
 
-fn check_pack(p: &PackRef, at: &str, zip_bytes: &[u8]) -> R<PackInfo> {
+fn check_pack(p: &PackRef, at: &str, zip_bytes: &[u8]) -> R<(PackInfo, Look)> {
     let sha = pack::sha256(zip_bytes);
     if pack::hex(&sha) != p.sha256 {
         return Err(Bad::new(
@@ -1590,12 +1608,94 @@ fn check_pack(p: &PackRef, at: &str, zip_bytes: &[u8]) -> R<PackInfo> {
             format!("{at} has {f} \"{v}\", but feature.toml says \"{s}\"."),
         ));
     }
-    Ok(PackInfo {
+    let info = PackInfo {
         path: at.to_string(),
         archive_sha256: sha,
         content_hash: inner.content_hash,
         layouts: m.layouts.iter().map(|l| l.id.clone()).collect(),
-    })
+    };
+    Ok((info, inner.look()))
+}
+
+/// Step 13.6 (feature-bundle 0.8.0): the `[owner] settings` entries that name
+/// a look setting, in byte order of their keys, fit the pack's look: the pack
+/// declares it (its key matched without regard to case); `min` and `max` only
+/// for an `int`, `number` or `scale` setting, a fraction only for the last
+/// two, each within its own end of the setting's range and `min` at most
+/// `max`; `choices` only for a `choice` setting (its choices' ids) or a
+/// `variant` setting (the ids of its set's variants). A pack whose
+/// `[[setting]]` the pack format refused failed step 2, so its look is whole.
+fn check_owner_look(f: &Feature, look: &Look) -> R<()> {
+    let Some(owner) = &f.owner else {
+        return Ok(());
+    };
+    for (k, lim) in &owner.settings {
+        let Some(name) = look_key(k) else { continue };
+        let Some(s) = look
+            .settings
+            .iter()
+            .find(|s| s.key.eq_ignore_ascii_case(name))
+        else {
+            return Err(owner_mismatch(k, "the pack has no such look setting."));
+        };
+        let ty = s.kind.name();
+        let not_allowed =
+            |m: &str| owner_mismatch(k, format!("{m} is not allowed for a {ty} setting."));
+        let range = match &s.kind {
+            LookKind::Int { min, max, .. } => Some((*min as f64, *max as f64)),
+            LookKind::Number { min, max, .. } | LookKind::Scale { min, max } => Some((*min, *max)),
+            _ => None,
+        };
+        for (m, given) in [("min", lim.min), ("max", lim.max)] {
+            let Some(v) = given else { continue };
+            let Some((lo, hi)) = range else {
+                return Err(not_allowed(m));
+            };
+            // a fraction only narrows a `number` or a `scale`
+            if matches!(v, Limit::Float(_)) && matches!(s.kind, LookKind::Int { .. }) {
+                return Err(not_allowed(m));
+            }
+            let outside = match m {
+                "min" => v.value() < lo,
+                _ => v.value() > hi,
+            };
+            if outside {
+                return Err(owner_mismatch(
+                    k,
+                    format!("{m} is outside the setting's own range."),
+                ));
+            }
+        }
+        if let Some((lo, hi)) = range
+            && (lim.min.is_some() || lim.max.is_some())
+            && lim.min.map_or(lo, Limit::value) > lim.max.map_or(hi, Limit::value)
+        {
+            return Err(owner_mismatch(k, "min is greater than max."));
+        }
+        let Some(cs) = &lim.choices else { continue };
+        match &s.kind {
+            LookKind::Choice { choices } => {
+                if let Some(c) = cs.iter().find(|c| !choices.iter().any(|x| &x.id == *c)) {
+                    return Err(owner_mismatch(
+                        k,
+                        format!("\"{c}\" is not one of the setting's choices."),
+                    ));
+                }
+            }
+            LookKind::Variant { from } => {
+                let of_set =
+                    |c: &String| look.variants.iter().any(|v| &v.set == from && &v.id == c);
+                if let Some(c) = cs.iter().find(|c| !of_set(c)) {
+                    return Err(owner_mismatch(
+                        k,
+                        format!("\"{c}\" is not a variant of the set \"{from}\"."),
+                    ));
+                }
+            }
+            _ => return Err(not_allowed("choices")),
+        }
+    }
+    Ok(())
 }
 
 /// Steps 13.4 and 13.5: each pack choice that takes the pack's layouts finds
