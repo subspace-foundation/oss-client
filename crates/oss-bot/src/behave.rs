@@ -34,6 +34,9 @@ pub const THRUST_ARC: f64 = 1.0 / 8.0;
 pub const AT_REST: f64 = 40.0;
 /// Fallback speed in pixels per second when the ship's top speed is unknown.
 pub const CRUISE: f64 = 400.0;
+/// The top speed CRUISE was tuned for, in pixels per second: a Warbird's afterburner speed.
+/// A ship cruises at the same share of its own top speed, CRUISE / CRUISE_TUNED_FOR.
+pub const CRUISE_TUNED_FOR: f64 = 325.0;
 /// Velocity gain for tracking a moving target or a route without engine settings.
 pub const ARRIVE_RATE: f64 = 1.0;
 /// The furthest ahead a chasing bot leads its target, in seconds: past this the target's
@@ -431,7 +434,7 @@ impl Brain {
     /// and walks at random rather than into a wall.
     fn hunt(&mut self, me: &Me) -> Option<ShipInput> {
         // As after a retreat: well past its reserve before it goes looking.
-        let ready = (self.reserve() + crate::goals::RECOVER).min(0.99);
+        let ready = (self.reserve() + crate::goals::RECOVER).min(0.95);
         if me.max_energy > 0.0 && me.energy < ready * me.max_energy {
             return None;
         }
@@ -1011,10 +1014,11 @@ fn fire_range(arms: &Arms) -> f64 {
         .map_or(FIRE_RANGE, |weapon| weapon.speed * weapon.life_s * 0.95)
 }
 
-/// Request 400 px/s for a 325 px/s Warbird. The sim caps actual speed.
+/// The same share of the ship's top speed that CRUISE is of CRUISE_TUNED_FOR (400 px/s
+/// for a 325 px/s Warbird). The sim caps actual speed.
 fn cruise(me: &Me) -> f64 {
     if me.top_speed > 0.0 {
-        me.top_speed * (CRUISE / 325.0)
+        me.top_speed * (CRUISE / CRUISE_TUNED_FOR)
     } else {
         CRUISE
     }
@@ -1318,7 +1322,7 @@ mod tests {
                 thrust: 5.0,
                 ..me(0.0, 0.0, 0.0)
             };
-            let expected = 400.0 * top_speed / 325.0;
+            let expected = CRUISE * top_speed / CRUISE_TUNED_FOR;
             assert!((towards(&at, 1000.0, 0.0, 0.0).0 - expected).abs() < 1e-9);
             let e = enemy(1, 50.0, 0.0);
             assert!((hold_range(&at, &e, e.x, e.y, 0.0).0 + expected).abs() < 1e-9);
@@ -1347,7 +1351,7 @@ mod tests {
             start.burner_speed = 500.0;
             assert_eq!(
                 cruise(&start),
-                f64::from(s.maximum_speed) / 10.0 * (CRUISE / 325.0)
+                f64::from(s.maximum_speed) / 10.0 * (CRUISE / CRUISE_TUNED_FOR)
             );
             let arms = Arms::new(&world.settings, kind, 1, 0);
             let reach =
