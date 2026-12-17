@@ -394,7 +394,7 @@ fn a_brain_catches_a_far_weaving_enemy_it_found() {
 }
 
 /// A patrol pressed on a wall backs off and re-routes ([`Brain`]'s
-/// unsticking) instead of grinding on it: a minute of four waypoints on
+/// unsticking) instead of grinding on it: a minute of patrolling on
 /// `pillars` (with routes and without) and `corridors` (without, so it meets
 /// a corridor wall head on). Without unsticking these hit the walls
 /// thousands of times a minute; with it, a few dozen.
@@ -403,7 +403,12 @@ fn a_patrol_does_not_grind_on_walls() {
     use crate::behave::Behaviour;
     use oss_sim::Event;
     use std::sync::Arc;
-    for (map, pathing) in [("pillars", true), ("pillars", false), ("corridors", false)] {
+    // With seed 1 these reach 12, 6 and 3 waypoints respectively.
+    for (map, pathing, minimum) in [
+        ("pillars", true, 8),
+        ("pillars", false, 5),
+        ("corridors", false, 2),
+    ] {
         let a = arena(map);
         let mut world = World::new(a.map.clone(), a.settings.clone(), 1);
         world.add_ship(0, 0, 0);
@@ -412,7 +417,12 @@ fn a_patrol_does_not_grind_on_walls() {
         world.ships[0].vel = oss_sim::Vel::default();
         let m = Arc::new(world.map.clone());
         let grid = Arc::new(PathGrid::new(&m, a.settings.ships[0].radius_pixels()));
-        let points = vec![(8192, 8192), (8192, 8576), (7700, 8576), (8700, 7800)];
+        let mut points = vec![(8192, 8192), (8192, 8576), (7700, 8576), (8700, 7800)];
+        if map == "corridors" {
+            // Without routes the wall blocks the second point. Count progress
+            // along the straight approach as well as the starting point.
+            points.splice(1..1, [(8192, 8288), (8192, 8384)]);
+        }
         let mut brain = Brain::new(Behaviour::Patrol(points), None)
             .unwrap()
             .with_map(m, pathing.then_some(grid));
@@ -434,6 +444,9 @@ fn a_patrol_does_not_grind_on_walls() {
             walls < 200,
             "{map}, pathing {pathing}: {walls} wall hits in a minute"
         );
-        assert!(reached >= 1, "{map}, pathing {pathing}: it gets somewhere");
+        assert!(
+            reached >= minimum,
+            "{map}, pathing {pathing}: {reached} waypoints in a minute, expected at least {minimum}"
+        );
     }
 }
