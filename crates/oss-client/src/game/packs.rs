@@ -21,7 +21,6 @@ use oss_sandbox::client::{
     ClientApi, ClientState, Command, GameEvent, Pack as Script, PackSettings, Player, Screen,
     UiEvent, Walls,
 };
-use oss_sandbox::client::{Look as PackLook, LookSet, LookSource};
 use oss_sandbox::graphics::{self, Blend, Paint, Style};
 use oss_sandbox::store::Store;
 use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome, Release};
@@ -217,85 +216,6 @@ fn log_look_problems(pack: &Pack) {
     for p in pack.look().problems {
         log::warn!("[{}] look: {}", pack.manifest.pack_id, p.message);
     }
-}
-
-/// A look value in Lua's shape (lua-client-api "Look").
-fn look_lua(v: &look::Value) -> oss_sandbox::Value {
-    use oss_sandbox::Value as V;
-    match v {
-        look::Value::Color(s) | look::Value::Text(s) | look::Value::Id(s) => V::str(s),
-        look::Value::Int(i) | look::Value::Volume(i) => V::Number(*i as f64),
-        look::Value::Number(x) | look::Value::Scale(x) => V::Number(*x),
-        look::Value::Bool(b) => V::Bool(*b),
-        look::Value::Anchor(a) => V::Object(BTreeMap::from([
-            ("anchor".to_string(), V::str(&a.anchor)),
-            ("dx".to_string(), V::Number(a.dx as f64)),
-            ("dy".to_string(), V::Number(a.dy as f64)),
-        ])),
-        look::Value::Teams(v) => V::Array(v.iter().map(look_lua).collect()),
-    }
-}
-
-/// Resolves a pack's look for its script: the player's `overrides`, the
-/// zone's `look.` keys, then the defaults (lua-client-api "Look"). A zone
-/// value that is not valid is skipped and logged once.
-fn look_source(pack: &Pack, overrides: Rc<RefCell<look::Overrides>>) -> LookSource {
-    let loaded = pack.look();
-    if loaded.settings.is_empty() && loaded.variants.is_empty() {
-        return LookSource::default();
-    }
-    let pack_id = pack.manifest.pack_id.clone();
-    let logged: RefCell<BTreeSet<(String, Vec<u8>)>> = RefCell::default();
-    let f = move |held: Option<&oss_sandbox::client::PackSettings>| {
-        let entries = held.map(|h| &h.entries);
-        let o = overrides.borrow();
-        let values: Vec<look::Value> = loaded
-            .settings
-            .iter()
-            .map(|s| {
-                let key = format!("look.{}", s.key);
-                if let Some(text) = entries.and_then(|e| e.get(&key))
-                    && std::str::from_utf8(text)
-                        .ok()
-                        .and_then(|t| look::read_value(s, &loaded.variants, t))
-                        .is_none()
-                    && logged.borrow_mut().insert((key.clone(), text.clone()))
-                {
-                    log::warn!(
-                        "[{pack_id}] the zone's {key} is not a valid value; its default is used"
-                    );
-                }
-                look::resolve(s, &loaded.variants, entries, o.0.get(&s.key))
-            })
-            .collect();
-        let mut sets: Vec<LookSet> = Vec::new();
-        for v in &loaded.variants {
-            if sets.iter().any(|s| s.set == v.set) {
-                continue;
-            }
-            let id = look::chosen_variant(&loaded, &values, &v.set).unwrap_or(&v.id);
-            let chosen = loaded
-                .variants
-                .iter()
-                .find(|c| c.set == v.set && c.id == id)
-                .unwrap_or(v);
-            sets.push(LookSet {
-                set: v.set.clone(),
-                chosen: chosen.dir.clone(),
-                default: v.dir.clone(),
-            });
-        }
-        PackLook {
-            values: loaded
-                .settings
-                .iter()
-                .zip(&values)
-                .map(|(s, v)| (s.key.clone(), look_lua(v)))
-                .collect(),
-            sets,
-        }
-    };
-    LookSource(Some(Rc::new(f)))
 }
 
 fn sounds(files: &BTreeMap<String, Vec<u8>>) -> BTreeSet<String> {
@@ -671,7 +591,7 @@ impl Packs {
         log_look_problems(pack);
         let overrides = Rc::new(RefCell::new(self.read_overrides(&pack.manifest.pack_id)));
         let api = ClientApi::new(ClientState {
-            look: look_source(pack, overrides.clone()),
+            look: look::source(pack, Some(overrides.clone())),
             pack_paths: pack.files.keys().cloned().collect(),
             pack_idx,
             api_version: pack.manifest.api_version,
@@ -1101,7 +1021,7 @@ impl Packs {
                 p.image_sizes = oss_session::pack::image_sizes(&pack.files);
                 log_look_problems(pack);
                 let sizes = p.image_sizes.clone();
-                let look = look_source(pack, p.overrides.clone());
+                let look = look::source(pack, Some(p.overrides.clone()));
                 p.api.update(|s| {
                     s.look = look;
                     s.pack_paths = pack.files.keys().cloned().collect();

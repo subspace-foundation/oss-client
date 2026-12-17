@@ -7,6 +7,10 @@
 //! `read_look_value` does, and [`text_form`] writes one. A table that breaks
 //! a rule never makes the pack invalid: the pack is left with no variants or
 //! no settings, and [`Look::problems`] says why, for the pack's author.
+//!
+//! [`resolve`] picks the value a setting is drawn with, and [`source`] gives
+//! a pack's script its whole look (lua-client-api "Look"), each value in
+//! Lua's shape by [`lua_value`], for the client and for bots alike.
 
 use crate::pack::{PackError, is_pack_path};
 
@@ -1181,6 +1185,106 @@ impl Value {
     }
 }
 
+/// A look value in Lua's shape (lua-client-api "Look").
+pub fn lua_value(v: &Value) -> oss_sandbox::Value {
+    use oss_sandbox::Value as V;
+    match v {
+        Value::Color(s) | Value::Text(s) | Value::Id(s) => V::str(s),
+        Value::Int(i) | Value::Volume(i) => V::Number(*i as f64),
+        Value::Number(x) | Value::Scale(x) => V::Number(*x),
+        Value::Bool(b) => V::Bool(*b),
+        Value::Anchor(a) => V::Object(std::collections::BTreeMap::from([
+            ("anchor".to_string(), V::str(&a.anchor)),
+            ("dx".to_string(), V::Number(a.dx as f64)),
+            ("dy".to_string(), V::Number(a.dy as f64)),
+        ])),
+        Value::Teams(v) => V::Array(v.iter().map(lua_value).collect()),
+    }
+}
+
+/// Resolves `pack`'s look for its script (lua-client-api "Look"), with the
+/// settings the zone holds for it: each setting's value by [`resolve`] (the
+/// player's `overrides`, if the host has any, then the zone's `look.` keys,
+/// then the default) and the variant each set has chosen. A zone value that
+/// is not valid is skipped and logged once. A pack without a look gets an
+/// empty source.
+pub fn source(
+    pack: &crate::pack::Pack,
+    overrides: Option<std::rc::Rc<std::cell::RefCell<Overrides>>>,
+) -> oss_sandbox::client::LookSource {
+    let pack_id = pack.manifest.pack_id.clone();
+    source_warning(pack, overrides, move |key| {
+        log::warn!("[{pack_id}] the zone's {key} is not a valid value; its default is used");
+    })
+}
+
+/// [`source`], with `warn` told the `look.<key>` of each zone value that is
+/// not valid, once for each key and text.
+fn source_warning(
+    pack: &crate::pack::Pack,
+    overrides: Option<std::rc::Rc<std::cell::RefCell<Overrides>>>,
+    warn: impl Fn(&str) + 'static,
+) -> oss_sandbox::client::LookSource {
+    use oss_sandbox::client::{Look as PackLook, LookSet, LookSource, PackSettings};
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+
+    let loaded = pack.look();
+    if loaded.settings.is_empty() && loaded.variants.is_empty() {
+        return LookSource::default();
+    }
+    let warned: RefCell<BTreeSet<(String, Vec<u8>)>> = RefCell::default();
+    let f = move |held: Option<&PackSettings>| {
+        let entries = held.map(|h| &h.entries);
+        let o = overrides.as_ref().map(|o| o.borrow());
+        let values: Vec<Value> = loaded
+            .settings
+            .iter()
+            .map(|s| {
+                let key = format!("look.{}", s.key);
+                if let Some(text) = entries.and_then(|e| e.get(&key))
+                    && std::str::from_utf8(text)
+                        .ok()
+                        .and_then(|t| read_value(s, &loaded.variants, t))
+                        .is_none()
+                    && warned.borrow_mut().insert((key.clone(), text.clone()))
+                {
+                    warn(&key);
+                }
+                let override_ = o.as_ref().and_then(|o| o.0.get(&s.key));
+                resolve(s, &loaded.variants, entries, override_)
+            })
+            .collect();
+        let mut sets: Vec<LookSet> = Vec::new();
+        for v in &loaded.variants {
+            if sets.iter().any(|s| s.set == v.set) {
+                continue;
+            }
+            let id = chosen_variant(&loaded, &values, &v.set).unwrap_or(&v.id);
+            let chosen = loaded
+                .variants
+                .iter()
+                .find(|c| c.set == v.set && c.id == id)
+                .unwrap_or(v);
+            sets.push(LookSet {
+                set: v.set.clone(),
+                chosen: chosen.dir.clone(),
+                default: v.dir.clone(),
+            });
+        }
+        PackLook {
+            values: loaded
+                .settings
+                .iter()
+                .zip(&values)
+                .map(|(s, v)| (s.key.clone(), lua_value(v)))
+                .collect(),
+            sets,
+        }
+    };
+    LookSource(Some(std::rc::Rc::new(f)))
+}
+
 /// A player's look overrides for one pack, key to value in `load_look`'s
 /// form of a default, kept as written: one no longer valid for the pack is
 /// skipped when the look is resolved, not dropped.
@@ -1500,6 +1604,130 @@ mod tests {
         assert_eq!(
             resolve(text, &[], Some(&bad), None),
             Value::Text("hi".into())
+        );
+    }
+
+    /// The example pack with this look and the variant folders' files.
+    fn pack_with_look(manifest: &str, files: &[&str]) -> crate::pack::Pack {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/voice-menu");
+        let mut pack = crate::pack::load_local(&dir).expect("the example pack loads");
+        pack.manifest.look = LookDecl::parse(manifest).expect("the look is TOML");
+        for f in files {
+            pack.files.insert(f.to_string(), b"x".to_vec());
+        }
+        assert!(
+            pack.look().problems.is_empty(),
+            "{:?}",
+            pack.look().problems
+        );
+        pack
+    }
+
+    fn held(entries: &[(&str, &str)]) -> oss_sandbox::client::PackSettings {
+        oss_sandbox::client::PackSettings {
+            revision: 1,
+            entries: entries
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
+                .collect(),
+            can_configure: false,
+        }
+    }
+
+    /// oss-client#515: a zone value that is not valid gives the default, and
+    /// is warned about once for each key and text, not on every resolve.
+    #[test]
+    fn a_bad_zone_value_falls_back_and_is_warned_once() {
+        use oss_sandbox::Value as V;
+        let pack = pack_with_look(
+            "[[setting]]\nkey = \"hud\"\nname = \"H\"\ntype = \"color\"\ndefault = \"#F5D04A\"\n",
+            &[],
+        );
+        let warned = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let sink = warned.clone();
+        let source = source_warning(&pack, None, move |key| sink.borrow_mut().push(key.into()));
+        let hud =
+            |settings: Option<&oss_sandbox::client::PackSettings>| source.get(settings).values;
+
+        let red = held(&[("look.hud", "red")]);
+        assert_eq!(hud(Some(&red)), [("hud".to_string(), V::str("#F5D04A"))]);
+        assert_eq!(hud(Some(&red)), [("hud".to_string(), V::str("#F5D04A"))]);
+        assert_eq!(*warned.borrow(), ["look.hud"], "once for the same text");
+
+        assert_eq!(
+            hud(Some(&held(&[("look.hud", "blue")]))),
+            [("hud".to_string(), V::str("#F5D04A"))]
+        );
+        assert_eq!(warned.borrow().len(), 2, "a new bad text is warned about");
+
+        assert_eq!(
+            hud(Some(&held(&[("look.hud", "#46e0ee")]))),
+            [("hud".to_string(), V::str("#46E0EE"))]
+        );
+        assert_eq!(hud(None), [("hud".to_string(), V::str("#F5D04A"))]);
+        assert_eq!(
+            warned.borrow().len(),
+            2,
+            "valid and absent values warn nothing"
+        );
+    }
+
+    /// oss-client#515: values that are not text reach Lua in their shape (an
+    /// anchor as a table), a `variant` setting chooses its set's folder, and
+    /// a player's override counts only when the host passes overrides.
+    #[test]
+    fn the_shared_source_shapes_values_chooses_variants_and_takes_overrides() {
+        use oss_sandbox::Value as V;
+        let pack = pack_with_look(
+            "[[variant]]\nset = \"skin\"\nid = \"plain\"\nname = \"Plain\"\ndir = \"assets/plain\"\n\
+             [[variant]]\nset = \"skin\"\nid = \"gold\"\nname = \"Gold\"\ndir = \"assets/gold\"\n\
+             [[setting]]\nkey = \"pos\"\nname = \"P\"\ntype = \"anchor\"\ndefault = { anchor = \"tc\" }\n\
+             [[setting]]\nkey = \"skin\"\nname = \"S\"\ntype = \"variant\"\nfrom = \"skin\"\n\
+             [[setting]]\nkey = \"arrows\"\nname = \"A\"\ntype = \"bool\"\nplayer = true\ndefault = true\n",
+            &["assets/plain/a.png", "assets/gold/a.png"],
+        );
+        let zone = held(&[
+            ("look.pos", "br,-16,8"),
+            ("look.skin", "gold"),
+            ("look.arrows", "0"),
+        ]);
+        let overrides = std::rc::Rc::new(std::cell::RefCell::new(Overrides(
+            std::collections::BTreeMap::from([("arrows".to_string(), Toml::Bool(true))]),
+        )));
+
+        let bot = source(&pack, None).get(Some(&zone));
+        let anchor = V::Object(std::collections::BTreeMap::from([
+            ("anchor".to_string(), V::str("br")),
+            ("dx".to_string(), V::Number(-16.0)),
+            ("dy".to_string(), V::Number(8.0)),
+        ]));
+        assert_eq!(
+            bot.values,
+            [
+                ("pos".to_string(), anchor.clone()),
+                ("skin".to_string(), V::str("gold")),
+                ("arrows".to_string(), V::Bool(false)),
+            ]
+        );
+        assert_eq!(
+            bot.sets,
+            [oss_sandbox::client::LookSet {
+                set: "skin".into(),
+                chosen: "assets/gold".into(),
+                default: "assets/plain".into(),
+            }]
+        );
+
+        let client = source(&pack, Some(overrides.clone()));
+        let player = client.get(Some(&zone));
+        assert_eq!(player.values[2], ("arrows".to_string(), V::Bool(true)));
+        overrides.borrow_mut().0.clear();
+        let player = client.get(Some(&zone));
+        assert_eq!(
+            player.values[2],
+            ("arrows".to_string(), V::Bool(false)),
+            "read when resolved"
         );
     }
 

@@ -1118,11 +1118,13 @@ fn size_text(bytes: usize) -> String {
 }
 
 /// The largest datagram the browser's WebTransport gateway carries each way
-/// (oss-net's `relay::MAX_DATAGRAM`; `web/transport.mjs` has the same limit).
-/// In the browser the game offers the zone no larger `max_datagram`, so the
-/// zone never sends a datagram the gateway would drop.
+/// (the test-zone gateway's `MAX_PACKET`; `web/transport.mjs` has the same
+/// limit). In the browser the game offers the zone no larger `max_datagram`,
+/// so the zone never sends a datagram the gateway would drop; the page's link
+/// lowers it further to the browser's own limit
+/// ([`oss_session::transport::DatagramLink::max_datagram`]).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub const WEB_MAX_DATAGRAM: u16 = oss_net::relay::MAX_DATAGRAM as u16;
+pub const WEB_MAX_DATAGRAM: u16 = 1152;
 
 /// The capabilities to offer over this build's transport: in the browser,
 /// with `max_datagram` lowered to what the gateway carries
@@ -1183,7 +1185,7 @@ mod tests {
         assert!(caps.max_datagram.unwrap() > super::WEB_MAX_DATAGRAM);
         assert_eq!(
             super::cap_max_datagram(caps.clone(), super::WEB_MAX_DATAGRAM).max_datagram,
-            Some(1024)
+            Some(1152)
         );
         assert!(oss_proto::ext::MAX_DATAGRAM_RANGE.contains(&super::WEB_MAX_DATAGRAM));
         let none = oss_proto::ext::Capabilities {

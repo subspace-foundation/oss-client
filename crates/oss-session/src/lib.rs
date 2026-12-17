@@ -354,9 +354,9 @@ pub const STEER_SEND_TICKS: u32 = POSITION_RATE_OFFER as u32;
 /// most the spec allows, was measured: about 13% faster where the path carries
 /// it, but on a 1280-byte path that does not fragment it cuts the player off
 /// (`docs/pack-downloads.md`). A front end on a path that
-/// carries less offers less in [`SessionConfig::extensions`]; behind a
-/// WebSocket relay that is at most the relay's own datagram limit (1024 for
-/// oss-core's relay).
+/// carries less offers less in [`SessionConfig::extensions`], or reports it
+/// as its link's limit ([`transport::DatagramLink::max_datagram`]): the
+/// browser's WebTransport link reports at most 1152, its gateway's limit.
 ///
 /// From the `CAPS` on, the session accepts datagrams of this size and the
 /// 64-packet reliable window, and keeps doing so for the rest of the session
@@ -364,6 +364,17 @@ pub const STEER_SEND_TICKS: u32 = POSITION_RATE_OFFER as u32;
 /// `CAPS_ACK` grants them, and then with the granted size
 /// ([`Session::max_datagram`]).
 pub const MAX_DATAGRAM_OFFER: u16 = 1200;
+
+/// A `max_datagram` offer over a link that carries at most `link` bytes: no
+/// larger, and none when that is below the spec's least (512). Without a link
+/// limit, the offer as it was.
+fn link_offer(offer: Option<u16>, link: Option<u16>) -> Option<u16> {
+    let (Some(offer), Some(link)) = (offer, link) else {
+        return offer;
+    };
+    let n = offer.min(link);
+    (n >= *ext::MAX_DATAGRAM_RANGE.start()).then_some(n)
+}
 
 /// Where the session is in the login sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -879,6 +890,9 @@ pub struct Session {
     /// `(0, 0)` until a driver supplies them; see
     /// [`Session::set_local_endpoint`].
     endpoint: (u32, u16),
+    /// The largest datagram the link carries, when it limits the offer; see
+    /// [`Session::set_link_max_datagram`].
+    link_max_datagram: Option<u16>,
     state: State,
     pid: Option<i16>,
     players: BTreeMap<i16, Player>,
@@ -1033,6 +1047,15 @@ impl Session {
         self.endpoint = (server_ip, bound_port);
     }
 
+    /// The largest datagram the link carries each way, if it carries less than
+    /// the offer: the `max_datagram` the session offers is capped at it, and
+    /// dropped when that is below the spec's least. A driver supplies it with
+    /// the endpoint, before the `CAPS` ([`transport::DatagramLink::max_datagram`]);
+    /// one set after the offer is sent changes nothing.
+    pub fn set_link_max_datagram(&mut self, limit: Option<u16>) {
+        self.link_max_datagram = limit;
+    }
+
     /// The server address and local port the login will carry, as last set
     /// with [`Session::set_local_endpoint`] (zeros before that).
     pub fn local_endpoint(&self) -> (u32, u16) {
@@ -1065,6 +1088,7 @@ impl Session {
             jitter: netstats::JitterMeter::default(),
             cfg,
             endpoint: (0, 0),
+            link_max_datagram: None,
             state: State::Connecting,
             pid: None,
             players: BTreeMap::new(),
@@ -2179,13 +2203,14 @@ impl Session {
         }
         let mut offer = ext::Caps {
             ext_protocol: ext::PROTO,
-            // No pack script API is implemented yet; the field must be
-            // non-zero, and 1 is the first version.
-            api_version: 1,
+            // The newest pack script API the client runs: a zone serves no
+            // pack with a higher `api_version`.
+            api_version: pack::API_VERSION,
             caps: ext::Capabilities {
                 // A session that fetches nothing has no use for the list,
                 // nor for packs the zone adds later.
                 pack_list: caps.pack_list && self.fetch_packs,
+                max_datagram: link_offer(caps.max_datagram, self.link_max_datagram),
                 ..caps
             },
             packs: Vec::new(),
@@ -4873,6 +4898,36 @@ mod tests {
         assert_eq!(send.max_datagram, 512);
     }
 
+    /// Over a link that carries less (a browser's gateway), the offer is the
+    /// link's limit, and the session accepts no more than it offered.
+    #[test]
+    fn a_link_with_a_smaller_limit_caps_the_offer() {
+        let offered = |link: Option<u16>| {
+            let mut s = Session::new(SessionConfig::default(), 0, 1);
+            s.set_link_max_datagram(link);
+            s.offer_extensions();
+            let offer = s.ext_offer.as_ref().map(|o| o.caps.max_datagram);
+            (offer, s.connection().limits().0.max_datagram)
+        };
+        let default = MAX_DATAGRAM_OFFER;
+        assert_eq!(offered(None), (Some(Some(default)), usize::from(default)));
+        // a browser behind the gateway: min(1152, maxDatagramSize)
+        assert_eq!(offered(Some(1152)), (Some(Some(1152)), 1152));
+        assert_eq!(offered(Some(1100)), (Some(Some(1100)), 1100));
+        // a link that carries more changes nothing
+        assert_eq!(
+            offered(Some(1400)),
+            (Some(Some(default)), usize::from(default))
+        );
+        // below the spec's least, no max_datagram at all: the classic limits
+        let classic = Session::new(SessionConfig::default(), 0, 1)
+            .connection()
+            .limits()
+            .0
+            .max_datagram;
+        assert_eq!(offered(Some(400)), (Some(None), classic));
+    }
+
     /// The default offer carries `position_rate` with the shortest delay the
     /// session keeps.
     #[test]
@@ -6642,14 +6697,17 @@ mod tests {
         assert!(drained(&mut s).is_empty());
     }
 
-    /// The offer is the protocol plus exactly the configured capabilities,
-    /// and `None` offers nothing.
+    /// The offer is the protocol, the script API the client runs, and
+    /// exactly the configured capabilities, and `None` offers nothing.
     #[test]
     fn the_offer_is_what_the_config_says() {
         let mut s = Session::new(SessionConfig::default(), 0, 1);
         s.offer_extensions();
         let offer = s.ext_offer.clone().unwrap();
         assert_eq!(offer.ext_protocol, ext::PROTO);
+        // A zone serves no pack whose api_version is above the offer's, so
+        // an offer below the API the client runs keeps those packs away.
+        assert_eq!(offer.api_version, pack::API_VERSION);
         assert_eq!(
             offer.caps,
             ext::Capabilities {
