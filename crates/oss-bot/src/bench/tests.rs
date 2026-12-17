@@ -403,26 +403,33 @@ fn a_patrol_does_not_grind_on_walls() {
     use crate::behave::Behaviour;
     use oss_sim::Event;
     use std::sync::Arc;
-    // With seed 1 these reach 12, 6 and 3 waypoints respectively.
+    // With seed 1, pillars reaches 12 waypoints with routes and 6 without.
+    // Corridors reaches 12 without routes, including the starting point.
     for (map, pathing, minimum) in [
         ("pillars", true, 8),
         ("pillars", false, 5),
-        ("corridors", false, 2),
+        ("corridors", false, 10),
     ] {
         let a = arena(map);
         let mut world = World::new(a.map.clone(), a.settings.clone(), 1);
         world.add_ship(0, 0, 0);
         world.step(&[ShipInput::default()]);
-        world.ships[0].pos = oss_sim::Pos::from_pixels(8192, 8192);
+        let points = if map == "corridors" {
+            // Back off the wall to clear its left end on the way to the second point.
+            vec![
+                (7340, 8192),
+                (7276, 8576),
+                (8192, 8576),
+                (7264, 8576),
+                (7264, 8192),
+            ]
+        } else {
+            vec![(8192, 8192), (8192, 8576), (7700, 8576), (8700, 7800)]
+        };
+        world.ships[0].pos = oss_sim::Pos::from_pixels(points[0].0, points[0].1);
         world.ships[0].vel = oss_sim::Vel::default();
         let m = Arc::new(world.map.clone());
         let grid = Arc::new(PathGrid::new(&m, a.settings.ships[0].radius_pixels()));
-        let mut points = vec![(8192, 8192), (8192, 8576), (7700, 8576), (8700, 7800)];
-        if map == "corridors" {
-            // Without routes the wall blocks the second point. Count progress
-            // along the straight approach as well as the starting point.
-            points.splice(1..1, [(8192, 8288), (8192, 8384)]);
-        }
         let mut brain = Brain::new(Behaviour::Patrol(points), None)
             .unwrap()
             .with_map(m, pathing.then_some(grid));
