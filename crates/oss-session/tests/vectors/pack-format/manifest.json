@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "pack-format",
-  "spec_version": "0.3.0",
+  "spec_version": "0.6.0",
   "description": "Validating manifest.toml, with the message each problem must produce.",
   "cases": [
     {
@@ -236,12 +236,152 @@
           "valid": false,
           "code": "invalid_pack_id",
           "where": "pack_id",
-          "message": "pack_id \"Shop!\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+          "message": "pack_id \"Shop!\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
         }
       },
       "tags": [
         "negative"
       ]
+    },
+    {
+      "id": "pack-id-dot",
+      "description": "pack_id cannot be \".\".",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \".\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_pack_id",
+          "where": "pack_id",
+          "message": "pack_id \".\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-id-double-dot",
+      "description": "pack_id cannot be \"..\".",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"..\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_pack_id",
+          "where": "pack_id",
+          "message": "pack_id \"..\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-id-dot-x",
+      "description": "pack_id cannot be \".x\".",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \".x\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_pack_id",
+          "where": "pack_id",
+          "message": "pack_id \".x\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "pack-id-hidden",
+      "description": "pack_id cannot be \".hidden\".",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \".hidden\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "invalid_pack_id",
+          "where": "pack_id",
+          "message": "pack_id \".hidden\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "id-internal-dot",
+      "description": "pack_id may be \"a.b\".",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"a.b\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "manifest": {
+            "pack_id": "a.b",
+            "version": "1.0.0",
+            "api_version": 1,
+            "name": "Voice Menu",
+            "description": "Open a menu, pick a clip, play it for the arena.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "files": null
+          }
+        }
+      }
+    },
+    {
+      "id": "id-trailing-dot",
+      "description": "pack_id may be \"x.\".",
+      "section": "manifest-fields",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"x.\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Voice Menu\"\ndescription = \"Open a menu, pick a clip, play it for the arena.\"\n"
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "manifest": {
+            "pack_id": "x.",
+            "version": "1.0.0",
+            "api_version": 1,
+            "name": "Voice Menu",
+            "description": "Open a menu, pick a clip, play it for the arena.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "files": null
+          }
+        }
+      }
     },
     {
       "id": "pack-id-too-long",
@@ -256,7 +396,7 @@
           "valid": false,
           "code": "invalid_pack_id",
           "where": "pack_id",
-          "message": "pack_id \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+          "message": "pack_id \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
         }
       },
       "tags": [
@@ -607,7 +747,7 @@
           "valid": false,
           "code": "invalid_pack_id",
           "where": "requires",
-          "message": "requires entry \"Lights\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+          "message": "requires entry \"Lights\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
         }
       },
       "tags": [
@@ -752,7 +892,7 @@
           "valid": false,
           "code": "invalid_pack_id",
           "where": "pack_id",
-          "message": "pack_id \"Bad\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64)."
+          "message": "pack_id \"Bad\" is not a valid pack id: use lowercase letters, digits, \".\", \"_\" or \"-\" (at most 64). The id must not start with \".\"."
         }
       },
       "tags": [
