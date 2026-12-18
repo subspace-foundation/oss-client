@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 pub struct Metrics {
     pub kills: u32,
     pub deaths: u32,
+    pub repels: u32,
     /// Damage to enemies, and taken from anyone (its own bombs included), in
     /// energy points.
     pub damage_dealt: u64,
@@ -71,6 +72,7 @@ impl Metrics {
     pub fn add(&mut self, o: &Metrics) {
         self.kills += o.kills;
         self.deaths += o.deaths;
+        self.repels += o.repels;
         self.damage_dealt += o.damage_dealt;
         self.damage_taken += o.damage_taken;
         self.self_damage += o.self_damage;
@@ -154,13 +156,16 @@ impl Report {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "{} fight(s) of {} s\n{:<16} {:>5} {:>5} {:>5} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6} {:>7} {:>5} {:>6} {:>5}",
+            "{} fight(s) of {} s\n{:<16} {:>5} {:>5} {:>5} {:>6} {:>6} {:>8} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6} {:>7} {:>5} {:>6} {:>5}",
             self.fights,
             self.seconds,
             "pilot",
             "kills",
             "death",
             "K/D",
+            "repels",
+            "rep/D",
+            "rep/life",
             "dmg out",
             "dmg in",
             "shots",
@@ -187,11 +192,22 @@ impl Report {
         for (label, m) in &self.pilots {
             let _ = writeln!(
                 out,
-                "{:<16} {:>5} {:>5} {:>5.2} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8.1} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6.1} {:>7.1} {:>5} {:>6} {:>5}",
+                "{:<16} {:>5} {:>5} {:>5.2} {:>6} {:>6} {:>8} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8.1} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6.1} {:>7.1} {:>5} {:>6} {:>5}",
                 label,
                 m.kills,
                 m.deaths,
                 m.kd(),
+                m.repels,
+                opt(
+                    (m.deaths > 0).then(|| f64::from(m.repels) / f64::from(m.deaths)),
+                    1.0,
+                    2
+                ),
+                opt(
+                    (m.lives > 0).then(|| f64::from(m.repels) / f64::from(m.lives)),
+                    1.0,
+                    2
+                ),
                 m.damage_dealt,
                 m.damage_taken,
                 m.shots,
