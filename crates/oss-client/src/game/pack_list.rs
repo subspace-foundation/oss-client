@@ -13,6 +13,18 @@ use std::path::{Path, PathBuf};
 use oss_proto::ext::AckPack;
 use oss_session::pack::Pack;
 
+pub const BRACKET_PAGING: bool = cfg!(any(target_os = "macos", target_arch = "wasm32"));
+
+/// Bounds shared by all three pages, including eight pixels outside
+/// the fill for the border and a gap to the view edge.
+#[derive(Clone, Copy)]
+pub struct PackWindow {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
 /// Where a pack row came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -240,6 +252,8 @@ pub enum Choice {
 pub struct PackList {
     pub rows: Vec<Row>,
     pub selected: usize,
+    /// Lines that fit at the last draw, for paging.
+    pub page_rows: usize,
     pub prefs: Prefs,
     /// Where `prefs` are saved; `None` keeps them for this run only.
     prefs_path: Option<PathBuf>,
