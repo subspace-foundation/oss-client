@@ -75,8 +75,8 @@ impl PilotSpec {
     /// Kinds: `brain` (chases), `straight`, `circle`, `jink`, `stand`,
     /// `probe:<manoeuvre>` and `replay:<file>`. Options: `ship=1..8`
     /// (default 1), `freq=<n>` (default the pilot's number, so everyone is an
-    /// enemy), `at=X:Y` (the tile it starts and restarts at), and for a brain `senses=human|machine`, the four perception
-    /// settings `perceive_ms`, `react_ms`, `react_spread_ms`, `aware_px`,
+    /// enemy), `at=X:Y` (the tile it starts and restarts at), and for a brain `senses=human|machine`, the perception
+    /// settings `perceive_ms`, `react_ms`, `react_spread_ms`, `aware_px`, `radar_px`,
     /// `aim=lead|plain`, the aim knobs ([`AimKnobs::set`]), the dodge
     /// knobs ([`DodgeKnobs::set`]), `goals=on|off`, `pathing=on|off`, and
     /// `skill=easy|normal|hard|expert` ([`crate::skill`]), which sets them all
@@ -145,8 +145,13 @@ impl PilotSpec {
                 "perceive_ms" => over.perceive_ms = Some(ms(v).ok_or_else(bad)?),
                 "react_ms" => over.react_ms = Some(ms(v).ok_or_else(bad)?),
                 "react_spread_ms" => over.react_spread_ms = Some(ms(v).ok_or_else(bad)?),
-                "aware_px" => {
-                    over.aware_px = Some(
+                "aware_px" | "radar_px" => {
+                    let setting = if k == "aware_px" {
+                        &mut over.aware_px
+                    } else {
+                        &mut over.radar_px
+                    };
+                    *setting = Some(
                         v.parse::<u32>()
                             .ok()
                             .filter(|p| (1..=16384).contains(p))
@@ -325,6 +330,13 @@ mod tests {
             panic!("a brain")
         };
         assert_eq!((knobs.perceive_ms, knobs.react_ms), (0, 50));
+        assert_eq!(knobs.radar_px, f64::INFINITY);
+        let p = PilotSpec::parse("brain,radar_px=2400,skill=normal", 0).unwrap();
+        let PilotKind::Brain { knobs, .. } = p.kind else {
+            panic!("a brain")
+        };
+        assert_eq!(knobs.radar_px, 2400.0);
+        assert!(PilotSpec::parse("brain,radar_px=0", 0).is_err());
         let p = PilotSpec::parse("jink", 4).unwrap();
         assert_eq!(
             (p.kind, p.ship, p.freq),
