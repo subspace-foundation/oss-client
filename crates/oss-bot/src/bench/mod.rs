@@ -138,7 +138,7 @@ The same seed gives the same fights.
                       the pilot's number: everyone fights everyone), at=X:Y
                       (the tile it starts and restarts at, at rest), and for
                       a brain senses=human|machine, perceive_ms, react_ms,
-                      react_spread_ms, aware_px, aim=lead|plain, the aim
+                      react_spread_ms, aware_px, radar_px, aim=lead|plain, the aim
                       settings (aim_error, lead, accel, reserve, weapons),
                       dodge_ms, dodge_candidates, goals=on|off and
                       pathing=on|off, items=on|off (bounces is an aim setting).
@@ -842,7 +842,7 @@ fn pilot_input(
                 me.multifire = None;
             }
             let others = perception.others(me.x, me.y, me.freq, now_ms);
-            brain.set_radar(perception.radar(me.freq, now_ms));
+            brain.set_radar(perception.radar(me.x, me.y, me.freq, now_ms));
             let blind = brain
                 .clone()
                 .input(&me, &[])

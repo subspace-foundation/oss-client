@@ -9,7 +9,7 @@
 //!
 //! For tuning, a skill file sets the knobs one by one, `name = value` a line
 //! (a small part of TOML): `skill` (a level to start from), the perception
-//! settings `perceive_ms`, `react_ms`, `react_spread_ms` and `aware_px`, the
+//! settings `perceive_ms`, `react_ms`, `react_spread_ms`, `aware_px` and `radar_px`, the
 //! aim knobs ([`AimKnobs::NAMES`]), the dodge knobs ([`DodgeKnobs::NAMES`]),
 //! `goals` and `pathing`. Values may be quoted; `#` starts a comment.
 
@@ -49,6 +49,7 @@ impl Skill {
             react_ms,
             react_spread_ms,
             aware_px,
+            radar_px: f64::INFINITY,
         };
         let aim = |aim_error, lead, accel, reserve, weapons, bounces| AimKnobs {
             aim_error,
@@ -126,7 +127,13 @@ impl Default for Level {
 }
 
 /// The perception settings a level sets, by name.
-pub const SENSE_NAMES: [&str; 4] = ["perceive_ms", "react_ms", "react_spread_ms", "aware_px"];
+pub const SENSE_NAMES: [&str; 5] = [
+    "perceive_ms",
+    "react_ms",
+    "react_spread_ms",
+    "aware_px",
+    "radar_px",
+];
 
 fn on_off(name: &str, value: &str) -> Result<bool, String> {
     match value {
@@ -149,12 +156,17 @@ impl Level {
             "perceive_ms" => self.senses.perceive_ms = ms(value)?,
             "react_ms" => self.senses.react_ms = ms(value)?,
             "react_spread_ms" => self.senses.react_spread_ms = ms(value)?,
-            "aware_px" => {
-                self.senses.aware_px = value
+            "aware_px" | "radar_px" => {
+                let setting = if name == "aware_px" {
+                    &mut self.senses.aware_px
+                } else {
+                    &mut self.senses.radar_px
+                };
+                *setting = value
                     .parse::<u32>()
                     .ok()
                     .filter(|p| (1..=16384).contains(p))
-                    .ok_or("aware_px must be 1 to 16384")?
+                    .ok_or_else(|| format!("{name} must be 1 to 16384"))?
                     .into()
             }
             "goals" => self.goals = on_off(name, value)?,
