@@ -56,6 +56,13 @@ The design (subspace-extensions#173) worked these out at 1400-byte datagrams, ab
 
 To stay near 3 s at 100 ms, a required pack would need to be about **1.7 MiB on the desktop and 1.6 MiB in the browser**. Offering 1400 on the desktop was measured as a way to close some of the gap, and ruled out (next section). The browser's limit was raised from 1024 to 1152 (oss-client #387): the most the test-zone gateway carries with a margin under its QUIC packets.
 
+## When the zone doesn't answer
+
+The session gives up on a `PACK_WANT` (extension-packet 0.14.0, "A `PACK_WANT` with no answer"):
+- **After 60 s with no answer and no progress** (`PACK_WANT_QUIET_MS`). Each slice of any sized transfer from the zone, a pack or the map, restarts the 60 s. So a pack that is still arriving, or queued behind another transfer, is never given up on.
+- **After 10 minutes with no answer at all** (`PACK_WANT_LIMIT_MS`), whatever else arrives. The slowest case above, 4 MiB over a classic connection at 200 ms, takes about 90 s.
+- **What follows:** the pack stays off, and the player sees "Pack … is off: The zone did not answer …". The pack isn't asked for again in that session; the next session asks again.
+
 ## Why the desktop offers 1200, not 1400
 
 Measured on 16 December 2026, on the same Mac, with oss-client 32765a3, oss-server 87361ed and oss-core 6359b55. Each cell is a 2.5 MiB pack at 100 ms round trip, the median of 7 runs (with the range when it was wide), with the zone's `MaxDatagram` at 1400 (mode `max`), so the zone grants whatever the client offers. The 1400 column is the same client with `MAX_DATAGRAM_OFFER` set to 1400.
