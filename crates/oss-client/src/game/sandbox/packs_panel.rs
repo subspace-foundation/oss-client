@@ -16,7 +16,8 @@ use crate::game::input::Stroke;
 use crate::game::look_page::{self, Edit, Key, LookPage};
 use crate::game::pack_console::{self, ConsolePage};
 use crate::game::pack_list::{
-    Choice, MARKER_GAP, PackList, Row, State, first_shown, marker_x, size_text,
+    BRACKET_PAGING, Choice, MARKER_GAP, PackList, PackWindow, Row, State, first_shown, marker_x,
+    size_text,
 };
 use crate::game::view::{Canvas, color};
 use crate::gfx::Renderer;
@@ -159,8 +160,8 @@ impl Sandbox {
             let key = match stroke.key {
                 Some(KeyCode::ArrowUp) => Some(K::Up),
                 Some(KeyCode::ArrowDown) => Some(K::Down),
-                Some(KeyCode::PageUp) => Some(K::PageUp),
-                Some(KeyCode::PageDown) => Some(K::PageDown),
+                Some(KeyCode::PageUp | KeyCode::BracketLeft) => Some(K::PageUp),
+                Some(KeyCode::PageDown | KeyCode::BracketRight) => Some(K::PageDown),
                 _ => match stroke.first_press() {
                     Some(KeyCode::Home) => Some(K::Oldest),
                     Some(KeyCode::End) => Some(K::Newest),
@@ -238,7 +239,16 @@ impl Sandbox {
             return;
         }
         for (i, stroke) in strokes.iter().enumerate() {
+            let page = self.pack_list.page_rows.max(1) as isize;
             let choice = match stroke.key {
+                Some(KeyCode::PageUp | KeyCode::BracketLeft) => {
+                    self.pack_list.select(-page);
+                    None
+                }
+                Some(KeyCode::PageDown | KeyCode::BracketRight) => {
+                    self.pack_list.select(page);
+                    None
+                }
                 Some(KeyCode::ArrowUp) => {
                     self.pack_list.select(-1);
                     None
@@ -350,17 +360,22 @@ impl Sandbox {
 
     /// The list, over the game as the zone news is.
     pub(super) fn draw_packs_panel(&mut self, c: &Canvas, r: &mut Renderer) {
+        let lines = menu_lines(&self.pack_list);
+        let window = pack_window(c.view_w, c.view_h, lines.len());
+        let PackWindow { x, y, w, h } = window;
+        c.panel(r, x + 8.0, y + 8.0, w - 16.0, h - 16.0);
+        c.separator(r, x + 12.0, y + 30.0, w - 24.0);
         if let Some(page) = self.pack_list.console.as_mut() {
             // The page scrolls by what fits in the view it is drawn in.
-            page.view = (c.view_w as u32, c.view_h as u32);
+            page.view = (w as u32, h as u32);
             let page = page.clone();
             let lines = self.pack_host.console_lines();
-            pack_console::draw(c, r, &page, &lines);
+            pack_console::draw(c, r, window, &page, &lines);
             return;
         }
         if let Some(page) = self.pack_list.look.clone() {
             let items = self.look_items(&page);
-            look_page::draw(c, r, &page, &items);
+            look_page::draw(c, r, window, &page, &items);
             return;
         }
         let stopped: Vec<(String, String)> = self
@@ -372,79 +387,110 @@ impl Sandbox {
             self.pack_list.stopped(&id, why);
         }
 
-        let width = foot_width(c.view_w);
-        c.rect(
-            r,
-            8.0,
-            8.0,
-            c.view_w - 16.0,
-            c.view_h - 16.0,
-            [0.0, 0.0, 0.0, 0.9],
-        );
-        c.text(r, 16.0, 16.0, color::YELLOW, &truncate(TITLE, width));
+        let width = foot_width(w);
+        let left = x + 16.0;
+        c.text(r, left, y + 16.0, color::YELLOW, &truncate(TITLE, width));
+        let top = y + TOP;
+        let bottom = y + h - BELOW_LIST;
+        let visible = visible_rows(h);
+        self.pack_list.page_rows = visible;
         let list = &self.pack_list;
-        let top = 36.0;
-        // Three lines at the foot: the picked pack's details, its reason or
-        // the cache, and the keys.
-        let bottom = c.view_h - 16.0 - 4.0 * 12.0;
         if list.rows.is_empty() {
-            c.text(r, 16.0, top, color::WHITE, "This zone offers no packs.");
+            c.text(r, left, top, color::WHITE, "This zone offers no packs.");
         }
-        let lines = menu_lines(list);
-        let visible = (((bottom - top) / 12.0).max(1.0)) as usize;
         let picked_line = lines
             .iter()
             .position(|l| *l == Line::Pack(list.selected))
             .unwrap_or(0);
         let first = first_shown(picked_line, visible, lines.len());
         // The rows end four columns before the ^ and v markers.
-        let room = row_room(c.view_w);
+        let room = row_room(w);
         let name_w = name_width(list, room);
         let mut y = top;
         for line in lines.iter().skip(first).take(visible) {
             match *line {
-                Line::Heading(text) => c.text(r, 16.0, y, color::DARK_RED, text),
+                Line::Heading(text) => c.text(r, left, y, color::DARK_RED, text),
                 Line::Gap => {}
                 Line::Pack(i) => {
                     let row = &list.rows[i];
                     let chosen = i == list.selected;
                     let head = truncate(&row_line(row, chosen, name_w), room);
                     let colour = if chosen { color::YELLOW } else { color::WHITE };
-                    c.text(r, 16.0, y, colour, &head);
+                    c.text(r, left, y, colour, &head);
                     let used = head.chars().count();
                     let word = truncate(row.state_word(), room.saturating_sub(used));
-                    let x = 16.0 + used as f32 * 8.0;
+                    let x = left + used as f32 * 8.0;
                     c.text(r, x, y, state_colour(&row.state), &word);
                 }
             }
             y += 12.0;
         }
         if first > 0 {
-            c.text(r, marker_x(c.view_w), top, color::WHITE, "^");
+            c.text(r, x + marker_x(w), top, color::WHITE, "^");
         }
         if first + visible < lines.len() {
-            c.text(r, marker_x(c.view_w), bottom - 12.0, color::WHITE, "v");
+            c.text(r, x + marker_x(w), bottom - 12.0, color::WHITE, "v");
         }
 
         let saved = list
             .rows
             .get(list.selected)
             .map(|row| self.pack_host.saved_size(&row.pack_id) as u64);
-        let mut y = c.view_h - 16.0 - 3.0 * 12.0;
-        // An opaque strip to the window's edges, so the chat under the foot
-        // does not show.
-        c.rect(
-            r,
-            0.0,
-            y - 4.0,
-            c.view_w,
-            c.view_h - y + 4.0,
-            [0.0, 0.0, 0.0, 1.0],
-        );
+        c.separator(r, x + 12.0, bottom + 3.0, w - 24.0);
+        let mut y = bottom + 8.0;
+        let hint = letter_hint(list.rows.get(list.selected));
+        c.text(r, left, y, color::WHITE, &truncate(hint, width));
+        y += 12.0;
         for (colour, text) in foot_lines(list, saved, width) {
-            c.text(r, 16.0, y, colour, &text);
+            c.text(r, left, y, colour, &text);
             y += 12.0;
         }
+        c.text(
+            r,
+            left,
+            y,
+            color::WHITE,
+            &truncate(navigation(BRACKET_PAGING), width),
+        );
+    }
+}
+
+const TOP: f32 = 36.0;
+// Rule, five lines of details and keys, and the bottom inset.
+const BELOW_LIST: f32 = 8.0 + 5.0 * 12.0 + 16.0;
+
+fn pack_window(view_w: f32, view_h: f32, lines: usize) -> PackWindow {
+    // Leave room for settings and console output even with one pack.
+    let w = view_w.min(32.0 + 88.0 * 8.0);
+    let h = view_h.min(TOP + lines.clamp(10, 36) as f32 * 12.0 + BELOW_LIST);
+    PackWindow {
+        x: ((view_w - w) / 2.0).floor(),
+        y: ((view_h - h) / 2.0).floor(),
+        w,
+        h,
+    }
+}
+
+fn visible_rows(h: f32) -> usize {
+    ((h - TOP - BELOW_LIST) / 12.0).max(1.0) as usize
+}
+
+fn letter_hint(row: Option<&Row>) -> &'static str {
+    match row {
+        Some(row) if row.required => "Required packs cannot use a letter key. K has no effect.",
+        Some(row) if row.letter_off => {
+            "K: this pack may not open with a letter key; it uses F8-F11"
+        }
+        Some(_) => "K: allow or block a letter key for this pack's menu",
+        None => "",
+    }
+}
+
+fn navigation(brackets: bool) -> &'static str {
+    if brackets {
+        "Up/Down select  [ ] page  M mute/unmute  Esc close"
+    } else {
+        "Up/Down select  PgUp PgDn page  M mute/unmute  Esc close"
     }
 }
 
@@ -527,8 +573,9 @@ fn menu_lines(list: &PackList) -> Vec<Line> {
 /// The longest version a row shows: a longer one is cut.
 const VERSION_W: usize = 9;
 
-/// The menu's key line. 69 characters, so it is whole at 640 wide (76).
-const FOOT_KEYS: &str = "Enter on/off  M mute  K letter  L look  D clear data  C clear cache";
+/// The menu's key line. Whole at 640 wide (76).
+const FOOT_KEYS: &str =
+    "Enter pack on/off  K letter key on/off  L look  D clear data  C clear cache";
 
 /// The menu's title, with the keys that are not a pack's: the Console page
 /// (the key line has no room left at 640 wide) and closing.
@@ -628,6 +675,51 @@ mod tests {
             letter_off: false,
             cosmetic: false,
         }
+    }
+
+    #[test]
+    fn page_keys_and_brackets_move_one_visible_page() {
+        use crate::game::input::Stroke;
+        use winit::keyboard::KeyCode::*;
+        let mut s = super::Sandbox::for_test();
+        s.pack_list.rows = vec![row("p", "Pack", false, State::On); 100];
+        for (w, h) in [(640.0, 480.0), (1920.0, 1080.0)] {
+            let win = super::pack_window(w, h, menu_lines(&s.pack_list).len());
+            assert!(win.x >= 0.0 && win.x + win.w <= w);
+            assert!(win.y >= 0.0 && win.y + win.h <= h);
+            assert_eq!(2.0 * win.x + win.w, w);
+            assert_eq!(2.0 * win.y + win.h, h);
+            let rows = super::visible_rows(win.h);
+            assert!(rows > 1 && rows < s.pack_list.rows.len());
+            assert!(super::TOP + rows as f32 * 12.0 + super::BELOW_LIST <= win.h);
+            s.pack_list.page_rows = rows;
+            for (down, up) in [(BracketRight, BracketLeft), (PageDown, PageUp)] {
+                s.packs_panel_input(&[Stroke::press(down)]);
+                assert_eq!(s.pack_list.selected, rows);
+                s.packs_panel_input(&[Stroke::press(up)]);
+                assert_eq!(s.pack_list.selected, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_blocked_letter_explains_the_menu_key_even_with_a_long_name() {
+        let mut pack = row("p", &"A".repeat(100), false, State::On);
+        pack.letter_off = true;
+        let hint = super::letter_hint(Some(&pack));
+        assert!(hint.contains("may not open with a letter key"));
+        assert!(hint.contains("F8-F11"));
+        assert!(hint.len() <= foot_width(640.0));
+    }
+
+    #[test]
+    fn paging_hints_fit_on_both_platforms() {
+        for (brackets, keys) in [(true, "[ ] page"), (false, "PgUp PgDn page")] {
+            let text = super::navigation(brackets);
+            assert!(text.contains(keys));
+            assert!(text.len() <= foot_width(640.0));
+        }
+        assert!(FOOT_KEYS.contains("K letter key on/off"));
     }
 
     /// #406: a pack is one line: name, version, then its state word.
