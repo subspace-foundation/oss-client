@@ -47,6 +47,7 @@ struct Run {
     sends: Vec<Vec<u8>>,
     texts: Vec<String>,
     buttons: Vec<String>,
+    labels: Vec<String>,
 }
 
 impl Run {
@@ -66,6 +67,7 @@ impl Run {
             sends: Vec::new(),
             texts: Vec::new(),
             buttons: Vec::new(),
+            labels: Vec::new(),
         };
         run.take(&load);
         run
@@ -95,11 +97,19 @@ impl Run {
             self.take(&o);
             self.texts.clear();
             self.buttons.clear();
+            self.labels.clear();
             for e in &o.effects {
                 if let Effect::Draw { op, .. } = e {
                     match op {
                         DrawOp::Text { text, .. } => self.texts.push(text.clone()),
-                        DrawOp::Button { id: Some(id), .. } => self.buttons.push(id.clone()),
+                        DrawOp::Button {
+                            id: Some(id),
+                            label,
+                            ..
+                        } => {
+                            self.buttons.push(id.clone());
+                            self.labels.push(label.clone());
+                        }
                         _ => {}
                     }
                 }
@@ -784,4 +794,81 @@ fn the_route_is_typed_from_the_arrows() {
     assert!(r.shows("Enter edit"), "{:?}", r.texts);
     r.keys(&["Enter", "B", "2", "Enter", "Enter", "D"]);
     assert_eq!(r.sent(), vec![patrol_add(&[(332, 332), (76, 76)])]);
+}
+
+// --- #540: the match (team size) option says what it does ------------------
+
+const MATCH_REQ: u8 = 0x06;
+const RESULT: u8 = 0x11;
+
+/// The zone's yes to `request`: a `RESULT` with code 0.
+fn result_ok(request: u8) -> Vec<u8> {
+    vec![RESULT, request, 0]
+}
+
+/// A `LIST` that lets the player manage bots, with no bots and the zone's
+/// match sizes as (team, size) pairs.
+fn list_with_sizes(sizes: &[(u16, u8)]) -> Vec<u8> {
+    let mut out = vec![LIST, 1, 8, 0, sizes.len() as u8];
+    for (team, size) in sizes {
+        out.extend_from_slice(&team.to_le_bytes());
+        out.push(*size);
+    }
+    out
+}
+
+/// #540: the list's M key is named, the sizes come with a line that says
+/// what they do, the match form explains itself, and the zone's yes says
+/// what changed, with the team and size just sent.
+#[test]
+fn the_match_form_says_what_a_team_size_does() {
+    let mut r = open_with(&list_with_sizes(&[(1, 4)]));
+    assert!(
+        r.labels.iter().any(|l| l == "M Team sizes"),
+        "the list's key hint for M: {:?}",
+        r.labels
+    );
+    assert!(r.shows("Match sizes: t1 4"), "{:?}", r.texts);
+    assert!(
+        r.shows("Team sizes: bots join or leave to keep each team at its size"),
+        "a line under the sizes: {:?}",
+        r.texts
+    );
+    r.key("M");
+    assert!(
+        r.shows("Bots join or leave so team T has S players. S 0 removes the size."),
+        "the form explains itself: {:?}",
+        r.texts
+    );
+    // Team 1, size 4: the request carries them...
+    r.keys(&["T", "1", "T", "S", "4", "S", "D"]);
+    assert_eq!(r.sent(), vec![vec![MATCH_REQ, 1, 0, 4]]);
+    // ...and the zone's yes says what changed, with the values just sent.
+    r.ext(&result_ok(MATCH_REQ));
+    assert!(!r.shows("Match size changed."), "{:?}", r.texts);
+    assert!(
+        r.shows("Team 1 will be kept at 4 players."),
+        "{:?}",
+        r.texts
+    );
+    // A size of 0 removes it, and the yes says so.
+    r.keys(&["M", "T", "1", "T", "S", "0", "S", "D"]);
+    assert_eq!(r.sent(), vec![vec![MATCH_REQ, 1, 0, 0]]);
+    r.ext(&result_ok(MATCH_REQ));
+    assert!(r.shows("Team 1 has no size now."), "{:?}", r.texts);
+}
+
+/// #540: a refused size keeps its reason on the status line.
+#[test]
+fn a_refused_match_size_shows_its_reason() {
+    let mut r = open_with(&list(&[], &[]));
+    r.keys(&["M", "T", "2", "T", "S", "4", "S", "D"]);
+    assert_eq!(r.sent(), vec![vec![MATCH_REQ, 2, 0, 4]]);
+    // Code 9: the arena has match sizes for 8 teams already.
+    r.ext(&[RESULT, MATCH_REQ, 9]);
+    assert!(
+        r.shows("This arena has match sizes for 8 teams already."),
+        "{:?}",
+        r.texts
+    );
 }
