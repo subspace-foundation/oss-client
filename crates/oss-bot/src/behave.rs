@@ -1861,6 +1861,45 @@ mod tests {
     }
 
     #[test]
+    fn a_chasing_bot_stops_hunting_when_the_enemy_leaves_radar_range() {
+        use crate::perception::{Knobs, Perception};
+        use oss_session::RemotePosition;
+
+        let mut p = Perception::new(
+            Knobs {
+                radar_px: 500.0,
+                ..Knobs::machine()
+            },
+            1,
+        );
+        p.report(
+            2,
+            1,
+            0,
+            &RemotePosition {
+                x: 8300,
+                y: 8400,
+                ..Default::default()
+            },
+            0,
+            0.0,
+        );
+        p.advance(0.0);
+        let mut brain = Brain::new(Behaviour::Chase, None).expect("brain");
+        let at = me(8000.0, 8000.0, 0.0);
+        brain.set_radar(p.radar(at.x, at.y, at.freq, 0.0));
+        assert!(brain.input(&at, &[]).is_some(), "hunts at the radius");
+
+        let away = me(7999.0, 8000.0, 0.0);
+        let radar = p.radar(away.x, away.y, away.freq, 0.0);
+        assert!(radar.is_empty());
+        brain.set_radar(radar);
+        let others = p.others(away.x, away.y, away.freq, 0.0);
+        assert!(others.is_empty(), "machine awareness respects the radius");
+        assert!(brain.input(&away, &others).is_none(), "roams again");
+    }
+
+    #[test]
     fn a_chasing_bot_with_no_enemy_in_view_hunts_the_nearest_on_its_radar() {
         for goals in [false, true] {
             let mut b = Brain::new(Behaviour::Chase, None).expect("brain");

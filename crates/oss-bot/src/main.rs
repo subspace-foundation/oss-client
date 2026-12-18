@@ -143,6 +143,7 @@ Options:
                          (human 80, machine 0)
   --aware-px <px>        How far the brain sees other ships (human 900,
                          machine as far as the zone sends)
+  --radar-px <px>        Hunting radius in pixels (default whole map)
   --aim-error <headings> Error added to each shot's aim, up to this many of
                          the 40 headings either way (default 0)
   --lead <share>         How much of the computed lead the aim uses, 0 to 1
@@ -224,7 +225,7 @@ struct Options {
     start: Option<(i32, i32)>,
     die_every: Option<Duration>,
     /// How the brain senses the arena (`--senses`), and each setting given
-    /// over it (`--perceive-ms`, `--react-ms`, `--react-spread-ms`, `--aware-px`).
+    /// over it (`--perceive-ms`, `--react-ms`, `--react-spread-ms`, `--aware-px`, `--radar-px`).
     senses: Senses,
     senses_over: Overrides,
     /// The human senses of its skill level (`--skill`, `--skill-file`).
@@ -473,14 +474,19 @@ fn parse_args(
                 o.senses_over.react_spread_ms =
                     Some(ms(&value("--react-spread-ms")?, "--react-spread-ms")?)
             }
-            "--aware-px" => {
-                o.senses_over.aware_px = value("--aware-px")?
+            "--aware-px" | "--radar-px" => {
+                let setting = if a == "--aware-px" {
+                    &mut o.senses_over.aware_px
+                } else {
+                    &mut o.senses_over.radar_px
+                };
+                *setting = value(&a)?
                     .parse()
                     .ok()
                     .filter(|&px: &u32| (1..=16384).contains(&px))
                     .map(f64::from)
                     .map(Some)
-                    .ok_or("--aware-px must be pixels, 1 to 16384")?
+                    .ok_or_else(|| format!("{a} must be pixels, 1 to 16384"))?
             }
             "--aim-error" | "--lead" | "--accel" | "--reserve" | "--weapons" | "--bounces"
             | "--dodge-ms" | "--dodge-candidates" => {
@@ -1243,7 +1249,13 @@ impl Bot {
         let freq = self.session.me().map_or(0, |p| p.freq);
         // And the enemies on its radar, for a chasing bot to hunt.
         if let Some(Ok(brain)) = &mut self.brain {
-            brain.set_radar(self.perception.radar(freq, now as f64));
+            let p = world.ships[0].pos.pixels();
+            brain.set_radar(self.perception.radar(
+                f64::from(p.x),
+                f64::from(p.y),
+                freq,
+                now as f64,
+            ));
         }
         while self.last_step_ms + 10 <= now {
             self.last_step_ms += 10;
@@ -2095,7 +2107,8 @@ mod tests {
                 perceive_ms: 50,
                 react_ms: 0,
                 react_spread_ms: 0,
-                aware_px: 1200.0
+                aware_px: 1200.0,
+                radar_px: f64::INFINITY,
             }
         );
         let machine = parse("--server x:1 --senses machine").unwrap().unwrap();
@@ -2111,6 +2124,11 @@ mod tests {
         assert!(parse("--server x:1 --senses robot").is_err());
         assert!(parse("--server x:1 --react-ms 10001").is_err());
         assert!(parse("--server x:1 --perceive-ms -5").is_err());
+        let limited = parse("--server x:1 --radar-px 500 --senses machine")
+            .unwrap()
+            .unwrap();
+        assert_eq!(limited.perception().radar_px, 500.0);
+        assert!(parse("--server x:1 --radar-px 0").is_err());
         assert!(parse("--server x:1 --aware-px 0").is_err());
     }
 
