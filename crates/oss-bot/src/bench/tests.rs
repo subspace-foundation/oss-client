@@ -485,3 +485,31 @@ fn svs_ship_comparison() {
         }
     }
 }
+
+#[test]
+fn wall_hits_by_mode_add_up_across_fights() {
+    let p = pilots(&["brain", "jink"]);
+    let r = run(&arena("bounce"), &p, Net::default(), 30, 3, 2);
+    assert!(
+        r.pilots.iter().any(|(_, m)| m.wall_hits > 0),
+        "someone hits a wall"
+    );
+    for (_, m) in r.pilots {
+        assert_eq!(m.wall_hits, m.walls_by_mode.iter().sum::<u32>());
+    }
+}
+
+#[test]
+fn a_wall_hit_counts_by_what_the_ship_was_doing() {
+    let keys = |forward, backward| ShipInput {
+        forward,
+        backward,
+        ..Default::default()
+    };
+    // Dodging comes first, then reverse (braking counts), forward, drift.
+    assert_eq!(super::wall_mode(true, &keys(true, false)), 0);
+    assert_eq!(super::wall_mode(false, &keys(false, true)), 1);
+    assert_eq!(super::wall_mode(false, &keys(true, true)), 1);
+    assert_eq!(super::wall_mode(false, &keys(true, false)), 2);
+    assert_eq!(super::wall_mode(false, &keys(false, false)), 3);
+}
