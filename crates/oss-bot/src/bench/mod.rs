@@ -627,7 +627,20 @@ pub fn fight(
                     place(&mut world, s, &pilots[s]);
                     begin_life(&mut drivers[s], &mut metrics[s], t);
                 }
-                Event::WallBounce { ship, .. } => metrics[ship as usize].wall_hits += 1,
+                Event::WallBounce { ship, .. } => {
+                    let i = ship as usize;
+                    let mode = if drivers[i].dodge.as_ref().is_some_and(Dodger::dodging) {
+                        0
+                    } else if inputs[i].backward {
+                        1
+                    } else if inputs[i].forward {
+                        2
+                    } else {
+                        3
+                    };
+                    metrics[i].wall_hits += 1;
+                    metrics[i].walls_by_mode[mode] += 1;
+                }
                 _ => {}
             }
         }

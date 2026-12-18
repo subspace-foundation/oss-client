@@ -485,3 +485,12 @@ fn svs_ship_comparison() {
         }
     }
 }
+
+#[test]
+fn wall_hits_by_mode_add_up_across_fights() {
+    let p = pilots(&["brain", "jink"]);
+    let r = run(&arena("bounce"), &p, Net::default(), 30, 3, 2);
+    for (_, m) in r.pilots {
+        assert_eq!(m.wall_hits, m.walls_by_mode.iter().sum::<u32>());
+    }
+}

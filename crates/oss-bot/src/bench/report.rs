@@ -37,6 +37,8 @@ pub struct Metrics {
     pub reactions: u32,
     /// Times it bounced off a wall.
     pub wall_hits: u32,
+    /// Wall hits while dodging, reversing, thrusting forward or coasting.
+    pub walls_by_mode: [u32; 4],
     /// Hits by its shots after they bounced off a wall.
     pub bounce_hits: u32,
     /// Look-ahead plans that changed its course, for brains that dodge.
@@ -88,6 +90,9 @@ impl Metrics {
         self.reaction_ticks += o.reaction_ticks;
         self.reactions += o.reactions;
         self.wall_hits += o.wall_hits;
+        for (total, hits) in self.walls_by_mode.iter_mut().zip(o.walls_by_mode) {
+            *total += hits;
+        }
         self.bounce_hits += o.bounce_hits;
         self.dodges += o.dodges;
         self.think.0 += o.think.0;
@@ -156,7 +161,7 @@ impl Report {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "{} fight(s) of {} s\n{:<16} {:>5} {:>5} {:>5} {:>6} {:>6} {:>8} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6} {:>7} {:>5} {:>6} {:>5}",
+            "{} fight(s) of {} s\n{:<16} {:>5} {:>5} {:>5} {:>6} {:>6} {:>8} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6} {:>7} {:>5} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6}",
             self.fights,
             self.seconds,
             "pilot",
@@ -184,7 +189,11 @@ impl Report {
             "still s",
             "sfire",
             "find s",
-            "found"
+            "found",
+            "wDodge",
+            "wBack",
+            "wFwd",
+            "wDrift"
         );
         let opt = |v: Option<f64>, scale: f64, prec: usize| {
             v.map_or("-".to_string(), |v| format!("{:.prec$}", v * scale))
@@ -192,7 +201,7 @@ impl Report {
         for (label, m) in &self.pilots {
             let _ = writeln!(
                 out,
-                "{:<16} {:>5} {:>5} {:>5.2} {:>6} {:>6} {:>8} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8.1} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6.1} {:>7.1} {:>5} {:>6} {:>5}",
+                "{:<16} {:>5} {:>5} {:>5.2} {:>6} {:>6} {:>8} {:>8} {:>8} {:>6} {:>5} {:>6} {:>8.1} {:>6} {:>7} {:>6} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6.1} {:>7.1} {:>5} {:>6} {:>5} {:>6} {:>6} {:>6} {:>6}",
                 label,
                 m.kills,
                 m.deaths,
@@ -227,6 +236,10 @@ impl Report {
                 m.safe_fire_ticks,
                 opt(m.find_s(), 1.0, 1),
                 m.contacts,
+                m.walls_by_mode[0],
+                m.walls_by_mode[1],
+                m.walls_by_mode[2],
+                m.walls_by_mode[3],
             );
         }
         out

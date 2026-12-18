@@ -8,8 +8,8 @@
 //! nearest where the goal would have. A manoeuvre that ends heading into a
 //! wall (one it would hit within [`ROOM_S`] at the speed it ends with) counts
 //! as a wall hit too: past the end of the look-ahead the bot would meet it.
-//! When the bot is drifting or backing off, that alone makes it change course;
-//! flying forward, its brain is steering and it does not. It keeps to the
+//! A straight forward course can still turn away unless it ends within
+//! 24 pixels of a wall. Extra space breaks near ties. The bot keeps to the
 //! manoeuvre it is flying unless another is clearly better ([`KEEP_COURSE`]).
 //! The same search keeps it out of its own bombs' blasts.
 //!
@@ -143,6 +143,8 @@ pub struct Outcome {
     pub walls: u32,
     /// Whether it ended heading into a wall within [`ROOM_S`].
     pub cornered: bool,
+    /// Within 24 pixels of a wall at the end.
+    cramped: bool,
     /// Where the ship ended, in pixels.
     pub end: (f64, f64),
 }
@@ -154,11 +156,12 @@ impl Outcome {
             + if self.died { DEATH_COST } else { 0.0 }
             + f64::from(self.walls) * WALL_COST
             + if self.cornered { WALL_COST } else { 0.0 }
+            // One point breaks near ties without outweighing a hit.
+            + if self.cramped { 1.0 } else { 0.0 }
             + off / PX_PER_POINT
     }
 
-    /// Whether it needs no dodging: no damage, no death, no wall hit, and,
-    /// if `room` matters, no wall ahead at the end.
+    /// Whether it avoids damage, death and wall hits, with room ahead if requested.
     fn clean(&self, room: bool) -> bool {
         self.damage == 0.0 && !self.died && self.walls == 0 && !(room && self.cornered)
     }
@@ -359,10 +362,10 @@ impl Dodger {
             ..goal
         };
         let g = fly(scratch, &base, goal_input, goal_input, ticks);
-        // Flying forward, the bot sees where it is going (its brain steers
-        // round walls); drifting or backing off, it does not, and ending with
-        // no room ahead is a reason to change course.
-        if g.clean(!goal_input.forward) {
+        // While turning, thrust can carry it into a wall even if the
+        // course the brain wanted was clear.
+        let straight = goal_input.forward && !goal_input.left && !goal_input.right;
+        if g.clean(!straight || g.cramped) {
             return None;
         }
         let mut best = (g.cost(g.end), None);
@@ -431,6 +434,7 @@ fn fly(
         died: false,
         walls: 0,
         cornered: false,
+        cramped: false,
         end: (0.0, 0.0),
     };
     for k in 0..ticks {
@@ -459,6 +463,7 @@ fn fly(
     );
     let radius = scratch.settings.ships[usize::from(ship.kind.min(7))].radius_pixels();
     out.cornered = !out.died && !crate::path::flyable(&scratch.map, out.end, on, radius);
+    out.cramped = scratch.map.box_collides(p.x, p.y, radius + 24);
     out
 }
 
@@ -565,6 +570,19 @@ mod tests {
         };
         assert!(fly(DodgeKnobs::OFF) > 0, "drifting, it hits the wall");
         assert_eq!(fly(DodgeKnobs::default()), 0);
+    }
+
+    #[test]
+    fn a_near_wall_breaks_a_tie_between_safe_dodges() {
+        let mut w = world(true);
+        let input = ShipInput::default();
+        let mut scratch = w.clone();
+        let open = fly(&mut scratch, &Snapshot::of(&w, 0, 0.0), input, input, 30);
+        w.ships[0].pos = Pos::from_pixels(8000, 8136);
+        let close = fly(&mut scratch, &Snapshot::of(&w, 0, 0.0), input, input, 30);
+        assert!(open.clean(true) && close.clean(true));
+        let goal = (8000.0, 8068.0);
+        assert!(open.cost(goal) < close.cost(goal));
     }
 
     #[test]
