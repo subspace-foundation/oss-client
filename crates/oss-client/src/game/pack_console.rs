@@ -8,7 +8,7 @@
 //! tested without a window.
 
 use super::look_page::columns;
-use super::pack_list::{MARKER_GAP, marker_x};
+use super::pack_list::{MARKER_GAP, PackWindow, marker_x};
 use super::packs::ConsoleLine;
 use super::view::{Canvas, color};
 use crate::gfx::Renderer;
@@ -60,8 +60,11 @@ const LINE_H: f32 = 12.0;
 /// The foot's lines: the count and the keys.
 const FOOT_LINES: usize = 2;
 
-/// The page's key line. 66 characters, so it is whole at 640 wide (76).
-const KEYS: &str = "Up/Down scroll  PgUp/PgDn page  Home/End  E errors only  Esc back";
+const KEYS: &str = if super::pack_list::BRACKET_PAGING {
+    "Up/Down scroll  [ ] page  Home/End first/last  E errors only  Esc back"
+} else {
+    "Up/Down scroll  PgUp PgDn page  Home/End first/last  E errors only  Esc back"
+};
 
 /// The pixel row the foot's first line is drawn at, in a view this high.
 fn foot_top(view_h: f32) -> f32 {
@@ -250,39 +253,51 @@ fn cut(s: &str, width: usize) -> String {
 }
 
 /// Draws the page over the game, in the game's own box.
-pub fn draw(c: &Canvas, r: &mut Renderer, page: &ConsolePage, lines: &[ConsoleLine]) {
-    let width = columns(c.view_w);
-    c.panel(r, 8.0, 8.0, c.view_w - 16.0, c.view_h - 16.0);
+pub fn draw(
+    c: &Canvas,
+    r: &mut Renderer,
+    window: PackWindow,
+    page: &ConsolePage,
+    lines: &[ConsoleLine],
+) {
+    let PackWindow { x, y, w, h } = window;
+    let width = columns(w);
+    let left = x + 16.0;
     c.text(
         r,
-        16.0,
-        16.0,
+        left,
+        y + 16.0,
         color::YELLOW,
         &cut("Pack console: what packs printed, and their errors", width),
     );
-    c.separator(r, 12.0, 30.0, c.view_w - 24.0);
-    let (shown, up, down) = page.shown(lines, c.view_w, c.view_h);
+    let (shown, up, down) = page.shown(lines, w, h);
     if shown.is_empty() {
-        c.text(r, 16.0, TOP, color::WHITE, &cut(page.empty_text(), width));
+        c.text(
+            r,
+            left,
+            window.y + TOP,
+            color::WHITE,
+            &cut(page.empty_text(), width),
+        );
     }
-    let mut y = TOP;
+    let mut y = window.y + TOP;
     for line in &shown {
-        c.text(r, 16.0, y, color::GREEN, &line.tag);
-        let x = 16.0 + line.tag.chars().count() as f32 * 8.0;
+        c.text(r, left, y, color::GREEN, &line.tag);
+        let x = left + line.tag.chars().count() as f32 * 8.0;
         c.text(r, x, y, line.colour, &line.text);
         y += LINE_H;
     }
     if up {
-        c.text(r, marker_x(c.view_w), TOP, color::WHITE, "^");
+        c.text(r, x + marker_x(w), window.y + TOP, color::WHITE, "^");
     }
     if down {
-        let last = TOP + (shown.len() - 1) as f32 * LINE_H;
-        c.text(r, marker_x(c.view_w), last, color::WHITE, "v");
+        let last = window.y + TOP + (shown.len() - 1) as f32 * LINE_H;
+        c.text(r, x + marker_x(w), last, color::WHITE, "v");
     }
-    let top = foot_top(c.view_h);
-    c.separator(r, 12.0, top - 6.0, c.view_w - 24.0);
+    let top = window.y + foot_top(h);
+    c.separator(r, x + 12.0, top - 6.0, w - 24.0);
     for (i, (colour, text)) in page.foot(lines, width).iter().enumerate() {
-        c.text(r, 16.0, top + i as f32 * LINE_H, *colour, text);
+        c.text(r, left, top + i as f32 * LINE_H, *colour, text);
     }
 }
 
