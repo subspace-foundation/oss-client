@@ -170,9 +170,12 @@ pub struct Weapon {
     pub bounces: u8,
 }
 
-/// A dodge by one ship width clears the centre bullet. Switch when
-/// a side bullet reaches that lateral offset at the target's range.
+/// A dodge by one ship width clears the centre bullet. Use that lateral
+/// offset of a side bullet as the centre of the switching band.
 const DODGE_ROOM: f64 = 2.0 * TARGET_RADIUS;
+// Keep the current mode within 10% of that offset to avoid toggling on range jitter.
+const MULTIFIRE_ON: f64 = 1.1 * DODGE_ROOM;
+const MULTIFIRE_OFF: f64 = 0.9 * DODGE_ROOM;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Multifire {
@@ -198,7 +201,12 @@ impl Multifire {
     }
 
     pub fn toggle(self, dist: f64) -> bool {
-        self.on != (dist * self.spread.sin() >= DODGE_ROOM)
+        let offset = dist * self.spread.sin();
+        if self.on {
+            offset < MULTIFIRE_OFF
+        } else {
+            offset > MULTIFIRE_ON
+        }
     }
 }
 
@@ -1027,6 +1035,23 @@ mod tests {
         assert!(!fire(&facing, &e, &plain, &k, 0.0, Some(&map)).gun);
         let none = AimKnobs { bounces: 0, ..k };
         assert!(!fire(&facing, &e, &bouncing, &none, 0.0, Some(&map)).gun);
+    }
+
+    #[test]
+    fn multifire_holds_its_state_when_range_jitters() {
+        let mut m = Multifire {
+            on: false,
+            spread: 5.0_f64.to_radians(),
+            cost: 1.0,
+        };
+        let range = DODGE_ROOM / m.spread.sin();
+        for factor in [1.2, 0.8] {
+            assert!(m.toggle(factor * range));
+            m.on = !m.on;
+            for jitter in [0.98, 1.02, 0.98, 1.02] {
+                assert!(!m.toggle(jitter * range));
+            }
+        }
     }
 
     #[test]
