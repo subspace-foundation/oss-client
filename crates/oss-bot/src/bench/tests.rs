@@ -457,3 +457,31 @@ fn a_patrol_does_not_grind_on_walls() {
         );
     }
 }
+
+#[test]
+fn svs_damage_is_in_energy_points_after_decoding() {
+    let settings = conf::load(include_str!("svs.conf")).unwrap().settings;
+    assert_eq!(settings.bullet_damage_level, 200);
+    assert_eq!(settings.bullet_damage_upgrade, 100);
+    assert_eq!(settings.bomb_damage_level, 750);
+}
+
+#[test]
+#[ignore = "runs 180 one-minute fights"]
+fn svs_ship_comparison() {
+    let settings = conf::load(include_str!("svs.conf")).unwrap().settings;
+    for ship in [1, 2, 5] {
+        for map in ["open", "pillars", "corridors"] {
+            let a = Arena::built(map, settings.clone()).unwrap();
+            for target in ["jink", "probe:stationary"] {
+                let p = pilots(&[&format!("brain,skill=normal,ship={ship}"), target]);
+                let r = run(&a, &p, Net::default(), 60, 1, 10);
+                let m = &r.pilots[0].1;
+                println!(
+                    "ship {ship} {map} {target}: {} kills, {} walls",
+                    m.kills, m.wall_hits
+                );
+            }
+        }
+    }
+}

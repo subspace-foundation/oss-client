@@ -318,11 +318,7 @@ pub fn fight(
     // The map, shared by the brains, for sight and room, and its path grid
     // if a brain routes.
     let map = std::sync::Arc::new(world.map.clone());
-    let routes = pilots
-        .iter()
-        .any(|p| matches!(p.kind, PilotKind::Brain { pathing: true, .. }));
-    let radius = arena.settings.ships[0].radius_pixels();
-    let grid = routes.then(|| std::sync::Arc::new(PathGrid::new(&map, radius)));
+    let mut grids = BTreeMap::new();
     for (i, p) in pilots.iter().enumerate() {
         let id = i as u16;
         let index = match &p.kind {
@@ -354,7 +350,11 @@ pub fn fight(
                             b = b.with_goals(Some(map.clone()));
                         }
                         if *pathing {
-                            b = b.with_map(map.clone(), grid.clone());
+                            let radius = arena.settings.ships[usize::from(p.ship)].radius_pixels();
+                            let grid = grids.entry(radius).or_insert_with(|| {
+                                std::sync::Arc::new(PathGrid::new(&map, radius))
+                            });
+                            b = b.with_map(map.clone(), Some(grid.clone()));
                         }
                         match aim {
                             Some(k) => b.with_arms(
