@@ -24,6 +24,12 @@ pub struct ModuleManifest {
     pub pack: Option<String>,
     /// Its settings, in manifest order.
     pub settings: Vec<Setting>,
+    /// `npc` (lua-server-api 0.10.0): the module is the server half of an
+    /// NPC pack. `false` when absent.
+    pub npc: bool,
+    /// `npcs` (lua-server-api 0.10.0): the other NPC packs whose NPCs it
+    /// uses, pack ids in manifest order. Empty when absent.
+    pub npcs: Vec<String>,
 }
 
 /// A declared setting, as a feature bundle's `[owner]` check needs it: its
@@ -398,6 +404,39 @@ pub fn check(text: &str) -> Result<ModuleManifest, Why> {
         }
     };
     let (pack, _hud) = (opt("pack")?, opt("hud")?);
+    let npc = match m.get("npc") {
+        None => false,
+        Some(Value::Boolean(b)) => *b,
+        Some(_) => return bad("npc must be true or false"),
+    };
+    let npcs = match m.get("npcs") {
+        None => Vec::new(),
+        Some(Value::Array(a)) if a.len() <= 16 => {
+            let mut out: Vec<String> = Vec::new();
+            for v in a {
+                match v {
+                    Value::String(id) if is_pack_id(id) && !out.contains(id) => {
+                        out.push(id.clone());
+                    }
+                    _ => return bad("npcs must be at most 16 pack ids without repeats"),
+                }
+            }
+            out
+        }
+        Some(_) => return bad("npcs must be at most 16 pack ids without repeats"),
+    };
+    if let Some(v) = m.get("npc_access") {
+        let ok = v.as_array().is_some_and(|a| {
+            let mut seen = BTreeSet::new();
+            a.iter().all(|x| {
+                x.as_str()
+                    .is_some_and(|s| matches!(s, "spawn" | "rewards" | "quests") && seen.insert(s))
+            })
+        });
+        if !ok {
+            return bad("npc_access must list spawn, rewards and quests without repeats");
+        }
+    }
     let list = match m.get("setting") {
         None => Vec::new(),
         Some(Value::Array(a)) => a.clone(),
@@ -477,5 +516,7 @@ pub fn check(text: &str) -> Result<ModuleManifest, Why> {
             .iter()
             .map(|(k, kind, _)| kind.describe(k))
             .collect(),
+        npc,
+        npcs,
     })
 }

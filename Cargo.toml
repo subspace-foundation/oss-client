@@ -14,6 +14,7 @@ oss-proto = { path = "../oss-core/crates/oss-proto" }
 oss-net = { path = "../oss-core/crates/oss-net" }
 oss-formats = { path = "../oss-core/crates/oss-formats" }
 oss-sim = { path = "../oss-core/crates/oss-sim" }
+oss-npc = { path = "../oss-core/crates/oss-npc" }
 oss-assets = { path = "crates/oss-assets" }
 oss-session = { path = "crates/oss-session" }
 oss-credstore = { path = "crates/oss-credstore" }

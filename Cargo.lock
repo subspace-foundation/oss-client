@@ -2447,6 +2447,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oss-npc"
+version = "0.1.0-dev11"
+dependencies = [
+ "oss-formats",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "oss-pack"
 version = "0.1.0-dev11"
 dependencies = [
@@ -2455,6 +2464,7 @@ dependencies = [
  "flate2",
  "getrandom 0.3.4",
  "oss-bot",
+ "oss-npc",
  "oss-proto",
  "oss-sandbox",
  "oss-session",
