@@ -14,6 +14,16 @@ on:
   # `gh workflow run ci.yml --ref main`.
   workflow_dispatch:
 
+# A newer push to a task branch makes the run on its older commit moot, so
+# that run is cancelled. Runs on main are never cancelled: each main commit
+# keeps its result. (GitHub still drops a run that is only *waiting* in a
+# group when a newer one arrives, so on main, of several quick pushes the
+# middle ones may not run; the newest always does.) A merge-queue group has a
+# ref of its own, so groups never cancel each other.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 env:
   CARGO_TERM_COLOR: always
   # The toolchain the gating jobs run on -- test (fmt + clippy) and docs.
@@ -77,7 +87,33 @@ env:
 # oss-server.rev to an oss-server commit that pins the same oss-core (or a
 # compatible one).
 jobs:
+  # Whether this change needs the Rust build and test steps at all:
+  # .github/scripts/ci-changes.sh says what counts as documentation and what
+  # the change is compared with. When only documentation changed, the Rust
+  # steps of the required jobs (test, docs) are skipped by step-level `if:`, so
+  # those checks still run and report success, and the other Rust jobs are
+  # skipped whole. Not job-level `paths:` filters: a required check whose job
+  # never starts stays pending and blocks the merge.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - run: bash .github/scripts/ci-changes-test.sh
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+          MG_BASE: ${{ github.event.merge_group.base_sha }}
+        run: bash .github/scripts/ci-changes.sh
+
   test:
+    needs: changes
     strategy:
       fail-fast: false
       matrix:
@@ -87,7 +123,13 @@ jobs:
         # of type hosted"), which hid most macOS results (#502). arm64 is
         # tested on Linux instead (`ubuntu-24.04-arm`); aarch64-apple-darwin
         # itself is built by release.yml but not tested here.
-        os: [ubuntu-latest, windows-latest, macos-26-intel, ubuntu-24.04-arm]
+        #
+        # Task-branch pushes (t/**) run only the two required entries,
+        # ubuntu-latest and windows-latest. The arm64 Linux and macOS entries
+        # are the slowest to get a runner and to finish, so they run on main,
+        # in the merge queue and on a manual run, which every change passes
+        # through before and after it lands.
+        os: ${{ fromJSON(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/t/') && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-26-intel", "ubuntu-24.04-arm"]') }}
     # The ubuntu-latest entry keeps that name, since "test (ubuntu-latest)"
     # is a required check, but runs on ubuntu-24.04: some ubuntu-latest (26.04)
     # images have no Ubuntu archive in their apt sources (#317).
@@ -100,6 +142,7 @@ jobs:
         with:
           path: oss-client
       - name: oss-core pin
+        if: needs.changes.outputs.code == 'true'
         id: core
         working-directory: .
         shell: bash
@@ -111,18 +154,21 @@ jobs:
           fi
           echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.code == 'true'
         with:
           repository: ${{ github.repository_owner }}/oss-core
           ref: ${{ steps.core.outputs.rev }}
           path: oss-core
       - name: Linux system libraries (windowing, audio, gamepad)
-        if: runner.os == 'Linux'
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
         run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
+        if: needs.changes.outputs.code == 'true'
         with:
           toolchain: ${{ env.RUST_PINNED }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        if: needs.changes.outputs.code == 'true'
         with:
           workspaces: oss-client
       # Plain `cargo fmt`, never `--all`: `--all` takes its package list from
@@ -130,18 +176,28 @@ jobs:
       # 34 of the 43 source roots it covers are in that repo -- so this repo's
       # CI would go red for a formatting fault in a different one.
       - run: cargo fmt --check
+        if: needs.changes.outputs.code == 'true'
+      # Cargo.lock must already be right for the pinned oss-core: a pin bump
+      # that leaves it stale fails here, not at a deploy that builds
+      # --locked (#543). Resolving the lock is all this does; it builds nothing.
+      - name: Cargo.lock is up to date
+        if: needs.changes.outputs.code == 'true'
+        shell: bash
+        run: cargo metadata --locked --format-version 1 > /dev/null
       - run: cargo clippy --workspace --all-targets -- -D warnings
+        if: needs.changes.outputs.code == 'true'
       # The client without default features (`scripts` off), test targets
       # included. The wasm job's clippy step builds it without them too, but
       # not its tests, so warnings only that build has went unnoticed (#520).
       - name: clippy, oss-client without default features, all targets
-        if: matrix.os == 'ubuntu-latest'
+        if: needs.changes.outputs.code == 'true' && matrix.os == 'ubuntu-latest'
         run: cargo clippy -p oss-client --no-default-features --all-targets -- -D warnings
       - run: cargo test --workspace
+        if: needs.changes.outputs.code == 'true'
       # The shipped pack zip must be the folder beside it, byte for byte:
       # oss-pack makes the same zip from the same files.
       - name: packs/voice-menu.zip matches packs/voice-menu/
-        if: runner.os == 'Linux'
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
         shell: bash
         run: |
           cargo run -q -p oss-pack -- pack packs/voice-menu -o "$RUNNER_TEMP/voice-menu.zip"
@@ -155,7 +211,7 @@ jobs:
           fi
 
       - name: packs/bots.zip matches packs/bots/
-        if: runner.os == 'Linux'
+        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
         shell: bash
         run: |
           cargo run -q -p oss-pack -- pack packs/bots -o "$RUNNER_TEMP/bots.zip"
@@ -174,6 +230,8 @@ jobs:
   # version and checksum; the client with Lua is also linked, since the C
   # libraries it needs are only checked at link time.
   wasm:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -237,6 +295,8 @@ jobs:
   # Why the frame is checked structurally rather than against a stored image
   # is written at the top of crates/oss-client/tests/render_smoke.rs.
   render-smoke:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -282,6 +342,8 @@ jobs:
   # Voice Menu pack, so the launcher a person runs by hand does not rot. Then
   # scripts/pack-list-e2e.sh against the same oss-server build.
   playtest-smoke:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -358,6 +420,7 @@ jobs:
         run: tail -n 40 "$RUNNER_TEMP"/playtest/*.log "$RUNNER_TEMP"/pack-list/*.log "$RUNNER_TEMP"/pack-download/*.log || true
 
   docs:
+    needs: changes
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -367,6 +430,7 @@ jobs:
         with:
           path: oss-client
       - name: oss-core pin
+        if: needs.changes.outputs.code == 'true'
         id: core
         working-directory: .
         shell: bash
@@ -378,6 +442,7 @@ jobs:
           fi
           echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
+        if: needs.changes.outputs.code == 'true'
         with:
           repository: ${{ github.repository_owner }}/oss-core
           ref: ${{ steps.core.outputs.rev }}
@@ -385,14 +450,18 @@ jobs:
       # cargo doc runs build scripts, so this needs the same system libraries
       # the test job installs.
       - name: Linux system libraries (windowing, audio, gamepad)
+        if: needs.changes.outputs.code == 'true'
         run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
+        if: needs.changes.outputs.code == 'true'
         with:
           toolchain: ${{ env.RUST_PINNED }}
       - uses: Swatinem/rust-cache@v2
+        if: needs.changes.outputs.code == 'true'
         with:
           workspaces: oss-client
       - run: cargo doc --workspace --no-deps --all-features
+        if: needs.changes.outputs.code == 'true'
         env:
           RUSTDOCFLAGS: -D warnings
 
