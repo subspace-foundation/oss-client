@@ -30,7 +30,16 @@ page at 0.10.0): an id may not start with `.`, which rules out `.` and `..`
 `1bec347` (the feature-bundle page at 0.8.0), unchanged since: `[owner]
 settings` naming the pack's look settings as `look.<key>`, their shape and
 their fit with the pack (step 13.6). The other files above already match
-0.8.0. The NPC packs of 0.9.0 are not vendored here.
+0.8.0.
+
+`npc.json` and the eighteen `fixtures/npc-*` fixtures it names from
+subspace-extensions `59c70f6` (the feature-bundle page at 0.10.0, `npc.json`
+written for 0.9.0): NPC packs (`kind = "npcs"`, `[uses] banners`, the NPC
+files and `check_npc_pack`), mode bundles that require them, and their
+`arena/` files. The other files above are unchanged at that commit. The
+files written before 0.9.0 have no `kind`, `banners` or `npc_pack` in their
+results; as the page says, `tests/feature_vectors.rs` compares a missing
+`kind` and `npc_pack` as `null` and a missing `banners` as `[]`.
 
 `archive_file` names in the vectors (`feature-bundle/<name>.feature.zip`)
 resolve to `fixtures/<name>.feature.zip` here. All of it is synthetic test

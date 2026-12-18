@@ -8,6 +8,9 @@
 //! feature.toml            the bundle's manifest
 //! module.toml, main.lua   the module, if it has one (server/ in the bundle)
 //! scripts/                the module's other scripts (server/scripts/)
+//! npcs/, loot/, quests/   an NPC pack's files (server/npcs/ and so on),
+//! places.toml, rewards.toml, spawners.toml
+//! arena/                  a mode's map and level files
 //! README.md, CHANGELOG.md, media/
 //! ```
 //!
@@ -41,6 +44,8 @@ const FIELD_CODES: &[&str] = &[
     "ledger_not_required",
     "bad_uses",
     "bad_migrate",
+    "bad_kind",
+    "npc_not_required",
     "module_missing",
     "module_undeclared",
     "no_server_half",
@@ -59,6 +64,7 @@ fn locate(b: &Bad, whole: &str, inside: impl Fn(&str) -> String) -> Problem {
             "`oss-pack feature build <folder> --pack <pack>` fills in pack in feature.toml.".into(),
         ),
         "module_undeclared" => Some("Add module = \"server/\" to feature.toml.".into()),
+        "npc_files_undeclared" => Some("Add kind = \"npcs\" to feature.toml.".into()),
         _ => None,
     };
     Problem {
@@ -138,9 +144,16 @@ pub struct Built {
 fn bundle_path(rel: &str) -> Option<String> {
     match rel {
         "feature.toml" | "README.md" | "CHANGELOG.md" => Some(rel.to_string()),
-        "module.toml" | "main.lua" => Some(format!("server/{rel}")),
-        _ if rel.starts_with("scripts/") => Some(format!("server/{rel}")),
-        _ if rel.starts_with("media/") => Some(rel.to_string()),
+        "module.toml" | "main.lua" | "places.toml" | "rewards.toml" | "spawners.toml" => {
+            Some(format!("server/{rel}"))
+        }
+        _ if ["scripts/", "npcs/", "loot/", "quests/"]
+            .iter()
+            .any(|d| rel.starts_with(d)) =>
+        {
+            Some(format!("server/{rel}"))
+        }
+        _ if rel.starts_with("media/") || rel.starts_with("arena/") => Some(rel.to_string()),
         _ => None,
     }
 }
@@ -223,7 +236,9 @@ pub fn build(dir: &Path, pack_from: Option<&Path>) -> Result<Built, Problem> {
                 message: format!("{rel} has no place in a feature bundle."),
                 hint: Some(
                     "A feature folder holds feature.toml, module.toml, main.lua, scripts/, \
-                     media/, README.md and CHANGELOG.md; give the pack with --pack."
+                     an NPC pack's npcs/, loot/, quests/, places.toml, rewards.toml and \
+                     spawners.toml, a mode's arena/, media/, README.md and CHANGELOG.md; \
+                     give the pack with --pack."
                         .into(),
                 ),
             });

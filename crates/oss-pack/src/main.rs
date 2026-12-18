@@ -204,6 +204,9 @@ build   Makes <id>-<version>.feature.zip from a feature folder:
                                   summary, license, [requires], [uses], ...)
           module.toml, main.lua   the module, if it has one
           scripts/                the module's other scripts
+          npcs/, loot/, quests/, places.toml, rewards.toml, spawners.toml
+                                  an NPC pack's files (kind = \"npcs\")
+          arena/                  a mode's map (.lvl) and level files (.lvz)
           README.md, CHANGELOG.md, media/   shown by a catalogue
 
         --pack gives the pack, as a folder (packed as `oss-pack pack` packs
@@ -218,9 +221,10 @@ build   Makes <id>-<version>.feature.zip from a feature folder:
 check   Runs the spec's checks on a bundle, in the spec's order, and reports
         the first problem with the spec's code in brackets: the archive, the
         layout, feature.toml, server/module.toml against the module manifest
-        rules, and the embedded pack against the pack format. Then it
-        compiles every script in server/ (code [syntax]). With --sig, or
-        --trust (which reads <bundle>.sig beside a .feature.zip), it checks
+        rules, the embedded pack against the pack format, an NPC pack's files
+        against the NPC page, and arena/ files as the zone link checks them.
+        Then it compiles every script in server/ (code [syntax]). With --sig,
+        or --trust (which reads <bundle>.sig beside a .feature.zip), it checks
         the signature too: against the --trust keys (64 hex digits, any
         case), or, with none, only that it is a valid signature by the key it
         names.
@@ -682,6 +686,14 @@ fn print_bundle(b: &oss_pack::feature::Bundle) {
             "  pack {}, identity {}",
             p.path,
             oss_session::pack::hex(&p.archive_sha256)
+        );
+    }
+    if let Some(n) = &b.npc_pack {
+        println!(
+            "  NPC pack ({}): {} NPCs, {} quests",
+            if n.hooks { "with hooks" } else { "data-only" },
+            n.npcs.len(),
+            n.quests.len()
         );
     }
     println!(

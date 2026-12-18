@@ -578,3 +578,371 @@ fn a_look_key_without_a_pack_names_no_module_setting() {
     let e = feature_dir::build(&feat, None).unwrap_err();
     assert_eq!(e.message, want);
 }
+
+/// A data-only NPC pack's folder (feature-bundle 0.9.0): kind = "npcs", no
+/// module, only NPC files.
+const NPC_PACK: &str = r#"id = "example.hollow-npcs"
+version = "0.3.0"
+name = "Hollow NPCs"
+summary = "Sentries that guard the hollow."
+license = "MIT"
+kind = "npcs"
+
+[requires]
+server = ["npc>=1"]
+"#;
+
+const SENTRY: &str = r#"format = 1
+id = "sentry"
+name = "Hollow Sentry"
+attitude = "hostile"
+[stats]
+hp = 450
+ship = 2
+[behaviour]
+initial = "guard"
+states = [ { id = "guard", kind = "idle" } ]
+[rewards]
+loot = "shards"
+"#;
+
+fn npc_folder(root: &Path) -> std::path::PathBuf {
+    let feat = root.join("hollow");
+    write(&feat, "feature.toml", NPC_PACK);
+    write(&feat, "npcs/sentry.npc.toml", SENTRY);
+    write(
+        &feat,
+        "loot/shards.toml",
+        "drops = [ { credits = 12, chance = 0.25 } ]\n",
+    );
+    write(
+        &feat,
+        "places.toml",
+        "[circle]\nhollow_gate = { x = 2048, y = 2048, r = 96 }\n",
+    );
+    write(&feat, "README.md", "# Hollow NPCs\n");
+    feat
+}
+
+#[test]
+fn a_data_only_npc_pack_builds_and_checks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let feat = npc_folder(tmp.path());
+    let b = feature_dir::build(&feat, None).unwrap();
+    assert!(b.bundle.module.is_none());
+    let files: Vec<&str> = b.bundle.files.keys().map(String::as_str).collect();
+    assert_eq!(
+        files,
+        [
+            "README.md",
+            "feature.toml",
+            "server/loot/shards.toml",
+            "server/npcs/sentry.npc.toml",
+            "server/places.toml",
+        ]
+    );
+    let npc = b.bundle.npc_pack.as_ref().unwrap();
+    assert_eq!(npc.npcs, ["sentry"]);
+    assert!(npc.quests.is_empty());
+    assert!(!npc.hooks);
+    let zip = tmp.path().join("hollow.feature.zip");
+    std::fs::write(&zip, &b.zip).unwrap();
+    let checked = feature_dir::check_file(&zip).unwrap();
+    assert_eq!(checked.npc_pack, b.bundle.npc_pack);
+}
+
+#[test]
+fn a_broken_npc_pack_is_refused_with_its_code() {
+    let tmp = tempfile::tempdir().unwrap();
+    let feat = npc_folder(tmp.path());
+    write(
+        &feat,
+        "npcs/sentry.npc.toml",
+        &SENTRY.replace("hp = 450", "hp = 0"),
+    );
+    let p = feature_dir::build(&feat, None).unwrap_err();
+    assert!(p.message.ends_with("[npc_pack_invalid]"), "{p}");
+    assert!(
+        p.message
+            .starts_with("server/npcs/sentry.npc.toml is not a valid NPC pack file: "),
+        "{p}"
+    );
+    assert_eq!(
+        Path::new(&p.file),
+        feat.join("npcs/sentry.npc.toml"),
+        "the problem is located in the folder"
+    );
+
+    // NPC files without kind = "npcs" are not an NPC pack's.
+    write(&feat, "npcs/sentry.npc.toml", SENTRY);
+    write(
+        &feat,
+        "feature.toml",
+        &NPC_PACK.replace("kind = \"npcs\"\n", ""),
+    );
+    let p = feature_dir::build(&feat, None).unwrap_err();
+    assert!(p.message.ends_with("[npc_files_undeclared]"), "{p}");
+    assert!(
+        p.hint.as_deref().unwrap().contains("kind = \"npcs\""),
+        "{p:?}"
+    );
+
+    // An NPC pack carries no arena/ files.
+    write(&feat, "feature.toml", NPC_PACK);
+    write(&feat, "arena/hollow.lvl", "");
+    let p = feature_dir::build(&feat, None).unwrap_err();
+    assert!(p.message.ends_with("[arena_in_npc_pack]"), "{p}");
+}
+
+#[test]
+fn module_manifest_npc_keys() {
+    let head = "id = \"r\"\nname = \"x\"\nversion = \"0.1.0\"\napi = \"0.10.0\"\n";
+    let m = module_toml::check(&format!(
+        "{head}npc = true\nnpcs = [\"example.a\", \"example.b\"]\nnpc_access = [\"spawn\", \"quests\"]\n"
+    ))
+    .unwrap();
+    assert!(m.npc);
+    assert_eq!(m.npcs, ["example.a", "example.b"]);
+    let plain = module_toml::check(head).unwrap();
+    assert!(!plain.npc);
+    assert!(plain.npcs.is_empty());
+    let too_many: Vec<String> = (0..17).map(|i| format!("\"example.p{i}\"")).collect();
+    for (what, extra) in [
+        ("npc not a boolean", "npc = \"yes\"\n".to_string()),
+        ("npcs not a list", "npcs = \"example.a\"\n".into()),
+        (
+            "a repeated npcs id",
+            "npcs = [\"example.a\", \"example.a\"]\n".into(),
+        ),
+        (
+            "an npcs id that is not a pack id",
+            "npcs = [\"Example A\"]\n".into(),
+        ),
+        (
+            "more than 16 npcs",
+            format!("npcs = [{}]\n", too_many.join(", ")),
+        ),
+        ("an unknown npc_access", "npc_access = [\"fly\"]\n".into()),
+        (
+            "a repeated npc_access",
+            "npc_access = [\"spawn\", \"spawn\"]\n".into(),
+        ),
+    ] {
+        assert!(
+            module_toml::check(&format!("{head}{extra}")).is_err(),
+            "{what}"
+        );
+    }
+}
+
+/// The layout rules of feature-bundle 0.9.0 that no vector reaches: where NPC
+/// files and arena files may be, their limits, and an NPC file that is not
+/// UTF-8.
+#[test]
+fn npc_and_arena_layout_rules() {
+    let bundle = |extra: &[(&str, Vec<u8>)]| {
+        let mut files: Vec<(String, Vec<u8>)> = vec![
+            ("feature.toml".into(), NPC_PACK.as_bytes().to_vec()),
+            (
+                "server/npcs/sentry.npc.toml".into(),
+                SENTRY.as_bytes().to_vec(),
+            ),
+            (
+                "server/loot/shards.toml".into(),
+                b"drops = [ { credits = 12, chance = 0.25 } ]\n".to_vec(),
+            ),
+        ];
+        for (p, d) in extra {
+            files.retain(|(q, _)| q != p);
+            files.push(((*p).into(), d.clone()));
+        }
+        oss_pack::feature::check(&oss_pack::zip::write(&files))
+    };
+    let code = |extra: &[(&str, Vec<u8>)]| bundle(extra).map(|_| ()).unwrap_err();
+    assert!(bundle(&[]).is_ok());
+    for (what, path) in [
+        (
+            "an NPC file in a subfolder",
+            "server/npcs/old/sentry.npc.toml",
+        ),
+        ("an NPC file without .npc.toml", "server/npcs/sentry.toml"),
+        ("a quest without .quest.toml", "server/quests/hunt.toml"),
+        ("a loot table that is not TOML", "server/loot/shards.txt"),
+        ("an arena file in a subfolder", "arena/old/hollow.lvl"),
+        ("an arena file that is neither kind", "arena/hollow.png"),
+    ] {
+        let b = code(&[(path, b"x".to_vec())]);
+        assert_eq!(
+            (b.code, b.at.as_deref()),
+            ("file_type", Some(path)),
+            "{what}"
+        );
+    }
+    let b = code(&[("server/spawners.toml", vec![b'#'; 65_537])]);
+    assert_eq!(b.code, "file_too_large", "an NPC file over 64 KiB");
+    assert!(b.message.ends_with("it may be at most 65536 bytes."), "{b}");
+    let b = code(&[("server/other.toml", b"x".to_vec())]);
+    assert_eq!(b.code, "unexpected_path");
+    // a file that is not text is check_npc_pack's input problem wrong_type
+    // (more in the not_text tests below)
+    let npc_file = "server/npcs/sentry.npc.toml";
+    assert_eq!(
+        seen(code(&[(npc_file, vec![0xFF, 0xFE])])),
+        not_text(npc_file)
+    );
+
+    // arena/ in a mode: at most 16 files, a map up to 2 MiB, a level file up to 4 MiB
+    let mode = |extra: Vec<(String, Vec<u8>)>| {
+        let mut files: Vec<(String, Vec<u8>)> = vec![(
+            "feature.toml".into(),
+            b"id = \"example.hollow-run\"\nversion = \"1.0.0\"\nname = \"Hollow run\"\n\
+              summary = \"Runs through the hollow.\"\nlicense = \"MIT\"\n\n[requires]\n\
+              server = [\"ledger\"]\n"
+                .to_vec(),
+        )];
+        files.extend(extra);
+        oss_pack::feature::check(&oss_pack::zip::write(&files))
+    };
+    let tile = (1u32 | (2 << 12) | (5 << 24)).to_le_bytes().to_vec();
+    assert!(mode(vec![("arena/hollow.lvl".into(), tile.clone())]).is_ok());
+    let many = (0..17)
+        .map(|i| (format!("arena/m{i:02}.lvz"), b"x".to_vec()))
+        .collect();
+    let b = mode(many).unwrap_err();
+    assert_eq!(
+        (b.code, b.at.as_deref()),
+        ("too_many_files", Some("arena/"))
+    );
+    assert_eq!(
+        b.message,
+        "The bundle has 17 files in arena/; bundles may have at most 16 there."
+    );
+    let b = mode(vec![(
+        "arena/hollow.lvl".into(),
+        vec![0; 2 * 1024 * 1024 + 4],
+    )])
+    .unwrap_err();
+    assert!(b.message.ends_with("at most 2097152 bytes."), "{b}");
+    let b = mode(vec![(
+        "arena/hollow.lvz".into(),
+        vec![0; 4 * 1024 * 1024 + 1],
+    )])
+    .unwrap_err();
+    assert!(b.message.ends_with("at most 4194304 bytes."), "{b}");
+    let b = mode(vec![("arena/hollow.lvl".into(), vec![0, 0, 0, 0])]).unwrap_err();
+    assert_eq!(
+        b.message,
+        "arena/hollow.lvl does not pass the zone link's check for a map."
+    );
+}
+
+/// A data-only NPC pack's bundle with `extra` files added or replaced.
+fn data_only(
+    extra: &[(&str, Vec<u8>)],
+) -> Result<oss_pack::feature::Bundle, oss_pack::feature::Bad> {
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        ("feature.toml".into(), NPC_PACK.as_bytes().to_vec()),
+        (
+            "server/npcs/sentry.npc.toml".into(),
+            SENTRY.as_bytes().to_vec(),
+        ),
+        (
+            "server/loot/shards.toml".into(),
+            b"drops = [ { credits = 12, chance = 0.25 } ]\n".to_vec(),
+        ),
+    ];
+    for (p, d) in extra {
+        files.retain(|(q, _)| q != p);
+        files.push(((*p).into(), d.clone()));
+    }
+    oss_pack::feature::check(&oss_pack::zip::write(&files))
+}
+
+/// The same NPC pack with hooks: a module with `npc = true` and, after its
+/// manifest's keys, `module_extra`.
+fn hooked(
+    module_extra: &str,
+    extra: &[(&str, Vec<u8>)],
+) -> Result<oss_pack::feature::Bundle, oss_pack::feature::Bad> {
+    let feature = NPC_PACK.replace(
+        "kind = \"npcs\"\n",
+        "kind = \"npcs\"\nmodule = \"server/\"\n",
+    ) + "server_api = \">=0.10\"\n";
+    let module = format!(
+        "id = \"hollow_npcs\"\nname = \"Hollow NPCs\"\nversion = \"0.3.0\"\n\
+         api = \"0.10.0\"\nnpc = true\n{module_extra}"
+    );
+    let mut all: Vec<(&str, Vec<u8>)> = vec![
+        ("feature.toml", feature.into_bytes()),
+        ("server/module.toml", module.into_bytes()),
+        ("server/main.lua", b"-- hooks\n".to_vec()),
+    ];
+    all.extend(extra.iter().cloned());
+    data_only(&all)
+}
+
+/// What a refusal says: code, inner code, where and message.
+fn seen(b: oss_pack::feature::Bad) -> (&'static str, Option<&'static str>, Option<String>, String) {
+    (b.code, b.inner, b.at, b.message)
+}
+
+/// The refusal of a server/ file that is not text.
+fn not_text(path: &str) -> (&'static str, Option<&'static str>, Option<String>, String) {
+    (
+        "npc_pack_invalid",
+        Some("wrong_type"),
+        Some(path.to_string()),
+        format!("{path} is not a valid NPC pack file: {path} must be text."),
+    )
+}
+
+/// A file that is not text is reported before any file's own problem, here
+/// an invalid places.toml that the checker reads first.
+#[test]
+fn not_text_comes_before_an_invalid_places_toml() {
+    let places = ("server/places.toml", b"[circle]\nbroken = 3\n".to_vec());
+    let alone = data_only(std::slice::from_ref(&places)).unwrap_err();
+    assert_eq!(
+        (alone.code, alone.at.as_deref()),
+        ("npc_pack_invalid", Some("server/places.toml")),
+        "places.toml alone is invalid: {alone}"
+    );
+    let npc_file = "server/npcs/sentry.npc.toml";
+    let b = data_only(&[places, (npc_file, vec![0xFF])]).unwrap_err();
+    assert_eq!(seen(b), not_text(npc_file));
+}
+
+/// Of two files that are not text, the first in byte order of its path is
+/// reported, not the first in the zip.
+#[test]
+fn not_text_in_byte_order_of_path() {
+    let b = data_only(&[
+        ("server/npcs/sentry.npc.toml", vec![0xFF]),
+        ("server/loot/shards.toml", vec![0xC0]),
+    ])
+    .unwrap_err();
+    assert_eq!(seen(b), not_text("server/loot/shards.toml"));
+}
+
+/// In a pack with hooks, a script in server/scripts/ that is not text is
+/// refused too.
+#[test]
+fn a_hooks_script_that_is_not_text_is_refused() {
+    let lua = "server/scripts/guard.lua";
+    assert!(hooked("", &[(lua, b"local x = 1\n".to_vec())]).is_ok());
+    let b = hooked("", &[(lua, vec![0x6C, 0xFF, 0x0A])]).unwrap_err();
+    assert_eq!(seen(b), not_text(lua));
+}
+
+/// A problem with the module's settings (setting_clash) comes before a file
+/// that is not text, as check_npc_pack orders its input problems.
+#[test]
+fn a_settings_problem_comes_before_not_text() {
+    let clash = "[[setting]]\nkey = \"HpScale\"\ntype = \"number\"\nlabel = \"HP\"\ndefault = 1\n";
+    let b = hooked(clash, &[("server/scripts/guard.lua", vec![0xFF])]).unwrap_err();
+    assert_eq!(
+        (b.code, b.inner),
+        ("npc_pack_invalid", Some("setting_clash")),
+        "{b}"
+    );
+}

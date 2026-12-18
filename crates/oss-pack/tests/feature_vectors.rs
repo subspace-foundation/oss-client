@@ -68,6 +68,7 @@ fn feature_json(f: &Feature) -> Value {
             })),
             "store": f.uses.store,
             "scope": f.uses.scope,
+            "banners": f.uses.banners,
         },
         "migrate": f.migrate.iter().map(|(v, e)| (v.clone(), json!({
             "rename": e.rename, "drop": e.drop,
@@ -98,15 +99,26 @@ fn feature_json(f: &Feature) -> Value {
             }
             (k.clone(), Value::Object(e))
         }).collect::<serde_json::Map<_, _>>(),
+        "kind": f.kind,
     })
 }
 
-/// An expectation written before feature-bundle 0.5.0, as the page says to
-/// compare it: a missing `pack_settings` is `{}` and a missing `layouts` `[]`.
+/// An expectation written before feature-bundle 0.5.0 or 0.9.0, as the page
+/// says to compare it: a missing `pack_settings` is `{}`, a missing `layouts`
+/// and `banners` `[]`, and a missing `kind` and `npc_pack` `null`.
 fn expected(c: &Value) -> Value {
     let mut e = c["expect"]["ok"].clone();
+    if let Some(o) = e.as_object_mut()
+        && o.contains_key("archive_sha256_hex")
+    {
+        o.entry("npc_pack").or_insert(Value::Null);
+    }
     if let Some(f) = e.get_mut("feature").and_then(Value::as_object_mut) {
         f.entry("pack_settings").or_insert(json!({}));
+        f.entry("kind").or_insert(Value::Null);
+        if let Some(u) = f.get_mut("uses").and_then(Value::as_object_mut) {
+            u.entry("banners").or_insert(json!([]));
+        }
     }
     if let Some(p) = e.get_mut("pack").and_then(Value::as_object_mut) {
         p.entry("layouts").or_insert(json!([]));
@@ -149,6 +161,9 @@ fn check_json(c: &Value) -> Value {
                 "archive_sha256_hex": pack::hex(&p.archive_sha256),
                 "content_hash_hex": pack::hex(&p.content_hash),
                 "layouts": p.layouts,
+            })),
+            "npc_pack": b.npc_pack.as_ref().map(|n| json!({
+                "npcs": n.npcs, "quests": n.quests, "hooks": n.hooks,
             })),
         }),
         Err(b) => invalid(&b),
@@ -288,4 +303,12 @@ fn signature_vectors() {
         };
         assert_eq!(got, c["expect"]["ok"], "{}", c["id"]);
     }
+}
+
+/// feature-bundle 0.9.0: NPC packs (`kind = "npcs"`, `[uses] banners`, the
+/// NPC files and `check_npc_pack`), mode bundles that require them, and their
+/// `arena/` files.
+#[test]
+fn npc_vectors() {
+    run_feature_cases("npc.json", 23);
 }
