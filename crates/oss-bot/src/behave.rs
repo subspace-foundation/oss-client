@@ -1174,8 +1174,11 @@ fn hold_range(me: &Me, e: &Other, x: f64, y: f64, reserve: f64) -> (f64, f64) {
     ((x - me.x) / dist * speed, (y - me.y) / dist * speed)
 }
 
-/// Check the actual reverse thrust direction, which can differ from the
-/// requested course while turning. Leave a tile to stop or turn.
+/// Whether reverse thrust is clear of walls for the next [`WALL_LOOK_S`]: the way the ship
+/// would go thrusting backwards from its heading (which, while it turns, may not be the way
+/// its brain wants to go), drifting on at its velocity and speeding up at its full thrust,
+/// with a tile to spare to stop or turn. With its thrust not known (0) it looks only that
+/// tile and its drift ahead.
 fn reverse_clear(me: &Me, map: &TileMap) -> bool {
     let (s, c) = (me.heading * std::f64::consts::TAU).sin_cos();
     let back = 16.0 + 0.5 * me.thrust * WALL_LOOK_S.powi(2);
@@ -1307,6 +1310,18 @@ mod tests {
         brain = brain.with_map(Arc::new(map), None);
         assert!(!brain.attack(&at, &coming).backward);
         assert!(!reverse_clear(&at, brain.map.as_ref().unwrap()));
+        // Turned to face right, it would reverse to the left: a tile there
+        // blocks it, and the one below no longer does.
+        let right = Me {
+            heading: 0.25,
+            ..at
+        };
+        let mut left = TileMap::empty();
+        left.set(497, 506, 1);
+        assert!(!reverse_clear(&right, &left));
+        let mut below = TileMap::empty();
+        below.set(500, 510, 1);
+        assert!(reverse_clear(&right, &below));
     }
 
     #[test]

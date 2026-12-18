@@ -308,6 +308,21 @@ enum Msg {
     },
 }
 
+/// Which of [`Metrics::walls_by_mode`] a wall hit counts in: 0 while its dodger has changed
+/// its course, else 1 thrusting backwards (or braking, with both keys), 2 thrusting forwards,
+/// 3 neither (drifting).
+pub fn wall_mode(dodging: bool, input: &ShipInput) -> usize {
+    if dodging {
+        0
+    } else if input.backward {
+        1
+    } else if input.forward {
+        2
+    } else {
+        3
+    }
+}
+
 /// One fight; each pilot's counts, in the order given.
 pub fn fight(
     arena: &Arena,
@@ -629,15 +644,8 @@ pub fn fight(
                 }
                 Event::WallBounce { ship, .. } => {
                     let i = ship as usize;
-                    let mode = if drivers[i].dodge.as_ref().is_some_and(Dodger::dodging) {
-                        0
-                    } else if inputs[i].backward {
-                        1
-                    } else if inputs[i].forward {
-                        2
-                    } else {
-                        3
-                    };
+                    let dodging = drivers[i].dodge.as_ref().is_some_and(Dodger::dodging);
+                    let mode = wall_mode(dodging, &inputs[i]);
                     metrics[i].wall_hits += 1;
                     metrics[i].walls_by_mode[mode] += 1;
                 }

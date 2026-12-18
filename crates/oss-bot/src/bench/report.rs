@@ -37,7 +37,8 @@ pub struct Metrics {
     pub reactions: u32,
     /// Times it bounced off a wall.
     pub wall_hits: u32,
-    /// Wall hits while dodging, reversing, thrusting forward or coasting.
+    /// Wall hits by what it was doing ([`super::wall_mode`]): 0 dodging, 1 thrusting
+    /// backwards (braking, with both keys, counts here), 2 thrusting forwards, 3 neither.
     pub walls_by_mode: [u32; 4],
     /// Hits by its shots after they bounced off a wall.
     pub bounce_hits: u32,
