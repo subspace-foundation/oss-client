@@ -224,7 +224,7 @@ senses at every level, and the level sets the rest. Each knob flag given goes ov
 Without `--skill`, every knob keeps its own default.
 
 The levels were tuned on the ladder so that each beats the one below it 70–80% of the time (400
-fights a pair: expert beats hard 78%, hard beats normal 75%, normal beats easy 77%). For tuning,
+fights a pair: expert beats hard 79%, hard beats normal 78%, normal beats easy 79%). For tuning,
 `--skill-file <file>` sets the knobs one by one, `name = value` a line, with a `skill = "hard"` line
 to start from a level and `#` for comments:
 
