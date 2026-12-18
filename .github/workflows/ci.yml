@@ -114,6 +114,7 @@ jobs:
 
   test:
     needs: changes
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -141,8 +142,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: oss-client
+      # A required check must not pass when the changes job did not run
+      # cleanly: a skipped or failed dependency would otherwise skip this job,
+      # and GitHub counts a skipped required check as passed.
+      - name: The changes job succeeded
+        if: needs.changes.result != 'success'
+        shell: bash
+        run: |
+          echo "::error::the changes job ended ${{ needs.changes.result }}, so this check cannot pass"
+          exit 1
       - name: oss-core pin
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         id: core
         working-directory: .
         shell: bash
@@ -154,21 +164,21 @@ jobs:
           fi
           echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           repository: ${{ github.repository_owner }}/oss-core
           ref: ${{ steps.core.outputs.rev }}
           path: oss-core
       - name: Linux system libraries (windowing, audio, gamepad)
-        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+        if: needs.changes.outputs.code != 'false' && runner.os == 'Linux'
         run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           toolchain: ${{ env.RUST_PINNED }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           workspaces: oss-client
       # Plain `cargo fmt`, never `--all`: `--all` takes its package list from
@@ -176,28 +186,28 @@ jobs:
       # 34 of the 43 source roots it covers are in that repo -- so this repo's
       # CI would go red for a formatting fault in a different one.
       - run: cargo fmt --check
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
       # Cargo.lock must already be right for the pinned oss-core: a pin bump
       # that leaves it stale fails here, not at a deploy that builds
       # --locked (#543). Resolving the lock is all this does; it builds nothing.
       - name: Cargo.lock is up to date
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         shell: bash
         run: cargo metadata --locked --format-version 1 > /dev/null
       - run: cargo clippy --workspace --all-targets -- -D warnings
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
       # The client without default features (`scripts` off), test targets
       # included. The wasm job's clippy step builds it without them too, but
       # not its tests, so warnings only that build has went unnoticed (#520).
       - name: clippy, oss-client without default features, all targets
-        if: needs.changes.outputs.code == 'true' && matrix.os == 'ubuntu-latest'
+        if: needs.changes.outputs.code != 'false' && matrix.os == 'ubuntu-latest'
         run: cargo clippy -p oss-client --no-default-features --all-targets -- -D warnings
       - run: cargo test --workspace
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
       # The shipped pack zip must be the folder beside it, byte for byte:
       # oss-pack makes the same zip from the same files.
       - name: packs/voice-menu.zip matches packs/voice-menu/
-        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+        if: needs.changes.outputs.code != 'false' && runner.os == 'Linux'
         shell: bash
         run: |
           cargo run -q -p oss-pack -- pack packs/voice-menu -o "$RUNNER_TEMP/voice-menu.zip"
@@ -211,7 +221,7 @@ jobs:
           fi
 
       - name: packs/bots.zip matches packs/bots/
-        if: needs.changes.outputs.code == 'true' && runner.os == 'Linux'
+        if: needs.changes.outputs.code != 'false' && runner.os == 'Linux'
         shell: bash
         run: |
           cargo run -q -p oss-pack -- pack packs/bots -o "$RUNNER_TEMP/bots.zip"
@@ -231,7 +241,7 @@ jobs:
   # libraries it needs are only checked at link time.
   wasm:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -296,7 +306,7 @@ jobs:
   # is written at the top of crates/oss-client/tests/render_smoke.rs.
   render-smoke:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -343,7 +353,7 @@ jobs:
   # scripts/pack-list-e2e.sh against the same oss-server build.
   playtest-smoke:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -421,6 +431,7 @@ jobs:
 
   docs:
     needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -429,8 +440,17 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: oss-client
+      # A required check must not pass when the changes job did not run
+      # cleanly: a skipped or failed dependency would otherwise skip this job,
+      # and GitHub counts a skipped required check as passed.
+      - name: The changes job succeeded
+        if: needs.changes.result != 'success'
+        shell: bash
+        run: |
+          echo "::error::the changes job ended ${{ needs.changes.result }}, so this check cannot pass"
+          exit 1
       - name: oss-core pin
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         id: core
         working-directory: .
         shell: bash
@@ -442,7 +462,7 @@ jobs:
           fi
           echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           repository: ${{ github.repository_owner }}/oss-core
           ref: ${{ steps.core.outputs.rev }}
@@ -450,18 +470,18 @@ jobs:
       # cargo doc runs build scripts, so this needs the same system libraries
       # the test job installs.
       - name: Linux system libraries (windowing, audio, gamepad)
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         run: bash "$GITHUB_WORKSPACE/oss-client/.github/scripts/apt-install.sh" libasound2-dev libudev-dev libxkbcommon-dev libwayland-dev
       - uses: dtolnay/rust-toolchain@stable
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           toolchain: ${{ env.RUST_PINNED }}
       - uses: Swatinem/rust-cache@v2
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         with:
           workspaces: oss-client
       - run: cargo doc --workspace --no-deps --all-features
-        if: needs.changes.outputs.code == 'true'
+        if: needs.changes.outputs.code != 'false'
         env:
           RUSTDOCFLAGS: -D warnings
 
