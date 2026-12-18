@@ -2451,7 +2451,6 @@ name = "oss-npc"
 version = "0.1.0-dev11"
 dependencies = [
  "oss-formats",
- "oss-sim",
  "serde_json",
  "toml",
 ]
