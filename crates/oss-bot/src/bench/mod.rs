@@ -74,6 +74,9 @@ pub struct Arena {
     pub spawn: Option<((i32, i32), i32)>,
     /// Every ship has bouncing bullets (`--bouncing-bullets`).
     pub bouncing: bool,
+    /// Use spawn prizes in configured fights. The sandbox ladder
+    /// historically flies without using its random item prizes.
+    pub items: bool,
 }
 
 impl Arena {
@@ -82,6 +85,7 @@ impl Arena {
         let b = maps::built(name)?;
         Some(Self {
             map: b.map,
+            items: settings != ArenaSettings::sandbox(),
             settings,
             spawn: Some(b.spawn),
             bouncing: false,
@@ -137,12 +141,12 @@ The same seed gives the same fights.
                       react_spread_ms, aware_px, aim=lead|plain, the aim
                       settings (aim_error, lead, accel, reserve, weapons),
                       dodge_ms, dodge_candidates, goals=on|off and
-                      pathing=on|off (bounces is an aim setting).
+                      pathing=on|off, items=on|off (bounces is an aim setting).
   --map <map>         open (default), pillars, corridors, bounce, safe (open
                       with a safe zone in the middle), find (a large room
                       split by a wall, to find an enemy across), or a .lvl
   --conf <file>       Arena settings from a zone's .conf (default: the
-                      simulation's own)
+                      simulation's own, with item use off)
   --seconds <s>       Each fight's length (default 60)
   --fights <n>        How many fights, seeds seed, seed+1, ... (default 10)
   --seed <n>          The first fight's seed (default 1)
@@ -244,10 +248,12 @@ pub fn cli(args: impl IntoIterator<Item = String>) -> Result<Option<ladder::Outc
                 settings,
                 spawn: None,
                 bouncing: false,
+                items: true,
             }
         }
     };
     arena.bouncing = bouncing;
+    arena.items = conf.is_some();
     let report = run(&arena, &pilots, net, seconds, seed, fights);
     Ok(Some(ladder::Outcome::Report(format!(
         "{notes}map {map}, seed {seed}, network {} ms ± {} ms, {:.0}% lost\n{}",
@@ -263,6 +269,7 @@ struct Driver {
     brain: Option<(Brain, Perception)>,
     /// A brain's look-ahead, when it dodges.
     dodge: Option<Dodger>,
+    items: bool,
     /// A brain's own controls this tick, before any dodge: what reaction is
     /// measured on.
     chosen: Option<ShipInput>,
@@ -333,7 +340,12 @@ pub fn fight(
         debug_assert_eq!(index, i);
         place(&mut world, i, p);
         let pilot_seed = seed ^ (i as u32 + 1).wrapping_mul(0x9E37_79B9);
+        let items = match &p.kind {
+            PilotKind::Brain { items, .. } => items.unwrap_or(arena.items),
+            _ => false,
+        };
         drivers.push(Driver {
+            items,
             brain: match &p.kind {
                 PilotKind::Brain {
                     behaviour,
@@ -375,10 +387,9 @@ pub fn fight(
             next_point: 0,
             respawn_at: None,
             dodge: match &p.kind {
-                PilotKind::Brain { knobs, dodge, .. } if dodge.is_on() => Some(Dodger::new(
-                    *dodge,
-                    f64::from(knobs.perceive_ms + knobs.react_ms),
-                )),
+                PilotKind::Brain { knobs, dodge, .. } if dodge.is_on() || items => Some(
+                    Dodger::new(*dodge, f64::from(knobs.perceive_ms + knobs.react_ms)),
+                ),
                 _ => None,
             },
             chosen: None,
@@ -610,6 +621,7 @@ pub fn fight(
                         }
                     }
                 }
+                Event::Repelled { ship, .. } => metrics[ship as usize].repels += 1,
                 Event::Respawned { ship } => {
                     let s = ship as usize;
                     place(&mut world, s, &pilots[s]);
@@ -804,7 +816,10 @@ fn pilot_input(
             brain.set_arms(arms_of(world, i));
             brain.set_threat(d.dodge.as_ref().is_some_and(Dodger::dodging));
             perception.advance(now_ms);
-            let me = Me::in_world(world, i, ship.freq as i16);
+            let mut me = Me::in_world(world, i, ship.freq as i16);
+            if !d.items {
+                me.multifire = None;
+            }
             let others = perception.others(me.x, me.y, me.freq, now_ms);
             brain.set_radar(perception.radar(me.freq, now_ms));
             let blind = brain
@@ -815,6 +830,7 @@ fn pilot_input(
             let chosen = brain.input(&me, &others).unwrap_or(blind);
             d.chosen = Some(chosen);
             let input = match &mut d.dodge {
+                Some(dodger) if !d.items => dodger.dodge(world, i, chosen),
                 Some(dodger) => dodger.adjust(world, i, chosen),
                 None => chosen,
             };

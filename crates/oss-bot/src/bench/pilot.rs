@@ -45,6 +45,7 @@ pub enum PilotKind {
         /// for its shots: `pathing=off` flies straight and shoots blind, as
         /// before.
         pathing: bool,
+        items: Option<bool>,
     },
     Script(Script),
     /// One of oss-bot's measuring manoeuvres (`--manoeuvre`), firing every
@@ -87,6 +88,7 @@ impl PilotSpec {
         let (word, arg) = head.split_once(':').unwrap_or((head, ""));
         let mut senses = Senses::Human;
         let mut skill = None;
+        let mut items = None;
         let mut ship = 0u8;
         let mut freq = index as u16;
         let mut over = crate::perception::Overrides::default();
@@ -127,6 +129,14 @@ impl PilotSpec {
                             .filter(|&(x, y)| (1..1023).contains(&x) && (1..1023).contains(&y))
                             .ok_or_else(bad)?,
                     )
+                }
+                "items" => {
+                    items = Some(match v {
+                        "on" => true,
+                        "off" => false,
+                        _ => return Err(bad()),
+                    });
+                    aimed = true;
                 }
                 "skill" => {
                     skill = Some(Skill::parse(v).ok_or_else(bad)?);
@@ -182,6 +192,7 @@ impl PilotSpec {
                 dodge: level.dodge,
                 goals: level.goals,
                 pathing: level.pathing,
+                items,
             },
             ("straight", "") => PilotKind::Script(Script::Straight),
             ("circle", "") => PilotKind::Script(Script::Circle),

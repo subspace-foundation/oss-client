@@ -114,6 +114,7 @@ pub struct Me {
     pub thrust: f64,
     /// Half its ship's width, in pixels, from the arena's settings.
     pub radius: i32,
+    pub multifire: Option<crate::aim::Multifire>,
 }
 
 impl Me {
@@ -141,6 +142,7 @@ impl Me {
             // Thrust is the speed gained per 10 ms tick, in pixels per 10 seconds.
             thrust: f64::from(ship.stats.thrust) * 10.0,
             radius: settings.radius_pixels(),
+            multifire: crate::aim::Multifire::available(ship, settings),
         }
     }
 
@@ -582,7 +584,11 @@ impl Brain {
     /// Fight `e`: with arms, lead aim and discipline; without, today's aim.
     fn attack(&mut self, me: &Me, e: &Other) -> ShipInput {
         let Some((arms, aim)) = &mut self.arms else {
-            return attack(me, e, self.keeps_back());
+            let mut input = attack(me, e, self.keeps_back());
+            input.toggle_multifire = me
+                .multifire
+                .is_some_and(|m| m.toggle(distance(me, e.x, e.y)));
+            return input;
         };
         let f = fire(me, e, arms, &aim.knobs, aim.error(), self.map.as_deref());
         let range = fire_range(arms);
@@ -604,6 +610,7 @@ impl Brain {
         input.afterburner = input.forward && burns(me, e, reserve, range);
         input.gun = f.gun && distance(me, e.x, e.y) <= range;
         input.bomb = f.bomb;
+        input.toggle_multifire = f.toggle_multifire;
         self.fired(input.gun || input.bomb);
         input
     }
@@ -613,10 +620,18 @@ impl Brain {
         &mut self,
         me: &Me,
         enemies: impl Iterator<Item = &'a Other>,
-    ) -> (bool, bool) {
+    ) -> (bool, bool, bool) {
         let Some((arms, aim)) = &mut self.arms else {
             let mut enemies = enemies;
-            return (enemies.any(|e| in_sights(me, e)), false);
+            let target = enemies.find(|e| in_sights(me, e));
+            return (
+                target.is_some(),
+                false,
+                target.is_some_and(|e| {
+                    me.multifire
+                        .is_some_and(|m| m.toggle(distance(me, e.x, e.y)))
+                }),
+            );
         };
         let map = self.map.as_deref();
         let range = fire_range(arms);
@@ -629,7 +644,7 @@ impl Brain {
             .find(|f| f.gun || f.bomb)
             .unwrap_or_default();
         self.fired(f.gun || f.bomb);
-        (f.gun, f.bomb)
+        (f.gun, f.bomb, f.toggle_multifire)
     }
 
     /// Draws a new aim error after each shot (at most every quarter second,
@@ -785,7 +800,8 @@ impl Brain {
                 match map.as_deref().and_then(|m| sight_spot(me, &t, m)) {
                     Some((x, y)) => {
                         let mut i = self.go(me, x, y);
-                        (i.gun, i.bomb) = self.fire_in_passing(me, targets.iter());
+                        (i.gun, i.bomb, i.toggle_multifire) =
+                            self.fire_in_passing(me, targets.iter());
                         Some(i)
                     }
                     None => Some(self.attack(me, &t)),
@@ -891,7 +907,7 @@ impl Brain {
                 let mut input = self.go(me, f64::from(x), f64::from(y));
                 // It fires at an enemy it meets, but keeps its course: only one in range and
                 // already in its sights.
-                (input.gun, input.bomb) = self.fire_in_passing(me, enemies);
+                (input.gun, input.bomb, input.toggle_multifire) = self.fire_in_passing(me, enemies);
                 input
             }
             Behaviour::Guard(_) => {
@@ -1238,6 +1254,7 @@ mod tests {
             burner_speed: 0.0,
             thrust: 0.0,
             radius: 14,
+            multifire: None,
         }
     }
 
@@ -2010,5 +2027,31 @@ mod tests {
             }
             backs_off_then_pushes_on(&mut b, &at, &format!("guard, goals {goals}"));
         }
+    }
+
+    #[test]
+    fn items_toggle_multifire_only_when_crossing_range() {
+        let mut w = oss_sim::World::new(TileMap::empty(), oss_sim::ArenaSettings::sandbox(), 1);
+        w.add_ship(1, 0, 0);
+        w.ships[0].caps &= !oss_sim::cap::MULTIFIRE;
+        let mut brain = Brain::new(Behaviour::Chase, None).unwrap().with_arms(
+            Arms::new(&w.settings, 0, 1, 0),
+            AimKnobs::default(),
+            1,
+        );
+        let mut toggle = |w: &oss_sim::World, distance| {
+            let me = Me::in_world(w, 0, 0);
+            brain
+                .input(&me, &[enemy(2, me.x, me.y - distance)])
+                .unwrap()
+                .toggle_multifire
+        };
+        assert!(!toggle(&w, 400.0));
+        w.ships[0].caps |= oss_sim::cap::MULTIFIRE;
+        assert!(!toggle(&w, 60.0));
+        assert!(toggle(&w, 400.0));
+        w.ships[0].multifire = true;
+        assert!(!toggle(&w, 400.0));
+        assert!(toggle(&w, 60.0));
     }
 }
