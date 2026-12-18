@@ -6,10 +6,8 @@
 //! manoeuvres (hold, thrust, reverse, turn and thrust, afterburner) and flies
 //! the one that takes the least damage, then hits the fewest walls, then ends
 //! nearest where the goal would have. A manoeuvre that ends heading into a
-//! wall (one it would hit within [`ROOM_S`] at the speed it ends with) counts
-//! as a wall hit too: past the end of the look-ahead the bot would meet it.
-//! A straight forward course can still turn away unless it ends within
-//! 24 pixels of a wall. Extra space breaks near ties. The bot keeps to the
+//! wall pays more the sooner it would hit at its final velocity. Extra
+//! space breaks near ties. The bot keeps to the
 //! manoeuvre it is flying unless another is clearly better ([`KEEP_COURSE`]).
 //! The same search keeps it out of its own bombs' blasts.
 //!
@@ -141,8 +139,10 @@ pub struct Outcome {
     pub damage: f64,
     pub died: bool,
     pub walls: u32,
-    /// Whether it ended heading into a wall within [`ROOM_S`].
+    /// Whether coasting from the end would hit a wall.
     pub cornered: bool,
+    /// Cost of coasting into a wall after the simulated manoeuvre.
+    room_cost: f64,
     /// Within 24 pixels of a wall at the end.
     cramped: bool,
     /// Where the ship ended, in pixels.
@@ -155,7 +155,7 @@ impl Outcome {
         self.damage
             + if self.died { DEATH_COST } else { 0.0 }
             + f64::from(self.walls) * WALL_COST
-            + if self.cornered { WALL_COST } else { 0.0 }
+            + self.room_cost
             // One point breaks near ties without outweighing a hit.
             + if self.cramped { 1.0 } else { 0.0 }
             + off / PX_PER_POINT
@@ -361,19 +361,19 @@ impl Dodger {
             bomb: false,
             ..goal
         };
+        let near = base.short_near_wall(ticks);
         let g = fly(scratch, &base, goal_input, goal_input, ticks);
-        // While turning, thrust can carry it into a wall even if the
-        // course the brain wanted was clear.
         let straight = goal_input.forward && !goal_input.left && !goal_input.right;
-        if g.clean(!straight || g.cramped) {
+        if g.clean(near || !straight || g.cramped) {
             return None;
         }
         let mut best = (g.cost(g.end), None);
         for &m in &MANOEUVRES[..tries] {
-            let keep = if flying == Some(m) { KEEP_COURSE } else { 0.0 };
+            let continuing = flying == Some(m);
             let m = with_moves(goal_input, m);
             let o = fly(scratch, &base, m, m, ticks);
-            let c = o.cost(g.end) - keep;
+            let keep = continuing && (!near || (o.walls == 0 && !o.cornered));
+            let c = o.cost(g.end) - if keep { KEEP_COURSE } else { 0.0 };
             if c < best.0 {
                 best = (
                     c,
@@ -388,6 +388,7 @@ impl Dodger {
 /// What the look-ahead starts from: the ships, its own shots, and others'
 /// shots it may know of.
 struct Snapshot {
+    near_wall: bool,
     tick: u32,
     ships: Vec<oss_sim::Ship>,
     me: usize,
@@ -395,8 +396,16 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    // Within eight tiles, a short simulation may end mid-turn. Check
+    // another 600 ms of drift there. Longer simulations already cover
+    // the turn, and distant walls can wait for the next plan.
+    fn short_near_wall(&self, ticks: u32) -> bool {
+        self.near_wall && ticks <= 30
+    }
+
     fn of(world: &World, me: usize, notice_ms: f64) -> Self {
         let ship = &world.ships[me];
+        let p = ship.pos.pixels();
         let notice_ticks = (notice_ms / 10.0).ceil() as u32;
         let shots = world
             .projectiles
@@ -406,6 +415,7 @@ impl Snapshot {
             .collect();
         Self {
             tick: world.tick,
+            near_wall: world.map.box_collides(p.x, p.y, 128),
             ships: world.ships.clone(),
             me,
             shots,
@@ -434,6 +444,7 @@ fn fly(
         died: false,
         walls: 0,
         cornered: false,
+        room_cost: 0.0,
         cramped: false,
         end: (0.0, 0.0),
     };
@@ -457,12 +468,32 @@ fn fly(
     let (p, v) = (ship.pos.pixels(), ship.vel.to_wire());
     out.end = (f64::from(p.x), f64::from(p.y));
     // The wire's speeds are in pixels per 10 seconds.
-    let on = (
-        out.end.0 + f64::from(v.x) / 10.0 * ROOM_S,
-        out.end.1 + f64::from(v.y) / 10.0 * ROOM_S,
-    );
     let radius = scratch.settings.ships[usize::from(ship.kind.min(7))].radius_pixels();
-    out.cornered = !out.died && !crate::path::flyable(&scratch.map, out.end, on, radius);
+    // When every course points at a wall, prefer one that buys time to
+    // brake or turn on the next plan. A simulated hit costs more still.
+    let (steps, seconds) = if base.short_near_wall(ticks) {
+        (3, 2.0 * ROOM_S)
+    } else {
+        (1, ROOM_S)
+    };
+    let step = seconds / f64::from(steps) / 10.0;
+    let mut from = out.end;
+    for remaining in (1..=steps).rev() {
+        let to = (
+            from.0 + f64::from(v.x) * step,
+            from.1 + f64::from(v.y) * step,
+        );
+        if !crate::path::flyable(&scratch.map, from, to, radius) {
+            out.cornered = !out.died;
+            out.room_cost = if steps == 1 {
+                WALL_COST
+            } else {
+                WALL_COST * f64::from(remaining) / 4.0
+            };
+            break;
+        }
+        from = to;
+    }
     out.cramped = scratch.map.box_collides(p.x, p.y, radius + 24);
     out
 }
@@ -583,6 +614,24 @@ mod tests {
         assert!(open.clean(true) && close.clean(true));
         let goal = (8000.0, 8068.0);
         assert!(open.cost(goal) < close.cost(goal));
+    }
+
+    #[test]
+    fn a_dodge_that_buys_time_to_brake_beats_an_imminent_hit() {
+        let mut w = world(true);
+        let mut scratch = w.clone();
+        let input = ShipInput::default();
+        let mut coast = |y| {
+            w.ships[0].pos = Pos::from_pixels(8000, y);
+            w.ships[0].vel = Vel::new(0, 2000 * 1000);
+            fly(&mut scratch, &Snapshot::of(&w, 0, 0.0), input, input, 30)
+        };
+        let later = coast(8036);
+        let soon = coast(8060);
+        let hit = coast(8100);
+        assert!(later.cornered && soon.cornered && hit.walls > 0);
+        let cost = |o: Outcome| o.cost(o.end);
+        assert!(cost(later) < cost(soon) && cost(soon) < cost(hit));
     }
 
     #[test]
