@@ -607,6 +607,9 @@ impl Brain {
             Some(heading) => facing(me, heading, wx, wy),
             None => fly_at(me, wx, wy, Some(bearing(me, e.x, e.y))),
         };
+        if input.backward && self.map.as_ref().is_some_and(|map| !reverse_clear(me, map)) {
+            input.backward = false;
+        }
         input.afterburner = input.forward && burns(me, e, reserve, range);
         input.gun = f.gun && distance(me, e.x, e.y) <= range;
         input.bomb = f.bomb;
@@ -1171,6 +1174,21 @@ fn hold_range(me: &Me, e: &Other, x: f64, y: f64, reserve: f64) -> (f64, f64) {
     ((x - me.x) / dist * speed, (y - me.y) / dist * speed)
 }
 
+/// Whether reverse thrust is clear of walls for the next [`WALL_LOOK_S`]: the way the ship
+/// would go thrusting backwards from its heading (which, while it turns, may not be the way
+/// its brain wants to go), drifting on at its velocity and speeding up at its full thrust,
+/// with a tile to spare to stop or turn. With its thrust not known (0) it looks only that
+/// tile and its drift ahead.
+fn reverse_clear(me: &Me, map: &TileMap) -> bool {
+    let (s, c) = (me.heading * std::f64::consts::TAU).sin_cos();
+    let back = 16.0 + 0.5 * me.thrust * WALL_LOOK_S.powi(2);
+    let end = (
+        me.x + me.vx * WALL_LOOK_S - s * back,
+        me.y + me.vy * WALL_LOOK_S + c * back,
+    );
+    crate::path::flyable(map, (me.x, me.y), end, me.radius)
+}
+
 /// A velocity near `(wx, wy)` that does not carry the ship into a wall in the next
 /// [`WALL_LOOK_S`]: the wanted one if the way is clear, else the least turn off it (an eighth,
 /// a quarter, then three eighths of a turn, either way) that is clear, else stopping. Backing
@@ -1269,6 +1287,41 @@ mod tests {
             turn: 0.0,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn backing_off_checks_the_direction_of_reverse_thrust() {
+        let at = Me {
+            thrust: 150.0,
+            ..warbird(8000.0, 8110.0, 0.0)
+        };
+        let coming = Other {
+            vy: 300.0,
+            ..enemy(1, at.x, at.y - 150.0)
+        };
+        let mut brain = Brain::new(Behaviour::Chase, None).unwrap().with_arms(
+            Arms::new(&oss_sim::ArenaSettings::sandbox(), 0, 1, 0),
+            AimKnobs::default(),
+            1,
+        );
+        assert!(brain.attack(&at, &coming).backward);
+        let mut map = TileMap::empty();
+        map.set(500, 510, 1);
+        brain = brain.with_map(Arc::new(map), None);
+        assert!(!brain.attack(&at, &coming).backward);
+        assert!(!reverse_clear(&at, brain.map.as_ref().unwrap()));
+        // Turned to face right, it would reverse to the left: a tile there
+        // blocks it, and the one below no longer does.
+        let right = Me {
+            heading: 0.25,
+            ..at
+        };
+        let mut left = TileMap::empty();
+        left.set(497, 506, 1);
+        assert!(!reverse_clear(&right, &left));
+        let mut below = TileMap::empty();
+        below.set(500, 510, 1);
+        assert!(reverse_clear(&right, &below));
     }
 
     #[test]
