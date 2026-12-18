@@ -1090,7 +1090,11 @@ fn uses(v: Option<&Value>, req: &Requires, npc_pack: bool) -> R<Uses> {
             s.to_string()
         }
     };
-    // since 0.9.0, only in an NPC pack: pack ids, at most 16, no repeats
+    // since 0.9.0, only in an NPC pack: pack ids, at most 16, no repeats.
+    // Outside one, `banners` is refused here, in its place in the table
+    // (after `store`, before `scope` and the unknown keys), as the vectors'
+    // `where` of `uses.banners` reads it; the spec's "as an unknown key
+    // would be" leaves that order open.
     let banners = match us.get("banners") {
         None => Vec::new(),
         Some(_) if !npc_pack => {
@@ -1696,6 +1700,9 @@ fn check_npc_files(
         });
     }
     if let Some(e) = first {
+        // The bundle message needs a path, and a pack-check error without a
+        // file (a settings problem such as `setting_clash`) has none: the
+        // spec leaves `where` open there, so it names the NPC files' folder.
         let p = e.file.as_deref().unwrap_or("server/");
         return Err(Bad {
             inner: Some(e.code),
