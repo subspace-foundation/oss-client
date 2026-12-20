@@ -360,7 +360,20 @@ nothing is copied. They need a client that supports API 2.
   tones and music are made by [scripts/example-npc-hud.py](../scripts/example-npc-hud.py).
   See [NPC HUD's art and sounds](#npc-huds-art-and-sounds).
 
-All twenty-three are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
+- **Compact HUD** (API 2): a HUD *style* — where every piece of the HUD goes, and the one
+  place it draws itself. It names the places the layout offers (`[[hud_slot]]`: the radar
+  at the bottom left with the chat above it, items and weapons as rows along the bottom,
+  the stat box at the top right with the energy number beside it) and draws the energy bar
+  of its own slot: twenty-four segments, green over half, yellow over a quarter and red
+  under, with the number under them. It falls back when the layout takes a slot away:
+  without `energy_bar` it draws nothing there, and losing the radar says once, to its own
+  log, which pack has it. Its `[stock_sheets]` names the client's own two sheets and says
+  what each is; art of your own goes under `assets/`. The layout is not in this client yet,
+  so the slots do nothing until it is: see [How to make a HUD style](#how-to-make-a-hud-style).
+  It has no zip of its own yet — `oss-pack pack examples/compact-hud -o examples/compact-hud.zip`
+  makes one, and the table above takes its row.
+
+All twenty-four are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
 Name Effects, Escort HUD, Orbital Exchange, Matchmaking and NPC HUD need nothing from a zone but to be offered (Zone Commands shows an empty list without command
 discovery). `scripts/playtest.sh` offers those but Hill to its local zone as optional
 packs, so the Packs menu (Esc, then P) can turn each one off. Hill needs a zone running
@@ -406,6 +419,98 @@ serves these zips pins. A test (`crates/oss-pack`, `the_examples_list_matches_th
 fails when a zip, its folder and this table disagree. After changing a pack, raise its
 version, run `oss-pack pack examples/<name> -o examples/<name>.zip` and update the
 table.
+
+## How to make a HUD style
+
+A HUD style is a cosmetic pack that says where the pieces of the HUD go, and draws the
+ones it draws itself. [compact-hud](compact-hud) is the shortest one that shows the whole
+shape of it, and it is meant to be copied: keep the slots you draw, change the rest.
+
+The layout a style is written for is not in this client yet. The places are draft H3's,
+and the system that hands them out is draft H4, so no client call sends `on_hud_slot` and
+the slots do nothing on their own. What is here is the manifest a style writes and the
+script it runs: `oss-pack validate examples/compact-hud` checks it, `oss-pack run
+examples/compact-hud` draws it offline, and the two tests named at the end check it. The
+drawing works today; the slots wait for the layout.
+
+### The manifest
+
+`hud_style = true` says the pack is a style. `cosmetic = true` says it only changes how
+the game looks, which for a style is the whole of it: a zone that lists it as required
+gets it as optional, and Settings, Video, **Show cosmetics** turns it off with the rest
+([docs/packs.md](../docs/packs.md), on `cosmetic = true`).
+
+Then one `[[hud_slot]]` table per place the style fills:
+
+| Key | What it says |
+|---|---|
+| `name` | what the place is, in the pack's own words: `radar`, `chat`, `items`, `energy_bar`, ... Two packs' slots are each their own, so the name is a name between the two of them. |
+| `corner` | where on the screen it goes: `top`, `bottom`, `top_right`, `bottom_left`, ... |
+| `above` | the name of another slot of this pack to sit above, so a column stacks. |
+| `beside` | the name of another slot to line up against, for a row. |
+| `draw` | `"own"` when the pack draws the place itself. Without it the client draws the place, or whichever pack holds it. |
+
+The last key is the one that matters. A style that only says where things go draws
+nothing; a style that draws a place itself owns how that place looks, and the client's
+own drawing of it stands down.
+
+`[stock_sheets]` names the sheets the client draws the stock energy bar from: `hlthbar`,
+the frame over the middle of the bar (116 by 28), and `gradient`, the fill (three rows of
+14 pixels: over half, over a quarter, and under). A style may have art of its own for
+either, which then draws in the stock one's place — put the PNG under `assets/`, list it
+in `[files]`, and say which sheet it is for with `asset = "assets/img/hlthbar.png"`.
+compact-hud carries no image, so each entry there says what the client's own sheet is.
+
+### The script
+
+`on_draw_hud(ui)` draws what the style owns and nothing else, in HUD units
+([docs/packs.md](../docs/packs.md), "Graphics (API 2)"). compact-hud draws one row of
+twenty-four `ui.rect` across its slot, lit up to the player's energy and grey beyond it,
+with the number under them in `ui.text`.
+
+Where a place goes is read from the client rather than guessed: `ui.ref(name)` gives where
+the client draws a part of its own HUD this frame, and `"energy_below"` gives the centre
+just under the energy bar along with the bar's half width
+([the spec's "The game's HUD places"](../crates/oss-pack/luals/spec/lua-client-api.md#the-games-hud-places)).
+Read it in every run, since it moves as the HUD changes, and keep a place of your own for
+a client without it: that is what `bar_rect` in compact-hud's script is for.
+
+The energy a stock ship holds is a thousand points, and `oss.me().energy` counts them in
+whole points, so the bar divides by a thousand. A ship that has bought energy upgrades
+holds more, up to the zone's maximum, and `oss.me()` does not carry the ship's own
+maximum yet, so the bar reads full above it.
+
+### Falling back
+
+`on_hud_slot(ev)` is the layout's one call to a style: `ev.slot` names the place,
+`ev.held` says whether this style holds it now, and `ev.by` names the pack that holds it
+when this one does not. Keep the answer and draw accordingly. compact-hud starts with
+every slot held, since the layout has not said otherwise, and draws nothing at all when it
+loses `energy_bar`; the other six slots are none of its business.
+
+Two things it cannot do from there, and what it does instead:
+
+- **It cannot say so in chat.** `oss.chat_input` only works while the pack handles the
+  player's own key or click, so losing the radar is said with `print`, once per run, to
+  the pack's own log: the console at the top under `--pack-watch`, or the Packs menu's
+  Console page (Esc, P, then O). A style that wants a line the player sees has to draw
+  one, in a slot it holds.
+- **It cannot ask for the slot back.** The layout decides who holds a place; a style
+  only finds out.
+
+### Checking one
+
+`oss-pack validate examples/compact-hud` runs the client's own checks, and
+`oss-pack run examples/compact-hud` runs the script offline and says what it draws. The
+two tests are `crates/oss-pack/tests/compact_hud.rs`, which checks the folder and the
+archive of it, the `[files]` it carries and the manifest's slots and sheets, and
+`crates/oss-sandbox/tests/compact_hud.rs`, which loads the script against the client API
+and calls `on_hud_slot` itself — the one way to see the fall-back until the layout sends
+the call.
+
+To make its zip, run `oss-pack pack examples/compact-hud -o examples/compact-hud.zip`,
+which fills in `[files]` and writes the archive, and add its row to the table above with
+the SHA-256 it prints.
 
 ## Escort HUD's art and sounds
 

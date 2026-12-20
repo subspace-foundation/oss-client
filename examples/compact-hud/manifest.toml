@@ -1,0 +1,64 @@
+pack_id = "foundation.compact-hud"
+version = "1.0.0"
+api_version = 2
+name = "Compact HUD"
+description = "A HUD style (draft H4): every place the layout offers, and the energy bar drawn by the pack itself. A starting point for authors of styles."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+cosmetic = true
+hud_style = true
+
+# The places this style fills, and where each one goes. `corner` is the part
+# of the screen; `above` and `beside` name another slot of this pack, to stack
+# with or to line up against; `draw = "own"` says the pack draws the slot
+# itself, while a slot without it is drawn by the client or by whichever pack
+# holds it.
+#
+# These are the places the layout offers (draft H3); the layout itself is not
+# in this client yet, and this pack is part of the next draft (H4), so the keys
+# below are the shapes this pack proposes. See examples/README.md, "How to make
+# a HUD style".
+
+[[hud_slot]]
+name = "radar"
+corner = "bottom_left"
+
+[[hud_slot]]
+name = "chat"
+corner = "bottom_left"
+above = "radar"
+
+[[hud_slot]]
+name = "items"
+corner = "bottom"
+
+[[hud_slot]]
+name = "weapons"
+corner = "bottom"
+above = "items"
+
+[[hud_slot]]
+name = "stat_box"
+corner = "top_right"
+
+[[hud_slot]]
+name = "energy"
+corner = "top_right"
+beside = "stat_box"
+
+[[hud_slot]]
+name = "energy_bar"
+corner = "top"
+draw = "own"
+
+# The two sheets the client draws the stock energy bar from. A style may name
+# art of its own for either, which then draws in a zone's place; this pack
+# carries no image, so each entry names the client's own sheet and says what
+# it is. To give one a sheet of your own, put the PNG under `assets/`, list it
+# in `[files]`, and add `asset = "assets/img/hlthbar.png"` below.
+[stock_sheets]
+hlthbar = "the frame over the middle of the bar, 116 by 28"
+gradient = "the bar's fill, three rows of 14 pixels: over half, over a quarter, and under"
+
+[files]
+"scripts/main.lua" = "29f7eb895f626fe9f22b09a00311880bfb3a6c3b83d877f8a0c65c62fbdbc8a3"
