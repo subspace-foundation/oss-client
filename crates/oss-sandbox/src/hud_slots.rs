@@ -694,3 +694,332 @@ pub fn energy_half_width(r: &Resolved) -> i32 {
     let bar = &r.slots[Slot::EnergyBar as usize];
     if bar.shown { bar.rect.w / 2 } else { 0 }
 }
+
+/// The most panels one pack may have.
+pub const MAX_PANELS: usize = 16;
+
+/// Who has a slot, as `ui.slot` tells the pack asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Classic,
+    Player,
+    /// Another pack.
+    Pack,
+    /// The pack asking: it took the slot, or it is its panel unpinned.
+    You,
+}
+
+impl Seen {
+    pub fn name(self) -> &'static str {
+        match self {
+            Seen::Classic => "classic",
+            Seen::Player => "player",
+            Seen::Pack => "pack",
+            Seen::You => "you",
+        }
+    }
+}
+
+/// A slot as one pack reads it (`ui.slot`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct View {
+    pub rect: Rect,
+    pub shown: bool,
+    pub by: Seen,
+    /// For a panel: whether the client draws its box (`frame = "box"`).
+    pub boxed: Option<bool>,
+}
+
+/// One running pack on the board.
+#[derive(Clone, Debug)]
+struct Member {
+    pack: String,
+    /// Where the pack is in the order the client starts packs.
+    order: u16,
+    rank: Rank,
+    /// Its requests, by slot, in the order first made.
+    requests: Vec<(Slot, How)>,
+    /// Its panels, in the order added.
+    panels: Vec<Panel>,
+}
+
+#[derive(Debug)]
+struct BoardInner {
+    classic: Classic,
+    /// The zone's `pack_slots`, "Let packs change my HUD" and the player's
+    /// pins: what the board resolves from besides the packs.
+    base: State,
+    /// In the order the packs start.
+    members: Vec<Member>,
+    state: State,
+    resolved: Resolved,
+    events: Vec<Event>,
+    changes: u64,
+}
+
+impl Default for BoardInner {
+    fn default() -> BoardInner {
+        let classic = Classic::default();
+        let state = State::default();
+        BoardInner {
+            resolved: resolve(&classic, &state),
+            classic,
+            base: state.clone(),
+            members: Vec::new(),
+            state,
+            events: Vec::new(),
+            changes: 0,
+        }
+    }
+}
+
+impl BoardInner {
+    fn member(&mut self, pack: &str) -> Option<&mut Member> {
+        self.members.iter_mut().find(|m| m.pack == pack)
+    }
+
+    /// Resolves again from what changed, and keeps the `on_hud_slot` calls
+    /// it makes.
+    fn settle(&mut self) {
+        let mut state = State {
+            claims: Vec::new(),
+            panels: Vec::new(),
+            ..self.base.clone()
+        };
+        for m in &self.members {
+            for (slot, how) in &m.requests {
+                state.claims.push(Claim {
+                    pack: m.pack.clone(),
+                    rank: m.rank,
+                    slot: *slot,
+                    how: *how,
+                });
+            }
+            state.panels.extend(m.panels.iter().cloned());
+        }
+        let resolved = resolve(&self.classic, &state);
+        if state == self.state && resolved == self.resolved {
+            return;
+        }
+        let made = events((&self.state, &self.resolved), (&state, &resolved));
+        self.events.extend(made);
+        self.state = state;
+        self.resolved = resolved;
+        self.changes = self.changes.wrapping_add(1);
+    }
+
+    fn outcome(&self, pack: &str, slot: Slot) -> Outcome {
+        self.state
+            .claims
+            .iter()
+            .zip(&self.resolved.claims)
+            .find(|(c, _)| c.pack == pack && c.slot == slot)
+            .map_or(
+                Outcome {
+                    got: false,
+                    why: None,
+                },
+                |(_, o)| *o,
+            )
+    }
+}
+
+/// One client's slot board, shared by every pack's sandbox: the classic
+/// HUD, the player's side and every running pack's requests and panels,
+/// resolved whenever one of them changes. Cloning shares it; it lives on
+/// the render thread with the packs.
+#[derive(Clone, Debug, Default)]
+pub struct Board(std::rc::Rc<std::cell::RefCell<BoardInner>>);
+
+impl Board {
+    /// The client's side, each frame: the classic HUD and what the zone and
+    /// the player set (`base`'s claims and panels are not read). Nothing
+    /// happens unless something differs.
+    pub fn set_view(&self, classic: Classic, base: &State) {
+        let mut b = self.0.borrow_mut();
+        let base = State {
+            claims: Vec::new(),
+            panels: Vec::new(),
+            ..base.clone()
+        };
+        if b.classic == classic && b.base == base {
+            return;
+        }
+        b.classic = classic;
+        b.base = base;
+        b.settle();
+    }
+
+    /// A pack starts, at `order` in the order packs start: it has no
+    /// requests and no panels yet. One already on the board starts afresh.
+    pub fn join(&self, pack: &str, order: u16, rank: Rank) {
+        let mut b = self.0.borrow_mut();
+        b.members.retain(|m| m.pack != pack);
+        let at = b
+            .members
+            .iter()
+            .position(|m| (m.order, m.pack.as_str()) > (order, pack))
+            .unwrap_or(b.members.len());
+        b.members.insert(
+            at,
+            Member {
+                pack: pack.to_string(),
+                order,
+                rank,
+                requests: Vec::new(),
+                panels: Vec::new(),
+            },
+        );
+        b.settle();
+    }
+
+    /// A pack stops: its requests and panels go.
+    pub fn leave(&self, pack: &str) {
+        let mut b = self.0.borrow_mut();
+        let before = b.members.len();
+        b.members.retain(|m| m.pack != pack);
+        if b.members.len() != before {
+            b.settle();
+        }
+    }
+
+    /// A reloaded pack starts over: its requests and panels go, keeping its
+    /// place in the order. Nothing is resolved or told until the next
+    /// change or [`Board::settle`], so what the new version asks for again
+    /// in `on_load` is no change to the other packs.
+    pub fn forget(&self, pack: &str) {
+        if let Some(m) = self.0.borrow_mut().member(pack) {
+            m.requests.clear();
+            m.panels.clear();
+        }
+    }
+
+    /// Resolves again now, after [`Board::forget`].
+    pub fn settle(&self) {
+        self.0.borrow_mut().settle();
+    }
+
+    /// A pack's rank changed (the zone now requires it, or no longer does).
+    pub fn set_rank(&self, pack: &str, rank: Rank) {
+        let mut b = self.0.borrow_mut();
+        match b.member(pack) {
+            Some(m) if m.rank != rank => m.rank = rank,
+            _ => return,
+        }
+        b.settle();
+    }
+
+    /// `oss.hud_take`: the pack's request for `slot`, replacing any it had.
+    /// The answer is whether it has the slot now. A pack not on the board
+    /// gets nothing.
+    pub fn take(&self, pack: &str, slot: Slot, how: How) -> Outcome {
+        let mut b = self.0.borrow_mut();
+        let Some(m) = b.member(pack) else {
+            return Outcome {
+                got: false,
+                why: None,
+            };
+        };
+        match m.requests.iter_mut().find(|(s, _)| *s == slot) {
+            Some(r) => r.1 = how,
+            None => m.requests.push((slot, how)),
+        }
+        // No `on_hud_slot` for this request comes of its own call: a new one
+        // has no earlier answer to differ from, and a replaced one keeps its
+        // owner, since `how` does not decide who has the slot.
+        b.settle();
+        b.outcome(pack, slot)
+    }
+
+    /// `oss.hud_release`: withdraws the pack's request for the slot named
+    /// `name`, or removes its panel of that name. Whether there was one.
+    pub fn release(&self, pack: &str, name: &str) -> bool {
+        let mut b = self.0.borrow_mut();
+        let Some(m) = b.member(pack) else {
+            return false;
+        };
+        let had = match Slot::from_name(name) {
+            Some(slot) => {
+                let n = m.requests.len();
+                m.requests.retain(|(s, _)| *s != slot);
+                m.requests.len() != n
+            }
+            None => {
+                let n = m.panels.len();
+                m.panels.retain(|p| p.name != name);
+                m.panels.len() != n
+            }
+        };
+        if had {
+            b.settle();
+        }
+        had
+    }
+
+    /// `oss.hud_panel`: adds the panel, or changes the pack's panel of that
+    /// name. `false` for a panel past [`MAX_PANELS`].
+    pub fn panel(&self, panel: Panel) -> bool {
+        let mut b = self.0.borrow_mut();
+        let Some(m) = b.member(&panel.pack) else {
+            return false;
+        };
+        match m.panels.iter().position(|p| p.name == panel.name) {
+            Some(i) => m.panels[i] = panel,
+            None if m.panels.len() >= MAX_PANELS => return false,
+            None => m.panels.push(panel),
+        }
+        b.settle();
+        true
+    }
+
+    /// `ui.slot(name)` for `pack`: a slot in the table, or one of the pack's
+    /// own panels by its slot name, `<pack id>:<name>`.
+    pub fn slot(&self, pack: &str, name: &str) -> Option<View> {
+        let b = self.0.borrow();
+        let seen = |by: &By| match by {
+            By::Classic => Seen::Classic,
+            By::Player => Seen::Player,
+            By::Pack(p) if p == pack => Seen::You,
+            By::Pack(_) => Seen::Pack,
+        };
+        if let Some(slot) = Slot::from_name(name) {
+            let p = &b.resolved.slots[slot as usize];
+            return Some(View {
+                rect: p.rect,
+                shown: p.shown,
+                by: seen(&p.by),
+                boxed: None,
+            });
+        }
+        let (own, _) = name.split_once(':')?;
+        if own != pack {
+            return None;
+        }
+        b.resolved
+            .panels
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, p)| View {
+                rect: p.rect,
+                shown: p.shown,
+                by: seen(&p.by),
+                boxed: Some(p.boxed),
+            })
+    }
+
+    /// The `on_hud_slot` calls made since the last time, in order.
+    pub fn take_events(&self) -> Vec<Event> {
+        std::mem::take(&mut self.0.borrow_mut().events)
+    }
+
+    /// Everything the board resolves from: the client's side with every
+    /// running pack's requests and panels.
+    pub fn state(&self) -> State {
+        self.0.borrow().state.clone()
+    }
+
+    /// How many times what the board resolves to has changed.
+    pub fn changes(&self) -> u64 {
+        self.0.borrow().changes
+    }
+}

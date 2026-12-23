@@ -1125,7 +1125,6 @@ impl InputState {
                 self.pad = PadState::default();
                 self.pad_held.clear();
                 self.pad_taken.clear();
-                self.pad_taken.clear();
             }
             _ => {}
         }

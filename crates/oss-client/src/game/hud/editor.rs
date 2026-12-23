@@ -26,7 +26,11 @@ use crate::gfx::Renderer;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Slot(Slot),
-    Panel,
+    /// A panel is resizable when its pack gave it a range: a min or max
+    /// other than its size.
+    Panel {
+        resizable: bool,
+    },
 }
 
 /// A part of the HUD as the editor shows it.
@@ -48,7 +52,8 @@ impl Part {
     pub fn resizable(&self) -> bool {
         matches!(
             self.kind,
-            Kind::Slot(Slot::EnergyBar | Slot::Radar | Slot::Chat) | Kind::Panel
+            Kind::Slot(Slot::EnergyBar | Slot::Radar | Slot::Chat)
+                | Kind::Panel { resizable: true }
         )
     }
 
@@ -61,7 +66,7 @@ impl Part {
     pub fn label(&self) -> String {
         match self.kind {
             Kind::Slot(slot) => slot_label(slot).to_string(),
-            Kind::Panel => self.key.clone(),
+            Kind::Panel { .. } => self.key.clone(),
         }
     }
 
@@ -118,7 +123,14 @@ impl Scene {
             });
         let panels = resolved.panels.iter().map(|(key, p)| Part {
             key: key.clone(),
-            kind: Kind::Panel,
+            kind: Kind::Panel {
+                resizable: layout
+                    .state
+                    .panels
+                    .iter()
+                    .find(|q| q.key() == *key)
+                    .is_some_and(|q| q.min != q.max),
+            },
             rect: p.rect,
             shown: p.shown,
         });
@@ -190,7 +202,7 @@ fn size_pin(pin: &mut Pin, kind: Kind, r: Rect, chat_line: i32) {
             z.lines = Some(((r.h + chat_line / 2) / chat_line).max(1));
             z.width = Some(r.w);
         }
-        Kind::Panel => {
+        Kind::Panel { .. } => {
             z.w = Some(r.w);
             z.h = Some(r.h);
         }
@@ -887,7 +899,7 @@ mod tests {
         };
         let s = lay(&e);
         let p = s.part("example-pack:score").expect("the panel is a part");
-        assert_eq!(p.kind, Kind::Panel);
+        assert_eq!(p.kind, Kind::Panel { resizable: true });
         let at = (p.rect.x as f32 + 10.0, p.rect.y as f32 + 10.0);
         e.press(&s, at);
         e.release();
@@ -898,6 +910,70 @@ mod tests {
         e.release();
         let pin = e.pins()["example-pack:score"];
         assert_eq!((pin.size.w, pin.size.h), (Some(112), Some(52)));
+    }
+
+    /// A panel resizes only within the range its pack gave it: dragged past
+    /// its max it stops there, and one with no range has no handle, so its
+    /// corner moves it like anywhere else on it.
+    #[test]
+    fn a_panel_resizes_within_its_range_or_not_at_all() {
+        let c = test_classic();
+        let panel = |name: &str, max: (i32, i32)| oss_sandbox::hud_slots::Panel {
+            pack: "example-pack".into(),
+            name: name.into(),
+            w: 60,
+            h: 30,
+            min: (60, 30),
+            max,
+            place: Place {
+                anchor: Anchor::MC,
+                dx: 0,
+                dy: 0,
+            },
+            boxed: true,
+        };
+        let panels = vec![panel("grows", (100, 50)), panel("fixed", (60, 30))];
+        let lay = |e: &Editor| {
+            let state = State {
+                pins: e.pins().clone(),
+                panels: panels.clone(),
+                ..State::default()
+            };
+            Scene::of(&Layout::new(c, &state))
+        };
+        let mut e = Editor::new(&BTreeMap::new());
+        let s = lay(&e);
+        let fixed = s.part("example-pack:fixed").expect("a part");
+        assert_eq!(fixed.kind, Kind::Panel { resizable: false });
+        // Picked first: the handle is the picked part's.
+        let corner = |r: Rect| ((r.x + r.w - 2) as f32, (r.y + r.h - 2) as f32);
+        let r = s.part("example-pack:grows").expect("a part").rect;
+        e.press(&s, (r.x as f32 + 10.0, r.y as f32 + 10.0));
+        e.release();
+        let s = lay(&e);
+        e.press(&s, corner(r));
+        e.drag_to(
+            &s,
+            ((r.x + r.w + 200) as f32, (r.y + r.h + 200) as f32),
+            true,
+        );
+        e.release();
+        let s = lay(&e);
+        let grown = s.part("example-pack:grows").expect("a part").rect;
+        assert_eq!((grown.w, grown.h), (100, 50), "stopped at its max");
+
+        let r = s.part("example-pack:fixed").expect("a part").rect;
+        e.press(&s, (r.x as f32 + 10.0, r.y as f32 + 10.0));
+        e.release();
+        let s = lay(&e);
+        e.press(&s, corner(r));
+        e.drag_to(&s, ((r.x + r.w + 40) as f32, (r.y + r.h + 20) as f32), true);
+        e.release();
+        let s = lay(&e);
+        let moved = s.part("example-pack:fixed").expect("a part").rect;
+        assert_eq!((moved.w, moved.h), (60, 30), "the same size");
+        assert_eq!((moved.x, moved.y), (r.x + 42, r.y + 22), "moved instead");
+        assert!(e.pins()["example-pack:fixed"].size == Default::default());
     }
 
     /// The place a pin is given puts the part back where it was, whatever

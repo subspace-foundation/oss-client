@@ -258,6 +258,27 @@ impl Sandbox {
     }
 
     /// Draws the menu or the editor over everything else, while it is up.
+    /// The menu's row for each part: its name, then who draws it. A
+    /// pack's panel is named by its own name, and its pack draws it until
+    /// the player pins it.
+    fn hud_menu_parts(&self) -> Vec<(String, u32, Option<Row>)> {
+        let mut lines = Vec::new();
+        let Some(resolved) = self.hud_layout.resolved.as_ref() else {
+            return lines;
+        };
+        for (slot, p) in Slot::ALL.into_iter().zip(&resolved.slots) {
+            let text = format!("{:<16}{}", slot_label(slot), who(&p.by, p.shown));
+            lines.push((text, color::WHITE, Some(Row::Part(slot.name().into()))));
+        }
+        for (key, p) in &resolved.panels {
+            let name = key.split_once(':').map_or(key.as_str(), |(_, n)| n);
+            let name: String = name.chars().take(15).collect();
+            let text = format!("{name:<16}{}", who(&p.by, p.shown));
+            lines.push((text, color::WHITE, Some(Row::Part(key.clone()))));
+        }
+        lines
+    }
+
     pub(super) fn draw_hud_edit(&mut self, c: &Canvas, r: &mut Renderer) {
         if let Some(editor) = self.hud_edit.editor.as_ref() {
             editor.draw(&self.hud_scene(), c, r);
@@ -266,18 +287,7 @@ impl Sandbox {
         if self.hud_edit.menu.is_none() {
             return;
         }
-        let mut lines: Vec<(String, u32, Option<Row>)> = Vec::new();
-        if let Some(resolved) = self.hud_layout.resolved.as_ref() {
-            for (slot, p) in Slot::ALL.into_iter().zip(&resolved.slots) {
-                let text = format!("{:<16}{}", slot_label(slot), who(&p.by, p.shown));
-                lines.push((text, color::WHITE, Some(Row::Part(slot.name().into()))));
-            }
-            for (key, p) in &resolved.panels {
-                let name: String = key.chars().take(15).collect();
-                let text = format!("{name:<16}{}", who(&p.by, p.shown));
-                lines.push((text, color::WHITE, Some(Row::Part(key.clone()))));
-            }
-        }
+        let mut lines = self.hud_menu_parts();
         let packs = if self.hud.packs_on { "on" } else { "off" };
         lines.push((String::new(), color::WHITE, None));
         lines.push((
@@ -332,6 +342,93 @@ mod tests {
             s.hud_layout = hud::Layout::new(test_classic(), &s.hud_state());
             s.hud_edit_input(&[Stroke::press(key)], false);
         }
+    }
+
+    /// The game lays its HUD out from the packs' slot board (#526): a pack
+    /// drawing the energy bar itself has the client draw none there, its
+    /// `energy_below` point still under the bar, and a pack's boxed panel
+    /// is placed clear of the parts at its corner, with its frame.
+    #[test]
+    #[cfg(feature = "scripts")]
+    fn the_hud_is_laid_out_from_the_packs_slot_board() {
+        use oss_sandbox::hud_slots::{Anchor, Slot};
+        let mut s = Sandbox::for_test();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/bots");
+        let mut pack = oss_session::pack::load_local(&dir).expect("a pack to start from");
+        pack.manifest.pack_id = "test.ctf".into();
+        pack.manifest.api_version = 2;
+        pack.files = std::collections::BTreeMap::from([(
+            "scripts/main.lua".to_string(),
+            b"function on_load()\n\
+               oss.hud_take('energy_bar', { draw = 'own' })\n\
+               oss.hud_panel('flags', { w = 96, h = 24, place = { anchor = 'tr' }, frame = 'box' })\n\
+             end"
+                .to_vec(),
+        )]);
+        pack.entry = Some("scripts/main.lua".into());
+        s.pack_host.start(&pack, 1, Default::default());
+        s.lay_out_hud(test_classic());
+        let l = &s.hud_layout;
+        assert!(!l.drawn(Slot::EnergyBar), "the pack draws it");
+        assert!(l.shown(Slot::EnergyBar), "and it is shown");
+        let r = l.resolved.as_ref().unwrap();
+        let bar = r.slots[Slot::EnergyBar as usize].rect;
+        assert_eq!(bar, test_classic().rects[Slot::EnergyBar as usize]);
+        assert_eq!(bar.point(Anchor::BC), (320, 20), "energy_below's corner");
+        let (key, flags) = &r.panels[0];
+        assert_eq!(key, "test.ctf:flags");
+        assert!(flags.shown && flags.boxed);
+        for slot in [Slot::EnergyNumber, Slot::Status, Slot::Effects] {
+            let other = r.slots[slot as usize].rect;
+            assert!(!flags.rect.overlaps(&other), "clear of {slot:?}");
+        }
+        let home = flags.rect;
+        // The menu says who draws each: the pack, by its id.
+        let rows = |s: &Sandbox| -> Vec<String> {
+            s.hud_menu_parts().into_iter().map(|(t, ..)| t).collect()
+        };
+        let menu = rows(&s);
+        assert!(
+            menu.contains(&format!("{:<16}test.ctf", "Energy bar")),
+            "{menu:?}"
+        );
+        assert!(
+            menu.contains(&format!("{:<16}test.ctf", "flags")),
+            "{menu:?}"
+        );
+        // The player's pin moves it, as `?hud pin` does, and it is theirs.
+        assert!(s.client_command("?hud pin test.ctf:flags at=bl,0,0"));
+        s.lay_out_hud(test_classic());
+        let r = s.hud_layout.resolved.as_ref().unwrap();
+        let pinned = oss_sandbox::hud_slots::Rect::new(0, 456, 96, 24);
+        assert_eq!(r.panels[0].1.rect, pinned);
+        assert!(rows(&s).contains(&format!("{:<16}you", "flags")));
+        // The reset puts it back where its pack had it; again puts the pin
+        // back.
+        s.hud_reset("R");
+        s.lay_out_hud(test_classic());
+        assert_eq!(
+            s.hud_layout.resolved.as_ref().unwrap().panels[0].1.rect,
+            home
+        );
+        s.hud_reset("R");
+        s.lay_out_hud(test_classic());
+        assert_eq!(
+            s.hud_layout.resolved.as_ref().unwrap().panels[0].1.rect,
+            pinned
+        );
+        // "Let packs change my HUD" off: the energy bar is the game's again.
+        // A panel is its pack's whatever that says.
+        assert!(s.client_command("?hud packs off"));
+        s.lay_out_hud(test_classic());
+        assert!(s.hud_layout.drawn(Slot::EnergyBar));
+        assert!(rows(&s).contains(&format!("{:<16}the game", "Energy bar")));
+        assert_eq!(s.hud_layout.resolved.as_ref().unwrap().panels.len(), 1);
+        // It stops: the energy bar is the client's again and the panel goes.
+        s.pack_host.stop("test.ctf");
+        s.lay_out_hud(test_classic());
+        assert!(s.hud_layout.drawn(Slot::EnergyBar));
+        assert!(s.hud_layout.resolved.as_ref().unwrap().panels.is_empty());
     }
 
     /// The reset clears every pin, and the same key within ten seconds puts

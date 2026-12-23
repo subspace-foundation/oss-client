@@ -22,6 +22,7 @@ use oss_sandbox::client::{
     UiEvent, Walls,
 };
 use oss_sandbox::graphics::{self, Blend, Paint, Style};
+use oss_sandbox::hud_slots::{Board, Rank};
 use oss_sandbox::store::Store;
 use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome, Release};
 use oss_session::look;
@@ -387,6 +388,15 @@ pub(super) struct Packs {
     screen_size: [Option<(f64, f64, f64)>; pack_fx::LAYERS],
     /// [`oss_sandbox::client::hud_refs_changes`] at the last HUD draw.
     hud_refs_seen: u64,
+    /// The HUD's slot board, shared by every pack (lua-client-api, "HUD
+    /// slots"): the client lays its HUD out from it.
+    board: Board,
+    /// [`Board::changes`] at the last HUD draw: slots that moved make HUD
+    /// hooks due, as the screen changing does.
+    board_seen: u64,
+    /// The packs the zone requires in this arena: they rank ahead of the
+    /// others for a slot.
+    required: BTreeSet<String>,
     /// The zone's command list, as `oss.commands()` returns it.
     commands: Vec<Command>,
     /// The zone's settings for each `pack_idx` in this arena.
@@ -497,6 +507,9 @@ impl Default for Packs {
             ships: HashMap::new(),
             screen_size: [None; pack_fx::LAYERS],
             hud_refs_seen: 0,
+            board: Board::default(),
+            board_seen: 0,
+            required: BTreeSet::new(),
             commands: Vec::new(),
             settings: BTreeMap::new(),
             arena: None,
@@ -615,6 +628,12 @@ impl Packs {
             windows: self.read_places(&pack.manifest.pack_id),
             ..Default::default()
         });
+        api.join_hud(
+            &self.board,
+            &pack.manifest.pack_id,
+            pack_idx,
+            self.rank(&pack.manifest.pack_id),
+        );
         let now = self.now();
         let (script, outcome) = Script::load(
             api.clone(),
@@ -691,6 +710,7 @@ impl Packs {
             p.told_disabled = true;
             let o = p.script.unload(now);
             p.take(&o, now, &mut out, &mut self.console);
+            self.board.leave(&p.pack_id);
             out.push(Request::StopAudio {
                 pack: p.pack_id.clone(),
             });
@@ -1002,6 +1022,7 @@ impl Packs {
         };
         match p.script.try_reload(source, Some(pack.files.clone()), now) {
             Ok(o) => {
+                self.board.settle();
                 p.name.clone_from(&pack.manifest.name);
                 p.files.clone_from(&pack.files);
                 p.generation += 1;
@@ -1184,12 +1205,67 @@ impl Packs {
                 p.redraw = due;
             }
         }
+        self.hud_slot_events(now, &mut out);
         let mut list = std::mem::take(&mut self.list);
         for p in &mut list {
             self.write_saved(p, false);
         }
         self.list = list;
         out
+    }
+
+    /// The HUD's slot board.
+    pub fn hud_board(&self) -> &Board {
+        &self.board
+    }
+
+    /// Where a pack ranks for a slot: ahead of the others if the zone
+    /// requires it here.
+    fn rank(&self, pack_id: &str) -> Rank {
+        if self.required.contains(pack_id) {
+            Rank::Required
+        } else {
+            Rank::Pack
+        }
+    }
+
+    /// The packs the zone requires in this arena. A pack whose rank
+    /// changes keeps its requests, which are weighed again.
+    pub fn set_required(&mut self, required: BTreeSet<String>) {
+        if self.required == required {
+            return;
+        }
+        self.required = required;
+        for p in &self.list {
+            self.board.set_rank(&p.pack_id, self.rank(&p.pack_id));
+        }
+    }
+
+    /// Calls `on_hud_slot` on each pack whose request got or lost its slot
+    /// since the last time. A pack that stopped running gives its slots
+    /// and panels back first. What the calls change in turn is told on
+    /// the next tick.
+    fn hud_slot_events(&mut self, now: u64, out: &mut Vec<Request>) {
+        for p in &self.list {
+            if !p.script.is_running() {
+                self.board.leave(&p.pack_id);
+            }
+        }
+        for e in self.board.take_events() {
+            let Some(p) = self
+                .list
+                .iter_mut()
+                .find(|p| p.pack_id == e.pack && p.script.is_running())
+            else {
+                continue;
+            };
+            let why = match (e.got, e.why) {
+                (true, _) => None,
+                (false, why) => Some(why.map_or("", |w| w.name())),
+            };
+            let o = p.script.hud_slot(e.slot.name(), why, now);
+            p.take(&o, now, out, &mut self.console);
+        }
     }
 
     /// A key went down or up. Delivered to every pack that bound it (as a
@@ -1706,6 +1782,9 @@ impl Packs {
             });
         }
         self.flush_saved();
+        for p in &self.list {
+            self.board.leave(&p.pack_id);
+        }
         self.list.clear();
         out
     }
@@ -1727,6 +1806,10 @@ impl Packs {
             let refs = oss_sandbox::client::hud_refs_changes();
             resized |= self.hud_refs_seen != refs;
             self.hud_refs_seen = refs;
+            // So do the slots (`ui.slot`): a pin, a pack's request, a panel.
+            let slots = self.board.changes();
+            resized |= self.board_seen != slots;
+            self.board_seen = slots;
         }
         for p in &mut self.list {
             p.redraw[slot] |= resized;
@@ -5400,6 +5483,121 @@ end";
         pack.manifest.pack_id = id.into();
         pack.manifest.name = id.into();
         pack
+    }
+
+    /// The packs share one HUD slot board (#526). Of two packs asking for
+    /// the radar the earlier has it; when it stops, the later one is told
+    /// it got it, on the next tick. A pack the zone requires ranks ahead of
+    /// it, whatever their order, and a reload drops what the old version
+    /// asked for.
+    #[test]
+    fn packs_share_the_hud_slot_board() {
+        const TAKES: &str = "heard = ''\n\
+            function on_load()\n\
+              local ok, why = oss.hud_take('radar')\n\
+              heard = tostring(ok) .. (why and (' ' .. why) or '')\n\
+            end\n\
+            function on_hud_slot(n, ev)\n\
+              heard = heard .. '; ' .. n .. ' ' .. ev.kind .. (ev.why and (' ' .. ev.why) or '')\n\
+            end\n\
+            function on_draw_hud(ui) ui.text(0, 0, heard) end";
+        let pack = |id: &str, source: &str| {
+            let mut pack = named_pack(id, source);
+            pack.manifest.api_version = 2;
+            pack
+        };
+        let me = player(1, 1);
+        let tick = |packs: &mut Packs| {
+            packs.tick(
+                super::TICK_SECS,
+                Some(me.clone()),
+                std::slice::from_ref(&me),
+                Shown::default(),
+                Some("Arena One"),
+                &reserved(),
+            );
+        };
+        let heard = |packs: &mut Packs, id: &str| {
+            packs.draw_hooks(Layer::Hud, SCREEN);
+            let p = packs.list.iter().find(|p| p.pack_id == id).unwrap();
+            match p.hud.first() {
+                Some(DrawOp::Text { text, .. }) => text.clone(),
+                other => panic!("{id}: {other:?}"),
+            }
+        };
+        let mut packs = Packs::default();
+        packs.start(&pack("test.first", TAKES), 1, reserved());
+        packs.start(&pack("test.later", TAKES), 2, reserved());
+        assert_eq!(heard(&mut packs, "test.first"), "true");
+        assert_eq!(heard(&mut packs, "test.later"), "false earlier");
+        packs.stop("test.first");
+        tick(&mut packs);
+        assert_eq!(heard(&mut packs, "test.later"), "false earlier; radar got");
+
+        // Started last, but the zone requires it.
+        packs.start(&pack("test.zone", TAKES), 3, reserved());
+        assert_eq!(heard(&mut packs, "test.zone"), "false earlier");
+        packs.set_required(BTreeSet::from(["test.zone".to_string()]));
+        tick(&mut packs);
+        assert_eq!(heard(&mut packs, "test.zone"), "false earlier; radar got");
+        assert_eq!(
+            heard(&mut packs, "test.later"),
+            "false earlier; radar got; radar lost zone_pack"
+        );
+
+        // Its new version asks for nothing: the radar goes back.
+        let quiet = "heard = 'reloaded'\nfunction on_draw_hud(ui) ui.text(0, 0, heard) end";
+        packs.reload(&pack("test.zone", quiet));
+        tick(&mut packs);
+        assert_eq!(heard(&mut packs, "test.zone"), "reloaded");
+        assert_eq!(
+            heard(&mut packs, "test.later"),
+            "false earlier; radar got; radar lost zone_pack; radar got"
+        );
+    }
+
+    /// A HUD hook that reads `ui.slot` runs again when the slots move, as it
+    /// does when the screen changes, without running on every tick (#526).
+    #[test]
+    fn a_hud_reading_ui_slot_runs_when_the_slots_move() {
+        use oss_sandbox::hud_slots::{Anchor, Classic, Pin, Place, Rect, Slot, State};
+        let mut packs = Packs::default();
+        let mut pack = named_pack(
+            "test.slot",
+            "function on_draw_hud(ui)\n  ui.rect(ui.slot('radar').x, 0, 4, 4)\nend",
+        );
+        pack.manifest.api_version = 2;
+        packs.start(&pack, 1, reserved());
+        let x = |packs: &mut Packs| {
+            packs.draw_hooks(Layer::Hud, SCREEN);
+            match packs.list[0].hud.first() {
+                Some(DrawOp::Rect { x, .. }) => *x as i32,
+                other => panic!("{other:?}"),
+            }
+        };
+        let mut classic = Classic {
+            screen: (640, 480),
+            ..Classic::default()
+        };
+        classic.rects[Slot::Radar as usize] = Rect::new(526, 366, 114, 114);
+        packs.hud_board().set_view(classic, &State::default());
+        assert_eq!(x(&mut packs), 526);
+        assert_eq!(x(&mut packs), 526, "nothing moved: kept");
+        // The player pins the radar at the bottom left.
+        let mut pinned = State::default();
+        pinned.pins.insert(
+            "radar".into(),
+            Pin {
+                place: Some(Place {
+                    anchor: Anchor::BL,
+                    dx: 0,
+                    dy: 0,
+                }),
+                ..Pin::default()
+            },
+        );
+        packs.hud_board().set_view(classic, &pinned);
+        assert_eq!(x(&mut packs), 0, "drawn again where it is now");
     }
 
     /// A HUD hook that reads `ui.ref` runs again when the HUD's points move,

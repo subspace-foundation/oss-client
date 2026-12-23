@@ -1400,14 +1400,44 @@ impl Sandbox {
     }
 
     /// What the HUD's slots are laid out from besides their classic rects:
-    /// the player's pins and "Let packs change my HUD".
+    /// the player's pins and "Let packs change my HUD", and the packs'
+    /// requests and panels on the slot board.
     pub(super) fn hud_state(&self) -> slots::State {
+        let board = self.pack_host.hud_board().state();
         slots::State {
             pack_slots: None,
             packs_on: self.hud.packs_on,
             pins: self.hud_edit.pins(&self.hud.pins).clone(),
-            claims: Vec::new(),
-            panels: Vec::new(),
+            claims: board.claims,
+            panels: board.panels,
+        }
+    }
+
+    /// Lays the HUD out from `classic`, telling the packs' slot board the
+    /// client's side first, so what packs read with `ui.slot` is what is
+    /// drawn.
+    pub(super) fn lay_out_hud(&mut self, classic: slots::Classic) {
+        let state = self.hud_state();
+        self.pack_host.hud_board().set_view(classic, &state);
+        self.hud_layout = hud::Layout::new(classic, &state);
+    }
+
+    /// The client's box under each shown pack panel with `frame = "box"`,
+    /// beneath what the pack draws there: the background and border of its
+    /// other boxes, the border 2 inside the panel's rect.
+    fn draw_panel_frames(&self, c: &Canvas, r: &mut Renderer) {
+        let Some(resolved) = &self.hud_layout.resolved else {
+            return;
+        };
+        for (_, p) in &resolved.panels {
+            if p.shown && p.boxed {
+                let q = p.rect;
+                // `panel` draws its border plies 1 to 3 outside the rect it
+                // is given: inset by 3, the outermost is on the panel's edge.
+                let (x, y) = (q.x as f32 + 3.0, q.y as f32 + 3.0);
+                let (w, h) = ((q.w - 6).max(0) as f32, (q.h - 6).max(0) as f32);
+                c.panel(r, x, y, w, h);
+            }
         }
     }
 
@@ -1559,18 +1589,20 @@ impl Sandbox {
         // The pad's Start or B puts the HUD menu or its editor away, as Esc
         // does, so a player with only a pad is never stuck in them.
         let pads = input.take_pad_presses();
-        let closer = pads
+        let closers: Vec<PadButton> = pads
             .iter()
             .copied()
-            .find(|b| matches!(b, PadButton::Start | PadButton::East));
-        if self.hud_edit.open()
-            && let Some(b) = closer
-        {
+            .filter(|b| matches!(b, PadButton::Start | PadButton::East))
+            .collect();
+        if self.hud_edit.open() && !closers.is_empty() {
             self.hud_edit_input(&[Stroke::press(KeyCode::Escape)], false);
             edges.clear();
-            // Still held as the menu goes: it is the menu's until let go,
-            // so B that closed it doesn't drop a bomb on the next tick.
-            input.take_pad_button(b);
+            // Still held as the menu goes: each is the menu's until let go,
+            // so B that closed it (with Start, or alone) drops no bomb on
+            // the next tick.
+            for b in closers {
+                input.take_pad_button(b);
+            }
         }
         self.ui_input(&mut edges, &strokes, mods);
         for key in std::mem::take(&mut self.keys_taken) {
@@ -4044,7 +4076,7 @@ impl Sandbox {
         ui.tints = tints;
         self.radar_line = hud::radar_text(ui.cam.0, ui.cam.1);
         let (classic, chat_top) = self.classic_hud(&ui);
-        self.hud_layout = hud::Layout::new(classic, &self.hud_state());
+        self.lay_out_hud(classic);
         self.screen_refs = hud::screen_refs(
             &ui,
             self.statbox_corner,
@@ -4071,6 +4103,7 @@ impl Sandbox {
         c.draw_bars(r, &world);
         self.draw_packs(oss_sandbox::Layer::World, &c, &ui, r);
         hud::draw(self, &ui, r);
+        self.draw_panel_frames(&ui, r);
         self.draw_packs(oss_sandbox::Layer::Hud, &c, &ui, r);
         let (clock, refs) = (self.clock, self.screen_refs);
         self.lvz.draw(layer::AFTER_GAUGES, &c, &ui, r, clock, &refs);
@@ -4242,7 +4275,7 @@ impl Sandbox {
         {
             let mut classic = self.hud_layout.classic;
             classic.rects[Slot::StatBox as usize] = now;
-            self.hud_layout = hud::Layout::new(classic, &self.hud_state());
+            self.lay_out_hud(classic);
         }
     }
 
@@ -5479,6 +5512,22 @@ mod hidden_tests {
         assert!(!s.menu, "and doesn't open the Esc menu");
         s.update_at(&mut input, at(1400));
         assert!(!s.menu, "nor does Start still held");
+
+        // Start and B in the same update: both are the menu's.
+        let (mut s, t0) = flying((8192, 5000), (0, 0));
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut input = InputState::default();
+        s.open_hud_menu();
+        input.pad_button(PadButton::Start, true);
+        input.pad_button(PadButton::East, true);
+        for ms in [50, 200, 500, 800] {
+            s.update_at(&mut input, at(ms));
+        }
+        assert!(!s.hud_edit.open());
+        assert!(
+            s.world.projectiles.is_empty(),
+            "B pressed with Start is no bomb"
+        );
     }
 
     /// A remote ship 8, alive at (8000, 5000), in a sandbox flying ship 0.

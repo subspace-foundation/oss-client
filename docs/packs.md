@@ -528,6 +528,52 @@ end
   counting as one of the 1000 drawing calls. A list holds at most 1000 rows
   and draws only the ones in view.
 
+## HUD slots (API 2)
+
+The client draws its HUD as named slots (`energy_bar`, `radar`, `chat` and
+the rest of the spec's slot table), and the player can move, resize, hide
+and reset each one from the HUD menu (Esc, then H). An API 2 pack can read
+where a slot is, take one, and add panels of its own that the player can
+move like the game's parts. The spec's "HUD slots (API 2)" section has
+every field and rule.
+
+```lua
+function on_load()
+  -- A panel: kept clear of the rest of the HUD at its default place.
+  oss.hud_panel('flags', { w = 96, h = 24, place = { anchor = 'tr' }, frame = 'box' })
+  -- Draw the energy bar yourself, in the slot's rect.
+  local ok, why = oss.hud_take('energy_bar', { draw = 'own' })
+end
+
+function on_draw_hud(ui)
+  local p = ui.slot('example.flags:flags') -- the pack's id, then the panel's
+  if p and p.shown then ui.text(p.x + 6, p.y + 6, 'Flags 2:1') end
+end
+
+function on_hud_slot(name, ev)
+  -- ev.kind is 'got' or 'lost'; a lost slot has ev.why
+end
+```
+
+- **Read slots in each `on_draw_hud`**, never keep them. `ui.slot(name)`
+  gives `{x, y, w, h, shown, by}` for a slot in the table or one of your
+  own panels (`<pack id>:<name>`), and `nil` for any other name. `by` is
+  `you` while it is yours. The hook runs again whenever a slot moves.
+- **The player comes first.** A slot the player pinned is theirs, and so is
+  every slot while "Let packs change my HUD" is off. Then come a pack the
+  zone requires, and then other packs in the order they started.
+  `oss.hud_take` returns `false` and why while another owner has the slot.
+  The request stays in force, and `on_hud_slot` says `got` when the slot
+  comes free.
+- **A panel is always yours.** Another pack can't take it, but the player
+  can move, resize (within `min_w`..`max_w` and `min_h`..`max_h`), hide
+  and reset it. `frame = 'box'` has the client draw its own box under
+  what you draw.
+- **A pack that stops** gives back every slot it took and removes its panels.
+
+Editor completion and `scripts/luals-check.sh` don't know these names yet:
+the stubs still vendor lua-client-api 0.17.1 (#567).
+
 ## Sound and music (API 2)
 
 An API 2 pack can shape its sounds and play music. The player's levels always come
