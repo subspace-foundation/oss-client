@@ -53,6 +53,9 @@ pub struct Layout {
     pub classic: Classic,
     /// `None` until the first frame is laid out: everything is classic.
     pub resolved: Option<Resolved>,
+    /// What it was resolved from, so the layout editor can size a part as
+    /// the layout will.
+    pub state: State,
 }
 
 impl Layout {
@@ -62,6 +65,7 @@ impl Layout {
         Layout {
             resolved: Some(resolve(&classic, state)),
             classic,
+            state: state.clone(),
         }
     }
 

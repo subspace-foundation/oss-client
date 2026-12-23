@@ -1687,7 +1687,9 @@ impl Sandbox {
                     report_events.clear();
                 }
             }
-            let mut ship_input = if self.spectating || self.hidden {
+            // The HUD menu and its editor have the keys, the pointer and the
+            // pad: a held pad button or stick flies nothing under them.
+            let mut ship_input = if self.spectating || self.hidden || self.hud_edit.open() {
                 ShipInput::default()
             } else {
                 let mut i = input.ship_input(self.tick_edges.waiting());
@@ -1998,7 +2000,8 @@ impl Sandbox {
                 Action::ShowFps => self.fps_view = self.fps_view.next(),
                 Action::Spectate => self.toggle_spectator(),
                 Action::HudReset => {
-                    let text = self.hud_reset();
+                    let again = self.hud_edit.reset_key.clone();
+                    let text = self.hud_reset(&again);
                     self.message(text, color::YELLOW);
                 }
                 Action::HidePackWidgets => {
@@ -5403,6 +5406,24 @@ mod hidden_tests {
             hidden.update_at(&mut input, t0 + Duration::from_secs(k));
         }
         assert_eq!(speed(&hidden), before, "it coasts");
+    }
+
+    /// The pad doesn't fly the ship while the HUD menu or its editor is
+    /// up; put away, the same held button does.
+    #[test]
+    fn the_pad_flies_nothing_under_the_hud_menu() {
+        use crate::game::input::PadButton;
+        let speed = |s: &Sandbox| s.me().vel.to_wire().length();
+        let mut input = InputState::default();
+        input.pad_button(PadButton::DPadUp, true);
+        let (mut s, t0) = flying((8192, 5000), (0, -200));
+        let before = speed(&s);
+        s.open_hud_menu();
+        s.update_at(&mut input, t0 + Duration::from_millis(200));
+        assert_eq!(speed(&s), before, "it coasts under the menu");
+        s.hud_edit = Default::default();
+        s.update_at(&mut input, t0 + Duration::from_millis(400));
+        assert!(speed(&s) > before, "thrust once it is put away");
     }
 
     /// A remote ship 8, alive at (8000, 5000), in a sandbox flying ship 0.

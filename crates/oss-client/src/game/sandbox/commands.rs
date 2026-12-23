@@ -185,7 +185,7 @@ impl Sandbox {
                 None => format!("HUD: {part} was not pinned"),
             }),
             // As the reset key: again soon after puts the pins back.
-            "reset" if args.is_empty() => return self.hud_reset(),
+            "reset" if args.is_empty() => return self.hud_reset("?hud reset"),
             "packs" => match crate::config::Hud::packs_word(args.trim()) {
                 Some(on) => {
                     self.hud.packs_on = on;

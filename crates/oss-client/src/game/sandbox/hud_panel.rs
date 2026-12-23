@@ -142,6 +142,8 @@ impl Sandbox {
                 if editor.changed() {
                     self.hud.pins = editor.pins().clone();
                     self.hud_changed = true;
+                    // A new layout: a reset before it is no longer undone.
+                    self.hud_edit.undo = None;
                     self.message("HUD layout kept.", color::GREEN);
                 }
                 self.hud_edit.editor = None;
@@ -175,7 +177,7 @@ impl Sandbox {
             }
             Row::Edit => self.open_hud_editor(None),
             Row::Reset => {
-                let text = self.hud_reset();
+                let text = self.hud_reset("R");
                 self.message(text, color::YELLOW);
             }
             Row::Close => self.hud_edit.menu = None,
@@ -183,11 +185,14 @@ impl Sandbox {
     }
 
     /// The reset key, `?hud reset` and the menu's Reset to classic: clears
-    /// every pin, or within [`UNDO_SECS`] of a reset puts them back.
+    /// every pin, or within [`UNDO_SECS`] of a reset puts them back, unless
+    /// the pins have changed since. `again` is what the player presses to
+    /// undo, as they reset: the key, `?hud reset`, or R in the menu.
     /// Returns what to tell the player.
-    pub(super) fn hud_reset(&mut self) -> String {
+    pub(super) fn hud_reset(&mut self, again: &str) -> String {
         if let Some((pins, until)) = self.hud_edit.undo.take()
             && self.clock < until
+            && self.hud.pins.is_empty()
         {
             self.hud.pins = pins;
             self.hud_changed = true;
@@ -199,12 +204,7 @@ impl Sandbox {
         let pins = std::mem::take(&mut self.hud.pins);
         self.hud_edit.undo = Some((pins, self.clock + UNDO_SECS));
         self.hud_changed = true;
-        let key = &self.hud_edit.reset_key;
-        if key.is_empty() {
-            "HUD reset to classic. ?hud reset again to undo.".to_string()
-        } else {
-            format!("HUD reset to classic. {key} again to undo.")
-        }
+        format!("HUD reset to classic. {again} again to undo.")
     }
 
     /// A left press while the HUD menu or editor is up: they have the
@@ -332,38 +332,69 @@ mod tests {
     #[test]
     fn reset_then_undo_and_undo_expiring() {
         let mut s = Sandbox::for_test();
-        s.hud_edit.reset_key = "Ctrl+Home".into();
-        assert_eq!(s.hud_reset(), "The HUD is already classic.");
+        let k = "Ctrl+Home";
+        assert_eq!(s.hud_reset(k), "The HUD is already classic.");
         assert!(s.client_command("?hud pin radar side=96"));
         s.hud_changed = false;
         assert_eq!(
-            s.hud_reset(),
+            s.hud_reset(k),
             "HUD reset to classic. Ctrl+Home again to undo."
         );
         assert!(s.hud.pins.is_empty() && std::mem::take(&mut s.hud_changed));
         s.clock += 9.0;
-        assert_eq!(s.hud_reset(), "HUD changes put back.");
+        assert_eq!(s.hud_reset(k), "HUD changes put back.");
         assert_eq!(s.hud.pins["radar"].size.side, Some(96));
         assert!(s.hud_changed);
         // Reset again, and wait out the undo.
-        s.hud_reset();
+        s.hud_reset(k);
         s.clock += super::UNDO_SECS + 0.1;
-        assert_eq!(s.hud_reset(), "The HUD is already classic.");
+        assert_eq!(s.hud_reset(k), "The HUD is already classic.");
         assert!(s.hud.pins.is_empty(), "the undo has gone");
     }
 
-    /// Ctrl+Home in the game is the reset; the message names the key the
-    /// player has, read from the live key table.
+    /// A pin made after a reset ends its undo: the next press resets the
+    /// new pin, and never brings the old ones back over it.
     #[test]
-    fn ctrl_home_resets_in_the_game() {
+    fn a_change_after_a_reset_drops_the_undo() {
+        let mut s = Sandbox::for_test();
+        assert!(s.client_command("?hud pin radar side=96"));
+        s.hud_reset("R");
+        assert!(s.client_command("?hud pin chat lines=4"));
+        assert_eq!(s.hud_reset("R"), "HUD reset to classic. R again to undo.");
+        assert_eq!(s.hud_reset("R"), "HUD changes put back.");
+        assert!(
+            s.hud.pins.contains_key("chat") && !s.hud.pins.contains_key("radar"),
+            "{:?}",
+            s.hud.pins
+        );
+    }
+
+    /// The reset has no key by default: Ctrl+Home, with Ctrl the gun, is
+    /// still stealth. Once the player binds one it resets in the game, and
+    /// the message names it, read from the live key table.
+    #[test]
+    fn a_bound_reset_key_resets_in_the_game() {
         let mut s = Sandbox::for_test();
         let mut input = InputState::default();
         assert!(s.client_command("?hud pin radar side=96"));
         input.key(KeyCode::ControlLeft, true);
         input.press(Stroke::press(KeyCode::Home));
         s.update(&mut input);
+        assert!(s.hud.pins.contains_key("radar"), "no reset key by default");
+        input.release(KeyCode::Home);
+        input.key(KeyCode::ControlLeft, false);
+        input.bindings.set(
+            Action::HudReset,
+            vec![Binding {
+                key: KeyCode::Home,
+                mods: Mods::Shift,
+            }],
+        );
+        input.key(KeyCode::ShiftLeft, true);
+        input.press(Stroke::press(KeyCode::Home));
+        s.update(&mut input);
         assert!(s.hud.pins.is_empty(), "reset");
-        assert_eq!(s.hud_edit.reset_key, "Ctrl+Home");
+        assert_eq!(s.hud_edit.reset_key, "Shift+Home");
         input.release(KeyCode::Home);
         input.press(Stroke::press(KeyCode::Home));
         s.update(&mut input);

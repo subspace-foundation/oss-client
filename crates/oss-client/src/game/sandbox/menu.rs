@@ -168,6 +168,15 @@ impl Sandbox {
 
     /// One of the menu's own keys, or `false` for "any other key".
     fn menu_key(&mut self, ch: char) -> bool {
+        if ch.to_ascii_lowercase() == HUD_LETTER
+            && let Some(row) = self
+                .pack_rows()
+                .into_iter()
+                .find(|r| r.letter == Some(HUD_LETTER))
+        {
+            self.open_pack_menu(&row.id);
+            return true;
+        }
         let Some(choice) = menu_choice(ch, !self.news.is_empty(), self.online()) else {
             // A pack's row (#407): its menu key, as if pressed in flight.
             let ch = ch.to_ascii_lowercase();
@@ -415,7 +424,11 @@ fn menu_keys(
         " B = Set banner".into(),
         Stroke::press(KeyCode::KeyB).typing('b'),
     ));
-    keys.push((" H = HUD".into(), Stroke::press(KeyCode::KeyH).typing('h')));
+    // H is the HUD menu's unless a pack names it as its own key: then the
+    // pack keeps it, and the HUD menu is `?hud`.
+    if !packs.iter().any(|p| p.letter == Some(HUD_LETTER)) {
+        keys.push((" H = HUD".into(), Stroke::press(KeyCode::KeyH).typing('h')));
+    }
     keys.push((
         on_off(" I = Ignore macros", display.ignore_macros),
         Stroke::press(KeyCode::KeyI).typing('i'),
@@ -561,7 +574,9 @@ struct PackRow {
 /// as taken offline and without news too). When the letters run out a pack
 /// still gets its row, without one, to click.
 fn pack_rows(entries: &[(String, String, String)]) -> Vec<PackRow> {
-    let menus = |c: char| menu_choice(c, true, true).is_some();
+    // The menu's letters are kept from packs, but for H: a pack that names
+    // it keeps it, over the HUD menu.
+    let menus = |c: char| c != HUD_LETTER && menu_choice(c, true, true).is_some();
     let own = |key: &str| -> Option<char> {
         let mut chars = key.chars();
         let c = chars.next()?.to_ascii_lowercase();
@@ -597,6 +612,9 @@ fn pack_rows(entries: &[(String, String, String)]) -> Vec<PackRow> {
 /// C and D last. None of them is ever the menu's (it has Q, O, S, N, F, A,
 /// P, I, B and H).
 const FREE_LETTERS: &str = "egjklmrtuvwxyzcd";
+
+/// The HUD menu's letter, which gives way to a pack that names it.
+const HUD_LETTER: char = 'h';
 
 /// The menu box's height for `rows` rows of keys: the title, the rows, the
 /// bottom line and "Any other key".
@@ -1123,12 +1141,37 @@ mod tests {
         assert_eq!(rows.len(), 20, "every pack has a row");
         let lettered: String = rows.iter().filter_map(|r| r.letter).collect();
         assert_eq!(lettered, FREE_LETTERS, "each free letter once, in order");
-        assert!(rows[17..].iter().all(|r| r.letter.is_none()));
+        assert!(
+            rows[FREE_LETTERS.len()..]
+                .iter()
+                .all(|r| r.letter.is_none())
+        );
         assert_eq!(rows[19].id, "example.p19");
         let keys = menu_keys(&Display::default(), true, true, &rows);
         let last = keys.last().unwrap();
         assert_eq!(last.0, "   = Pack 19");
         assert_eq!(last.1, Spot::Pack("example.p19".into()));
+    }
+
+    /// A pack that names H as its own key keeps it: the HUD row gives way
+    /// (the HUD menu is still `?hud`), and no other pack's letter moves.
+    #[test]
+    fn a_pack_naming_h_keeps_it() {
+        let rows = pack_rows(&[
+            entry("example.a", "Bots", "B"),
+            entry("example.h", "Helper", "H"),
+        ]);
+        assert_eq!(
+            letters(&rows),
+            vec![(Some('e'), "Bots"), (Some('h'), "Helper")]
+        );
+        let keys = menu_keys(&Display::default(), true, true, &rows);
+        assert!(!keys.iter().any(|(t, _)| t == " H = HUD"), "{keys:?}");
+        assert!(keys.iter().any(|(t, _)| t == " H = Helper"), "{keys:?}");
+        // Without it, H is the HUD's and no pack is handed it.
+        let rows = pack_rows(&[entry("example.a", "Bots", "B")]);
+        let keys = menu_keys(&Display::default(), true, true, &rows);
+        assert!(keys.iter().any(|(t, _)| t == " H = HUD"));
     }
 
     /// Esc then up a sandbox with the Bots pack running.

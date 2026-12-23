@@ -14,9 +14,7 @@
 
 use std::collections::BTreeMap;
 
-#[cfg(test)]
-use oss_sandbox::hud_slots::Classic;
-use oss_sandbox::hud_slots::{Anchor, Pin, Place, Rect, Slot};
+use oss_sandbox::hud_slots::{Anchor, Classic, Pin, Place, Rect, Slot, State, resolve};
 use winit::keyboard::KeyCode;
 
 use super::Layout;
@@ -96,6 +94,10 @@ pub struct Scene {
     pub screen: (i32, i32),
     /// The chat's line height, which its `lines` are counted in.
     pub chat_line: i32,
+    /// What the parts were laid out from, to size a resized part as the
+    /// layout will.
+    pub classic: Classic,
+    pub state: State,
 }
 
 impl Scene {
@@ -124,6 +126,8 @@ impl Scene {
             parts: slots.chain(panels).collect(),
             screen: layout.classic.screen,
             chat_line: layout.classic.chat_line.max(1),
+            classic: layout.classic,
+            state: layout.state.clone(),
         }
     }
 
@@ -200,6 +204,8 @@ struct Drag {
     /// Where the pointer took hold, and the part's rect then.
     from: (f32, f32),
     rect: Rect,
+    /// Whether the pointer has moved since: a click alone changes nothing.
+    moved: bool,
 }
 
 /// What the editor asks for after a key.
@@ -286,6 +292,7 @@ impl Editor {
             resize,
             from: at,
             rect: part.rect,
+            moved: false,
         });
         true
     }
@@ -301,6 +308,14 @@ impl Editor {
         };
         let dx = (at.0 - d.from.0).round() as i32;
         let dy = (at.1 - d.from.1).round() as i32;
+        if !d.moved {
+            if dx == 0 && dy == 0 {
+                return;
+            }
+            if let Some(drag) = self.drag.as_mut() {
+                drag.moved = true;
+            }
+        }
         let others: Vec<Rect> = scene
             .parts
             .iter()
@@ -333,7 +348,12 @@ impl Editor {
             }
         };
         self.guides = guides;
-        self.put(part.kind, &d.key, rect, d.resize, scene);
+        if d.resize {
+            self.resize(part.kind, &d.key, d.rect, rect, scene);
+        } else {
+            let pin = self.pins.entry(d.key.clone()).or_default();
+            pin.place = Some(place_at(rect, scene.screen));
+        }
     }
 
     /// The button let go: the part stays where it is.
@@ -342,13 +362,32 @@ impl Editor {
         self.guides.clear();
     }
 
-    /// Pins `key` at `rect`, with its size if `resize`.
-    fn put(&mut self, kind: Kind, key: &str, rect: Rect, resize: bool, scene: &Scene) {
-        let pin = self.pins.entry(key.to_string()).or_default();
-        pin.place = Some(place_at(rect, scene.screen));
-        if resize {
-            size_pin(pin, kind, rect, scene.chat_line);
-        }
+    /// Resizes `key`, which was at `start`, towards `want`: the size the
+    /// layout gives it (clamped to the slot's range, squared, whole chat
+    /// lines) is worked out first, and the part pinned with its top left
+    /// where it was, so only its far edges move.
+    fn resize(&mut self, kind: Kind, key: &str, start: Rect, want: Rect, scene: &Scene) {
+        let mut pin = self.pins.get(key).copied().unwrap_or_default();
+        size_pin(&mut pin, kind, want, scene.chat_line);
+        let (w, h) = self
+            .laid_out_size(key, &pin, scene)
+            .unwrap_or((want.w, want.h));
+        pin.place = Some(place_at(Rect::new(start.x, start.y, w, h), scene.screen));
+        self.pins.insert(key.to_string(), pin);
+    }
+
+    /// The size the layout gives `key` with `pin`, and the other pins as
+    /// edited so far.
+    fn laid_out_size(&self, key: &str, pin: &Pin, scene: &Scene) -> Option<(i32, i32)> {
+        let mut state = scene.state.clone();
+        state.pins = self.pins.clone();
+        state.pins.insert(key.to_string(), *pin);
+        let r = resolve(&scene.classic, &state);
+        let rect = match Slot::from_name(key) {
+            Some(slot) => r.slots[slot as usize].rect,
+            None => r.panels.iter().find(|(k, _)| k == key)?.1.rect,
+        };
+        Some((rect.w, rect.h))
     }
 
     /// Drops `key`'s pin if it no longer says anything, as `[hud]` can't
@@ -399,7 +438,8 @@ impl Editor {
                 {
                     let r = part.rect;
                     let moved = Rect::new(r.x + dx, r.y + dy, r.w, r.h);
-                    self.put(part.kind, &part.key, moved, false, scene);
+                    let pin = self.pins.entry(part.key.clone()).or_default();
+                    pin.place = Some(place_at(moved, scene.screen));
                 }
             }
         }
@@ -521,7 +561,7 @@ pub(crate) fn test_classic() -> Classic {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oss_sandbox::hud_slots::{State, resolve};
+    use oss_sandbox::hud_slots::State;
 
     fn layout(pins: &BTreeMap<String, Pin>) -> Layout {
         let c = test_classic();
@@ -529,10 +569,7 @@ mod tests {
             pins: pins.clone(),
             ..State::default()
         };
-        Layout {
-            resolved: Some(resolve(&c, &state)),
-            classic: c,
-        }
+        Layout::new(c, &state)
     }
 
     fn scene(e: &Editor) -> Scene {
@@ -602,6 +639,7 @@ mod tests {
             parts: vec![part(w)],
             screen: (640, 480),
             chat_line: 12,
+            ..Scene::default()
         };
         let mut e = Editor::new(&BTreeMap::new());
         e.press(&at(160), (150.0, 10.0));
@@ -666,7 +704,34 @@ mod tests {
         e.drag_to(&s, (500.0, 400.0), false);
         e.release();
         let r = rect_of(&e, Slot::Radar);
-        assert_eq!((r.w, r.h), (64, 64), "the radar's smallest");
+        assert_eq!(
+            r,
+            Rect::new(520, 360, 64, 64),
+            "the smallest, top left kept"
+        );
+        // Pulled wider than tall: square, from the same top left.
+        let s = scene(&e);
+        e.press(&s, (581.0, 421.0));
+        e.drag_to(&s, (601.0, 425.0), false);
+        e.release();
+        assert_eq!(rect_of(&e, Slot::Radar), Rect::new(520, 360, 84, 84));
+    }
+
+    /// A click on a part picks it and changes nothing: no pin, no move, even
+    /// for a part a snap would pull.
+    #[test]
+    fn a_click_alone_moves_nothing() {
+        let mut e = Editor::new(&BTreeMap::new());
+        for at in [(580.0, 420.0), (300.0, 10.0)] {
+            let s = scene(&e);
+            let before = s.clone();
+            assert!(e.press(&s, at));
+            e.drag_to(&s, at, false);
+            e.release();
+            assert!(e.pins().is_empty(), "nothing pinned");
+            assert_eq!(scene(&e), before, "nothing moved");
+        }
+        assert_eq!(e.picked.as_deref(), Some("energy_bar"));
     }
 
     /// T turns the items and not the energy bar, H hides and shows, R puts a
@@ -755,10 +820,7 @@ mod tests {
                 panels: vec![panel.clone()],
                 ..State::default()
             };
-            Scene::of(&Layout {
-                resolved: Some(resolve(&c, &state)),
-                classic: c,
-            })
+            Scene::of(&Layout::new(c, &state))
         };
         let s = lay(&e);
         let p = s.part("example-pack:score").expect("the panel is a part");
