@@ -77,6 +77,28 @@ enum Row {
 struct HudMenu {
     /// Where each row answers a click, as last drawn.
     spots: Vec<(Rect, Row)>,
+    /// The first part row shown, when the parts don't all fit.
+    scroll: usize,
+    /// How many part rows fit, as last drawn.
+    page: usize,
+}
+
+/// The menu's rows below the parts: a gap, Let packs change my HUD, Edit
+/// layout, Reset to classic and the closing line.
+const MENU_TAIL: usize = 5;
+
+/// Of `parts` part rows, which the menu shows in a screen `view_h` high:
+/// the first and how many, with `scroll` kept in range. When they don't all
+/// fit, one row says which are shown and how to scroll.
+fn menu_window(parts: usize, scroll: usize, view_h: f32) -> (usize, usize, bool) {
+    let room = ((view_h - 8.0 - 18.0) / 12.0).floor().max(0.0) as usize;
+    let fit = room.saturating_sub(MENU_TAIL).max(1);
+    if parts <= fit {
+        return (0, parts, false);
+    }
+    let shown = fit.saturating_sub(1).max(1);
+    let first = scroll.min(parts - shown);
+    (first, shown, true)
 }
 
 /// Who draws a part, for its row in the menu.
@@ -165,6 +187,18 @@ impl Sandbox {
     }
 
     fn hud_menu_key(&mut self, key: KeyCode) {
+        let page = self.hud_edit.menu.as_ref().map_or(1, |m| m.page.max(1)) as isize;
+        let by = match key {
+            KeyCode::ArrowUp => Some(-1),
+            KeyCode::ArrowDown => Some(1),
+            KeyCode::PageUp => Some(-page),
+            KeyCode::PageDown => Some(page),
+            _ => None,
+        };
+        if let Some(by) = by {
+            self.hud_menu_scroll(by);
+            return;
+        }
         let row = match key {
             KeyCode::KeyP => Row::Packs,
             KeyCode::KeyE => Row::Edit,
@@ -173,6 +207,17 @@ impl Sandbox {
             _ => return,
         };
         self.hud_menu_row(row);
+    }
+
+    /// Scrolls the menu's part rows by `by`, down for more than 0. The
+    /// wheel, the arrows and Page Up/Down.
+    pub(super) fn hud_menu_scroll(&mut self, by: isize) {
+        let parts = self.hud_menu_parts().len();
+        let Some(menu) = self.hud_edit.menu.as_mut() else {
+            return;
+        };
+        let last = parts.saturating_sub(menu.page.max(1));
+        menu.scroll = menu.scroll.saturating_add_signed(by).min(last);
     }
 
     fn hud_menu_row(&mut self, row: Row) {
@@ -257,7 +302,6 @@ impl Sandbox {
         }
     }
 
-    /// Draws the menu or the editor over everything else, while it is up.
     /// The menu's row for each part: its name, then who draws it. A
     /// pack's panel is named by its own name, and its pack draws it until
     /// the player pins it.
@@ -279,6 +323,7 @@ impl Sandbox {
         lines
     }
 
+    /// Draws the menu or the editor over everything else, while it is up.
     pub(super) fn draw_hud_edit(&mut self, c: &Canvas, r: &mut Renderer) {
         if let Some(editor) = self.hud_edit.editor.as_ref() {
             editor.draw(&self.hud_scene(), c, r);
@@ -287,7 +332,26 @@ impl Sandbox {
         if self.hud_edit.menu.is_none() {
             return;
         }
-        let mut lines = self.hud_menu_parts();
+        let parts = self.hud_menu_parts();
+        let scroll = self.hud_edit.menu.as_ref().map_or(0, |m| m.scroll);
+        let (first, shown, more) = menu_window(parts.len(), scroll, c.view_h);
+        if let Some(menu) = self.hud_edit.menu.as_mut() {
+            menu.scroll = first;
+            menu.page = shown;
+        }
+        let total = parts.len();
+        let mut lines: Vec<_> = parts.into_iter().skip(first).take(shown).collect();
+        if more {
+            lines.push((
+                format!(
+                    "Parts {}-{} of {total}: Up/Down or the wheel",
+                    first + 1,
+                    first + shown
+                ),
+                color::YELLOW,
+                None,
+            ));
+        }
         let packs = if self.hud.packs_on { "on" } else { "off" };
         lines.push((String::new(), color::WHITE, None));
         lines.push((
@@ -342,6 +406,45 @@ mod tests {
             s.hud_layout = hud::Layout::new(test_classic(), &s.hud_state());
             s.hud_edit_input(&[Stroke::press(key)], false);
         }
+    }
+
+    /// The HUD menu scrolls its part rows when they don't all fit: a small
+    /// window shows a page of them and a line saying which, and the arrows,
+    /// Page Up/Down and the wheel move through them without passing the
+    /// ends (#568 review).
+    #[test]
+    fn the_hud_menu_scrolls_when_its_rows_overflow() {
+        use super::menu_window;
+        // 480 high: room for 37 rows, 32 of them parts. Ten fit whole.
+        assert_eq!(menu_window(10, 0, 480.0), (0, 10, false));
+        // 120 high: 7 rows, 2 for parts, one of them the "which" line.
+        assert_eq!(menu_window(26, 0, 120.0), (0, 1, true));
+        assert_eq!(menu_window(26, 99, 120.0), (25, 1, true), "kept in range");
+        assert_eq!(menu_window(40, 3, 240.0), (3, 11, true));
+
+        let mut s = Sandbox::for_test();
+        s.open_hud_menu();
+        s.hud_layout = hud::Layout::new(test_classic(), &s.hud_state());
+        let parts = s.hud_menu_parts().len();
+        assert_eq!(parts, 10, "the classic parts");
+        s.hud_edit.menu.as_mut().unwrap().page = 4;
+        let scroll = |s: &Sandbox| s.hud_edit.menu.as_ref().unwrap().scroll;
+        keys(&mut s, &[KeyCode::ArrowDown, KeyCode::ArrowDown]);
+        assert_eq!(scroll(&s), 2);
+        keys(&mut s, &[KeyCode::ArrowUp]);
+        assert_eq!(scroll(&s), 1);
+        keys(
+            &mut s,
+            &[KeyCode::PageDown, KeyCode::PageDown, KeyCode::PageDown],
+        );
+        assert_eq!(scroll(&s), parts - 4, "stops at the last page");
+        keys(&mut s, &[KeyCode::PageUp; 9]);
+        assert_eq!(scroll(&s), 0, "and at the top");
+        assert!(s.wheel(0.0, 0.0, -1.0), "the menu takes the wheel");
+        assert_eq!(scroll(&s), 1, "down a row");
+        assert!(s.wheel(0.0, 0.0, 1.0));
+        assert_eq!(scroll(&s), 0);
+        assert!(s.hud_edit.open(), "scrolling leaves it up");
     }
 
     /// The game lays its HUD out from the packs' slot board (#526): a pack

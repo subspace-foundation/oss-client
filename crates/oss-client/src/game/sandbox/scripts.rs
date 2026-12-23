@@ -506,6 +506,10 @@ impl Sandbox {
             return true;
         }
         if self.banner_editor.is_some() || self.hud_edit.open() {
+            // The HUD menu's part rows scroll, a row a notch.
+            if lines != 0.0 {
+                self.hud_menu_scroll(if lines > 0.0 { -1 } else { 1 });
+            }
             return true;
         }
         // With the menu up, the wheel over the log scrolls it, as

@@ -1020,6 +1020,17 @@ impl Packs {
             );
             return out;
         };
+        // A pack that stopped left the HUD slot board: it starts again in
+        // its place, at its rank, before its new `on_load` asks for slots.
+        if !p.script.is_running() {
+            let rank = if self.required.contains(&p.pack_id) {
+                Rank::Required
+            } else {
+                Rank::Pack
+            };
+            p.api
+                .join_hud(&self.board, &p.pack_id, p.api.pack_idx(), rank);
+        }
         match p.script.try_reload(source, Some(pack.files.clone()), now) {
             Ok(o) => {
                 self.board.settle();
@@ -5554,6 +5565,112 @@ end";
             heard(&mut packs, "test.later"),
             "false earlier; radar got; radar lost zone_pack; radar got"
         );
+    }
+
+    /// A pack that failed to load leaves the HUD slot board; reloaded with
+    /// a version that works, it joins again and can take slots and add
+    /// panels, as a fresh start can (the `--pack-watch` path).
+    #[test]
+    fn a_pack_reloaded_after_failing_takes_slots_and_adds_panels() {
+        let mut broken = named_pack("test.watch", "function on_load( end");
+        broken.manifest.api_version = 2;
+        let mut packs = Packs::default();
+        packs.start(&broken, 1, reserved());
+        let me = player(1, 1);
+        packs.tick(
+            super::TICK_SECS,
+            Some(me.clone()),
+            std::slice::from_ref(&me),
+            Shown::default(),
+            Some("Arena One"),
+            &reserved(),
+        );
+        assert!(!packs.list[0].script.is_running(), "the broken one stopped");
+        let mut fixed = named_pack(
+            "test.watch",
+            "heard = ''\n\
+             function on_load()\n\
+               local ok, why = oss.hud_take('radar')\n\
+               local p, full = oss.hud_panel('flags', { w = 96, h = 24, place = { anchor = 'tr' } })\n\
+               heard = tostring(ok) .. ' ' .. tostring(why) .. ' ' .. tostring(p) .. ' ' .. tostring(full)\n\
+             end\n\
+             function on_draw_hud(ui)\n\
+               local f = ui.slot('test.watch:flags')\n\
+               ui.text(0, 0, heard .. ' ' .. (f and 'panel' or 'nil'))\n\
+             end",
+        );
+        fixed.manifest.api_version = 2;
+        packs.reload(&fixed);
+        assert!(packs.list[0].script.is_running());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        match packs.list[0].hud.first() {
+            Some(DrawOp::Text { text, .. }) => assert_eq!(text, "true nil true nil panel"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// `on_hud_slot` tells the net change since the pack last heard, once:
+    /// a pack that takes and releases a slot over and over within a tick
+    /// makes no calls for the pack waiting on it, and a reload whose
+    /// `on_load` adds a panel and then takes the slot again makes none
+    /// either (#568 review).
+    #[test]
+    fn on_hud_slot_tells_only_the_net_change() {
+        const WAITS: &str = "heard = ''\n\
+            function on_load() oss.hud_take('radar') end\n\
+            function on_hud_slot(n, ev) heard = heard .. n .. ' ' .. ev.kind .. ';' end\n\
+            function on_draw_hud(ui) ui.text(0, 0, heard) end";
+        const FIRST: &str = "function on_load()\n\
+              oss.hud_panel('flags', { w = 96, h = 24, place = { anchor = 'tr' } })\n\
+              oss.hud_take('radar')\n\
+            end\n\
+            function on_tick()\n\
+              for i = 1, 50 do oss.hud_release('radar'); oss.hud_take('radar') end\n\
+            end\n\
+            function on_draw_hud(ui) end";
+        let pack = |id: &str, source: &str| {
+            let mut pack = named_pack(id, source);
+            pack.manifest.api_version = 2;
+            pack
+        };
+        let me = player(1, 1);
+        let tick = |packs: &mut Packs| {
+            packs.tick(
+                super::TICK_SECS,
+                Some(me.clone()),
+                std::slice::from_ref(&me),
+                Shown::default(),
+                Some("Arena One"),
+                &reserved(),
+            );
+        };
+        let heard = |packs: &mut Packs| {
+            packs.draw_hooks(Layer::Hud, SCREEN);
+            let p = packs
+                .list
+                .iter()
+                .find(|p| p.pack_id == "test.waits")
+                .unwrap();
+            match p.hud.first() {
+                Some(DrawOp::Text { text, .. }) => text.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let mut packs = Packs::default();
+        packs.start(&pack("test.first", FIRST), 1, reserved());
+        packs.start(&pack("test.waits", WAITS), 2, reserved());
+        for _ in 0..3 {
+            tick(&mut packs);
+        }
+        assert_eq!(heard(&mut packs), "", "the loop is no change");
+        packs.reload(&pack("test.first", FIRST));
+        tick(&mut packs);
+        assert_eq!(heard(&mut packs), "", "nor is the reload");
+        // A real change is still told, once.
+        packs.stop("test.first");
+        tick(&mut packs);
+        tick(&mut packs);
+        assert_eq!(heard(&mut packs), "radar got;");
     }
 
     /// A HUD hook that reads `ui.slot` runs again when the slots move, as it

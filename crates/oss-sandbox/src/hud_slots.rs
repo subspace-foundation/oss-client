@@ -753,7 +753,11 @@ struct BoardInner {
     members: Vec<Member>,
     state: State,
     resolved: Resolved,
-    events: Vec<Event>,
+    /// What each request's pack was last told about it: by `oss.hud_take`'s
+    /// return or by `on_hud_slot`. A change is told only where what the
+    /// board resolves to now differs from this, so a slot that changes
+    /// hands and back between two looks is no change.
+    told: HashMap<(String, Slot), bool>,
     changes: u64,
 }
 
@@ -767,7 +771,7 @@ impl Default for BoardInner {
             base: state.clone(),
             members: Vec::new(),
             state,
-            events: Vec::new(),
+            told: HashMap::new(),
             changes: 0,
         }
     }
@@ -778,8 +782,7 @@ impl BoardInner {
         self.members.iter_mut().find(|m| m.pack == pack)
     }
 
-    /// Resolves again from what changed, and keeps the `on_hud_slot` calls
-    /// it makes.
+    /// Resolves again from what changed.
     fn settle(&mut self) {
         let mut state = State {
             claims: Vec::new(),
@@ -801,8 +804,6 @@ impl BoardInner {
         if state == self.state && resolved == self.resolved {
             return;
         }
-        let made = events((&self.state, &self.resolved), (&state, &resolved));
-        self.events.extend(made);
         self.state = state;
         self.resolved = resolved;
         self.changes = self.changes.wrapping_add(1);
@@ -876,6 +877,7 @@ impl Board {
     /// A pack stops: its requests and panels go.
     pub fn leave(&self, pack: &str) {
         let mut b = self.0.borrow_mut();
+        b.told.retain(|(p, _), _| p != pack);
         let before = b.members.len();
         b.members.retain(|m| m.pack != pack);
         if b.members.len() != before {
@@ -888,7 +890,9 @@ impl Board {
     /// change or [`Board::settle`], so what the new version asks for again
     /// in `on_load` is no change to the other packs.
     pub fn forget(&self, pack: &str) {
-        if let Some(m) = self.0.borrow_mut().member(pack) {
+        let mut b = self.0.borrow_mut();
+        b.told.retain(|(p, _), _| p != pack);
+        if let Some(m) = b.member(pack) {
             m.requests.clear();
             m.panels.clear();
         }
@@ -924,11 +928,12 @@ impl Board {
             Some(r) => r.1 = how,
             None => m.requests.push((slot, how)),
         }
-        // No `on_hud_slot` for this request comes of its own call: a new one
-        // has no earlier answer to differ from, and a replaced one keeps its
-        // owner, since `how` does not decide who has the slot.
+        // The answer is what the pack is told: no `on_hud_slot` comes of
+        // its own call.
         b.settle();
-        b.outcome(pack, slot)
+        let o = b.outcome(pack, slot);
+        b.told.insert((pack.to_string(), slot), o.got);
+        o
     }
 
     /// `oss.hud_release`: withdraws the pack's request for the slot named
@@ -942,7 +947,9 @@ impl Board {
             Some(slot) => {
                 let n = m.requests.len();
                 m.requests.retain(|(s, _)| *s != slot);
-                m.requests.len() != n
+                let had = m.requests.len() != n;
+                b.told.remove(&(pack.to_string(), slot));
+                had
             }
             None => {
                 let n = m.panels.len();
@@ -1007,9 +1014,26 @@ impl Board {
             })
     }
 
-    /// The `on_hud_slot` calls made since the last time, in order.
+    /// The `on_hud_slot` calls due now, in the order of the requests: each
+    /// request whose `got` differs from what its pack was last told, which
+    /// it is then told. However often a slot changed hands since the last
+    /// look, a request makes at most one call.
     pub fn take_events(&self) -> Vec<Event> {
-        std::mem::take(&mut self.0.borrow_mut().events)
+        let b = &mut *self.0.borrow_mut();
+        let mut out = Vec::new();
+        for (c, o) in b.state.claims.iter().zip(&b.resolved.claims) {
+            let told = b.told.entry((c.pack.clone(), c.slot)).or_insert(o.got);
+            if *told != o.got {
+                *told = o.got;
+                out.push(Event {
+                    pack: c.pack.clone(),
+                    slot: c.slot,
+                    got: o.got,
+                    why: o.why,
+                });
+            }
+        }
+        out
     }
 
     /// Everything the board resolves from: the client's side with every
