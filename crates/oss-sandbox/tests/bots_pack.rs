@@ -817,45 +817,171 @@ fn list_with_sizes(sizes: &[(u16, u8)]) -> Vec<u8> {
     out
 }
 
-/// #540: the list's M key is named, the sizes come with a line that says
-/// what they do, the match form explains itself, and the zone's yes says
-/// what changed, with the team and size just sent.
+/// A `LIST` that lets the player manage bots: `bots` as (state byte, team,
+/// name) — 1 joining, 2 playing, 3 leaving, 4 waiting — and the zone's
+/// match sizes as (team, size) pairs.
+fn list_of(bots: &[(u8, u16, &str)], sizes: &[(u16, u8)]) -> Vec<u8> {
+    let mut out = vec![LIST, 1, 8, bots.len() as u8];
+    for (state, team, name) in bots {
+        out.extend_from_slice(&[*state, 3, 2]);
+        out.extend_from_slice(&team.to_le_bytes());
+        out.extend_from_slice(&[5, name.len() as u8]);
+        out.extend_from_slice(name.as_bytes());
+    }
+    out.push(sizes.len() as u8);
+    for (team, size) in sizes {
+        out.extend_from_slice(&team.to_le_bytes());
+        out.push(*size);
+    }
+    out
+}
+
+/// #540: the list's M key is named for what it sets, the form says in plain
+/// words what a team size does and that the zone adds no bots for it, and
+/// the request carries the team and size typed.
 #[test]
-fn the_match_form_says_what_a_team_size_does() {
-    let mut r = open_with(&list_with_sizes(&[(1, 4)]));
+fn the_team_size_form_says_what_a_size_does() {
+    let mut r = open_with(&list_with_sizes(&[]));
     assert!(
         r.labels.iter().any(|l| l == "M Team sizes"),
         "the list's key hint for M: {:?}",
         r.labels
     );
-    assert!(r.shows("Match sizes: t1 4"), "{:?}", r.texts);
-    assert!(
-        r.shows("Team sizes: bots join or leave to keep each team at its size"),
-        "a line under the sizes: {:?}",
-        r.texts
-    );
     r.key("M");
+    for line in [
+        "-= Team size =-",
+        "Team T fields S players: its pilots first, then its bots",
+        "by priority. Its other bots wait out of the arena.",
+        "The zone adds no bots: add them with A. S 0 removes it.",
+    ] {
+        assert!(r.shows(line), "the form says {line:?}: {:?}", r.texts);
+    }
     assert!(
-        r.shows("Bots join or leave so team T has S players. S 0 removes the size."),
-        "the form explains itself: {:?}",
+        !r.shows("join or leave"),
+        "no promise the zone keeps: {:?}",
         r.texts
     );
-    // Team 1, size 4: the request carries them...
     r.keys(&["T", "1", "T", "S", "4", "S", "D"]);
     assert_eq!(r.sent(), vec![vec![MATCH_REQ, 1, 0, 4]]);
-    // ...and the zone's yes says what changed, with the values just sent.
+}
+
+/// #540: once the zone takes a size, the window says so, and then, from
+/// the zone's next list, what the size did with that team's bots: here two
+/// bots on team 1 and a size of 1, so one steps aside.
+#[test]
+fn a_new_size_says_what_it_did_with_the_team_s_bots() {
+    let two = [(2, 1, "Vega"), (2, 1, "Lyra"), (2, 2, "Rhea")];
+    let mut r = open_with(&list_of(&two, &[]));
+    r.keys(&["M", "T", "1", "T", "S", "1", "S", "D"]);
+    assert_eq!(r.sent(), vec![vec![MATCH_REQ, 1, 0, 1]]);
     r.ext(&result_ok(MATCH_REQ));
-    assert!(!r.shows("Match size changed."), "{:?}", r.texts);
+    assert!(r.shows("Team 1 fields 1 player now."), "{:?}", r.texts);
+    // The zone places its bots again and sends its list: Lyra steps aside.
+    r.ext(&list_of(
+        &[(2, 1, "Vega"), (3, 1, "Lyra"), (2, 2, "Rhea")],
+        &[(1, 1)],
+    ));
     assert!(
-        r.shows("Team 1 will be kept at 4 players."),
+        r.shows("Team 1, size 1: 1 bot plays, 1 steps aside"),
+        "the status line: {:?}",
+        r.texts
+    );
+    // The list shows the sizes the same way, under a line saying who
+    // comes first. Team 2's bot is not counted for team 1.
+    assert!(
+        r.shows("Team sizes: pilots play first, then bots by priority"),
         "{:?}",
         r.texts
     );
-    // A size of 0 removes it, and the yes says so.
+    assert_eq!(
+        r.texts
+            .iter()
+            .filter(|t| t.as_str() == "Team 1, size 1: 1 bot plays, 1 steps aside")
+            .count(),
+        2,
+        "once on the status line and once in the list: {:?}",
+        r.texts
+    );
+    // A later list, with no new size taken, says nothing new.
+    r.run(6000);
+    r.ext(&list_of(
+        &[(2, 1, "Vega"), (4, 1, "Lyra"), (2, 2, "Rhea")],
+        &[(1, 1)],
+    ));
+    assert_eq!(
+        r.texts
+            .iter()
+            .filter(|t| t.starts_with("Team 1, size 1:"))
+            .count(),
+        1,
+        "only the list's line: {:?}",
+        r.texts
+    );
+}
+
+/// #540: a team with fewer bots than its size is not filled by the zone,
+/// and the window says how much room is left.
+#[test]
+fn a_size_above_the_team_s_bots_says_how_much_room_is_left() {
+    let mut r = open_with(&list_of(&[(2, 1, "Vega")], &[]));
+    r.keys(&["M", "T", "1", "T", "S", "4", "S", "D"]);
+    r.ext(&result_ok(MATCH_REQ));
+    assert!(r.shows("Team 1 fields 4 players now."), "{:?}", r.texts);
+    r.ext(&list_of(&[(2, 1, "Vega")], &[(1, 4)]));
+    assert!(
+        r.shows("Team 1, size 4: 1 bot plays, room for 3 more"),
+        "{:?}",
+        r.texts
+    );
+    // A team with no bots at all.
+    r.keys(&["M", "T", "7", "T", "S", "2", "S", "D"]);
+    r.ext(&result_ok(MATCH_REQ));
+    r.ext(&list_of(&[(2, 1, "Vega")], &[(1, 4), (7, 2)]));
+    assert!(
+        r.shows("Team 7, size 2: 0 bots play, room for 2 more"),
+        "{:?}",
+        r.texts
+    );
+}
+
+/// #540: a size of 0 removes it, and the yes says the team's bots can all
+/// play; the list then shows no sizes.
+#[test]
+fn a_size_of_0_removes_it() {
+    let mut r = open_with(&list_of(&[(2, 1, "Vega"), (4, 1, "Lyra")], &[(1, 1)]));
+    assert!(
+        r.shows("Team 1, size 1: 1 bot plays, 1 steps aside"),
+        "{:?}",
+        r.texts
+    );
     r.keys(&["M", "T", "1", "T", "S", "0", "S", "D"]);
     assert_eq!(r.sent(), vec![vec![MATCH_REQ, 1, 0, 0]]);
     r.ext(&result_ok(MATCH_REQ));
-    assert!(r.shows("Team 1 has no size now."), "{:?}", r.texts);
+    assert!(
+        r.shows("Team 1 has no size now: all its bots can play."),
+        "{:?}",
+        r.texts
+    );
+    r.run(6000);
+    r.ext(&list_of(&[(2, 1, "Vega"), (4, 1, "Lyra")], &[]));
+    assert!(!r.shows("Team sizes"), "{:?}", r.texts);
+    assert!(!r.shows("Team 1, size"), "{:?}", r.texts);
+}
+
+/// #540: the window says what a size did only after the zone took it: a
+/// refused one says why, and the list that follows adds no line.
+#[test]
+fn a_refused_size_is_not_reported_from_the_next_list() {
+    let mut r = open_with(&list_of(&[(2, 1, "Vega")], &[]));
+    r.keys(&["M", "T", "1", "T", "S", "4", "S", "D"]);
+    r.ext(&[RESULT, MATCH_REQ, 9]);
+    assert!(
+        r.shows("This arena has match sizes for 8 teams already."),
+        "{:?}",
+        r.texts
+    );
+    r.ext(&list_of(&[(2, 1, "Vega")], &[]));
+    assert!(!r.shows("Team 1, size"), "{:?}", r.texts);
 }
 
 /// #540: a refused size keeps its reason on the status line.

@@ -3,9 +3,12 @@
 # oss-server with the `bots` module (bots 0.2.0), which starts real oss-bot bots:
 #
 #   1. A staff player holding the pack opens the window (B) and adds two
-#      bots with its keys: a roaming Spider the zone names, and an idle
-#      Warbird on team 1. Both bot programs log in on their one-time passes,
+#      bots with its keys, both on team 1: a roaming Spider the zone names,
+#      and an idle Spider. Both bot programs log in on their one-time passes,
 #      enter the arena, and the staff player's window lists them playing.
+#   1b. (#540) The staff player gives team 1 a size of 1 (M): the zone
+#      places the bots again, one steps aside, and the window says so. A
+#      size of 0 then removes it, and the window says all its bots can play.
 #   2. A player without the managebots capability opens the window and
 #      presses A and D: its window is read only, so nothing is added. (The
 #      zone's own refusal of such a request is tested in oss-server.)
@@ -48,13 +51,13 @@ cp -R "$server_src/zone" "$zone"
 mkdir -p "$zone/packs"
 grep -q "^bots$" "$zone/conf/modules.conf" || fail "the zone does not load the bots module"
 sed -i.orig -e "s/^Port = 5000$/Port = $port/" \
-	-e 's/^; Optional = example.voice-menu 1.0.0$/Optional = foundation.bots 2.4.1/' \
+	-e 's/^; Optional = example.voice-menu 1.0.0$/Optional = foundation.bots 2.4.2/' \
 	-e "s|^; Program = /path/to/oss-bot$|Program = $bot|" \
 	"$zone/conf/global.conf"
-grep -q "^Optional = foundation.bots 2.4.1$" "$zone/conf/global.conf" ||
+grep -q "^Optional = foundation.bots 2.4.2$" "$zone/conf/global.conf" ||
 	fail "could not offer the pack in $zone/conf/global.conf"
 grep -q "^Program = $bot$" "$zone/conf/global.conf" || fail "could not set Bots:Program"
-cp "$repo/packs/bots.zip" "$zone/packs/foundation.bots-2.4.1.zip"
+cp "$repo/packs/bots.zip" "$zone/packs/foundation.bots-2.4.2.zip"
 # The staff player logs in with a password the zone checks, and staff.conf
 # puts it in smod, which has managebots. Anyone else gets in unchecked, in
 # the default group, which has not. (The hash is auth_file's: MD5 of the
@@ -84,16 +87,18 @@ expect() { grep -q -- "$2" "$work/$1.log" || fail "$1: expected \"$2\" (see $wor
 count() { grep -c -- "$2" "$work/$1.log" || true; }
 
 say "staff add two bots from the window, then remove them all"
-# B opens the window. A, 3, D: a Spider (roam, the default), named by the
-# zone. A, R four times (roam, chase, patrol, guard, idle), T, 1, T, D: an
-# idle Spider (the ship stays picked) on team 1.
-# Then X, Y removes every bot. (oss-bot holds a pack's key capture until it
+# B opens the window. A, 3, T, 1, T, D: a Spider (roam, the default) on
+# team 1, named by the zone. A, R four times (roam, chase, patrol, guard,
+# idle), D: an idle Spider (the ship and team stay picked) on team 1.
+# M, T, 1, T, S, 1, S, D gives team 1 a size of 1; M, T, 1, T, S, 0, S, D
+# removes it. Then X, Y removes every bot. (oss-bot holds a pack's key capture until it
 # is released; the game client gives the keys back after four idle seconds,
 # and B or a click takes them again.)
 run_bot staff Bots-Staff --password "$staff_pw" --duration 26 \
-	--key 2:B --key 2.4:A --key 2.6:3 --key 2.8:D \
-	--key 3.2:A --key 3.3:R --key 3.4:R --key 3.5:R --key 3.6:R \
-	--key 3.7:T --key 3.8:1 --key 4:T --key 4.2:D \
+	--key 2:B --key 2.4:A --key 2.6:3 --key 2.7:T --key 2.8:1 --key 2.9:T --key 3:D \
+	--key 3.4:A --key 3.5:R --key 3.6:R --key 3.7:R --key 3.8:R --key 4:D \
+	--key 14:M --key 14.2:T --key 14.4:1 --key 14.6:T --key 14.8:S --key 15:1 --key 15.2:S --key 15.4:D \
+	--key 18:M --key 18.2:T --key 18.4:1 --key 18.6:T --key 18.8:S --key 19:0 --key 19.2:S --key 19.4:D \
 	--key 22:X --key 22.3:Y
 sleep 11
 expect zone "bot added"
@@ -115,7 +120,13 @@ sleep 7
 	{ pgrep -fl -- "--server $addr --name" >&2; fail "expected the staff player and two bots running"; }
 
 expect staff "Bots: Adding a bot..."
+
+say "a team size of 1 puts one of team 1's two bots aside, and 0 removes it"
+expect staff "Bots: Team 1 fields 1 player now."
+expect staff "Bots: Team 1, size 1: 1 bot plays, 1 steps aside"
+
 sleep 6
+expect staff "Bots: Team 1 has no size now: all its bots can play."
 expect staff "Bots: All bots removed."
 expect zone "bot removed"
 [ "$(count zone "bot removed")" -ge 2 ] || fail "both bots should be removed (see $work/zone.log)"
