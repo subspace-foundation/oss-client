@@ -32,7 +32,7 @@ pub fn draw(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
         draw_items(s, c, r);
         draw_effects(s, c, r);
     }
-    oss_sandbox::client::publish_hud_refs(s.screen_refs, half_width);
+    oss_sandbox::client::publish_hud_refs(s.hud_layout.pack_refs(s.screen_refs), half_width);
     draw_radar(s, c, r);
     draw_messages(s, c, r);
 }
@@ -104,6 +104,18 @@ impl Layout {
             }
             None => (0.0, 0.0),
         }
+    }
+
+    /// The points packs read (`ui.ref`) from the LVZ ones, `refs`, which
+    /// [`Layout::move_refs`] moved. They differ in one place: `radar_text`
+    /// keeps its classic offset from the radar's top right, 16 above it
+    /// (lua-client-api, "HUD slots"), even where the line itself is drawn
+    /// under a radar moved to the top of the screen.
+    pub fn pack_refs(&self, mut refs: ScreenRefs) -> ScreenRefs {
+        if let Some(m) = self.moved(Slot::Radar) {
+            refs[9].1 = m.y as f32 - 16.0;
+        }
+        refs
     }
 
     /// Moves the LVZ reference points on slots that are not classic, so each
@@ -1248,8 +1260,6 @@ fn draw_net_graph(c: &Canvas, r: &mut Renderer, s: &Sandbox, top: f32) {
     }
 }
 
-/// How far below the frame-rate line the F12 block reaches, for whatever is
-/// drawn under it: one line, or the net graph's figures and bars as well.
 /// The bottom of the player list where it pushes the frame-rate line (and
 /// the net graph and the spectating line under it) down: what
 /// [`fps_line_y`] takes. The list's own corner while its slot is the
@@ -1270,6 +1280,8 @@ pub(super) fn fps_list_bottom(s: &Sandbox, view_w: f32) -> f32 {
     }
 }
 
+/// How far below the frame-rate line the F12 block reaches, for whatever is
+/// drawn under it: one line, or the net graph's figures and bars as well.
 pub(super) fn fps_block_height(view: FpsView) -> f32 {
     match view {
         FpsView::Net => LINE * 5.0 + 2.0 + STRIP * 2.0 + 2.0,
@@ -1911,8 +1923,10 @@ mod tests {
     }
 
     /// A radar pinned to the top of the screen has no room for its line
-    /// above it: the line, and reference 9 with it, go just under the radar.
-    /// Anywhere else the line stays 16 above, as measured.
+    /// above it: the line, and LVZ reference 9 with it, go just under the
+    /// radar. Packs' `radar_text` keeps the spec's classic offset, 16 above
+    /// the radar's top right, wherever the line is drawn. Anywhere else the
+    /// line stays 16 above, as measured, and the two agree.
     #[test]
     fn a_radar_at_the_top_has_its_line_under_it() {
         for (pin, y) in [("at=tr,0,0", 0), ("at=tl,0,10", 10)] {
@@ -1922,11 +1936,19 @@ mod tests {
             assert_eq!(radar_text_y(m.y as f32, 212.0), (y + 216) as f32, "{pin}");
             assert_eq!(moved[9].1, (y + 216) as f32, "{pin}");
             assert!(moved[9].1 >= 0.0);
+            // What packs read keeps the spec's classic offset, 16 above.
+            let published = layout.pack_refs(moved);
+            assert_eq!(published[9].1, (y - 16) as f32, "{pin}");
+            assert_eq!(published[9].0, moved[9].0, "{pin}");
+            for i in (0..12).filter(|&i| i != 9) {
+                assert_eq!(published[i], moved[i], "{pin}: reference {i}");
+            }
         }
         let (layout, refs, moved) = layout_at((1280, 720), &[("radar", "at=bl,0,0")]);
         assert_eq!(layout.moved(Slot::Radar).unwrap().y, 508);
         assert_eq!(moved[9].1, 492.0);
         assert_eq!(moved[9].1, refs[9].1 + 6.0, "the classic offset");
+        assert_eq!(layout.pack_refs(moved), moved, "the same for packs");
     }
 
     /// A chat slot `lines` high shows that many rows, the last on the
