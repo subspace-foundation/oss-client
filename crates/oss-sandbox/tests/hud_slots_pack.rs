@@ -5,11 +5,11 @@
 
 #![cfg(feature = "lua")]
 
-use oss_sandbox::client::{ClientApi, ClientState, Screen};
+use oss_sandbox::client::{ClientApi, ClientState, FlagSeen, GameEvent, Player, Screen};
 use oss_sandbox::hud_slots::{
     Anchor, Board, Classic, Pin, Place, Rank, Rect, Slot, State, energy_half_width, refs, resolve,
 };
-use oss_sandbox::{ErrorClass, Layer, Limits, Script, Value};
+use oss_sandbox::{Align, DrawOp, Effect, ErrorClass, Layer, Limits, Script, Value};
 
 const SCREEN: Screen = Screen::new(640.0, 480.0, 1.0);
 
@@ -333,6 +333,39 @@ fn the_old_unload_hook_leaves_the_new_versions_requests() {
     assert!(b.take_events().is_empty(), "nothing changed for anyone");
 }
 
+/// While the old unload hook runs, the board holds the old version's
+/// requests: what it gives up there, it had (#569 review).
+#[test]
+fn the_old_unload_hook_sees_its_own_requests() {
+    let b = board();
+    let mut p = pack(
+        &b,
+        "test.own",
+        1,
+        Rank::Pack,
+        "function on_unload()\n\
+           oss.send('radar ' .. tostring(oss.hud_release('radar')))\n\
+         end",
+    );
+    assert_eq!(text(&mut p, "take", &[s("radar")]), "true");
+    let new = format!("{PROBES}\noss.hud_take('chat')");
+    let out = p
+        .try_reload(new.as_bytes(), None, 0)
+        .expect("the new version runs");
+    let sent: Vec<String> = out
+        .effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Send { payload, .. } => Some(String::from_utf8_lossy(payload).into_owned()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, ["radar true"], "the old version still held the radar");
+    let st = b.state();
+    let slots: Vec<&str> = st.claims.iter().map(|c| c.slot.name()).collect();
+    assert_eq!(slots, ["chat"], "and the new version holds the chat only");
+}
+
 /// A call still owed to the running version stays owed when a reload
 /// fails (#569 review).
 #[test]
@@ -539,4 +572,148 @@ fn an_api_1_pack_has_no_hud_slots() {
     );
     out.result.expect("loads");
     assert_eq!(text(&mut script, "names", &[]), "nilnilnil");
+}
+
+/// `examples/hud-panels` draws every text inside the slot it belongs to:
+/// its panels at their default size, at the narrowest the player can make
+/// them, and at the widest and tallest, with three-digit counts, and the
+/// energy number inside its slot (#570 review).
+#[test]
+fn the_hud_panels_example_draws_inside_its_slots() {
+    const ID: &str = "example.hud-panels";
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/hud-panels");
+    let source = std::fs::read(dir.join("scripts/main.lua")).expect("the example's script");
+    let me = Player {
+        pid: Some(1),
+        name: Some("Pilot1".into()),
+        freq: Some(0),
+        energy: Some(1234),
+        ..Player::default()
+    };
+    let other = Player {
+        pid: Some(2),
+        name: Some("Other".into()),
+        freq: Some(1),
+        ..Player::default()
+    };
+    let flag = |id: i64, freq: Option<i64>| FlagSeen {
+        id,
+        x: 0.0,
+        y: 0.0,
+        freq,
+    };
+    // The most flags a pack is shown: 100 ours, 100 theirs and 55 free.
+    let flags = (0..255)
+        .map(|i| flag(i, [Some(0), Some(1), None][(i / 100) as usize]))
+        .collect();
+    let api = ClientApi::new(ClientState {
+        api_version: 2,
+        me: Some(me.clone()),
+        flags,
+        ..ClientState::default()
+    });
+    let b = board();
+    api.join_hud(&b, ID, 1, Rank::Pack);
+    let limits = Limits {
+        wall_per_second: None,
+        call_time: None,
+        ..Limits::default()
+    };
+    let (mut p, out) = Script::load(api, &source, Default::default(), limits, 0);
+    out.result.expect("the example loads");
+    for (killer, killed) in [(&me, &other), (&other, &me)] {
+        for _ in 0..120 {
+            let ev = GameEvent::Kill {
+                killer: killer.clone(),
+                killed: killed.clone(),
+                bounty: 0,
+                flags: 0,
+            };
+            p.game(&ev, 0).result.expect("on_kill runs");
+        }
+    }
+    let sized = |w: i32, h: Option<i32>| Pin {
+        size: oss_sandbox::hud_slots::Size {
+            w: Some(w),
+            h,
+            ..Default::default()
+        },
+        ..Pin::default()
+    };
+    let layouts = [
+        ("default", State::default()),
+        ("narrowest", {
+            let mut st = State::default();
+            st.pins.insert(format!("{ID}:score"), sized(96, None));
+            st.pins.insert(format!("{ID}:flags"), sized(96, None));
+            st
+        }),
+        ("widest", {
+            let mut st = State::default();
+            st.pins.insert(format!("{ID}:score"), sized(200, None));
+            st.pins.insert(format!("{ID}:flags"), sized(200, Some(80)));
+            st
+        }),
+    ];
+    for (layout, pins) in layouts {
+        b.set_view(classic(), &pins);
+        let out = p.draw(Layer::Hud, SCREEN, 0);
+        out.result.expect("draws");
+        let rects: Vec<(&str, Rect)> = ["score", "flags", "energy_number"]
+            .into_iter()
+            .map(|n| {
+                let name = if n == "energy_number" {
+                    n.to_string()
+                } else {
+                    format!("{ID}:{n}")
+                };
+                let v = b.slot(ID, &name).expect("the slot");
+                assert!(v.shown, "{layout}: {name} shown");
+                (n, v.rect)
+            })
+            .collect();
+        let mut drawn = Vec::new();
+        for e in &out.effects {
+            let Effect::Draw { op, .. } = e else { continue };
+            let DrawOp::Text {
+                x, y, text, align, ..
+            } = op
+            else {
+                panic!("{layout}: only text is drawn, not {op:?}");
+            };
+            let w = text.chars().count() as f64 * SCREEN.glyph_width;
+            let left = match align {
+                Some(Align::Right) => x - w,
+                Some(Align::Center) => x - w / 2.0,
+                _ => *x,
+            };
+            let inside = |r: &Rect| {
+                left >= f64::from(r.x)
+                    && left + w <= f64::from(r.x + r.w)
+                    && *y >= f64::from(r.y)
+                    && y + 12.0 <= f64::from(r.y + r.h)
+            };
+            let (slot, _) = rects.iter().find(|(_, r)| inside(r)).unwrap_or_else(|| {
+                panic!("{layout}: {text:?} at {left},{y} is in no slot: {rects:?}")
+            });
+            drawn.push(format!("{slot} {text}"));
+        }
+        assert_eq!(
+            drawn,
+            [
+                "score Kills",
+                "score 120",
+                "score Deaths",
+                "score 120",
+                "flags Ours",
+                "flags 100",
+                "flags Theirs",
+                "flags 100",
+                "flags Free",
+                "flags 55",
+                "energy_number 1234",
+            ],
+            "{layout}: every line drawn"
+        );
+    }
 }
