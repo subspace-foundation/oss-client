@@ -48,6 +48,12 @@ impl Sandbox {
         if let Some(e) = problem {
             editor.tell(e, color::YELLOW);
         }
+        // A banner whose file couldn't be written stays unsaved when the
+        // editor is closed and opened again, so L still warns before the
+        // old file replaces it.
+        if self.own_banner_unsaved && self.banner_file.is_some() {
+            editor.unsaved();
+        }
         self.banner_editor = Some(editor);
     }
 
@@ -628,6 +634,23 @@ mod tests {
             vec![dot(5)],
             "the new banner, not the old file"
         );
+
+        // Closed and opened again, the banner still counts as unsaved: one
+        // L warns, rather than loading the old file over it.
+        press(&mut s, &mut input, KeyCode::Escape, None);
+        assert!(s.banner_editor.is_none(), "the second Esc closes");
+        press(&mut s, &mut input, KeyCode::Escape, None);
+        press(&mut s, &mut input, KeyCode::KeyB, Some('b'));
+        let editor = s.banner_editor.as_ref().expect("open again");
+        assert!(editor.changed(), "still unsaved");
+        press(&mut s, &mut input, KeyCode::KeyL, Some('l'));
+        let editor = s.banner_editor.as_ref().unwrap();
+        assert!(
+            editor.status().is_some_and(|t| t.contains("L again")),
+            "{:?}",
+            editor.status()
+        );
+        assert_eq!(editor.sequence().frames, vec![dot(5)], "not the old file");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -886,6 +909,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let hold = o.saved.banner_hold;
+        let run_hold = o.banner_hold;
         let theirs = image_png(&dir.join(OWN_BANNER_FILE));
         let mut input = InputState::default();
         press(&mut s, &mut input, KeyCode::Escape, None);
@@ -896,6 +920,7 @@ mod tests {
         crate::app::settle_display(&mut o, &mut s);
         assert_eq!(std::fs::read(dir.join(OWN_BANNER_FILE)).unwrap(), theirs);
         assert_eq!(o.saved.banner_hold, hold, "the old file's hold");
+        assert_eq!(o.banner_hold, run_hold, "this run's too");
         let text = std::fs::read_to_string(&settings).unwrap();
         assert!(
             !text.contains(&format!("banner_hold = {}", hold + 10)),

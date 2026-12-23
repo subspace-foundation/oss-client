@@ -42,12 +42,21 @@ pub fn runs(pixels: &[u8; BANNER_BYTES]) -> impl Iterator<Item = (usize, usize, 
 /// hundred; this leaves room for a paint program's extras.
 pub const MAX_FILE_BYTES: u64 = 64 * 1024;
 
+/// How a banner file is named to the player: its name alone, since a whole
+/// path can run past the end of a line on screen.
+pub fn shown_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// Reads a banner file, at most [`MAX_FILE_BYTES`] of it, and checks it is
 /// a PNG or BMP of 12x8 from its header before decoding it, or a strip of
 /// up to 16 such frames side by side for an animated banner.
 pub fn read_file(path: &std::path::Path) -> Result<Image, String> {
     use std::io::Read;
-    let shown = path.display();
+    let shown = shown_name(path);
     let file =
         std::fs::File::open(path).map_err(|e| format!("Couldn't read the banner {shown}: {e}"))?;
     let mut data = Vec::new();

@@ -2062,7 +2062,8 @@ pub(crate) fn banner_path(file: &str, settings: Option<&std::path::Path>) -> Pat
 /// The banner editor saved `seq`: its file goes in the settings folder, and
 /// `[profile] banner` and `banner_hold` name it, so the next run sends it.
 /// Whether the file was written. With no settings folder, or when the
-/// write fails, the settings keep the old file and its hold (the game holds
+/// write fails, the settings and this run's options keep the old file and
+/// its hold, so a new game plays the old file as it was (this game holds
 /// the new banner until it closes).
 fn keep_banner(
     options: &mut Options,
@@ -2073,11 +2074,11 @@ fn keep_banner(
         .settings_path
         .as_deref()
         .and_then(std::path::Path::parent);
-    options.banner_hold = seq.hold;
     let Some(path) = game.write_own_banner(seq, dir) else {
         return false;
     };
     options.banner = Some(path);
+    options.banner_hold = seq.hold;
     options.saved.banner = Some(crate::game::sandbox::OWN_BANNER_FILE.into());
     options.saved.banner_hold = seq.hold;
     true

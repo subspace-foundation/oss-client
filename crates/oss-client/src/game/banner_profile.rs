@@ -32,7 +32,7 @@ const HOLD_KEY: &str = "hold";
 /// save refused.
 pub fn save(path: &Path, seq: &Sequence, palette: &Palette) -> Result<(), String> {
     let data = encode(seq, palette)?;
-    let shown = path.display();
+    let shown = banner::shown_name(path);
     if path.exists() && !is_own_file(path) {
         return Err(format!(
             "Couldn't save the banner: {shown} is a picture the banner editor didn't make, \
@@ -86,7 +86,7 @@ pub fn encode(seq: &Sequence, palette: &Palette) -> Result<Vec<u8>, String> {
 pub fn load(path: &Path, palette: &Palette, hold: u8) -> Result<Sequence, String> {
     let img = banner::read_file(path)?;
     let data = std::fs::read(path)
-        .map_err(|e| format!("Couldn't read the banner {}: {e}", path.display()))?;
+        .map_err(|e| format!("Couldn't read the banner {}: {e}", banner::shown_name(path)))?;
     let frames = match decode_own(&data, palette) {
         Some(frames) => frames,
         None => banner::frames_from_image(&img, palette)?,
@@ -94,7 +94,7 @@ pub fn load(path: &Path, palette: &Palette, hold: u8) -> Result<Sequence, String
     Sequence::new(hold, frames).ok_or_else(|| {
         format!(
             "The banner {} isn't 1 to 16 frames with a hold of 10 to 255",
-            path.display()
+            banner::shown_name(path)
         )
     })
 }
@@ -209,6 +209,26 @@ mod tests {
         assert!(e.contains("didn't make"), "{e}");
         assert_eq!(std::fs::read(&path).unwrap(), theirs, "left as it was");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the player reads names a banner file by its name alone, not
+    /// its folder, so a deep path doesn't run off the editor's lines.
+    #[test]
+    fn refusals_name_the_file_not_its_folder() {
+        let deep = "a-folder-with-a-rather-long-name-to-run-past-the-line";
+        let dir = scratch("deep").join(deep).join(deep);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("banner.png");
+        std::fs::write(&path, indexed_png(&palette(), None, 3)).unwrap();
+        let seq = Sequence::new(30, vec![[4; BANNER_BYTES]]).unwrap();
+        let refused = save(&path, &seq, &palette()).unwrap_err();
+        let missing = load(&dir.join("gone.png"), &palette(), 30).unwrap_err();
+        for e in [&refused, &missing] {
+            assert!(!e.contains(deep), "{e}");
+        }
+        assert!(refused.contains("banner.png"), "{refused}");
+        assert!(missing.contains("gone.png"), "{missing}");
+        let _ = std::fs::remove_dir_all(scratch("deep"));
     }
 
     /// The saved file is a picture any reader takes: 12·n × 8, index 0

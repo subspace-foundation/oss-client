@@ -673,6 +673,15 @@ impl BannerEditor {
         self.sequence() != self.saved
     }
 
+    /// The banner the editor opened on isn't saved (its file couldn't be
+    /// written): it counts as changed, so Esc and L warn before it is lost.
+    pub fn unsaved(&mut self) {
+        self.saved = Sequence {
+            hold: 0,
+            frames: Vec::new(),
+        };
+    }
+
     /// The game saved and sent what [`Action::Save`] carried.
     pub fn saved(&mut self, seq: &Sequence) {
         self.saved = seq.clone();
@@ -1429,7 +1438,7 @@ impl BannerEditor {
             if i == self.current {
                 outline(c, r, b, [1.0; 4]);
             } else {
-                c.rect(r, x, y, 24.0, 16.0, [0.0, 0.0, 0.0, 0.45]);
+                c.rect(r, x, y, 24.0, 16.0, [0.0, 0.0, 0.0, 0.3]);
             }
         }
         if self.frames.len() < self.max_frames {
@@ -1678,17 +1687,17 @@ const ICON_NEW: [&str; 12] = [
     "............",
 ];
 const ICON_DUPLICATE: [&str; 12] = [
-    "..########..",
-    "..#oooooo#..",
-    "..#oooooo#..",
-    "..########..",
-    ".....oo.....",
-    "....oooo....",
-    "...oooooo...",
-    "..########..",
-    "..#oooooo#..",
-    "..#oooooo#..",
-    "..########..",
+    "######......",
+    "#....#......",
+    "#..#########",
+    "#..#ooooooo#",
+    "#..#ooo#ooo#",
+    "####ooo#ooo#",
+    "...#o#####o#",
+    "...#ooo#ooo#",
+    "...#ooo#ooo#",
+    "...#ooooooo#",
+    "...#########",
     "............",
 ];
 const ICON_DELETE: [&str; 12] = [
