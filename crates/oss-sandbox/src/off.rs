@@ -179,6 +179,11 @@ impl Script<ClientApi> {
     }
 
     /// `disabled`.
+    pub fn hud_slot(&mut self, _name: &str, _why: Option<&str>, _now_ms: u64) -> Outcome {
+        self.not_run()
+    }
+
+    /// `disabled`.
     pub fn tick(&mut self, _dt: f64, _now_ms: u64) -> Outcome {
         self.not_run()
     }

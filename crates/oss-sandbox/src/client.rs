@@ -743,6 +743,9 @@ impl ClientState {
 #[cfg_attr(not(feature = "lua"), allow(dead_code))]
 struct Inner {
     state: ClientState,
+    /// The slot board the pack's `oss.hud_*` calls and `ui.slot` use, and
+    /// the pack's id on it ([`ClientApi::join_hud`]).
+    slots: Option<(crate::hud_slots::Board, String)>,
     bound_keys: BTreeSet<String>,
     sends: (u64, u32),
     sounds: (u64, u32),
@@ -844,6 +847,21 @@ impl ClientApi {
     /// tick ("When draw hooks run").
     pub fn read_live(&self) -> bool {
         self.0.borrow().live_read
+    }
+
+    /// Puts the pack on `board` as `pack_id`, at `order` in the order packs
+    /// start and with `rank`: its `oss.hud_take`, `oss.hud_release`,
+    /// `oss.hud_panel` and `ui.slot` work on it from now on. A pack on no
+    /// board takes no slot and reads only `nil` slots.
+    pub fn join_hud(
+        &self,
+        board: &crate::hud_slots::Board,
+        pack_id: &str,
+        order: u16,
+        rank: crate::hud_slots::Rank,
+    ) {
+        board.join(pack_id, order, rank);
+        self.0.borrow_mut().slots = Some((board.clone(), pack_id.to_string()));
     }
 
     /// Replaces the game state the pack sees.
@@ -2098,6 +2116,10 @@ impl Api for ClientApi {
             })?,
         )?;
 
+        if self.0.borrow().state.graphics() {
+            install_hud_slots(lua, &oss, &self.0)?;
+        }
+
         let inner = self.0.clone();
         oss.raw_set(
             "can_configure",
@@ -2300,6 +2322,9 @@ impl Api for ClientApi {
 
     fn reloaded(&self) {
         let mut i = self.0.borrow_mut();
+        if let Some((board, pack)) = &i.slots {
+            board.forget(pack);
+        }
         i.bound_keys.clear();
         i.focus = None;
         i.shown.clear();
@@ -2602,6 +2627,36 @@ fn context_maker(
                         None => MultiValue::from_vec(vec![LuaValue::Nil]),
                     },
                 )
+            })?,
+        )?;
+    }
+    if api2 && layer == Layer::Hud {
+        let (inner, check) = (inner.clone(), live.clone());
+        ctx.raw_set(
+            "slot",
+            lua.create_function(move |lua, (g, name): (u64, LuaValue)| {
+                check(g)?;
+                let LuaValue::String(name) = name else {
+                    return Err(mlua::Error::runtime("ui.slot: the name must be a string"));
+                };
+                let view = match &inner.borrow().slots {
+                    Some((board, pack)) => board.slot(pack, &name.to_string_lossy()),
+                    None => None,
+                };
+                let Some(v) = view else {
+                    return Ok(LuaValue::Nil);
+                };
+                let t = lua.create_table()?;
+                t.raw_set("x", v.rect.x)?;
+                t.raw_set("y", v.rect.y)?;
+                t.raw_set("w", v.rect.w)?;
+                t.raw_set("h", v.rect.h)?;
+                t.raw_set("shown", v.shown)?;
+                t.raw_set("by", v.by.name())?;
+                if let Some(boxed) = v.boxed {
+                    t.raw_set("frame", if boxed { "box" } else { "none" })?;
+                }
+                Ok(LuaValue::Table(t))
             })?,
         )?;
     }
@@ -3044,6 +3099,275 @@ fn build_widget(
 }
 
 #[cfg(feature = "lua")]
+/// A whole number from `lo` to `hi`, or a runtime error naming `what`.
+fn whole(v: &LuaValue, what: &str, lo: i32, hi: i32) -> mlua::Result<i32> {
+    let n = match v {
+        LuaValue::Integer(n) => *n as f64,
+        LuaValue::Number(n) => *n,
+        _ => return Err(bad(what, "must be a whole number")),
+    };
+    if n.fract() != 0.0 || n < lo as f64 || n > hi as f64 {
+        return Err(bad(
+            what,
+            &format!("must be a whole number from {lo} to {hi}"),
+        ));
+    }
+    Ok(n as i32)
+}
+
+#[cfg(feature = "lua")]
+/// [`whole`] for a field that may be absent.
+fn opt_whole(t: &Table, key: &str, what: &str, lo: i32, hi: i32) -> mlua::Result<Option<i32>> {
+    match t.raw_get::<LuaValue>(key)? {
+        LuaValue::Nil => Ok(None),
+        v => whole(&v, what, lo, hi).map(Some),
+    }
+}
+
+#[cfg(feature = "lua")]
+/// A look anchor `{ anchor, dx, dy }` (`oss.hud_take`'s and
+/// `oss.hud_panel`'s `place`).
+fn look_place(v: &LuaValue, what: &str) -> mlua::Result<crate::hud_slots::Place> {
+    let LuaValue::Table(t) = v else {
+        return Err(bad(what, "must be a table"));
+    };
+    let anchor = match t.raw_get::<LuaValue>("anchor")? {
+        LuaValue::String(a) => crate::hud_slots::Anchor::from_name(&a.to_string_lossy()),
+        _ => None,
+    }
+    .ok_or_else(|| {
+        bad(
+            &format!("{what}.anchor"),
+            "must be one of tl, tc, tr, ml, mc, mr, bl, bc, br",
+        )
+    })?;
+    Ok(crate::hud_slots::Place {
+        anchor,
+        dx: opt_whole(t, "dx", &format!("{what}.dx"), -1000, 1000)?.unwrap_or(0),
+        dy: opt_whole(t, "dy", &format!("{what}.dy"), -1000, 1000)?.unwrap_or(0),
+    })
+}
+
+#[cfg(feature = "lua")]
+/// `oss.hud_take`'s `how`.
+fn take_how(v: &LuaValue, slot: crate::hud_slots::Slot) -> mlua::Result<crate::hud_slots::How> {
+    use crate::hud_slots::{Draw, How, Size, Slot};
+    const WHAT: &str = "oss.hud_take: how";
+    let t = match v {
+        LuaValue::Nil => return Ok(How::default()),
+        LuaValue::Table(t) => t,
+        _ => return Err(bad(WHAT, "must be a table")),
+    };
+    let draw = match t.raw_get::<LuaValue>("draw")? {
+        LuaValue::Nil => Draw::Classic,
+        LuaValue::String(d) => match &*d.as_bytes() {
+            b"classic" => Draw::Classic,
+            b"own" => Draw::Own,
+            b"hidden" => Draw::Hidden,
+            _ => {
+                return Err(bad(
+                    "oss.hud_take: how.draw",
+                    "must be classic, own or hidden",
+                ));
+            }
+        },
+        _ => {
+            return Err(bad(
+                "oss.hud_take: how.draw",
+                "must be classic, own or hidden",
+            ));
+        }
+    };
+    let place = match t.raw_get::<LuaValue>("place")? {
+        LuaValue::Nil => None,
+        p => Some(look_place(&p, "oss.hud_take: how.place")?),
+    };
+    let size = match t.raw_get::<LuaValue>("size")? {
+        LuaValue::Nil => Size::default(),
+        LuaValue::Table(z) => {
+            // Any whole number: the resolver keeps it within the slot's range.
+            let field = |k: &str| {
+                opt_whole(
+                    &z,
+                    k,
+                    &format!("oss.hud_take: how.size.{k}"),
+                    i32::MIN,
+                    i32::MAX,
+                )
+            };
+            Size {
+                half: field("half")?,
+                side: field("side")?,
+                lines: field("lines")?,
+                width: field("width")?,
+                w: None,
+                h: None,
+            }
+        }
+        _ => return Err(bad("oss.hud_take: how.size", "must be a table")),
+    };
+    let row = match t.raw_get::<LuaValue>("row")? {
+        LuaValue::Nil => false,
+        LuaValue::Boolean(b) => b && matches!(slot, Slot::Items | Slot::Weapons),
+        _ => return Err(bad("oss.hud_take: how.row", "must be a boolean")),
+    };
+    Ok(How {
+        draw,
+        place,
+        size,
+        row,
+    })
+}
+
+#[cfg(feature = "lua")]
+/// `oss.hud_panel`'s name: 1 to 32 of `a`-`z`, `0`-`9` and `_`, and not a
+/// slot's name.
+fn panel_name(v: &LuaValue) -> mlua::Result<String> {
+    const RULE: &str = "must be 1 to 32 of a-z, 0-9 and _, and not a slot's name";
+    let LuaValue::String(n) = v else {
+        return Err(bad("oss.hud_panel: the name", RULE));
+    };
+    let n = n.as_bytes();
+    let fine = (1..=32).contains(&n.len())
+        && n.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_');
+    let n = String::from_utf8_lossy(&n).into_owned();
+    if !fine || crate::hud_slots::Slot::from_name(&n).is_some() {
+        return Err(bad("oss.hud_panel: the name", RULE));
+    }
+    Ok(n)
+}
+
+#[cfg(feature = "lua")]
+/// `oss.hud_panel(name, spec)` for the pack `pack`.
+fn panel_spec(pack: &str, name: String, v: &LuaValue) -> mlua::Result<crate::hud_slots::Panel> {
+    const SIZE: (i32, i32) = (8, 1000);
+    let LuaValue::Table(t) = v else {
+        return Err(bad("oss.hud_panel: spec", "must be a table"));
+    };
+    let need = |k: &str| -> mlua::Result<i32> {
+        opt_whole(t, k, &format!("oss.hud_panel: spec.{k}"), SIZE.0, SIZE.1)?
+            .ok_or_else(|| bad(&format!("oss.hud_panel: spec.{k}"), "is required"))
+    };
+    let (w, h) = (need("w")?, need("h")?);
+    let bound = |k: &str, size: i32, min: bool| -> mlua::Result<i32> {
+        let what = format!("oss.hud_panel: spec.{k}");
+        let (lo, hi) = if min { (SIZE.0, size) } else { (size, SIZE.1) };
+        Ok(opt_whole(t, k, &what, lo, hi)?.unwrap_or(size))
+    };
+    let min = (bound("min_w", w, true)?, bound("min_h", h, true)?);
+    let max = (bound("max_w", w, false)?, bound("max_h", h, false)?);
+    let place = match t.raw_get::<LuaValue>("place")? {
+        LuaValue::Nil => return Err(bad("oss.hud_panel: spec.place", "is required")),
+        p => look_place(&p, "oss.hud_panel: spec.place")?,
+    };
+    let boxed = match t.raw_get::<LuaValue>("frame")? {
+        LuaValue::Nil => false,
+        LuaValue::String(f) if &*f.as_bytes() == b"none" => false,
+        LuaValue::String(f) if &*f.as_bytes() == b"box" => true,
+        _ => return Err(bad("oss.hud_panel: spec.frame", "must be none or box")),
+    };
+    Ok(crate::hud_slots::Panel {
+        pack: pack.to_string(),
+        name,
+        w,
+        h,
+        min,
+        max,
+        place,
+        boxed,
+    })
+}
+
+#[cfg(feature = "lua")]
+/// API 2's HUD slots: `oss.hud_take`, `oss.hud_release` and `oss.hud_panel`
+/// (lua-client-api, "HUD slots"), on the board the host joined the pack to.
+fn install_hud_slots(lua: &Lua, oss: &Table, inner: &Rc<RefCell<Inner>>) -> mlua::Result<()> {
+    let board = |inner: &Rc<RefCell<Inner>>| inner.borrow().slots.clone();
+
+    let i = inner.clone();
+    oss.raw_set(
+        "hud_take",
+        lua.create_function(move |lua, (name, how): (LuaValue, LuaValue)| {
+            let LuaValue::String(name) = name else {
+                return Err(mlua::Error::runtime(
+                    "oss.hud_take: the name must be a string",
+                ));
+            };
+            let no = |why: &str| -> mlua::Result<MultiValue> {
+                Ok(MultiValue::from_vec(vec![
+                    LuaValue::Boolean(false),
+                    LuaValue::String(lua.create_string(why)?),
+                ]))
+            };
+            // A panel's name, the pack's own or another's, is not in the
+            // table either.
+            let Some(slot) = crate::hud_slots::Slot::from_name(&name.to_string_lossy()) else {
+                how_checked(&how)?;
+                return no("unknown_slot");
+            };
+            let how = take_how(&how, slot)?;
+            let Some((board, pack)) = board(&i) else {
+                return Ok(MultiValue::from_vec(vec![LuaValue::Boolean(false)]));
+            };
+            let o = board.take(&pack, slot, how);
+            match (o.got, o.why) {
+                (true, _) => Ok(MultiValue::from_vec(vec![LuaValue::Boolean(true)])),
+                (false, Some(why)) => no(why.name()),
+                (false, None) => Ok(MultiValue::from_vec(vec![LuaValue::Boolean(false)])),
+            }
+        })?,
+    )?;
+
+    let i = inner.clone();
+    oss.raw_set(
+        "hud_release",
+        lua.create_function(move |_, name: LuaValue| {
+            let LuaValue::String(name) = name else {
+                return Err(mlua::Error::runtime(
+                    "oss.hud_release: the name must be a string",
+                ));
+            };
+            Ok(board(&i).is_some_and(|(b, pack)| b.release(&pack, &name.to_string_lossy())))
+        })?,
+    )?;
+
+    let i = inner.clone();
+    oss.raw_set(
+        "hud_panel",
+        lua.create_function(move |lua, (name, spec): (LuaValue, LuaValue)| {
+            let name = panel_name(&name)?;
+            let Some((board, pack)) = board(&i) else {
+                // Checked all the same, so an error shows on any client.
+                panel_spec("", name, &spec)?;
+                return Ok(MultiValue::from_vec(vec![LuaValue::Boolean(false)]));
+            };
+            let panel = panel_spec(&pack, name, &spec)?;
+            if board.panel(panel) {
+                Ok(MultiValue::from_vec(vec![LuaValue::Boolean(true)]))
+            } else {
+                Ok(MultiValue::from_vec(vec![
+                    LuaValue::Boolean(false),
+                    LuaValue::String(lua.create_string("too_many")?),
+                ]))
+            }
+        })?,
+    )?;
+    Ok(())
+}
+
+#[cfg(feature = "lua")]
+/// `how` for a name not in the table: still a table or nothing, so a pack
+/// asking for a slot a later version adds makes no error here that it
+/// would not make there.
+fn how_checked(how: &LuaValue) -> mlua::Result<()> {
+    match how {
+        LuaValue::Nil | LuaValue::Table(_) => Ok(()),
+        _ => Err(bad("oss.hud_take: how", "must be a table")),
+    }
+}
+
+#[cfg(feature = "lua")]
 fn end_draw(inner: &Rc<RefCell<Inner>>) {
     inner.borrow_mut().draw = None;
 }
@@ -3469,6 +3793,26 @@ impl Script<ClientApi> {
     /// The host changes the state first.
     pub fn commands_changed(&mut self, now_ms: u64) -> Outcome {
         self.call("on_commands", &[], now_ms)
+    }
+
+    /// Calls `on_hud_slot(name, ev)`: the pack's request for the slot `name`
+    /// got it (`why` `None`) or lost it, and why.
+    pub fn hud_slot(&mut self, name: &str, why: Option<&str>, now_ms: u64) -> Outcome {
+        let (name, why) = (name.to_string(), why.map(String::from));
+        self.call_with("on_hud_slot", now_ms, move |lua| {
+            let ev = lua.create_table()?;
+            match why {
+                None => ev.raw_set("kind", "got")?,
+                Some(why) => {
+                    ev.raw_set("kind", "lost")?;
+                    ev.raw_set("why", why)?;
+                }
+            }
+            Ok(MultiValue::from_vec(vec![
+                LuaValue::String(lua.create_string(&name)?),
+                LuaValue::Table(ev),
+            ]))
+        })
     }
 
     /// Calls `on_tick(dt)`, `dt` in seconds.

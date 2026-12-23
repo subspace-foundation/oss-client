@@ -506,6 +506,10 @@ impl Sandbox {
             return true;
         }
         if self.banner_editor.is_some() || self.hud_edit.open() {
+            // The HUD menu's part rows scroll, a row a notch.
+            if lines != 0.0 {
+                self.hud_menu_scroll(if lines > 0.0 { -1 } else { 1 });
+            }
             return true;
         }
         // With the menu up, the wheel over the log scrolls it, as
@@ -804,6 +808,14 @@ impl Sandbox {
         }
         self.pack_host.set_chat_open(!self.chat.input.is_empty());
         let arena = self.pack_arena_name();
+        let required = self
+            .pack_list
+            .rows
+            .iter()
+            .filter(|r| r.required)
+            .map(|r| r.pack_id.clone())
+            .collect();
+        self.pack_host.set_required(required);
         let out = self.pack_host.tick(
             dt as f64,
             me,
