@@ -101,11 +101,14 @@ Page Down is pressed there: those count from what is shown, and save that.
 `[hud] boxed` (off by default) draws each part of the game's HUD in a box of the game's own
 style: the energy gauge and number, the status lines, the timed effects, the item and weapon
 icons, the radar and the message log. The player list keeps the panel it always has. Each box
-leaves 4 pixels round its part, and the parts are placed at least 4 apart: a part that would
-meet another moves to the nearest clear place, and the message log wraps narrower rather than
-run into the radar. A part with nothing to show (no timed effects, no status line) has no box
-but keeps its place, so nothing jumps when it fills. The kill notice in the middle of the
-screen is not boxed. A part you pin from the HUD menu stays where you put it.
+holds all its part draws (the item counts beside their icons, the clock and map square over the
+radar) with 4 pixels to spare, and the boxes are placed at least 4 apart: a part that would meet
+another moves to the nearest clear place, and the message log wraps narrower rather than run
+into the radar. The log keeps its rows and the help ticker's row, and with the menu up its box
+grows to hold the whole log. A part with nothing to show (no timed effects, no status line) has
+no box but keeps its place, so nothing jumps when it fills. The kill notice in the middle of the
+screen is not boxed. A part you pin from the HUD menu, or a pack places, stays where it is put,
+and the boxes keep clear of it; pack panels the game places keep clear of the boxes.
 
 Flip it from the HUD menu: Esc, then H, then B. With it off the HUD is drawn exactly as before.
 

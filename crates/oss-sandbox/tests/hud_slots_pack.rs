@@ -640,22 +640,31 @@ fn the_hud_panels_example_draws_inside_its_slots() {
         },
         ..Pin::default()
     };
+    // Each layout, and the sizes the score and flags panels take in it.
     let layouts = [
-        ("default", State::default()),
-        ("narrowest", {
-            let mut st = State::default();
-            st.pins.insert(format!("{ID}:score"), sized(96, None));
-            st.pins.insert(format!("{ID}:flags"), sized(96, None));
-            st
-        }),
-        ("widest", {
-            let mut st = State::default();
-            st.pins.insert(format!("{ID}:score"), sized(200, None));
-            st.pins.insert(format!("{ID}:flags"), sized(200, Some(80)));
-            st
-        }),
+        ("default", State::default(), [(112, 36), (112, 50)]),
+        (
+            "narrowest",
+            {
+                let mut st = State::default();
+                st.pins.insert(format!("{ID}:score"), sized(96, None));
+                st.pins.insert(format!("{ID}:flags"), sized(96, None));
+                st
+            },
+            [(96, 36), (96, 50)],
+        ),
+        (
+            "widest",
+            {
+                let mut st = State::default();
+                st.pins.insert(format!("{ID}:score"), sized(200, None));
+                st.pins.insert(format!("{ID}:flags"), sized(200, Some(80)));
+                st
+            },
+            [(200, 36), (200, 80)],
+        ),
     ];
-    for (layout, pins) in layouts {
+    for (layout, pins, sizes) in layouts {
         b.set_view(classic(), &pins);
         let out = p.draw(Layer::Hud, SCREEN, 0);
         out.result.expect("draws");
@@ -672,6 +681,9 @@ fn the_hud_panels_example_draws_inside_its_slots() {
                 (n, v.rect)
             })
             .collect();
+        // The pins took effect: the panels are the sizes asked for.
+        let size = |i: usize| (rects[i].1.w, rects[i].1.h);
+        assert_eq!([size(0), size(1)], sizes, "{layout}: score and flags sizes");
         let mut drawn = Vec::new();
         for e in &out.effects {
             let Effect::Draw { op, .. } = e else { continue };

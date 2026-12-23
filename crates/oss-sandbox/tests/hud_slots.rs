@@ -122,6 +122,7 @@ fn state(v: &Value) -> State {
         pins,
         claims,
         panels,
+        margin: 0,
     }
 }
 
@@ -379,4 +380,46 @@ fn half_width_follows_the_slot() {
     assert_eq!(energy_half_width(&resolve(&c, &s)), 100);
     s.pins.get_mut("energy_bar").unwrap().hidden = true;
     assert_eq!(energy_half_width(&resolve(&c, &s)), 0);
+}
+
+/// A client that draws its own parts in boxes asks for room round them
+/// (`State::margin`): a pack panel the client places keeps that far from
+/// every slot the client still places (#523).
+#[test]
+fn default_panels_keep_the_margin_round_the_client_s_slots() {
+    let file: Value = serde_json::from_str(VECTORS).unwrap();
+    let c = classic(&file["cases"][0]["input"]);
+    let panel = Panel {
+        pack: "p".into(),
+        name: "score".into(),
+        w: 100,
+        h: 40,
+        min: (100, 40),
+        max: (100, 40),
+        place: Place {
+            anchor: Anchor::BR,
+            dx: 0,
+            dy: 0,
+        },
+        boxed: false,
+    };
+    let with = |margin: i32| State {
+        panels: vec![panel.clone()],
+        margin,
+        ..State::default()
+    };
+    let grown = |r: &Rect, m: i32| Rect::new(r.x - m, r.y - m, r.w + 2 * m, r.h + 2 * m);
+    let (plain, kept) = (resolve(&c, &with(0)), resolve(&c, &with(8)));
+    let at = |r: &Resolved| r.panels[0].1.rect;
+    for slot in &kept.slots {
+        if slot.shown && slot.rect.w > 0 && slot.rect.h > 0 {
+            let room = grown(&slot.rect, 8);
+            assert!(
+                !room.overlaps(&at(&kept)),
+                "{:?} clear of {room:?}",
+                at(&kept)
+            );
+        }
+    }
+    assert_ne!(at(&plain), at(&kept), "the margin moved it");
 }

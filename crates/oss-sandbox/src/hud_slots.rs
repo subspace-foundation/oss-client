@@ -310,6 +310,10 @@ pub struct State {
     pub pins: BTreeMap<String, Pin>,
     pub claims: Vec<Claim>,
     pub panels: Vec<Panel>,
+    /// Room kept round each slot the client still places when the client
+    /// places a pack's panel: the frame a client draws round its own parts
+    /// and its gap from others (0 when it draws none).
+    pub margin: i32,
 }
 
 impl Default for State {
@@ -320,6 +324,7 @@ impl Default for State {
             pins: BTreeMap::new(),
             claims: Vec::new(),
             panels: Vec::new(),
+            margin: 0,
         }
     }
 }
@@ -547,7 +552,22 @@ pub fn resolve(c: &Classic, s: &State) -> Resolved {
         slots.push(placed);
     }
 
-    let mut taken: Vec<Rect> = slots.iter().filter(|p| p.shown).map(|p| p.rect).collect();
+    let mut taken: Vec<Rect> = slots
+        .iter()
+        .filter(|p| p.shown)
+        .map(|p| match p.by {
+            By::Classic if s.margin > 0 => {
+                let m = s.margin;
+                Rect::new(
+                    p.rect.x - m,
+                    p.rect.y - m,
+                    p.rect.w + 2 * m,
+                    p.rect.h + 2 * m,
+                )
+            }
+            _ => p.rect,
+        })
+        .collect();
     let mut panels: Vec<Option<Placed>> = vec![None; s.panels.len()];
     // The player's pins first: only kept on screen, never moved.
     for (i, p) in s.panels.iter().enumerate() {

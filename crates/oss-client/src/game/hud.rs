@@ -103,6 +103,19 @@ impl Layout {
         self.slot(slot).map(|p| p.rect)
     }
 
+    /// Whether the slot is the client's: nobody pinned or took it.
+    pub fn classic_owned(&self, slot: Slot) -> bool {
+        self.slot(slot).is_none_or(|p| p.by == By::Classic)
+    }
+
+    /// Whether only Boxed HUD moved the slot: it is the client's, and its
+    /// boxed rect is not its classic one. Its part is drawn as the classic
+    /// one, moved.
+    pub fn boxed_only(&self, slot: Slot) -> bool {
+        let i = slot as usize;
+        self.placed.rects[i] != self.classic.rects[i] && self.classic_owned(slot)
+    }
+
     /// Whether the client draws the part at all: not while it is hidden, nor
     /// while a pack that took it draws it itself.
     pub fn drawn(&self, slot: Slot) -> bool {
@@ -259,6 +272,43 @@ pub fn box_of(r: Rect, pad: i32) -> Rect {
     Rect::new(r.x - pad, r.y - pad, r.w + 2 * pad, r.h + 2 * pad)
 }
 
+/// Where an item's count is drawn beside its icon in the column, from the
+/// icon's top left, and the count's size (an `icondoor` frame).
+const ITEM_COUNT_AT: (f32, f32) = (23.0, 5.0);
+const ITEM_COUNT_SIZE: (i32, i32) = (11, 13);
+
+/// The radar's line, the clock and the map square, for a radar at `radar`
+/// with a line `run` wide: right-aligned to the radar's right edge, 16
+/// above it, or under it where there is no room above (`radar_text_y`).
+pub(super) fn radar_line_rect(radar: Rect, run: i32) -> Rect {
+    let y = radar_text_y(radar.y as f32, radar.h as f32) as i32;
+    Rect::new(radar.x + radar.w - run, y, run, CHAT_LINE as i32)
+}
+
+/// The smallest rect holding both.
+fn union(a: Rect, b: Rect) -> Rect {
+    let (x, y) = (a.x.min(b.x), a.y.min(b.y));
+    let (r, d) = ((a.x + a.w).max(b.x + b.w), (a.y + a.h).max(b.y + b.h));
+    Rect::new(x, y, r - x, d - y)
+}
+
+/// All a part draws with its slot at `rect`: the rect, and what it draws
+/// past it. The item column's counts reach past its right edge (a row
+/// draws them inside each icon), and the radar's line is above or under
+/// it, as wide as `classic` says it is.
+pub(super) fn reach(slot: Slot, rect: Rect, classic: &Classic, row: bool) -> Rect {
+    match slot {
+        Slot::Items if !row => {
+            let w = rect.w.max(ITEM_COUNT_AT.0 as i32 + ITEM_COUNT_SIZE.0);
+            Rect::new(rect.x, rect.y, w, rect.h)
+        }
+        Slot::Radar if rect.w > 0 && rect.h > 0 => {
+            union(rect, radar_line_rect(rect, -classic.radar_text.0))
+        }
+        _ => rect,
+    }
+}
+
 /// Whether two boxes are less than [`BOX_GAP`] apart.
 fn crowd(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w + BOX_GAP
@@ -267,14 +317,20 @@ fn crowd(a: Rect, b: Rect) -> bool {
         && b.y < a.y + a.h + BOX_GAP
 }
 
-/// The classic rects moved where Boxed HUD puts the parts: each part's box
-/// ([`box_of`], [`BOX_PAD`] round it, the player list's own panel) on
-/// screen and at least [`BOX_GAP`] from every other part's. A part with an empty rect (a closed list,
-/// the radar switched off) takes no room, and a part keeps its place
-/// whether or not it has anything to show, so nothing jumps when it fills.
-/// Parts that cannot all be kept clear (a screen too small) keep their
-/// places on screen and may meet.
-pub fn boxed(classic: &Classic) -> Classic {
+/// The classic rects moved where Boxed HUD puts the parts the client
+/// places: each part's box ([`box_of`], [`BOX_PAD`] round all it draws,
+/// [`reach`]; the player list's own panel) on screen and at least
+/// [`BOX_GAP`] from every other part's box, and from every part the player
+/// pinned or a pack placed, and every panel the player pinned, where
+/// `state` puts them. Those keep their places, and a part placed elsewhere
+/// reserves nothing where the client would have put it. Pack panels the
+/// client places are placed after, clear of the boxes
+/// (`State::margin`). A part with an empty rect (a closed list, the radar
+/// switched off) takes no room, and a part keeps its place whether or not
+/// it has anything to show, so nothing jumps when it fills. Parts that
+/// cannot all be kept clear (a screen too small) keep their places on
+/// screen and may meet.
+pub fn boxed(classic: &Classic, state: &State) -> Classic {
     let (sw, sh) = classic.screen;
     let on_screen = |b: Rect| {
         let x = b.x.min(sw - b.w).max(0);
@@ -305,15 +361,29 @@ pub fn boxed(classic: &Classic) -> Classic {
                 (dx + dy, dx, (c.y - b.y).signum() == -dir)
             })
     };
+    let now = resolve(classic, state);
+    let mut taken: Vec<Rect> = now
+        .slots
+        .iter()
+        .filter(|p| p.shown && p.by != By::Classic)
+        .map(|p| p.rect)
+        .chain(
+            now.panels
+                .iter()
+                .filter(|(_, p)| p.shown && p.by == By::Player)
+                .map(|(_, p)| p.rect),
+        )
+        .filter(|r| r.w > 0 && r.h > 0)
+        .collect();
     let mut out = *classic;
-    let mut taken: Vec<Rect> = Vec::new();
     for (slot, dir) in BOXED {
         let r = classic.rects[slot as usize];
-        if r.w <= 0 || r.h <= 0 {
+        if r.w <= 0 || r.h <= 0 || now.slots[slot as usize].by != By::Classic {
             continue;
         }
         let pad = box_pad(slot);
-        let mut home = on_screen(box_of(r, pad));
+        let wide = box_of(reach(slot, r, classic, false), pad);
+        let mut home = on_screen(wide);
         if slot == Slot::Chat {
             // The log wraps to its width: rather than leave its edge, it
             // stops short of a box beside it (the radar's), keeping room
@@ -327,7 +397,10 @@ pub fn boxed(classic: &Classic) -> Classic {
         }
         let b = clear(home, dir, &taken).unwrap_or(home);
         taken.push(b);
-        out.rects[slot as usize] = Rect::new(b.x + pad, b.y + pad, b.w - 2 * pad, r.h);
+        // The part moves with its box; the log is narrowed by as much as
+        // its box was.
+        let (dx, dy) = (b.x - wide.x, b.y - wide.y);
+        out.rects[slot as usize] = Rect::new(r.x + dx, r.y + dy, r.w - (wide.w - b.w), r.h);
     }
     out
 }
@@ -356,7 +429,7 @@ fn has_content(s: &Sandbox, slot: Slot) -> bool {
                 || s.is_replay()
                 || s.crown_time_left().is_some()
         }
-        Slot::Radar => radar_shown(s),
+        Slot::Radar => radar_shown(s) && !s.big_radar,
         Slot::StatBox => s.statbox_rect.is_some(),
         Slot::Chat => s.log_shown() && !s.chat.lines_with_banners(80, 1, false).is_empty(),
         Slot::CentreNote => false,
@@ -364,33 +437,50 @@ fn has_content(s: &Sandbox, slot: Slot) -> bool {
 }
 
 /// Boxed HUD: the client's box under each part of its HUD that it draws
-/// and that has something to show, beneath the part, as a pack panel's
-/// `frame = "box"`. The player list draws its own.
+/// and that has something to show, beneath the part, round all it draws,
+/// as a pack panel's `frame = "box"`. The player list draws its own panel,
+/// and the log its box as it lays out its rows while only the boxes moved
+/// it (`Sandbox::draw_log`), as the menu shows more of it.
 pub fn draw_boxes(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
     if !s.hud.boxed {
         return;
     }
+    let layout = &s.hud_layout;
     for (slot, _) in BOXED {
-        if box_pad(slot) == 0 {
+        if box_pad(slot) == 0 || (slot == Slot::Chat && layout.boxed_only(slot)) {
             continue;
         }
-        let Some(rect) = s.hud_layout.rect(slot) else {
+        let Some(rect) = layout.rect(slot) else {
             continue;
         };
-        if rect.w <= 0 || rect.h <= 0 || !s.hud_layout.drawn(slot) || !has_content(s, slot) {
+        if rect.w <= 0 || rect.h <= 0 || !layout.drawn(slot) || !has_content(s, slot) {
             continue;
         }
-        // `panel` draws its border plies 1 to 3 outside the rect it is
-        // given: inset by 3, the outermost is on the box's edge.
-        let b = box_of(rect, BOX_PAD);
-        c.panel(
-            r,
-            b.x as f32 + 3.0,
-            b.y as f32 + 3.0,
-            (b.w - 6).max(0) as f32,
-            (b.h - 6).max(0) as f32,
-        );
+        let all = reach(slot, rect, &layout.placed, layout.row(slot));
+        draw_box(c, r, box_of(all, BOX_PAD));
     }
+}
+
+/// A box of the game's own panel style with its outermost border on `b`'s
+/// edge.
+pub fn draw_box(c: &Canvas, r: &mut Renderer, b: Rect) {
+    // `panel` draws its border plies 1 to 3 outside the rect it is given:
+    // inset by 3, the outermost is on the box's edge.
+    c.panel(
+        r,
+        b.x as f32 + 3.0,
+        b.y as f32 + 3.0,
+        (b.w - 6).max(0) as f32,
+        (b.h - 6).max(0) as f32,
+    );
+}
+
+/// The log's box while only Boxed HUD moved it: its slot `m`, and up to
+/// `top`, its top row, where the menu shows more of the log than the slot
+/// holds.
+pub(super) fn log_box(m: Rect, top: f32) -> Rect {
+    let top = (top.floor() as i32).min(m.y);
+    box_of(Rect::new(m.x, top, m.w, m.y + m.h - top), BOX_PAD)
 }
 
 /// Where the client draws each HUD part this frame with nothing moved.
@@ -785,9 +875,11 @@ fn statbox_right(s: &Sandbox) -> f32 {
 const GAUGE_H: f32 = 28.0;
 
 /// Whether the energy bar is the player's or a pack's rather than the
-/// client's: pinned now, or moved when it was last laid out.
+/// client's: pinned now, or placed by someone when it was last laid out.
+/// A gauge only Boxed HUD moved is still the client's, and gives way to
+/// the player list as the classic one does.
 fn bar_pinned(s: &Sandbox) -> bool {
-    s.hud.pins.contains_key(Slot::EnergyBar.name()) || s.hud_layout.moved(Slot::EnergyBar).is_some()
+    s.hud.pins.contains_key(Slot::EnergyBar.name()) || !s.hud_layout.classic_owned(Slot::EnergyBar)
 }
 
 /// The player list's box where it was last drawn, `(x, y, w, h)`: moved with
@@ -1054,7 +1146,7 @@ fn draw_items(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
                 if count > 1 && a.icondoor.w > 0 {
                     // Beside the icon in the column; in a row, where the next
                     // icon is 25 along, inside its own bottom-right corner.
-                    let (tx, ty) = if row { (15.0, 11.0) } else { (23.0, 5.0) };
+                    let (tx, ty) = if row { (15.0, 11.0) } else { ITEM_COUNT_AT };
                     c.ui(
                         r,
                         a.icondoor.frame(11, 13, count.min(10) as u32),
@@ -2426,31 +2518,60 @@ mod tests {
         assert_eq!(bomb_icon(&s), Some(29));
     }
 
-    /// Boxed HUD (#523): at 1920x1080 and 1280x720, with the player list
-    /// closed and open (a long one), every boxed part's box is on screen
-    /// and at least the gap from every other's, each part keeps its size,
-    /// and the kill notice stays where it was.
+    /// The classic slots at `size` with the player list at `list`, from
+    /// art with a gauge (the default art has none), and Boxed HUD's rects
+    /// from them for `state`: the second frame, as the client lays out
+    /// each from the one before.
+    fn boxed_at(
+        size: (u32, u32),
+        list: Option<(f32, f32, f32, f32)>,
+        state: &State,
+    ) -> (Classic, Classic) {
+        let mut art = crate::game::art::Art::default();
+        art.gradient.w = 1;
+        art.hlthbar.w = 1;
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        s.art.gradient.w = 1;
+        s.art.hlthbar.w = 1;
+        s.hud.boxed = true;
+        s.statbox_rect = list;
+        s.statbox_corner = list.map_or((0.0, 0.0), |(x, y, w, h)| (x + w, y + h));
+        s.hud.pins = state.pins.clone();
+        let c = Canvas::new(&art, TextureId::for_test(0), size, 1, (0.0, 0.0));
+        for _ in 0..2 {
+            let (classic, _) = s.classic_hud(&c);
+            s.lay_out_hud(classic);
+        }
+        let placed = s.hud_layout.placed;
+        assert_eq!(placed, boxed(&s.hud_layout.classic, state));
+        (s.hud_layout.classic, placed)
+    }
+
+    /// Boxed HUD (#523): at 1920x1080, 1280x720 and 1024x768, with the
+    /// player list closed, long, wide enough to squeeze the gauge, and
+    /// across the whole screen, every boxed
+    /// part's box holds all it draws (the item counts beside the column, the
+    /// radar's line), is on screen and at least the gap from every other,
+    /// each part keeps its size (the log may only narrow), the gauge stays
+    /// at the top and centred, giving way to the list as the classic one
+    /// does, and the
+    /// kill notice stays where it was.
     #[test]
     fn boxed_parts_never_meet() {
-        let art = crate::game::art::Art::default();
-        let s = crate::game::sandbox::Sandbox::for_test();
-        for size in [(1920, 1080), (1280, 720)] {
-            let c = Canvas::new(&art, TextureId::for_test(0), size, 1, (0.0, 0.0));
-            for list in [None, Some((0.0, 0.0, 200.0, 420.0))] {
-                let (mut classic, chat_top) = s.classic_hud(&c);
-                // The test's art has no gauge: give it the widest bar.
-                let centre = size.0 as i32 / 2;
-                classic.rects[Slot::EnergyBar as usize] = Rect::new(centre - 150, 0, 300, 28);
-                if let Some((x, y, w, h)) = list {
-                    classic.rects[Slot::StatBox as usize] = whole(x, y, w, h);
-                }
-                assert!(chat_top > 0.0);
-                let boxed = boxed(&classic);
+        for size in [(1920, 1080), (1280, 720), (1024, 768)] {
+            let lists = [
+                None,
+                Some((0.0, 0.0, 200.0, 420.0)),
+                // Wide enough that the gauge gives way to it.
+                Some((0.0, 0.0, size.0 as f32 / 2.0 - 150.0, 300.0)),
+                Some((0.0, 0.0, size.0 as f32, 260.0)),
+            ];
+            for list in lists {
+                let (classic, boxed) = boxed_at(size, list, &State::default());
                 let (sw, sh) = classic.screen;
                 let mut boxes = Vec::new();
                 for (slot, _) in BOXED {
                     let (was, now) = (classic.rects[slot as usize], boxed.rects[slot as usize]);
-                    // The log may be narrowed to clear the radar.
                     let w = if slot == Slot::Chat {
                         was.w.min(now.w)
                     } else {
@@ -2460,7 +2581,7 @@ mod tests {
                     if now.w == 0 || now.h == 0 {
                         continue;
                     }
-                    let b = box_of(now, box_pad(slot));
+                    let b = box_of(reach(slot, now, &boxed, false), box_pad(slot));
                     let on = b.x >= 0 && b.y >= 0 && b.x + b.w <= sw && b.y + b.h <= sh;
                     assert!(on, "{size:?} {list:?}: {slot:?} box {b:?} is on screen");
                     boxes.push((slot, b));
@@ -2474,6 +2595,48 @@ mod tests {
                         );
                     }
                 }
+                let inside = |r: Rect, b: Rect| {
+                    r.x >= b.x && r.y >= b.y && r.x + r.w <= b.x + b.w && r.y + r.h <= b.y + b.h
+                };
+                let box_for = |slot: Slot| boxes.iter().find(|(s, _)| *s == slot).map(|(_, b)| *b);
+                // Each item's count, where `draw_items` puts it.
+                let items = boxed.rects[Slot::Items as usize];
+                let item_box = box_for(Slot::Items).expect("the items are boxed");
+                for k in 0..ITEM_ICONS as i32 {
+                    let (cx, cy) = ITEM_COUNT_AT;
+                    let count = Rect::new(
+                        items.x + cx as i32,
+                        items.y + cy as i32 + k * ICON_PITCH as i32,
+                        ITEM_COUNT_SIZE.0,
+                        ITEM_COUNT_SIZE.1,
+                    );
+                    assert!(
+                        inside(count, item_box),
+                        "{size:?} {list:?}: count {count:?} in {item_box:?}"
+                    );
+                }
+                // The radar's line, as `draw_radar` puts it: right-aligned to
+                // the radar's right edge, 16 above.
+                let radar = boxed.rects[Slot::Radar as usize];
+                let run = -boxed.radar_text.0;
+                let line = Rect::new(radar.x + radar.w - run, radar.y - 16, run, 12);
+                let radar_box = box_for(Slot::Radar).expect("the radar is boxed");
+                assert!(
+                    inside(line, radar_box),
+                    "{size:?} {list:?}: {line:?} in {radar_box:?}"
+                );
+                // The gauge stays on the top rows, beside the list.
+                let bar = boxed.rects[Slot::EnergyBar as usize];
+                if bar.w > 0 {
+                    assert_eq!(bar.y, BOX_PAD, "{size:?} {list:?}: the gauge at the top");
+                    let centre = size.0 as i32 / 2;
+                    assert_eq!(bar.x + bar.w / 2, centre, "{size:?} {list:?}: centred");
+                } else {
+                    assert!(
+                        list.is_some_and(|l| l.2 > size.0 as f32 / 2.0),
+                        "{size:?}: a gauge"
+                    );
+                }
                 let note = Slot::CentreNote as usize;
                 assert_eq!(
                     boxed.rects[note], classic.rects[note],
@@ -2483,9 +2646,53 @@ mod tests {
         }
     }
 
+    /// Parts the player pinned keep their places, and the boxes keep clear
+    /// of them, where they are and not where the client would have put
+    /// them: a radar pinned to the left middle, over the item column's
+    /// place, moves the items, and the log beside the radar's old place
+    /// is no longer narrowed for it.
+    #[test]
+    fn boxed_parts_keep_clear_of_pinned_parts() {
+        let mut state = State::default();
+        let pin = crate::config::parse_pin("at=ml,0,0").unwrap();
+        state.pins.insert("radar".into(), pin);
+        let (classic, boxed) = boxed_at((1280, 720), None, &state);
+        let radar = resolve(&boxed, &state).slots[Slot::Radar as usize].rect;
+        assert_eq!(radar.x, 0, "pinned where the player put it");
+        assert_eq!(
+            boxed.rects[Slot::Radar as usize],
+            classic.rects[Slot::Radar as usize]
+        );
+        for (slot, _) in BOXED {
+            let r = boxed.rects[slot as usize];
+            if slot == Slot::Radar || r.w == 0 || r.h == 0 {
+                continue;
+            }
+            let b = box_of(reach(slot, r, &boxed, false), box_pad(slot));
+            assert!(
+                !crowd(b, radar),
+                "{slot:?} {b:?} clear of the pinned radar {radar:?}"
+            );
+        }
+        let chat = |c: &Classic| c.rects[Slot::Chat as usize].w;
+        assert_eq!(
+            chat(&boxed),
+            chat(&classic),
+            "nothing beside the log to narrow it"
+        );
+        let (_, unpinned) = boxed_at((1280, 720), None, &State::default());
+        let items = |c: &Classic| c.rects[Slot::Items as usize];
+        assert_ne!(
+            items(&boxed),
+            items(&unpinned),
+            "the items moved for the radar"
+        );
+    }
+
     /// With Boxed HUD off the slots are laid out from the classic rects and
     /// no part is moved; on, the client's own slots are the boxed rects,
-    /// moved parts are drawn where they were moved, and a pin still wins.
+    /// moved parts are drawn where they were moved, the gauge is still the
+    /// client's, and a pin still wins.
     #[test]
     fn boxed_hud_moves_only_the_client_s_own_slots() {
         let art = crate::game::art::Art::default();
@@ -2495,26 +2702,23 @@ mod tests {
         s.lay_out_hud(classic);
         assert_eq!(s.hud_layout.placed, classic);
         assert!(Slot::ALL.iter().all(|&p| s.hud_layout.moved(p).is_none()));
+        assert!(Slot::ALL.iter().all(|&p| !s.hud_layout.boxed_only(p)));
 
         s.hud.boxed = true;
         s.lay_out_hud(classic);
-        let boxed = boxed(&classic);
-        assert_eq!(s.hud_layout.placed, boxed);
+        assert_eq!(s.hud_layout.placed, boxed(&classic, &s.hud_state()));
         // The chat log is at the screen's left edge and bottom: its box moves
         // it in by the padding.
         let chat = s.hud_layout.moved(Slot::Chat).expect("the log moves in");
         let was = classic.rects[Slot::Chat as usize];
-        assert_eq!(
-            (chat.x, chat.y + chat.h),
-            (was.x + BOX_PAD, classic.screen.1 - BOX_PAD)
-        );
-        assert_eq!(
-            s.hud_layout.offset(Slot::Chat),
-            ((chat.x - was.x) as f32, (chat.y - was.y) as f32)
-        );
+        let bottom = classic.screen.1 - BOX_PAD;
+        assert_eq!((chat.x, chat.y + chat.h), (was.x + BOX_PAD, bottom));
+        let moved = ((chat.x - was.x) as f32, (chat.y - was.y) as f32);
+        assert_eq!(s.hud_layout.offset(Slot::Chat), moved);
+        assert!(s.hud_layout.boxed_only(Slot::Chat));
+        assert!(s.hud_layout.classic_owned(Slot::EnergyBar) && !bar_pinned(&s));
         // A part the boxes leave where it was is drawn as classic.
-        let note = Slot::CentreNote;
-        assert!(s.hud_layout.moved(note).is_none());
+        assert!(s.hud_layout.moved(Slot::CentreNote).is_none());
 
         s.hud.pins.insert(
             "radar".into(),
@@ -2523,5 +2727,6 @@ mod tests {
         s.lay_out_hud(classic);
         let radar = s.hud_layout.moved(Slot::Radar).expect("pinned");
         assert_eq!((radar.x, radar.y), (0, 0), "the pin wins over the box");
+        assert!(!s.hud_layout.boxed_only(Slot::Radar));
     }
 }
