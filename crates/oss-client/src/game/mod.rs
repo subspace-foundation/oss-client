@@ -6,6 +6,7 @@ pub mod art;
 pub mod balls;
 pub mod banner;
 pub mod banner_editor;
+pub mod banner_front;
 pub mod banner_profile;
 pub mod banner_seq;
 pub mod chat;

@@ -445,6 +445,12 @@ struct App {
     gilrs: Option<gilrs::Gilrs>,
     /// The settings window, while it is open over whichever screen opened it.
     settings: Option<SettingsUi>,
+    /// The banner editor, while it is open over the start-up screen.
+    front_banner: Option<crate::game::banner_front::FrontBanner>,
+    /// Your banner while it is newer than its file (none could be written):
+    /// each game started from here sends it (see
+    /// [`crate::game::banner_front::hand_banner`]).
+    banner_held: Option<crate::game::banner_seq::Sequence>,
     error: Option<String>,
     /// How far through [`Options::press`] the clock has got.
     pressed: usize,
@@ -589,6 +595,8 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
         input,
         gilrs,
         settings: None,
+        front_banner: None,
+        banner_held: None,
         error: None,
         pressed: 0,
         pointed: 0,
@@ -869,8 +877,11 @@ impl App {
                         s.lighting_caps = self.options.lighting;
                         s.display = self.options.display;
                         s.hud = self.options.saved.hud.clone();
-                        s.banner_file = self.options.banner.clone();
-                        s.banner_hold = self.options.banner_hold;
+                        crate::game::banner_front::hand_banner(
+                            &self.options,
+                            self.banner_held.as_ref(),
+                            &mut s,
+                        );
                         Screen::Game(Box::new(s))
                     }
                     Err(e) => return self.fail(event_loop, e),
@@ -1376,9 +1387,44 @@ impl App {
                     crate::game::remember::forget(&store, who);
                 }
             }
-            // While the options are up they have the keyboard; the screen underneath
-            // would otherwise take every character into whichever field has focus.
-            let strokes = if self.settings.is_some() {
+            // The banner editor, while it is open, has the keyboard and the
+            // pointer, as the settings window does: nothing reaches the form.
+            let released = std::mem::take(&mut self.released);
+            let right = (
+                std::mem::take(&mut self.right_clicked),
+                std::mem::take(&mut self.right_released),
+            );
+            if self.settings.is_none()
+                && let Some(front) = self.front_banner.as_mut()
+            {
+                let strokes = self.input.take_strokes();
+                self.input.take_edges();
+                let ed = &mut front.editor;
+                let mut action = ed.input(&strokes, self.input.shift(), self.input.ctrl());
+                if let Some((x, y)) = cursor {
+                    if std::mem::take(&mut self.clicked) {
+                        let pressed = ed.pointer_down(x, y, false);
+                        if pressed != crate::game::banner_editor::Action::None {
+                            action = pressed;
+                        }
+                    }
+                    if right.0 {
+                        ed.pointer_down(x, y, true);
+                    }
+                    ed.pointer_move(x, y);
+                }
+                if released || right.1 {
+                    ed.pointer_up();
+                }
+                self.clicked = false;
+                if front.act(action, &mut self.options, &mut self.banner_held) {
+                    self.front_banner = None;
+                }
+            }
+            // While the options or the banner editor are up they have the
+            // keyboard; the screen underneath would otherwise take every
+            // character into whichever field has focus.
+            let strokes = if self.settings.is_some() || self.front_banner.is_some() {
                 self.input.drop_strokes();
                 Vec::new()
             } else {
@@ -1439,6 +1485,7 @@ impl App {
                     | Some(Spot::Quit)
                     | Some(Spot::Options)
                     | Some(Spot::Sandbox)
+                    | Some(Spot::Banner)
                     | None => {}
                 }
             }
@@ -1450,6 +1497,7 @@ impl App {
                 Some(Spot::Quit) => Some(Choice::Quit),
                 Some(Spot::Options) => Some(Choice::Options),
                 Some(Spot::Sandbox) => Some(Choice::Sandbox),
+                Some(Spot::Banner) => Some(Choice::Banner),
                 Some(Spot::RefreshZones) => Some(Choice::RefreshZones),
                 Some(Spot::Track) => Some(Choice::SwitchTrack),
                 _ => ls.login.input(&strokes, self.input.shift()),
@@ -1514,6 +1562,18 @@ impl App {
                 Some(Choice::Options) => {
                     self.settings = Some(SettingsUi::new(current_config(&self.options)));
                 }
+                Some(Choice::Banner) => match ls.art.banner_palette.as_deref() {
+                    Some(palette) => {
+                        self.front_banner = Some(crate::game::banner_front::FrontBanner::open(
+                            palette,
+                            &self.options,
+                            self.banner_held.as_ref(),
+                        ));
+                    }
+                    None => {
+                        ls.login.error = Some(crate::game::banner_front::NO_PALETTE.into());
+                    }
+                },
                 Some(Choice::SwitchTrack) => self.music_switch = true,
                 Some(Choice::RefreshZones) => {
                     // Keeps the zones on screen while the directories are asked
@@ -1543,8 +1603,11 @@ impl App {
                             s.lighting_caps = self.options.lighting;
                             s.display = self.options.display;
                             s.hud = self.options.saved.hud.clone();
-                            s.banner_file = self.options.banner.clone();
-                            s.banner_hold = self.options.banner_hold;
+                            crate::game::banner_front::hand_banner(
+                                &self.options,
+                                self.banner_held.as_ref(),
+                                &mut s,
+                            );
                             run.screen = Screen::Game(Box::new(s));
                         }
                         Err(e) => return self.fail(event_loop, e),
@@ -1741,8 +1804,11 @@ impl App {
                     s.lighting_caps = self.options.lighting;
                     s.display = self.options.display;
                     s.hud = self.options.saved.hud.clone();
-                    s.banner_file = self.options.banner.clone();
-                    s.banner_hold = self.options.banner_hold;
+                    crate::game::banner_front::hand_banner(
+                        &self.options,
+                        self.banner_held.as_ref(),
+                        &mut s,
+                    );
                     run.screen = Screen::Game(Box::new(s));
                     run.lettering.release(&mut run.renderer);
                     // In: the page can take its loading screen down.
@@ -1809,7 +1875,9 @@ impl App {
                     let mut idle = InputState::new(Default::default());
                     game.update(&mut idle);
                 }
-                if settle_display(&mut self.options, game) {
+                let leaving = settle_display(&mut self.options, game);
+                self.banner_held = game.unsaved_banner();
+                if leaving {
                     game.disconnect();
                     // In a browser the page around the game is its front end:
                     // the run ends and the page takes over (`ossGameEnded`).
@@ -1871,6 +1939,15 @@ impl App {
                     canvas: &c,
                 };
                 run.lobby.draw(&mut run.renderer, &view, &mut ls.spots);
+                if let Some(front) = self.front_banner.as_mut() {
+                    let t_ms = run.started.elapsed().as_millis() as u64;
+                    let animate =
+                        crate::game::banner_seq::PlayerOptions::from_display(&self.options.display)
+                            .animate;
+                    front
+                        .editor
+                        .draw(&c, &mut run.renderer, cursor, t_ms, animate);
+                }
                 if let Some((intro, since)) = run.intro.as_mut() {
                     intro.draw(&mut run.renderer, &c, since.elapsed().as_secs_f32());
                 }
@@ -2003,6 +2080,12 @@ fn current_config(o: &Options) -> crate::config::Config {
 fn save_display(options: &mut Options, display: crate::config::Display) -> Result<(), String> {
     options.display = display;
     options.saved.display = display;
+    write_settings(options)
+}
+
+/// Writes the settings file (or the browser's store) from
+/// [`Options::saved`]. The error says why it couldn't be.
+pub(crate) fn write_settings(options: &Options) -> Result<(), String> {
     let text = options.saved.to_text(&options.supplied.mechanisms);
     if let Some(path) = &options.settings_path {
         return std::fs::write(path, text).map_err(|e| {

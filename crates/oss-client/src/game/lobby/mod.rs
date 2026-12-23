@@ -100,11 +100,12 @@ pub const ROWS: usize = 5;
 
 /// The rail's entries: what each says, what it does, and the key that does the
 /// same.
-const NAV: [(&str, Option<Spot>, &str); 6] = [
+const NAV: [(&str, Option<Spot>, &str); 7] = [
     ("Zones", Some(Spot::Field(Field::Zones)), ""),
     ("Refresh zones", Some(Spot::RefreshZones), "F3"),
     ("Practice offline", Some(Spot::Sandbox), "F5"),
     ("Settings", Some(Spot::Options), "F2"),
+    ("Banner", Some(Spot::Banner), "F6"),
     // Shown as coming, as the approved design has it; it does nothing yet.
     ("Creator suite", None, ""),
     ("Quit", Some(Spot::Quit), "Esc"),

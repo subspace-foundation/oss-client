@@ -90,6 +90,8 @@ pub enum Choice {
     Sandbox,
     /// Open the settings, which is what Continuum's `options` button does.
     Options,
+    /// Open the banner editor.
+    Banner,
     /// Ask the directory servers again.
     RefreshZones,
     /// Switch the front end between the music and the shipyard ambience.
@@ -604,6 +606,7 @@ impl Login {
                 Some(KeyCode::F3) => return Some(Choice::RefreshZones),
                 Some(KeyCode::F4) => return Some(Choice::SwitchTrack),
                 Some(KeyCode::F5) => return Some(Choice::Sandbox),
+                Some(KeyCode::F6) => return Some(Choice::Banner),
                 Some(KeyCode::Enter | KeyCode::NumpadEnter) => return self.submit(),
                 _ => {}
             }
