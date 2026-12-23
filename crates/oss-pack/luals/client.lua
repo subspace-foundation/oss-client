@@ -444,11 +444,6 @@ function oss.hud_panel(name, spec) end
 ---| "freq" # a message from another frequency to the player's
 ---| "arena" # a message from the zone to the whole arena
 
--- Drawing -------------------------------------------------------------------
-
---- A drawing context: HUD units in `on_draw_hud`, world pixels in
---- `on_draw_world`. Valid only during the hook it was passed to. At most 1000
---- drawing calls per hook call.
 -- HUD slots -----------------------------------------------------------------
 
 --- A place on the HUD, as a look anchor.
@@ -514,6 +509,11 @@ function oss.hud_panel(name, spec) end
 ---| "earlier" # a pack that loads earlier
 ---| "zone_rule" # nobody: the zone's HUD_POLICY keeps packs off it
 
+-- Drawing -------------------------------------------------------------------
+
+--- A drawing context: HUD units in `on_draw_hud`, world pixels in
+--- `on_draw_world`. Valid only during the hook it was passed to. At most 1000
+--- drawing calls per hook call.
 ---@class oss.Draw
 ---@field width number the HUD's size in HUD units
 ---@field height number the HUD's size in HUD units
