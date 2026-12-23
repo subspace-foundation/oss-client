@@ -43,6 +43,8 @@ use scripts::LOCAL_PACK_IDX;
 pub(crate) use scripts::flags_hidden;
 
 mod arena_settings_panel;
+mod banner_editor_panel;
+pub use banner_editor_panel::OWN_BANNER_FILE;
 mod arenas;
 mod clock;
 mod commands;
@@ -181,6 +183,8 @@ pub struct Sandbox {
     pack_list: PackList,
     /// The arena settings window (`?quickfix`), while it is up.
     arena_settings: Option<crate::game::arena_settings::ArenaSettingsUi>,
+    /// The banner editor (Esc+B), while it is up.
+    banner_editor: Option<crate::game::banner_editor::BannerEditor>,
     /// The last `?quickfix` or `?getsettings` line sent, which the window
     /// sends again to reload.
     settings_query: String,
@@ -239,6 +243,9 @@ pub struct Sandbox {
     pub(super) banners: banner_seq::Banners,
     /// Your own sequence, from `[profile] banner` and `banner_hold`, once read.
     pub(super) own_banner: Option<banner_seq::Sequence>,
+    /// A banner saved in the editor, for the app to keep in the settings
+    /// folder ([`Sandbox::write_own_banner`]) and in `[profile]`.
+    pub banner_to_save: Option<banner_seq::Sequence>,
     /// How long each frame of your banner shows, in 10 ms units
     /// (`[profile] banner_hold`).
     pub banner_hold: u8,
@@ -682,6 +689,7 @@ impl Sandbox {
             pack_reserved: packs::always_reserved(),
             pack_list: PackList::default(),
             arena_settings: None,
+            banner_editor: None,
             settings_query: String::new(),
             pointer_at: None,
             pack_pending: Vec::new(),
@@ -720,6 +728,7 @@ impl Sandbox {
             banner_due: false,
             banners: banner_seq::Banners::default(),
             own_banner: None,
+            banner_to_save: None,
             banner_hold: banner_seq::DEFAULT_HOLD,
             pack_banners: std::collections::HashMap::new(),
             own_seq_wait: false,
@@ -1163,8 +1172,7 @@ impl Sandbox {
             .banner_palette
             .as_deref()
             .ok_or("The game's colours (tiles.bm2) are missing, so no banner can be made")?;
-        let img = banner::read_file(path)?;
-        let frames = banner::frames_from_image(&img, palette)?;
+        let own = super::banner_profile::load(path, palette, self.banner_hold)?;
         let net = self
             .net
             .as_mut()
@@ -1177,9 +1185,9 @@ impl Sandbox {
             self.own_seq_wait = true;
         } else {
             // Frame 0 is the classic banner, which every zone takes.
-            net.session.set_banner(&frames[0]);
+            net.session.set_banner(&own.frames[0]);
         }
-        self.own_banner = banner_seq::Sequence::new(self.banner_hold, frames);
+        self.own_banner = Some(own);
         Ok(())
     }
 
@@ -1810,6 +1818,11 @@ impl Sandbox {
             edges.clear();
             return;
         }
+        if self.banner_editor.is_some() {
+            self.banner_editor_input(strokes, shift, ctrl);
+            edges.clear();
+            return;
+        }
         if self.help_open {
             self.help_input(strokes);
             edges.clear();
@@ -2109,11 +2122,13 @@ impl Sandbox {
         self.chat.complete_name(&refs, &commands);
     }
 
-    /// Whether the player is typing: the chat line has something on it, or a
-    /// pack's text field has focus. Keys that type are then the line's or the
-    /// field's, not the game's.
+    /// Whether the player is typing: the chat line has something on it, a
+    /// pack's text field has focus, or the banner editor is up. Keys that
+    /// type are then the line's, the field's or the editor's, not the game's.
     fn typing(&self) -> bool {
-        !self.chat.input.is_empty() || self.pack_host.field_focused()
+        !self.chat.input.is_empty()
+            || self.pack_host.field_focused()
+            || self.banner_editor.is_some()
     }
 
     /// Whether `key` would fire a macro, and so belongs to the game rather than to
@@ -3977,6 +3992,7 @@ impl Sandbox {
             self.draw_packs_panel(&ui, r);
         }
         self.draw_arena_settings(&ui, r);
+        self.draw_banner_editor(&ui, r);
         if self.help_open {
             self.draw_help(&ui, r);
         }

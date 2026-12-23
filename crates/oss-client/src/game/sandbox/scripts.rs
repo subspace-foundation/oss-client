@@ -485,6 +485,9 @@ impl Sandbox {
             self.arena_settings_wheel(lines);
             return true;
         }
+        if self.banner_editor.is_some() {
+            return true;
+        }
         // With the menu up, the wheel over the log scrolls it, as
         // Ctrl+PgUp/PgDn do (ours; Continuum cannot scroll).
         if self.menu && lines != 0.0 && self.log_spot.is_some_and(|spot| spot.holds(x, y)) {
@@ -495,14 +498,15 @@ impl Sandbox {
     }
 
     /// Whether one of the client's own menus or pages is up: the menu, help,
-    /// the pack list, the news or the arena settings. They take the keyboard
-    /// and the wheel back from packs.
+    /// the pack list, the news, the arena settings or the banner editor. They
+    /// take the keyboard and the wheel back from packs.
     pub(super) fn client_menu_open(&self) -> bool {
         self.menu
             || self.help_open
             || self.pack_list.open
             || self.news_open
             || self.arena_settings.is_some()
+            || self.banner_editor.is_some()
     }
 
     /// A click the client took for itself (the arena list, a link) ends a

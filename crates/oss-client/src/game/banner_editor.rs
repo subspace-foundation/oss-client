@@ -437,31 +437,37 @@ impl BannerEditor {
     }
 
     /// The picked frame, counting from 0.
+    #[cfg(test)]
     pub fn current(&self) -> usize {
         self.current
     }
 
     /// The picked palette index.
+    #[cfg(test)]
     pub fn colour(&self) -> u8 {
         self.colour
     }
 
     /// The hold, in 10 ms units.
+    #[cfg(test)]
     pub fn hold(&self) -> u8 {
         self.hold
     }
 
     /// Whether the previous frame shows beneath this one.
+    #[cfg(test)]
     pub fn onion(&self) -> bool {
         self.onion
     }
 
     /// The last message shown, if any.
+    #[cfg(test)]
     pub fn status(&self) -> Option<&str> {
         self.status.as_ref().map(|(s, _)| s.as_str())
     }
 
     /// The most frames this zone takes.
+    #[cfg(test)]
     pub fn max_frames(&self) -> usize {
         self.max_frames
     }
@@ -484,6 +490,7 @@ impl BannerEditor {
     }
 
     /// The last layout drawn (or set by [`BannerEditor::lay_out`]).
+    #[cfg(test)]
     pub fn layout(&self) -> &Layout {
         &self.layout
     }

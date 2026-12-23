@@ -2001,18 +2001,50 @@ fn save_display(options: &mut Options, display: crate::config::Display) {
     let _ = text;
 }
 
-/// After the game's update: saves a display switch the player flipped, or
-/// the HUD layout they changed, and says whether the game is being left.
-/// The save comes first, so a switch flipped on the way out is kept.
-fn settle_display(options: &mut Options, game: &mut Sandbox) -> bool {
+/// After the game's update: saves a display switch the player flipped, the
+/// HUD layout they changed, or the banner they made, and says whether the
+/// game is being left. The save comes first, so a switch flipped on the way
+/// out is kept.
+pub(crate) fn settle_display(options: &mut Options, game: &mut Sandbox) -> bool {
     let hud = std::mem::take(&mut game.hud_changed);
     if hud {
         options.saved.hud = game.hud.clone();
     }
-    if std::mem::take(&mut game.display_changed) || hud {
+    let banner = game.banner_to_save.take();
+    if let Some(seq) = &banner {
+        keep_banner(options, game, seq);
+    }
+    if std::mem::take(&mut game.display_changed) || hud || banner.is_some() {
         save_display(options, game.display);
     }
     game.leave
+}
+
+/// `[profile] banner`'s file: a relative path is read from beside the
+/// settings file.
+pub(crate) fn banner_path(file: &str, settings: Option<&std::path::Path>) -> PathBuf {
+    let file = std::path::Path::new(file);
+    match settings.and_then(std::path::Path::parent) {
+        Some(dir) if file.is_relative() => dir.join(file),
+        _ => file.to_path_buf(),
+    }
+}
+
+/// The banner editor saved `seq`: its file goes in the settings folder, and
+/// `[profile] banner` and `banner_hold` name it, so the next run sends it.
+/// With no settings folder only the hold is kept (the game holds the banner
+/// until it closes).
+fn keep_banner(options: &mut Options, game: &mut Sandbox, seq: &crate::game::banner_seq::Sequence) {
+    let dir = options
+        .settings_path
+        .as_deref()
+        .and_then(std::path::Path::parent);
+    if let Some(path) = game.write_own_banner(seq, dir) {
+        options.banner = Some(path);
+        options.saved.banner = Some(crate::game::sandbox::OWN_BANNER_FILE.into());
+    }
+    options.banner_hold = seq.hold;
+    options.saved.banner_hold = seq.hold;
 }
 
 impl App {
@@ -2051,13 +2083,10 @@ impl App {
         o.cosmetics = cfg.cosmetics;
         o.lighting = cfg.lighting;
         o.display = cfg.display;
-        o.banner = cfg.banner.as_deref().map(|file| {
-            let file = std::path::Path::new(file);
-            match o.settings_path.as_deref().and_then(std::path::Path::parent) {
-                Some(dir) if file.is_relative() => dir.join(file),
-                _ => file.to_path_buf(),
-            }
-        });
+        o.banner = cfg
+            .banner
+            .as_deref()
+            .map(|file| banner_path(file, o.settings_path.as_deref()));
         o.banner_hold = cfg.banner_hold;
         o.pad = cfg.pad.clone();
         self.input.set_bindings(cfg.bindings.clone());

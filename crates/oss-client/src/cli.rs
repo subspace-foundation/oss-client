@@ -699,6 +699,11 @@ fn finish_options(opts: &mut app::Options, cfg: config::Config) -> Result<(), St
     opts.lighting = cfg.lighting;
     opts.display = cfg.display;
     opts.pad = cfg.pad;
+    opts.banner = cfg
+        .banner
+        .as_deref()
+        .map(|file| app::banner_path(file, opts.settings_path.as_deref()));
+    opts.banner_hold = cfg.banner_hold;
     opts.directories.extend(cfg.directories);
     // The command line wins over the settings file. The file's word is read
     // against this build's mechanisms here, not when the file is parsed, so a
@@ -1211,5 +1216,23 @@ mod tests {
         let mut o = parse("--server x:1").unwrap().unwrap();
         finish_options(&mut o, config::Config::default()).unwrap();
         assert!(!o.form_plays_itself, "no name anywhere: ask for one");
+    }
+
+    /// `[profile] banner` and `banner_hold` are used from the start, the
+    /// file read from beside the settings file, not only after the settings
+    /// window saves them.
+    #[test]
+    fn the_settings_files_banner_is_used_at_once() {
+        let dir = std::env::temp_dir().join(format!("oss-cli-banner-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("settings.ini");
+        std::fs::write(&file, "[profile]\nbanner = mine.png\nbanner_hold = 40\n").unwrap();
+        let args = ["--sandbox", "--config", file.to_str().unwrap()];
+        let o = options(args.iter().map(|s| s.to_string()))
+            .unwrap()
+            .unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(o.banner, Some(dir.join("mine.png")));
+        assert_eq!(o.banner_hold, 40);
     }
 }

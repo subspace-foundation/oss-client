@@ -132,6 +132,10 @@ impl Sandbox {
             self.arena_settings_click(x, y);
             return None;
         }
+        if self.banner_editor.is_some() {
+            self.banner_editor_click(x, y);
+            return None;
+        }
         if self.click_arena_list(x, y) || self.click_link(x, y) {
             self.unfocus_fields();
             return None;
@@ -192,17 +196,7 @@ impl Sandbox {
                 };
                 self.message(reply, color::GREEN);
             }
-            MenuChoice::Banner => {
-                // Chosen now, so offered to this zone even if one went before.
-                self.own_seq_sent = false;
-                match self.send_banner() {
-                    Ok(()) => self.message(
-                        "Banner sent. A zone shows it once you are in a ship, if it allows banners",
-                        color::GREEN,
-                    ),
-                    Err(e) => self.message(e, color::GREEN),
-                }
-            }
+            MenuChoice::Banner => self.open_banner_editor(),
         }
         true
     }
@@ -653,7 +647,8 @@ enum MenuChoice {
     Packs,
     /// Esc then I: other players' macro messages hidden or shown.
     IgnoreMacros,
-    /// Esc then B: your banner sent again, from its file.
+    /// Esc then B: the banner editor, which can also send your banner
+    /// again from its file (L).
     Banner,
 }
 
@@ -885,6 +880,13 @@ mod tests {
 
     fn tap(s: &mut Sandbox, input: &mut InputState, key: KeyCode) {
         input.press(Stroke::press(key));
+        s.update(input);
+        input.release(key);
+    }
+
+    /// [`tap`] for a key that types `c`.
+    fn tap_char(s: &mut Sandbox, input: &mut InputState, key: KeyCode, c: char) {
+        input.press(Stroke::press(key).typing(c));
         s.update(input);
         input.release(key);
     }
@@ -1341,16 +1343,36 @@ mod tests {
         assert!(opened(&s).is_empty(), "{:?}", opened(&s));
     }
 
-    /// Esc+B with no banner set says where to set one, and puts the menu
-    /// away like the other letter rows.
+    /// Esc+B puts the menu away like the other letter rows and opens the
+    /// banner editor; its L, with no banner file set, says where to set one.
+    /// Without the game's colours there is no editor, and it says why.
     #[test]
-    fn esc_b_without_a_banner_says_where_to_set_one() {
+    fn esc_b_opens_the_banner_editor() {
         let (mut s, mut input) = menu_up();
+        s.art.banner_palette = Some(Box::new([[0u8; 3]; 256]));
         input.press(Stroke::press(KeyCode::KeyB).typing('b'));
         s.update(&mut input);
+        input.release(KeyCode::KeyB);
         assert!(!s.menu);
+        assert!(s.banner_editor.is_some(), "the editor is up");
+        tap_char(&mut s, &mut input, KeyCode::KeyL, 'l');
         assert!(
             shown(&s).iter().any(|l| l.contains("[profile] banner")),
+            "{:?}",
+            shown(&s)
+        );
+        assert!(s.banner_editor.is_some(), "still up");
+        tap(&mut s, &mut input, KeyCode::Escape);
+        assert!(s.banner_editor.is_none(), "Esc closes it");
+        assert!(!s.menu, "and doesn't open the menu");
+
+        let (mut s, mut input) = menu_up();
+        s.art.banner_palette = None;
+        input.press(Stroke::press(KeyCode::KeyB).typing('b'));
+        s.update(&mut input);
+        assert!(s.banner_editor.is_none());
+        assert!(
+            shown(&s).iter().any(|l| l.contains("tiles.bm2")),
             "{:?}",
             shown(&s)
         );
@@ -1432,20 +1454,25 @@ mod tests {
         got
     }
 
-    /// Esc+B sends the file's pixels, matched to the palette, as C2S `0x19`.
+    /// Esc+B, then L in the editor, sends the file's pixels, matched to the
+    /// palette, as C2S `0x19`, and the editor shows them.
     #[test]
-    fn esc_b_sends_the_files_pixels() {
+    fn esc_b_then_l_sends_the_files_pixels() {
         let (mut s, mut server, dir) = with_session_and_banner();
         let mut input = InputState::default();
         s.menu = true;
         input.press(Stroke::press(KeyCode::KeyB).typing('b'));
         s.update(&mut input);
+        input.release(KeyCode::KeyB);
+        tap_char(&mut s, &mut input, KeyCode::KeyL, 'l');
         assert!(
             shown(&s).iter().any(|l| l.contains("Banner sent")),
             "{:?}",
             shown(&s)
         );
         assert_eq!(banners_sent(&mut s, &mut server), vec![[5u8; 96]]);
+        let editor = s.banner_editor.as_ref().expect("still up");
+        assert_eq!(editor.sequence().frames, vec![[5u8; 96]]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
