@@ -924,9 +924,9 @@ impl Board {
         }
     }
 
-    /// A reload whose new version failed to start: the old version keeps
-    /// running, with the requests and panels [`Board::forget`] set aside,
-    /// and none the failed version made before it stopped.
+    /// Puts back what [`Board::forget`] set aside, in place of whatever the
+    /// pack has now: the old version's, while its unload hook runs or when
+    /// the new version failed to start, and then the new version's.
     pub fn restore(&self, pack: &str, saved: Saved) {
         let mut b = self.0.borrow_mut();
         b.told.retain(|(p, _), _| p != pack);

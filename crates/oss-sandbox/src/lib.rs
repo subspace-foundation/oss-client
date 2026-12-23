@@ -664,6 +664,10 @@ pub trait Api: 'static {
     /// keeps running.
     fn reload_failed(&self) {}
 
+    /// Called when the new version's main chunk ran, before the old
+    /// version's unload hook.
+    fn reload_started(&self) {}
+
     /// Called when a reload has replaced the running version.
     fn reloaded(&self) {}
 
@@ -1498,6 +1502,7 @@ impl<A: Api> Script<A> {
                 return Err(outcome);
             }
         };
+        self.api.reload_started();
         let unload = if self.is_running() {
             self.run_hook(self.api.unload_hook(), now_ms)
         } else {
