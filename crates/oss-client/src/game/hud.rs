@@ -431,23 +431,27 @@ fn has_content(s: &Sandbox, slot: Slot) -> bool {
         }
         Slot::Radar => radar_shown(s) && !s.big_radar,
         Slot::StatBox => s.statbox_rect.is_some(),
-        Slot::Chat => s.log_shown() && !s.chat.lines_with_banners(80, 1, false).is_empty(),
+        Slot::Chat => {
+            !s.chat.input.is_empty()
+                || (s.log_shown() && !s.chat.lines_with_banners(80, 1, false).is_empty())
+        }
         Slot::CentreNote => false,
     }
 }
 
 /// Boxed HUD: the client's box under each part of its HUD that it draws
-/// and that has something to show, beneath the part, round all it draws,
-/// as a pack panel's `frame = "box"`. The player list draws its own panel,
-/// and the log its box as it lays out its rows while only the boxes moved
-/// it (`Sandbox::draw_log`), as the menu shows more of it.
-pub fn draw_boxes(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
+/// and that has something to show, round all it draws, as a pack panel's
+/// `frame = "box"`. The player list draws its own panel. The log's box is
+/// its slot: while the menu shows more of the log, the rows above it are
+/// drawn as the classic log draws them, with no box.
+pub(super) fn boxes(s: &Sandbox) -> Vec<(Slot, Rect)> {
+    let mut out = Vec::new();
     if !s.hud.boxed {
-        return;
+        return out;
     }
     let layout = &s.hud_layout;
     for (slot, _) in BOXED {
-        if box_pad(slot) == 0 || (slot == Slot::Chat && layout.boxed_only(slot)) {
+        if box_pad(slot) == 0 {
             continue;
         }
         let Some(rect) = layout.rect(slot) else {
@@ -457,7 +461,16 @@ pub fn draw_boxes(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
             continue;
         }
         let all = reach(slot, rect, &layout.placed, layout.row(slot));
-        draw_box(c, r, box_of(all, BOX_PAD));
+        out.push((slot, box_of(all, BOX_PAD)));
+    }
+    out
+}
+
+/// Draws [`boxes`], before any part of the HUD, so every part's text,
+/// the line being typed included, is drawn over its box.
+pub fn draw_boxes(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
+    for (_, b) in boxes(s) {
+        draw_box(c, r, b);
     }
 }
 
@@ -473,14 +486,6 @@ pub fn draw_box(c: &Canvas, r: &mut Renderer, b: Rect) {
         (b.w - 6).max(0) as f32,
         (b.h - 6).max(0) as f32,
     );
-}
-
-/// The log's box while only Boxed HUD moved it: its slot `m`, and up to
-/// `top`, its top row, where the menu shows more of the log than the slot
-/// holds.
-pub(super) fn log_box(m: Rect, top: f32) -> Rect {
-    let top = (top.floor() as i32).min(m.y);
-    box_of(Rect::new(m.x, top, m.w, m.y + m.h - top), BOX_PAD)
 }
 
 /// Where the client draws each HUD part this frame with nothing moved.
@@ -2685,6 +2690,54 @@ mod tests {
         assert_ne!(
             items(&boxed),
             items(&unpinned),
+            "the items moved for the radar"
+        );
+    }
+
+    /// The same for a part a pack placed: a pack that takes the radar,
+    /// drawn by the client, and puts it at the left middle has it there,
+    /// and the boxes keep clear of it, the items moving for it.
+    #[test]
+    fn boxed_parts_keep_clear_of_pack_placed_parts() {
+        use oss_sandbox::hud_slots::{Claim, Draw, How, Rank};
+        let place = crate::config::parse_pin("at=ml,0,0").unwrap().place;
+        let mut state = State::default();
+        state.claims.push(Claim {
+            pack: "example.radar".into(),
+            rank: Rank::Pack,
+            slot: Slot::Radar,
+            how: How {
+                draw: Draw::Classic,
+                place,
+                size: Default::default(),
+                row: false,
+            },
+        });
+        let (classic, unclaimed) = boxed_at((1280, 720), None, &State::default());
+        let boxed = boxed(&classic, &state);
+        let placed = resolve(&boxed, &state).slots[Slot::Radar as usize].clone();
+        assert_eq!(
+            placed.by,
+            By::Pack("example.radar".into()),
+            "the pack has it"
+        );
+        let radar = placed.rect;
+        assert_eq!(radar.x, 0, "where the pack put it");
+        for (slot, _) in BOXED {
+            let r = boxed.rects[slot as usize];
+            if slot == Slot::Radar || r.w == 0 || r.h == 0 {
+                continue;
+            }
+            let b = box_of(reach(slot, r, &boxed, false), box_pad(slot));
+            assert!(
+                !crowd(b, radar),
+                "{slot:?} {b:?} clear of the pack's radar {radar:?}"
+            );
+        }
+        let items = |c: &Classic| c.rects[Slot::Items as usize];
+        assert_ne!(
+            items(&boxed),
+            items(&unclaimed),
             "the items moved for the radar"
         );
     }

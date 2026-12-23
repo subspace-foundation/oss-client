@@ -552,20 +552,26 @@ pub fn resolve(c: &Classic, s: &State) -> Resolved {
         slots.push(placed);
     }
 
-    let mut taken: Vec<Rect> = slots
+    // With a margin, the client's own empty slots and the kill notice
+    // (never boxed) are no obstacle.
+    let mut taken: Vec<Rect> = Slot::ALL
         .iter()
-        .filter(|p| p.shown)
-        .map(|p| match p.by {
+        .zip(&slots)
+        .filter(|(_, p)| p.shown)
+        .filter_map(|(&slot, p)| match p.by {
             By::Classic if s.margin > 0 => {
+                let empty = p.rect.w <= 0 || p.rect.h <= 0 || slot == Slot::CentreNote;
                 let m = s.margin;
-                Rect::new(
-                    p.rect.x - m,
-                    p.rect.y - m,
-                    p.rect.w + 2 * m,
-                    p.rect.h + 2 * m,
-                )
+                (!empty).then(|| {
+                    Rect::new(
+                        p.rect.x - m,
+                        p.rect.y - m,
+                        p.rect.w + 2 * m,
+                        p.rect.h + 2 * m,
+                    )
+                })
             }
-            _ => p.rect,
+            _ => Some(p.rect),
         })
         .collect();
     let mut panels: Vec<Option<Placed>> = vec![None; s.panels.len()];

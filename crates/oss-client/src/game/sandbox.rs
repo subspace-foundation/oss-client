@@ -4439,16 +4439,6 @@ impl Sandbox {
         let log_drawn = self.log_shown() && self.hud_layout.drawn(Slot::Chat);
         let strip = strip && log_drawn;
         let log_bottom = y + 12.0;
-        // Boxed HUD's box for a log only it moved, under the rows as laid
-        // out: its slot, and up to its top row while the menu shows more.
-        if self.hud.boxed
-            && !shown.is_empty()
-            && self.hud_layout.boxed_only(Slot::Chat)
-            && let Some(m) = self.hud_layout.moved(Slot::Chat)
-        {
-            let top = log_top(y, shown.len(), strip, self.ticker_shown());
-            hud::draw_box(c, r, hud::log_box(m, top));
-        }
         for line in shown.iter().rev() {
             if !line.prefix.is_empty() {
                 c.text(r, x0 + 4.0, y, line.prefix_color, &line.prefix);
@@ -4636,12 +4626,6 @@ fn draw_link_prompt(c: &Canvas, r: &mut Renderer, url: &str) {
 /// as Continuum lays it out (nullspace keeps `surface_dim.x - radar_size` clear).
 /// The log's width in characters: it stops short of the radar, as in
 /// Continuum, and takes the whole width while Esc+F4 has the radar off.
-/// The top of the log's top row: `lines` rows up from the last at `y`,
-/// then the tab strip's row and the ticker's above them while they show.
-fn log_top(y: f32, lines: usize, strip: bool, ticker: bool) -> f32 {
-    y - hud::CHAT_LINE * (lines.saturating_sub(1) + strip as usize + ticker as usize) as f32
-}
-
 fn chat_width(c: &Canvas, radar: bool) -> usize {
     chat_columns(c.view_w, radar)
 }
@@ -4818,18 +4802,20 @@ fn buffer_update(
 mod tests {
 
     /// Boxed HUD (#523) moves the log in from the screen's edges and keeps
-    /// Continuum's rows: as many as the screen gives, the help ticker's row
-    /// above them inside the box with a full log, and the whole log while
-    /// the menu is up, its box reaching up to its top row.
+    /// Continuum's rows: as many as the screen gives, with the help
+    /// ticker's row above them inside the slot with a full log, and the
+    /// whole log while the menu is up. The log's box is its slot, menu up
+    /// or down, typing or not: on screen and clear of every other box, at
+    /// 1024x768 with a full log and the player list open.
     #[test]
     fn a_boxed_log_keeps_its_rows_and_the_ticker() {
-        use super::{Canvas, Slot, color, log_top};
-        use crate::game::hud::{BOX_PAD, CHAT_LINE, log_box};
+        use super::{Canvas, Slot, color};
+        use crate::game::hud::{BOX_GAP, BOX_PAD, CHAT_LINE, boxes};
         let art = crate::game::art::Art::default();
         let c = Canvas::new(
             &art,
             crate::gfx::TextureId::for_test(0),
-            (1280, 720),
+            (1024, 768),
             1,
             (0.0, 0.0),
         );
@@ -4837,6 +4823,8 @@ mod tests {
         for i in 0..200 {
             s.message(format!("line {i}"), color::WHITE);
         }
+        s.statbox_rect = Some((0.0, 0.0, 200.0, 300.0));
+        s.statbox_corner = (200.0, 300.0);
         let (_, y0, _, rows0, _) = s.log_frame(&c);
         s.hud.boxed = true;
         let (classic, _) = s.classic_hud(&c);
@@ -4863,23 +4851,70 @@ mod tests {
         // The ticker's row is the one above the log's top row, inside the slot.
         let ticker_y = y - CHAT_LINE * shown as f32;
         assert!(ticker_y >= m.y as f32, "{ticker_y} in {m:?}");
-        let b = log_box(m, log_top(y, shown, false, true));
-        assert_eq!((b.y, b.y + b.h), (m.y - BOX_PAD, m.y + m.h + BOX_PAD));
 
-        s.menu = true;
-        let (_, y, width, rows, keep_ticker) = s.log_frame(&c);
-        assert!(keep_ticker);
-        assert_eq!(rows, s.chat.visible_rows(c.view_h, true), "the whole log");
-        assert!(rows > rows0);
-        // The tab strip takes a row with the menu up.
-        let shown = s.chat.lines_with_banners(width, rows - 1, false).len();
-        let top = log_top(y, shown, true, false);
-        let b = log_box(m, top);
-        assert!(
-            b.y <= top as i32 - BOX_PAD,
-            "the box reaches the top row: {b:?} {top}"
-        );
-        assert_eq!(b.y + b.h, m.y + m.h + BOX_PAD);
+        let slot_box = crate::game::hud::box_of(m, BOX_PAD);
+        for (menu, typing) in [(false, false), (true, false), (false, true), (true, true)] {
+            s.menu = menu;
+            s.chat.input = if typing {
+                "a line being typed".into()
+            } else {
+                String::new()
+            };
+            let (_, _, _, rows, _) = s.log_frame(&c);
+            if menu {
+                assert_eq!(rows, s.chat.visible_rows(c.view_h, true), "the whole log");
+                assert!(rows > rows0);
+            }
+            let all = boxes(&s);
+            let log = all
+                .iter()
+                .find(|(slot, _)| *slot == Slot::Chat)
+                .map(|(_, b)| *b);
+            assert_eq!(
+                log,
+                Some(slot_box),
+                "menu {menu}, typing {typing}: the slot's rows only"
+            );
+            let (sw, sh) = (c.view_w as i32, c.view_h as i32);
+            let b = slot_box;
+            assert!(
+                b.x >= 0 && b.y >= 0 && b.x + b.w <= sw && b.y + b.h <= sh,
+                "{b:?}"
+            );
+            for (other, o) in &all {
+                let list = (0, 0, 200, 300);
+                let meets = |o: (i32, i32, i32, i32)| {
+                    b.x < o.0 + o.2 + BOX_GAP
+                        && o.0 < b.x + b.w + BOX_GAP
+                        && b.y < o.1 + o.3 + BOX_GAP
+                        && o.1 < b.y + b.h + BOX_GAP
+                };
+                assert!(!meets(list), "clear of the player list");
+                if *other != Slot::Chat {
+                    assert!(!meets((o.x, o.y, o.w, o.h)), "{b:?} meets {other:?} {o:?}");
+                }
+            }
+        }
+    }
+
+    /// Boxed HUD draws every box before any of the HUD's text, so the log's
+    /// box, which the line being typed and the command hint are drawn over,
+    /// never hides them: the frame draws the boxes before the parts and the
+    /// log, and the log draws no box of its own.
+    #[test]
+    fn boxes_are_drawn_before_the_hud_s_text() {
+        let src = include_str!("sandbox.rs");
+        let frame = &src[src
+            .find("    pub fn draw(&mut self, r: &mut Renderer)")
+            .expect("draw")..];
+        let at = |needle: &str| frame.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        let boxes = at("hud::draw_boxes(self, &ui, r);");
+        assert!(boxes < at("hud::draw(self, &ui, r);"));
+        assert!(boxes < at("self.draw_statbox(&ui, r);"));
+        assert!(boxes < at("self.draw_log(&ui, r);"));
+        let log = &src[src.find("    fn draw_log(").expect("draw_log")..];
+        let log = &log[..log.find("\n    }\n").expect("its end")];
+        assert!(!log.contains("draw_box"), "the log draws no box");
     }
     /// With Esc+F4's radar off the log runs the full width; with it on it
     /// stops short of the radar.

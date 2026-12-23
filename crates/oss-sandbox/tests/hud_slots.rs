@@ -384,7 +384,8 @@ fn half_width_follows_the_slot() {
 
 /// A client that draws its own parts in boxes asks for room round them
 /// (`State::margin`): a pack panel the client places keeps that far from
-/// every slot the client still places (#523).
+/// every slot the client still places (#523), but none round an empty
+/// slot or the kill notice.
 #[test]
 fn default_panels_keep_the_margin_round_the_client_s_slots() {
     let file: Value = serde_json::from_str(VECTORS).unwrap();
@@ -422,4 +423,35 @@ fn default_panels_keep_the_margin_round_the_client_s_slots() {
         }
     }
     assert_ne!(at(&plain), at(&kept), "the margin moved it");
+
+    // No room is kept round an empty slot (a closed list) or the kill
+    // notice, which the client never boxes: a panel on either stays put.
+    let mut c = c;
+    c.rects[Slot::StatBox as usize] = Rect::new(0, 0, 0, 0);
+    let note = c.rects[Slot::CentreNote as usize];
+    for (anchor, over) in [(Anchor::TL, None), (Anchor::MC, Some(note))] {
+        let mut p = panel.clone();
+        p.place = Place {
+            anchor,
+            dx: 0,
+            dy: over.map_or(0, |n| n.y + n.h / 2 - c.screen.1 / 2),
+        };
+        let st = State {
+            panels: vec![p],
+            margin: 8,
+            ..State::default()
+        };
+        let r = at(&resolve(&c, &st));
+        match over {
+            None => assert_eq!(
+                (r.x, r.y),
+                (0, 0),
+                "{anchor:?}: not moved for the empty list"
+            ),
+            Some(n) => assert!(
+                r.overlaps(&n),
+                "{anchor:?}: {r:?} stays over the notice {n:?}"
+            ),
+        }
+    }
 }
