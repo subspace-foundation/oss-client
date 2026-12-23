@@ -99,10 +99,17 @@ impl Sandbox {
         self.display.help_ticker && !self.client_menu_open()
     }
 
-    /// The ticker on the line at `y`, from x = 4 across `cols` characters,
-    /// the log's own width. Only whole characters inside the line are drawn,
+    /// The ticker on the line at `y`, from 4 past the log's left edge
+    /// `left` across `cols` characters, the log's own width. Only whole characters inside the line are drawn,
     /// so a tip comes in and goes out at the ends of the line.
-    pub(super) fn draw_ticker(&mut self, c: &Canvas, r: &mut Renderer, y: f32, cols: usize) {
+    pub(super) fn draw_ticker(
+        &mut self,
+        c: &Canvas,
+        r: &mut Renderer,
+        left: f32,
+        y: f32,
+        cols: usize,
+    ) {
         if !self.ticker_shown() {
             return;
         }
@@ -126,7 +133,7 @@ impl Sandbox {
             .map(|(_, ch)| ch)
             .collect();
         if !shown.is_empty() {
-            let x = 4.0 + (x0 + first as f32 * CHAR_W).round();
+            let x = left + 4.0 + (x0 + first as f32 * CHAR_W).round();
             c.text(r, x, y, COLOUR, &shown);
         }
     }

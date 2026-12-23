@@ -2,7 +2,7 @@
 //! (left), weapon/toggle icons and timed effects (right), radar with the map square
 //! above it (bottom right), messages (bottom left).
 
-use oss_proto::objects::reference;
+use oss_sandbox::hud_slots::{Anchor, By, Classic, Placed, Rect, Resolved, Slot, State, resolve};
 use oss_sim::{Ship, TileMap, cap, ship::active, tile, toggle};
 
 use super::art::{Art, anim_frame};
@@ -30,10 +30,254 @@ pub fn draw(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
     if !s.spectating {
         half_width = draw_energy(s, c, r);
         draw_items(s, c, r);
+        draw_effects(s, c, r);
     }
-    oss_sandbox::client::publish_hud_refs(s.screen_refs, half_width);
+    oss_sandbox::client::publish_hud_refs(s.hud_layout.pack_refs(s.screen_refs), half_width);
     draw_radar(s, c, r);
     draw_messages(s, c, r);
+}
+
+/// Where each HUD part is this frame (lua-client-api, "HUD slots"): the
+/// classic rects the parts are drawn in with nothing moved, and the slots
+/// resolved from them.
+///
+/// A part whose slot is still the client's (`by` classic) is drawn exactly
+/// as it always was, from its own arithmetic, not from the rect: the rect
+/// only says what it covers. So with nothing pinned or taken the HUD is the
+/// classic one to the pixel, whatever rounding the rects carry.
+#[derive(Debug, Clone, Default)]
+pub struct Layout {
+    pub classic: Classic,
+    /// `None` until the first frame is laid out: everything is classic.
+    pub resolved: Option<Resolved>,
+}
+
+impl Layout {
+    /// Lays the slots out from `classic` and what the player, packs and zone
+    /// asked for.
+    pub fn new(classic: Classic, state: &State) -> Layout {
+        Layout {
+            resolved: Some(resolve(&classic, state)),
+            classic,
+        }
+    }
+
+    fn placed(&self, slot: Slot) -> Option<&Placed> {
+        self.resolved.as_ref().map(|r| &r.slots[slot as usize])
+    }
+
+    /// The slot's rect when it is not where the client puts it: someone
+    /// placed, resized, turned or took it. `None` draws it as classic.
+    pub fn moved(&self, slot: Slot) -> Option<Rect> {
+        self.placed(slot)
+            .filter(|p| p.by != By::Classic)
+            .map(|p| p.rect)
+    }
+
+    /// Whether the client draws the part at all: not while it is hidden, nor
+    /// while a pack that took it draws it itself.
+    pub fn drawn(&self, slot: Slot) -> bool {
+        self.placed(slot).is_none_or(|p| {
+            p.shown
+                && p.draw
+                    .is_none_or(|d| d == oss_sandbox::hud_slots::Draw::Classic)
+        })
+    }
+
+    /// Whether the slot is shown: hidden by nobody, whoever draws it.
+    pub fn shown(&self, slot: Slot) -> bool {
+        self.placed(slot).is_none_or(|p| p.shown)
+    }
+
+    /// The item or weapon column is drawn as a row.
+    pub fn row(&self, slot: Slot) -> bool {
+        self.placed(slot).is_some_and(|p| p.row)
+    }
+
+    /// How far a part of fixed size moved from its classic rect, in HUD
+    /// units: (0, 0) while it is classic.
+    pub fn offset(&self, slot: Slot) -> (f32, f32) {
+        match self.moved(slot) {
+            Some(m) => {
+                let c = self.classic.rects[slot as usize];
+                ((m.x - c.x) as f32, (m.y - c.y) as f32)
+            }
+            None => (0.0, 0.0),
+        }
+    }
+
+    /// The points packs read (`ui.ref`) from the LVZ ones, `refs`, which
+    /// [`Layout::move_refs`] moved. They differ in one place: `radar_text`
+    /// keeps its classic offset from the radar's top right, 16 above it
+    /// (lua-client-api, "HUD slots"), even where the line itself is drawn
+    /// under a radar moved to the top of the screen.
+    pub fn pack_refs(&self, mut refs: ScreenRefs) -> ScreenRefs {
+        if let Some(m) = self.moved(Slot::Radar) {
+            refs[9].1 = m.y as f32 - 16.0;
+        }
+        refs
+    }
+
+    /// Moves the LVZ reference points on slots that are not classic, so each
+    /// stays on its corner of its slot (lua-client-api, "Refs"): a ref is
+    /// moved by as much as that corner moved. The screen's own points, and
+    /// every point on a classic slot, are left exactly as measured.
+    pub fn move_refs(&self, refs: &mut ScreenRefs) {
+        const ON: [(usize, Slot, Anchor); 9] = [
+            (3, Slot::StatBox, Anchor::BR),
+            (4, Slot::Items, Anchor::TR),
+            (5, Slot::Items, Anchor::BR),
+            (6, Slot::EnergyBar, Anchor::BC),
+            (7, Slot::Chat, Anchor::TL),
+            (8, Slot::Radar, Anchor::TL),
+            (9, Slot::Radar, Anchor::TR),
+            (10, Slot::Weapons, Anchor::TL),
+            (11, Slot::Weapons, Anchor::BL),
+        ];
+        for (i, slot, corner) in ON {
+            if let Some(m) = self.moved(slot) {
+                let (cx, cy) = self.classic.rects[slot as usize].point(corner);
+                let (mx, my) = m.point(corner);
+                refs[i].0 += (mx - cx) as f32;
+                refs[i].1 += (my - cy) as f32;
+            }
+        }
+        // Reference 9 is the top left of the radar's line, which goes under
+        // a radar moved to the top of the screen (`radar_text_y`).
+        if let Some(m) = self.moved(Slot::Radar) {
+            refs[9].1 = radar_text_y(m.y as f32, m.h as f32);
+        }
+    }
+}
+
+/// The timed effects' box: under the energy number, as wide as the longest
+/// line ("Engines shut down" and its gap from the screen edge), from the
+/// shield icon's top to the shutdown line's foot.
+const EFFECTS_W: f32 = 154.0;
+const EFFECTS_TOP: f32 = 77.0;
+const EFFECTS_H: f32 = 92.0;
+/// The status lines' box: three rows from y = 26, right-aligned 4 from the
+/// edge, sixteen characters wide.
+const STATUS_W: f32 = 128.0;
+const STATUS_TOP: f32 = 26.0;
+const STATUS_H: f32 = 36.0;
+/// The kill notice's box: centred, 60 above the middle, 48 characters wide.
+const NOTE_W: f32 = 384.0;
+const NOTE_ABOVE: f32 = 60.0;
+/// The item and weapon icons' pitch, and how many each column has.
+const ICON_PITCH: f32 = 25.0;
+const ITEM_ICONS: f32 = 7.0;
+const WEAPON_ICONS: f32 = 6.0;
+const ICON_W: f32 = 26.0;
+/// The chat line's height, and the room the log keeps under its last row.
+pub(super) const CHAT_LINE: f32 = 12.0;
+const CHAT_FOOT: f32 = 4.0;
+
+/// Where the chat log goes in a slot someone moved or resized: its left
+/// edge, the top of its last row, its columns and its rows. A row on every
+/// line of the slot, so a slot `lines` high shows that many, the last on the
+/// slot's last line; as many columns as fit across, and never fewer than 16.
+pub(super) fn chat_in_slot(m: Rect) -> (f32, f32, usize, usize) {
+    (
+        m.x as f32,
+        (m.y + m.h) as f32 - CHAT_LINE,
+        ((m.w - 4) / 8).max(16) as usize,
+        (m.h / CHAT_LINE as i32).max(1) as usize,
+    )
+}
+
+pub(super) fn whole(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    let (x, y) = (x.floor(), y.floor());
+    Rect::new(x as i32, y as i32, w.max(0.0) as i32, h.max(0.0) as i32)
+}
+
+/// Where the client draws each HUD part this frame with nothing moved.
+///
+/// `statbox` is the player list's box as last drawn, unmoved, or `None`
+/// while it is closed; `chat_top` and `chat_cols` the log's top and width.
+/// A part the player switched off (the radar, Esc+F4) or one that is closed
+/// (the list) has an empty rect at its place, so it takes no room.
+pub fn classic(
+    s: &Sandbox,
+    c: &Canvas,
+    statbox: Option<(f32, f32, f32, f32)>,
+    chat_top: f32,
+    chat_cols: usize,
+) -> Classic {
+    let (w, h) = (c.view_w, c.view_h);
+    let centre = (w / 2.0).floor();
+    // The gauge as drawn: the bar (with its art), or the frame alone. A bar
+    // the player pinned is the measured one wherever the list is, since it
+    // is drawn in its own slot; the list squeezes it there only where the
+    // two meet (`pinned_gauge`).
+    let list_right = if bar_pinned(s) { 0.0 } else { statbox_right(s) };
+    let fit = gauge(w, list_right);
+    let bar = fit.bar_half.filter(|_| s.art.gradient.w > 0).unwrap_or(0.0);
+    let frame = if fit.frame && s.art.hlthbar.w > 0 {
+        FRAME_HALF
+    } else {
+        0.0
+    };
+    let half = bar.max(frame);
+    let settings = &s.world.settings.ships[s.me().kind as usize % 8];
+    let digits = (settings.maximum_energy.max(1).ilog10() + 1) as f32;
+    let top = icons_top(c);
+    let (dim, rx, ry) = radar_place(w, h, false);
+    let dim = if s.display.radar { dim } else { 0.0 };
+    let statbox = statbox.unwrap_or_default();
+    // The log's text starts 4 in and runs its columns' width.
+    let chat_w = 4.0 + 8.0 * chat_cols as f32;
+    let mut rects = [Rect::default(); 10];
+    let mut set = |slot: Slot, r: Rect| rects[slot as usize] = r;
+    set(Slot::EnergyBar, whole(centre - half, 0.0, 2.0 * half, 28.0));
+    set(
+        Slot::EnergyNumber,
+        whole(w - 16.0 * digits, 0.0, 16.0 * digits, 24.0),
+    );
+    set(
+        Slot::Effects,
+        whole(w - EFFECTS_W, EFFECTS_TOP, EFFECTS_W, EFFECTS_H),
+    );
+    set(
+        Slot::Status,
+        whole(w - 4.0 - STATUS_W, STATUS_TOP, STATUS_W, STATUS_H),
+    );
+    set(
+        Slot::Items,
+        whole(0.0, top, ICON_W, ITEM_ICONS * ICON_PITCH),
+    );
+    set(
+        Slot::Weapons,
+        whole(w - ICON_W, top, ICON_W, WEAPON_ICONS * ICON_PITCH),
+    );
+    set(Slot::Radar, whole(rx, ry, dim, dim));
+    set(
+        Slot::StatBox,
+        whole(statbox.0, statbox.1, statbox.2, statbox.3),
+    );
+    // From reference 7, the row the tab strip and ticker take, down to the
+    // log's last row: its rows and that one, a line each.
+    set(
+        Slot::Chat,
+        whole(0.0, chat_top, chat_w, h - CHAT_FOOT - chat_top.floor()),
+    );
+    set(
+        Slot::CentreNote,
+        whole(
+            centre - NOTE_W / 2.0,
+            (h / 2.0 - NOTE_ABOVE).floor(),
+            NOTE_W,
+            CHAT_LINE,
+        ),
+    );
+    Classic {
+        screen: (w.floor() as i32, h.floor() as i32),
+        rects,
+        // Reference 9 is the top left of the radar's text run, which is
+        // right-aligned to the radar's right edge, 16 above it.
+        radar_text: (-8 * s.radar_line.chars().count() as i32, -16),
+        chat_line: CHAT_LINE as i32,
+    }
 }
 
 /// Top of the item icon columns.
@@ -104,7 +348,24 @@ pub(super) fn radar_area(
         return None;
     }
     let full = s.radar.as_ref()?.full_dim as f32;
-    radar_window(full, view, s.big_radar, cam)
+    let (dim, _, _) = radar_at(s, view.0, view.1, s.big_radar);
+    radar_window(full, dim, s.big_radar, cam)
+}
+
+/// Where the radar is on a HUD this size, as [`radar_place`] gives it,
+/// while its slot is the client's. A radar someone moved or resized is the
+/// slot's rect; Alt's whole-zone map then grows from that rect's bottom
+/// right, as it grows from the screen's for the classic radar.
+fn radar_at(s: &Sandbox, view_w: f32, view_h: f32, big: bool) -> (f32, f32, f32) {
+    match s.hud_layout.moved(Slot::Radar) {
+        None => radar_place(view_w, view_h, big),
+        Some(m) if !big => (m.w as f32, m.x as f32, m.y as f32),
+        Some(m) => {
+            let (dim, _, _) = radar_place(view_w, view_h, true);
+            let (right, bottom) = ((m.x + m.w) as f32, (m.y + m.h) as f32);
+            (dim, (right - dim).max(0.0), (bottom - dim).max(0.0))
+        }
+    }
 }
 
 /// Where the radar sits on the HUD and what it shows.
@@ -123,18 +384,13 @@ pub(super) struct RadarSpot {
 /// with the camera at `cam`; `None` while there is no radar.
 pub(super) fn radar_spot(s: &Sandbox, cam: (f32, f32), view: (f32, f32)) -> Option<RadarSpot> {
     let area = radar_area(s, cam, view)?;
-    let (dim, x, y) = radar_place(view.0, view.1, s.big_radar);
+    let (dim, x, y) = radar_at(s, view.0, view.1, s.big_radar);
     Some(RadarSpot { x, y, dim, area })
 }
 
-/// [`radar_area`] for a radar image `full` texels across.
-fn radar_window(
-    full: f32,
-    view: (f32, f32),
-    big: bool,
-    cam: (f32, f32),
-) -> Option<(f32, f32, f32, f32)> {
-    let (dim, _, _) = radar_place(view.0, view.1, big);
+/// [`radar_area`] for a radar image `full` texels across, `dim` units on
+/// the HUD.
+fn radar_window(full: f32, dim: f32, big: bool, cam: (f32, f32)) -> Option<(f32, f32, f32, f32)> {
     if dim < 8.0 {
         return None;
     }
@@ -300,8 +556,87 @@ const STATBOX_GAP: f32 = 8.0;
 /// nothing to keep in step. The anchor is set when the list is drawn, which is
 /// after the HUD, so this is the previous frame's: the gauge catches up with a
 /// change of view one frame later.
+///
+/// That is the list where the client puts it. While the player (or a pack)
+/// has moved it, it squeezes the gauge only where it still reaches the
+/// gauge's band at the top of the screen from the left half; anywhere else
+/// it is out of the gauge's way. LVZ reference 3 moves with the list, so it
+/// is not read here: the corner the list was drawn at is.
 fn statbox_right(s: &Sandbox) -> f32 {
-    s.screen_refs[usize::from(reference::STATS_BOX)].0
+    match s.hud_layout.moved(Slot::StatBox) {
+        None => s.statbox_corner.0,
+        // A closed list has an empty rect where it would be: it takes no room.
+        Some(m) if s.hud_layout.shown(Slot::StatBox) => {
+            let centre = (s.hud_layout.classic.screen.0 / 2) as f32;
+            let (left, right) = (m.x as f32, (m.x + m.w) as f32);
+            if m.w > 0 && (m.y as f32) < GAUGE_H && left < centre {
+                right
+            } else {
+                0.0
+            }
+        }
+        Some(_) => 0.0,
+    }
+}
+
+/// The gauge's height: the `hlthbar` frame's, 28.
+const GAUGE_H: f32 = 28.0;
+
+/// Whether the energy bar is the player's or a pack's rather than the
+/// client's: pinned now, or moved when it was last laid out.
+fn bar_pinned(s: &Sandbox) -> bool {
+    s.hud.pins.contains_key(Slot::EnergyBar.name()) || s.hud_layout.moved(Slot::EnergyBar).is_some()
+}
+
+/// The player list's box where it was last drawn, `(x, y, w, h)`: moved with
+/// its slot, and `None` while it is closed or hidden.
+pub(super) fn statbox_drawn(s: &Sandbox) -> Option<(f32, f32, f32, f32)> {
+    let (x, y, w, h) = s.statbox_rect?;
+    if !s.hud_layout.drawn(Slot::StatBox) {
+        return None;
+    }
+    let (dx, dy) = s.hud_layout.offset(Slot::StatBox);
+    Some((x + dx, y + dy, w, h))
+}
+
+/// What of a gauge in the slot `bar` there is room to draw while the player
+/// list is drawn at `list`. The gauge stays centred in its slot, and gives
+/// way to the list as the classic one does ([`gauge`]) only when the list is
+/// on the gauge's rows and reaches into it; anywhere else the list takes
+/// nothing from it. A slot with no width draws nothing, frame included.
+fn pinned_gauge(bar: Rect, list: Option<(f32, f32, f32, f32)>) -> Gauge {
+    let half = (bar.w / 2) as f32;
+    if half <= 0.0 {
+        return Gauge {
+            bar_half: None,
+            frame: false,
+        };
+    }
+    let whole_bar = Gauge {
+        bar_half: Some(half),
+        frame: true,
+    };
+    let Some((lx, ly, lw, lh)) = list.filter(|l| l.2 > 0.0 && l.3 > 0.0) else {
+        return whole_bar;
+    };
+    let (top, bottom) = (bar.y as f32, bar.y as f32 + GAUGE_H);
+    if ly >= bottom || ly + lh <= top {
+        return whole_bar;
+    }
+    let centre = (bar.x + bar.w / 2) as f32;
+    // From the centre to the list's near edge, less the gap.
+    let room = if lx + lw / 2.0 < centre {
+        centre - (lx + lw) - STATBOX_GAP
+    } else {
+        lx - centre - STATBOX_GAP
+    };
+    if room >= half {
+        return whole_bar;
+    }
+    Gauge {
+        bar_half: (room >= BAR_HALF_MIN).then_some(room),
+        frame: room >= FRAME_HALF,
+    }
 }
 
 /// What of the top-centre gauge there is room to draw.
@@ -351,16 +686,27 @@ fn draw_energy(s: &Sandbox, c: &Canvas, r: &mut Renderer) -> f32 {
     let a = &s.art;
     let settings = &s.world.settings.ships[me.kind as usize];
     let white = [1.0; 4];
-    let center_x = (c.view_w / 2.0).floor();
-    let center_y = 14.0;
     let g = a.gradient;
     let max_possible = settings.maximum_energy.max(1) as f32;
     let ship_max = me.stats.max_energy.max(1) as f32;
     let energy = me.energy.max(0) as f32 / 1000.0;
     let frac = (energy / ship_max).clamp(0.0, 1.0);
+    let layout = &s.hud_layout;
 
-    let fit = gauge(c.view_w, statbox_right(s));
-    let bar_half = fit.bar_half.filter(|_| g.w > 0);
+    // Where the gauge goes and how wide: as measured while its slot is the
+    // client's, else centred in the slot at the slot's width.
+    let (center_x, top, bar_half, frame) = match layout.moved(Slot::EnergyBar) {
+        None => {
+            let fit = gauge(c.view_w, statbox_right(s));
+            ((c.view_w / 2.0).floor(), 0.0, fit.bar_half, fit.frame)
+        }
+        Some(m) => {
+            let fit = pinned_gauge(m, statbox_drawn(s));
+            ((m.x + m.w / 2) as f32, m.y as f32, fit.bar_half, fit.frame)
+        }
+    };
+    let center_y = top + 14.0;
+    let bar_half = bar_half.filter(|_| g.w > 0 && layout.drawn(Slot::EnergyBar));
     if let Some(half) = bar_half {
         // Background track, current-max track, then the pulsing energy bar.
         let top_w = ship_max / max_possible * half;
@@ -391,27 +737,28 @@ fn draw_energy(s: &Sandbox, c: &Canvas, r: &mut Renderer) -> f32 {
         let w = (frac * top_w).round();
         c.ui(r, bar, center_x - w, center_y, Some((w * 2.0, 6.0)), white);
     }
-    if a.hlthbar.w > 0 && fit.frame {
+    if a.hlthbar.w > 0 && frame && layout.drawn(Slot::EnergyBar) {
         c.ui(
             r,
             a.hlthbar.frame(116, 28, 0),
             center_x - FRAME_HALF,
-            0.0,
+            top,
             None,
             white,
         );
     }
 
     // Energy number, right-aligned at the top right.
-    if a.engyfont.w > 0 {
+    if a.engyfont.w > 0 && layout.drawn(Slot::EnergyNumber) {
+        let (dx, dy) = layout.offset(Slot::EnergyNumber);
         let mut value = energy as u32;
         let mut i = 1.0;
         loop {
             c.ui(
                 r,
                 a.engyfont.frame(16, 24, value % 10),
-                c.view_w - i * 16.0,
-                0.0,
+                c.view_w - i * 16.0 + dx,
+                dy,
                 None,
                 white,
             );
@@ -422,7 +769,12 @@ fn draw_energy(s: &Sandbox, c: &Canvas, r: &mut Renderer) -> f32 {
             }
         }
     }
-    bar_half.unwrap_or(0.0)
+    // `energy_below`'s half width: the slot's `w // 2`, and 0 while it is
+    // not shown (lua-client-api, "Refs").
+    match &layout.resolved {
+        Some(r) => oss_sandbox::hud_slots::energy_half_width(r) as f32,
+        None => bar_half.unwrap_or(0.0),
+    }
 }
 
 /// Icon index in `Icons.bm2` for the gun indicator, or `None` without guns.
@@ -461,67 +813,98 @@ fn draw_items(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
     if a.icons.w == 0 || !me.is_alive() {
         return;
     }
+    let layout = &s.hud_layout;
     let icon = |i: u32| a.icons.frame(26, 24, i);
     // Thin "empty slot" markers cut from the icon sheet.
     let empty_left = a.icons.sub(152, 120, 4, 24);
     let empty_right = a.icons.sub(78, 120, 4, 24);
     let y_top = icons_top(c);
+    // Where each column starts and which way it runs: down from its
+    // measured place while its slot is the client's, else from the slot's
+    // corner, across when it is turned into a row.
+    let start = |slot: Slot, x: f32| match layout.moved(slot) {
+        None => (x, y_top, false),
+        Some(m) => (m.x as f32, m.y as f32, layout.row(slot)),
+    };
+    let step = |row: bool, x: &mut f32, y: &mut f32| {
+        if row {
+            *x += ICON_PITCH;
+        } else {
+            *y += ICON_PITCH;
+        }
+    };
 
     // Left column: counted items.
-    let mut y = y_top;
-    let items = &me.items;
-    for (count, index) in [
-        (items.bursts, 30),
-        (items.repels, 31),
-        (items.decoys, 40),
-        (items.thors, 41),
-        (items.bricks, 42),
-        (items.rockets, 43),
-        (items.portals, 46),
-    ] {
-        if count > 0 {
-            c.ui(r, icon(index), 0.0, y, None, white);
-            if count > 1 && a.icondoor.w > 0 {
-                c.ui(
-                    r,
-                    a.icondoor.frame(11, 13, count.min(10) as u32),
-                    23.0,
-                    y + 5.0,
-                    None,
-                    white,
-                );
+    if layout.drawn(Slot::Items) {
+        let (mut x, mut y, row) = start(Slot::Items, 0.0);
+        let items = &me.items;
+        for (count, index) in [
+            (items.bursts, 30),
+            (items.repels, 31),
+            (items.decoys, 40),
+            (items.thors, 41),
+            (items.bricks, 42),
+            (items.rockets, 43),
+            (items.portals, 46),
+        ] {
+            if count > 0 {
+                c.ui(r, icon(index), x, y, None, white);
+                if count > 1 && a.icondoor.w > 0 {
+                    // Beside the icon in the column; in a row, where the next
+                    // icon is 25 along, inside its own bottom-right corner.
+                    let (tx, ty) = if row { (15.0, 11.0) } else { (23.0, 5.0) };
+                    c.ui(
+                        r,
+                        a.icondoor.frame(11, 13, count.min(10) as u32),
+                        x + tx,
+                        y + ty,
+                        None,
+                        white,
+                    );
+                }
+            } else {
+                c.ui(r, empty_left, x, y, None, white);
             }
-        } else {
-            c.ui(r, empty_left, 0.0, y, None, white);
+            step(row, &mut x, &mut y);
         }
-        y += 25.0;
     }
 
     // Right column: guns, bombs, then the four toggles.
-    let x = c.view_w - 26.0;
-    let mut y = y_top;
-    let mut slot = |index: Option<u32>, y: &mut f32| {
-        match index {
-            Some(i) => c.ui(r, icon(i), x, *y, None, white),
-            None => c.ui(r, empty_right, x + 22.0, *y, None, white),
+    if layout.drawn(Slot::Weapons) {
+        let (mut x, mut y, row) = start(Slot::Weapons, c.view_w - ICON_W);
+        let mut slot = |index: Option<u32>, x: &mut f32, y: &mut f32| {
+            match index {
+                Some(i) => c.ui(r, icon(i), *x, *y, None, white),
+                None => c.ui(r, empty_right, *x + 22.0, *y, None, white),
+            }
+            step(row, x, y);
+        };
+        slot(gun_icon(me), &mut x, &mut y);
+        slot(bomb_icon(me), &mut x, &mut y);
+        for (capability, bit, on_icon) in [
+            (cap::STEALTH, toggle::STEALTH, 32),
+            (cap::CLOAK, toggle::CLOAK, 34),
+            (cap::XRADAR, toggle::XRADAR, 36),
+            (cap::ANTIWARP, toggle::ANTIWARP, 38),
+        ] {
+            let index = me
+                .has(capability)
+                .then(|| if me.is_on(bit) { on_icon } else { on_icon + 1 });
+            slot(index, &mut x, &mut y);
         }
-        *y += 25.0;
-    };
-    slot(gun_icon(me), &mut y);
-    slot(bomb_icon(me), &mut y);
-    for (capability, bit, on_icon) in [
-        (cap::STEALTH, toggle::STEALTH, 32),
-        (cap::CLOAK, toggle::CLOAK, 34),
-        (cap::XRADAR, toggle::XRADAR, 36),
-        (cap::ANTIWARP, toggle::ANTIWARP, 38),
-    ] {
-        let index = me
-            .has(capability)
-            .then(|| if me.is_on(bit) { on_icon } else { on_icon + 1 });
-        slot(index, &mut y);
     }
+}
 
-    // Timed effects with time left, under the energy digits.
+/// Timed effects with time left, under the energy digits.
+fn draw_effects(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
+    let a: &Art = &s.art;
+    let me = s.me();
+    let white = [1.0; 4];
+    if a.icons.w == 0 || !me.is_alive() || !s.hud_layout.drawn(Slot::Effects) {
+        return;
+    }
+    let (dx, dy) = s.hud_layout.offset(Slot::Effects);
+    let right = c.view_w + dx;
     let tick = s.world.tick;
     let settings = &s.world.settings.ships[me.kind as usize];
     let secs = |end: u32| end.wrapping_sub(tick) as f32 / 100.0;
@@ -531,13 +914,13 @@ fn draw_items(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
             c.ui(
                 r,
                 anim_frame(sheet, 16, 16, 0, n, 1.0, s.clock),
-                c.view_w - 16.0,
-                y - 8.0,
+                right - 16.0,
+                y + dy - 8.0,
                 None,
                 white,
             );
         }
-        c.text_right(r, c.view_w - 18.0, y - 4.0, color::YELLOW, &label);
+        c.text_right(r, right - 18.0, y + dy - 4.0, color::YELLOW, &label);
     };
     if active(tick, me.shield_end_tick) {
         let total = settings.shields_time.max(1) as f32 / 100.0;
@@ -560,14 +943,14 @@ fn draw_items(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
     if active(tick, me.rocket_end_tick) {
         c.text_right(
             r,
-            c.view_w - 18.0,
-            145.0,
+            right - 18.0,
+            145.0 + dy,
             color::YELLOW,
             &format!("Rocket {:.1}", secs(me.rocket_end_tick)),
         );
     }
     if active(tick, me.shutdown_end_tick) {
-        c.text_right(r, c.view_w - 18.0, 157.0, color::RED, "Engines shut down");
+        c.text_right(r, right - 18.0, 157.0 + dy, color::RED, "Engines shut down");
     }
 }
 
@@ -610,14 +993,22 @@ fn ensure_radar(s: &mut Sandbox, r: &mut Renderer, view_w: u32) {
     }
 }
 
+/// The top of the line over a radar someone moved, whose top is at `y` and
+/// side `dim`: 16 above it, as measured for the classic radar, unless that
+/// is off the top of the screen (a radar pinned to the top), when it goes
+/// just under the radar instead.
+fn radar_text_y(y: f32, dim: f32) -> f32 {
+    if y >= 16.0 { y - 16.0 } else { y + dim + 4.0 }
+}
+
 /// Whether the radar is on screen: Esc+F4 turns the small one off, and Alt
 /// shows the whole map either way.
 pub(super) fn radar_shown(s: &Sandbox) -> bool {
-    s.display.radar || s.big_radar
+    (s.display.radar && s.hud_layout.shown(Slot::Radar)) || s.big_radar
 }
 
 fn draw_radar(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
-    if !radar_shown(s) {
+    if !radar_shown(s) || !(s.big_radar || s.hud_layout.drawn(Slot::Radar)) {
         return;
     }
     ensure_radar(s, r, c.view_w as u32);
@@ -629,7 +1020,7 @@ fn draw_radar(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
     let to_radar = |px: f32| px * full / 16384.0;
     // The whole map while Alt is held; otherwise about a sixth of the screen
     // width, as in Continuum. Both from the bottom-right corner.
-    let (dim, x0, y0) = radar_place(c.view_w, c.view_h, s.big_radar);
+    let (dim, x0, y0) = radar_at(s, c.view_w, c.view_h, s.big_radar);
     let (min_x, min_y) = if s.big_radar {
         (0.0, 0.0)
     } else {
@@ -670,7 +1061,12 @@ fn draw_radar(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
         // This used to be `view_w - 5` and `-14`, which put the run one pixel right
         // and two pixels low; reference 9 is the top-left of this very run, so the
         // two have to agree.
-        c.text_right(r, x0 + dim, y0 - 16.0, color::WHITE, &s.radar_line);
+        let text_y = if s.hud_layout.moved(Slot::Radar).is_some() {
+            radar_text_y(y0, dim)
+        } else {
+            y0 - 16.0
+        };
+        c.text_right(r, x0 + dim, text_y, color::WHITE, &s.radar_line);
     }
 
     if s.cosmetics.radar_view
@@ -757,8 +1153,12 @@ fn draw_radar(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
     c.rect(r, x0 + dim, y0, 1.0, dim, b);
 }
 
-fn draw_messages(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
+/// The status lines at the top right: flags carried, team flags, the crown,
+/// recording or playing back.
+fn draw_status(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
     let me = s.me();
+    let (dx, dy) = s.hud_layout.offset(Slot::Status);
+    let right = c.view_w - 4.0 + dx;
     // Flags: what you carry (and when they drop), and what your team holds.
     let carried = s.carried_flags();
     let held = s.flags.owned_by(me.freq);
@@ -772,17 +1172,24 @@ fn draw_messages(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
         flag_line = format!("Team flags:{held}");
     }
     if !flag_line.is_empty() {
-        c.text_right(r, c.view_w - 4.0, 26.0, color::YELLOW, &flag_line);
+        c.text_right(r, right, 26.0 + dy, color::YELLOW, &flag_line);
     }
     if s.recording() {
-        c.text_right(r, c.view_w - 4.0, 50.0, color::RED, "REC");
+        c.text_right(r, right, 50.0 + dy, color::RED, "REC");
     }
     if s.is_replay() {
-        c.text_right(r, c.view_w - 4.0, 50.0, color::GREEN, "REPLAY");
+        c.text_right(r, right, 50.0 + dy, color::GREEN, "REPLAY");
     }
     if let Some(left) = s.crown_time_left() {
         let line = format!("Crown {}:{:02}", left as u32 / 60, left as u32 % 60);
-        c.text_right(r, c.view_w - 4.0, 38.0, color::YELLOW, &line);
+        c.text_right(r, right, 38.0 + dy, color::YELLOW, &line);
+    }
+}
+
+fn draw_messages(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
+    let me = s.me();
+    if s.hud_layout.drawn(Slot::Status) {
+        draw_status(s, c, r);
     }
     if !me.is_alive() && !s.spectating {
         let msg = "You have been destroyed";
@@ -803,15 +1210,21 @@ fn draw_messages(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
         &present,
         s.world.tick,
     ) {
-        c.text(r, 4.0, fps_line_y(s.statbox_corner.1), color::WHITE, &line);
+        c.text(
+            r,
+            4.0,
+            fps_line_y(fps_list_bottom(s, c.view_w)),
+            color::WHITE,
+            &line,
+        );
     }
     if s.fps_view == FpsView::Net {
-        draw_net_graph(c, r, s, fps_line_y(s.statbox_corner.1) + LINE);
+        draw_net_graph(c, r, s, fps_line_y(fps_list_bottom(s, c.view_w)) + LINE);
     }
     if s.fps_view == FpsView::Detail {
         // How often the game is updated and drawn: in a browser the two differ,
         // and a player reporting choppy flying can read both from here.
-        let y = fps_line_y(s.statbox_corner.1) + LINE;
+        let y = fps_line_y(fps_list_bottom(s, c.view_w)) + LINE;
         c.text(r, 4.0, y, color::WHITE, &s.pacing().line());
     }
 }
@@ -844,6 +1257,26 @@ fn draw_net_graph(c: &Canvas, r: &mut Renderer, s: &Sandbox, top: f32) {
     );
     for (x, y, w, h, color) in super::netgraph::bars(graph, STRIP, &s.palette.graph()) {
         c.rect(r, 4.0 + x, y0 + y, w, h, color);
+    }
+}
+
+/// The bottom of the player list where it pushes the frame-rate line (and
+/// the net graph and the spectating line under it) down: what
+/// [`fps_line_y`] takes. The list's own corner while its slot is the
+/// client's, as always. A list someone moved or hid pushes the line only
+/// while it is drawn at the top left, where the line goes, and on its
+/// rows; anywhere else the line keeps its place at the top.
+pub(super) fn fps_list_bottom(s: &Sandbox, view_w: f32) -> f32 {
+    if s.hud_layout.moved(Slot::StatBox).is_none() {
+        return s.statbox_corner.1;
+    }
+    match statbox_drawn(s) {
+        Some((x, y, _, h))
+            if x < view_w / 2.0 && y < fps_line_y(0.0) + fps_block_height(s.fps_view) =>
+        {
+            y + h
+        }
+        _ => 0.0,
     }
 }
 
@@ -1217,6 +1650,377 @@ mod tests {
         assert_eq!(square, "A1");
     }
 
+    fn layout_at(size: (u32, u32), pins: &[(&str, &str)]) -> (Layout, ScreenRefs, ScreenRefs) {
+        let art = crate::game::art::Art::default();
+        let s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), size, 1, (0.0, 0.0));
+        let (classic, chat_top) = s.classic_hud(&c);
+        let state = State {
+            pins: pins
+                .iter()
+                .map(|(part, pin)| (part.to_string(), crate::config::parse_pin(pin).unwrap()))
+                .collect(),
+            ..State::default()
+        };
+        let layout = Layout::new(classic, &state);
+        let refs = screen_refs(&c, (0.0, 0.0), chat_top, false, "4:53pm  A1");
+        let mut moved = refs;
+        layout.move_refs(&mut moved);
+        (layout, refs, moved)
+    }
+
+    /// The classic HUD's slots, as the client draws its parts: a snapshot at
+    /// two common sizes. With nothing pinned or taken every slot is the
+    /// client's, so every part is drawn from its own arithmetic as before
+    /// (no offset, nothing hidden) and no LVZ reference moves.
+    #[test]
+    fn the_classic_hud_is_laid_out_as_drawn() {
+        let r = Rect::new;
+        for (size, want) in [
+            (
+                (1920, 1080),
+                [
+                    r(720, 0, 480, 28),
+                    r(1856, 0, 64, 24),
+                    r(1766, 77, 154, 92),
+                    r(1788, 26, 128, 36),
+                    r(0, 496, 26, 175),
+                    r(1894, 496, 26, 150),
+                    r(1594, 754, 320, 320),
+                    r(0, 0, 0, 0),
+                    r(0, 932, 1588, 144),
+                    r(768, 480, 384, 12),
+                ],
+            ),
+            (
+                (1280, 720),
+                [
+                    r(400, 0, 480, 28),
+                    r(1216, 0, 64, 24),
+                    r(1126, 77, 154, 92),
+                    r(1148, 26, 128, 36),
+                    r(0, 291, 26, 175),
+                    r(1254, 291, 26, 150),
+                    r(1062, 502, 212, 212),
+                    r(0, 0, 0, 0),
+                    r(0, 608, 1060, 108),
+                    r(448, 300, 384, 12),
+                ],
+            ),
+        ] {
+            let (layout, refs, moved) = layout_at(size, &[]);
+            assert_eq!(layout.classic.rects, want, "{size:?}");
+            assert_eq!(layout.classic.screen, (size.0 as i32, size.1 as i32));
+            // Parts drawn at the radar and stat box sit clear of each other.
+            let shown: Vec<_> = want.iter().filter(|r| r.w > 0).collect();
+            for (i, a) in shown.iter().enumerate() {
+                for b in &shown[i + 1..] {
+                    assert!(!a.overlaps(b), "{size:?}: {a:?} and {b:?}");
+                }
+            }
+            for slot in Slot::ALL {
+                assert_eq!(layout.moved(slot), None, "{slot:?}");
+                assert!(layout.drawn(slot) && !layout.row(slot), "{slot:?}");
+                assert_eq!(layout.offset(slot), (0.0, 0.0), "{slot:?}");
+            }
+            assert_eq!(moved, refs, "{size:?}: no reference moves");
+        }
+    }
+
+    /// The player list squeezes the gauge where the client puts it, and
+    /// stops squeezing it once the player moves it out of the gauge's band;
+    /// and `energy_below`'s half width is the slot's `w // 2` either way,
+    /// the frame's half when only the frame fits.
+    #[test]
+    fn a_moved_player_list_no_longer_squeezes_the_gauge() {
+        use oss_sandbox::hud_slots::energy_half_width;
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+        // A list reaching to 562: 70 of room, too little for the bar
+        // (BAR_HALF_MIN), enough for the frame.
+        s.statbox_corner = (562.0, 100.0);
+        s.statbox_rect = Some((0.0, 0.0, 562.0, 100.0));
+        let (classic, _) = s.classic_hud(&c);
+        assert_eq!(
+            classic.rects[Slot::EnergyBar as usize],
+            Rect::new(582, 0, 116, 28)
+        );
+        let layout = Layout::new(classic, &State::default());
+        assert_eq!(energy_half_width(layout.resolved.as_ref().unwrap()), 58);
+        // Pinned to the bottom left, out of the gauge's way: the whole bar.
+        let mut state = State::default();
+        state.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("at=bl,0,0").unwrap(),
+        );
+        s.hud_layout = Layout::new(classic, &state);
+        let (classic, _) = s.classic_hud(&c);
+        assert_eq!(
+            classic.rects[Slot::EnergyBar as usize],
+            Rect::new(400, 0, 480, 28)
+        );
+        // Pinned to the top right, where it once took the gauge away.
+        state.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("at=tr,0,0").unwrap(),
+        );
+        s.hud_layout = Layout::new(classic, &state);
+        let (classic, _) = s.classic_hud(&c);
+        assert_eq!(classic.rects[Slot::EnergyBar as usize].w, 480);
+        // Hidden, it takes nothing.
+        state.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("hidden").unwrap(),
+        );
+        s.hud_layout = Layout::new(classic, &state);
+        assert_eq!(s.classic_hud(&c).0.rects[Slot::EnergyBar as usize].w, 480);
+        // Still in the band from the left: it still squeezes.
+        state.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("at=tl,0,10").unwrap(),
+        );
+        s.hud_layout = Layout::new(classic, &state);
+        assert_eq!(s.classic_hud(&c).0.rects[Slot::EnergyBar as usize].w, 116);
+        // Pinned in the band, then closed (F2): nothing there to make room for.
+        state.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("at=tl,600,0").unwrap(),
+        );
+        s.statbox_corner = (0.0, 0.0);
+        s.statbox_rect = None;
+        let (closed, _) = s.classic_hud(&c);
+        s.hud_layout = Layout::new(closed, &state);
+        assert_eq!(s.classic_hud(&c).0.rects[Slot::EnergyBar as usize].w, 480);
+    }
+
+    /// A pinned part moves, resizes or turns as the pin says, and the LVZ
+    /// references on it go with it; the others stay where they were measured.
+    #[test]
+    fn pins_move_parts_and_their_refs() {
+        let (layout, refs, moved) = layout_at(
+            (1280, 720),
+            &[
+                ("radar", "at=bl,0,0"),
+                ("energy_bar", "half=100"),
+                ("items", "row"),
+                ("chat", "lines=4 at=tc,0,40"),
+                ("status", "hidden"),
+            ],
+        );
+        // The radar in the bottom-left corner: its corner reference and its
+        // text, which keeps its place against the radar's top right.
+        assert_eq!(layout.moved(Slot::Radar), Some(Rect::new(0, 508, 212, 212)));
+        assert_eq!(moved[8], (0.0, 508.0));
+        assert_eq!(moved[9], (refs[9].0 - 1062.0, refs[9].1 + 6.0));
+        // A narrower energy bar stays centred: its reference doesn't move.
+        assert_eq!(
+            layout.moved(Slot::EnergyBar),
+            Some(Rect::new(540, 0, 200, 28))
+        );
+        assert_eq!(moved[6], refs[6]);
+        // Items across from the left edge's middle, references on the row.
+        assert!(layout.row(Slot::Items));
+        assert_eq!(layout.moved(Slot::Items), Some(Rect::new(0, 365, 175, 26)));
+        assert_eq!((moved[4], moved[5]), ((175.0, 365.0), (175.0, 391.0)));
+        // Four chat lines, 40 below the top centre.
+        assert_eq!(layout.moved(Slot::Chat), Some(Rect::new(110, 40, 1060, 48)));
+        assert_eq!(moved[7], (110.0, 40.0));
+        // Hidden: not drawn, its fixed-size box offset by nothing.
+        assert!(!layout.drawn(Slot::Status) && !layout.shown(Slot::Status));
+        // The rest are classic, as measured.
+        for i in [0, 1, 2, 3, 10, 11] {
+            assert_eq!(moved[i], refs[i], "reference {i}");
+        }
+    }
+
+    /// The full player list (about 455 across) on a 1024x768 HUD leaves the
+    /// classic gauge no room at all. An energy bar pinned to the bottom is
+    /// out of the list's way: it keeps the measured 480 and its frame, on
+    /// the screen, wherever along the bottom it is pinned.
+    #[test]
+    fn a_pinned_energy_bar_is_not_squeezed_by_a_list_it_does_not_meet() {
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), (1024, 768), 1, (0.0, 0.0));
+        s.statbox_rect = Some((0.0, 0.0, 455.0, 100.0));
+        s.statbox_corner = (455.0, 100.0);
+        let (classic, _) = s.classic_hud(&c);
+        assert_eq!(
+            classic.rects[Slot::EnergyBar as usize].w,
+            0,
+            "no room up top"
+        );
+        for (pin, x) in [("at=bl,0,0", 0), ("at=bc,0,0", 272), ("at=br,0,0", 544)] {
+            s.hud
+                .pins
+                .insert("energy_bar".into(), crate::config::parse_pin(pin).unwrap());
+            // The first frame after pinning, then the next, laid out from it.
+            for _ in 0..2 {
+                let (classic, _) = s.classic_hud(&c);
+                s.hud_layout = Layout::new(classic, &s.hud_state());
+            }
+            let m = s.hud_layout.moved(Slot::EnergyBar).expect("pinned");
+            assert_eq!(m, Rect::new(x, 740, 480, 28), "{pin}");
+            let fit = pinned_gauge(m, statbox_drawn(&s));
+            assert_eq!(
+                fit,
+                Gauge {
+                    bar_half: Some(BAR_HALF),
+                    frame: true
+                },
+                "{pin}"
+            );
+            let frame_x = (m.x + m.w / 2) as f32 - FRAME_HALF;
+            assert!(
+                frame_x >= 0.0 && frame_x + 2.0 * FRAME_HALF <= 1024.0,
+                "{pin}"
+            );
+        }
+    }
+
+    /// A pinned gauge gives way to the list only where the list is on its
+    /// rows and reaches into it, from whichever side; a slot with no width
+    /// draws no frame either.
+    #[test]
+    fn a_pinned_energy_bar_gives_way_only_where_the_list_meets_it() {
+        let bar = Rect::new(300, 0, 480, 28);
+        let whole_bar = Gauge {
+            bar_half: Some(240.0),
+            frame: true,
+        };
+        assert_eq!(pinned_gauge(bar, None), whole_bar);
+        // Below the bar's rows, or short of it: nothing taken.
+        assert_eq!(
+            pinned_gauge(bar, Some((0.0, 28.0, 700.0, 100.0))),
+            whole_bar
+        );
+        assert_eq!(pinned_gauge(bar, Some((0.0, 0.0, 290.0, 100.0))), whole_bar);
+        // From the left into it: squeezed about its centre, 540.
+        assert_eq!(
+            pinned_gauge(bar, Some((0.0, 0.0, 400.0, 100.0))),
+            Gauge {
+                bar_half: Some(132.0),
+                frame: true
+            }
+        );
+        // From the right, close to the middle: the frame alone does not fit.
+        assert_eq!(
+            pinned_gauge(bar, Some((600.0, 10.0, 300.0, 100.0))),
+            Gauge {
+                bar_half: None,
+                frame: false
+            }
+        );
+        // No width, no gauge: neither the bar nor a frame hanging off it.
+        assert_eq!(
+            pinned_gauge(Rect::new(0, 0, 0, 28), None),
+            Gauge {
+                bar_half: None,
+                frame: false
+            }
+        );
+    }
+
+    /// A radar pinned to the top of the screen has no room for its line
+    /// above it: the line, and LVZ reference 9 with it, go just under the
+    /// radar. Packs' `radar_text` keeps the spec's classic offset, 16 above
+    /// the radar's top right, wherever the line is drawn. Anywhere else the
+    /// line stays 16 above, as measured, and the two agree.
+    #[test]
+    fn a_radar_at_the_top_has_its_line_under_it() {
+        for (pin, y) in [("at=tr,0,0", 0), ("at=tl,0,10", 10)] {
+            let (layout, _, moved) = layout_at((1280, 720), &[("radar", pin)]);
+            let m = layout.moved(Slot::Radar).expect("pinned");
+            assert_eq!((m.y, m.h), (y, 212), "{pin}");
+            assert_eq!(radar_text_y(m.y as f32, 212.0), (y + 216) as f32, "{pin}");
+            assert_eq!(moved[9].1, (y + 216) as f32, "{pin}");
+            assert!(moved[9].1 >= 0.0);
+            // What packs read keeps the spec's classic offset, 16 above.
+            let published = layout.pack_refs(moved);
+            assert_eq!(published[9].1, (y - 16) as f32, "{pin}");
+            assert_eq!(published[9].0, moved[9].0, "{pin}");
+            for i in (0..12).filter(|&i| i != 9) {
+                assert_eq!(published[i], moved[i], "{pin}: reference {i}");
+            }
+        }
+        let (layout, refs, moved) = layout_at((1280, 720), &[("radar", "at=bl,0,0")]);
+        assert_eq!(layout.moved(Slot::Radar).unwrap().y, 508);
+        assert_eq!(moved[9].1, 492.0);
+        assert_eq!(moved[9].1, refs[9].1 + 6.0, "the classic offset");
+        assert_eq!(layout.pack_refs(moved), moved, "the same for packs");
+    }
+
+    /// A chat slot `lines` high shows that many rows, the last on the
+    /// slot's last line.
+    #[test]
+    fn a_moved_chat_shows_as_many_rows_as_its_lines() {
+        for lines in [1, 4, 16] {
+            let slot = Rect::new(110, 40, 1060, lines * 12);
+            let (x, last, cols, rows) = chat_in_slot(slot);
+            assert_eq!(rows, lines as usize);
+            assert_eq!(x, 110.0);
+            assert_eq!(last, (40 + lines * 12 - 12) as f32, "the last row's top");
+            assert_eq!(cols, 132);
+            // The first row's top is the slot's top.
+            assert_eq!(last - (rows as f32 - 1.0) * CHAT_LINE, 40.0);
+        }
+    }
+
+    /// A list pinned to the bottom right was laid out, while it was closed,
+    /// from an empty box: opened, it is placed by its own size at once, on
+    /// the screen, not a frame later.
+    #[test]
+    fn a_pinned_list_is_on_the_screen_the_frame_it_opens() {
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+        s.hud.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("at=br,0,0").unwrap(),
+        );
+        // Closed: laid out from nothing.
+        s.statbox_rect = None;
+        let (classic, _) = s.classic_hud(&c);
+        s.hud_layout = Layout::new(classic, &s.hud_state());
+        // Opened: the box it is drawn at this frame.
+        s.statbox_rect = Some((0.0, 0.0, 200.0, 60.0));
+        s.place_statbox_slot(whole(0.0, 0.0, 200.0, 60.0));
+        assert_eq!(s.hud_layout.offset(Slot::StatBox), (1080.0, 660.0));
+        let (x, y, w, h) = statbox_drawn(&s).expect("drawn");
+        assert_eq!((x + w, y + h), (1280.0, 720.0), "flush in the corner");
+    }
+
+    /// The frame-rate line drops under the list where the list is drawn at
+    /// the top left, as before, and keeps its place when the list was moved
+    /// away from there.
+    #[test]
+    fn the_frame_rate_line_follows_a_moved_list() {
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+        s.statbox_rect = Some((0.0, 0.0, 200.0, 60.0));
+        s.statbox_corner = (200.0, 60.0);
+        let lay_out = |s: &mut crate::game::sandbox::Sandbox| {
+            let (classic, _) = s.classic_hud(&c);
+            s.hud_layout = Layout::new(classic, &s.hud_state());
+        };
+        lay_out(&mut s);
+        assert_eq!(fps_list_bottom(&s, 1280.0), 60.0, "classic: its corner");
+        for (pin, bottom) in [
+            ("at=bl,0,0", 0.0),
+            ("at=tr,0,0", 0.0),
+            ("hidden", 0.0),
+            ("at=tl,0,10", 70.0),
+        ] {
+            s.hud
+                .pins
+                .insert("stat_box".into(), crate::config::parse_pin(pin).unwrap());
+            lay_out(&mut s);
+            assert_eq!(fps_list_bottom(&s, 1280.0), bottom, "{pin}");
+        }
+    }
+
     #[test]
     fn lvz_energy_matches_the_ui_ref_vectors() {
         let art = crate::game::art::Art::default();
@@ -1321,21 +2125,21 @@ mod tests {
     #[test]
     fn the_radar_window_follows_the_camera() {
         // 1280 wide: a 212-unit radar; a 1024-texel image is 16 px a texel.
-        let view = (1280.0, 800.0);
         assert_eq!(super::small_radar_dim(1280.0), 212.0);
-        let (x0, y0, x1, y1) = super::radar_window(1024.0, view, false, (8192.0, 8192.0)).unwrap();
+        assert_eq!(super::radar_place(1280.0, 800.0, true).0, 760.0);
+        let (x0, y0, x1, y1) = super::radar_window(1024.0, 212.0, false, (8192.0, 8192.0)).unwrap();
         assert_eq!((x0, y0), (8192.0 - 106.0 * 16.0, 8192.0 - 106.0 * 16.0));
         assert_eq!((x1, y1), (x0 + 211.0 * 16.0, y0 + 211.0 * 16.0));
-        let corner = super::radar_window(1024.0, view, false, (10.0, 10.0)).unwrap();
+        let corner = super::radar_window(1024.0, 212.0, false, (10.0, 10.0)).unwrap();
         assert_eq!((corner.0, corner.1), (0.0, 0.0));
         // The whole map, 760 units across, less its last pixel.
         let end = 16384.0 * 759.0 / 760.0;
         assert_eq!(
-            super::radar_window(1024.0, view, true, (10.0, 10.0)),
+            super::radar_window(1024.0, 760.0, true, (10.0, 10.0)),
             Some((0.0, 0.0, end, end))
         );
         assert_eq!(
-            super::radar_window(1024.0, (40.0, 40.0), false, (0.0, 0.0)),
+            super::radar_window(1024.0, super::small_radar_dim(40.0), false, (0.0, 0.0)),
             None
         );
     }

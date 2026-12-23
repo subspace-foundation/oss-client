@@ -85,6 +85,12 @@ impl Sandbox {
                 self.message(reply, color::GREEN);
                 true
             }
+            // Ours: the player's own HUD layout, until the HUD menu has it.
+            "?hud" => {
+                let reply = self.hud_command(rest);
+                self.message(reply, color::GREEN);
+                true
+            }
             "?status" if rest.is_empty() && self.online() => {
                 self.show_status();
                 true
@@ -106,6 +112,98 @@ impl Sandbox {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// `?hud`: the player's pins on the HUD's parts (lua-client-api, "The
+    /// player's side"), which beat every pack, and "Let packs change my
+    /// HUD". Returns the reply.
+    ///
+    /// - `?hud` says what is set and how to set it;
+    /// - `?hud pin <part> [at=<anchor>,<dx>,<dy>] [half=|side=|lines=|width=|w=|h=<n>] [row] [hidden]`
+    ///   pins a part, as `[hud]` writes pins;
+    /// - `?hud hide <part>` and `?hud show <part>` hide and show it;
+    /// - `?hud unpin <part>` gives it back to packs and the client;
+    /// - `?hud reset` clears every pin: the classic HUD;
+    /// - `?hud packs on|off` lets packs change the HUD, or not.
+    ///
+    /// A part is a slot's name (`energy_bar`, `radar`...) or a pack's panel,
+    /// `<pack id>:<name>`.
+    pub(super) fn hud_command(&mut self, rest: &str) -> String {
+        let (verb, args) = rest.split_once(' ').unwrap_or((rest, ""));
+        let (part, fields) = args.trim().split_once(' ').unwrap_or((args.trim(), ""));
+        let part = part.to_ascii_lowercase();
+        let checked = || crate::config::pin_slot(&part).map(|()| part.clone());
+        let reply = match verb.to_ascii_lowercase().as_str() {
+            "" => {
+                let packs = if self.hud.packs_on { "on" } else { "off" };
+                let pins: Vec<String> = self
+                    .hud
+                    .pins
+                    .iter()
+                    .map(|(part, pin)| {
+                        let text = crate::config::pin_text(pin);
+                        if text.is_empty() {
+                            part.clone()
+                        } else {
+                            format!("{part} {text}")
+                        }
+                    })
+                    .collect();
+                let pins = if pins.is_empty() {
+                    "none".to_string()
+                } else {
+                    pins.join("; ")
+                };
+                return format!(
+                    "HUD: packs may change it: {packs}. Pinned: {pins}. \
+                     ?hud pin|hide|show|unpin <part>, ?hud reset, ?hud packs on|off"
+                );
+            }
+            "pin" => checked().and_then(|part| {
+                let pin = crate::config::parse_pin(fields)?;
+                crate::config::pin_fits(&part, &pin)?;
+                let text = crate::config::pin_text(&pin);
+                self.hud.pins.insert(part.clone(), pin);
+                Ok(format!("HUD: {part} pinned {text}").trim_end().to_string())
+            }),
+            "hide" | "show" => checked().map(|part| {
+                let hide = verb.eq_ignore_ascii_case("hide");
+                let pin = self.hud.pins.entry(part.clone()).or_default();
+                pin.hidden = hide;
+                // Shown with nothing else changed is no pin at all: the part
+                // is the client's (or a pack's) again.
+                if *pin == oss_sandbox::hud_slots::Pin::default() {
+                    self.hud.pins.remove(&part);
+                }
+                format!("HUD: {part} {}", if hide { "hidden" } else { "shown" })
+            }),
+            "unpin" => checked().map(|part| match self.hud.pins.remove(&part) {
+                Some(_) => format!("HUD: {part} is no longer pinned"),
+                None => format!("HUD: {part} was not pinned"),
+            }),
+            "reset" if args.is_empty() => {
+                self.hud.pins.clear();
+                Ok("HUD reset to classic.".to_string())
+            }
+            "packs" => match crate::config::Hud::packs_word(args.trim()) {
+                Some(on) => {
+                    self.hud.packs_on = on;
+                    Ok(format!(
+                        "HUD: packs {} change it",
+                        if on { "may" } else { "may not" }
+                    ))
+                }
+                None => Err("?hud packs on or ?hud packs off".to_string()),
+            },
+            _ => Err("?hud pin|hide|show|unpin <part>, ?hud reset, ?hud packs on|off".to_string()),
+        };
+        match reply {
+            Ok(text) => {
+                self.hud_changed = true;
+                text
+            }
+            Err(e) => format!("HUD: {e}"),
         }
     }
 
@@ -261,5 +359,56 @@ mod tests {
         );
         assert_eq!(still_ticked(bob, 4, here), None, "yourself");
         assert_eq!(still_ticked(None, 1, here), None, "nobody ticked");
+    }
+
+    /// `?hud` pins, hides, shows and unpins parts, resets them all, and turns
+    /// packs off and on; each change is marked for the app to save, and a
+    /// bad part or field changes nothing.
+    #[test]
+    fn hud_command_changes_the_players_pins() {
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        assert!(s.client_command("?hud pin radar at=bl,0,-20 side=96"));
+        let pin = s.hud.pins.get("radar").copied().expect("pinned");
+        assert_eq!(crate::config::pin_text(&pin), "at=bl,0,-20 side=96");
+        assert!(std::mem::take(&mut s.hud_changed));
+        s.hud_command("hide example-pack:score");
+        assert!(s.hud.pins["example-pack:score"].hidden);
+        s.hud_command("show example-pack:score");
+        assert!(
+            !s.hud.pins.contains_key("example-pack:score"),
+            "nothing left to pin"
+        );
+        s.hud_command("pin example-pack:score w=40");
+        s.hud_command("hide example-pack:score");
+        s.hud_command("show example-pack:score");
+        assert_eq!(
+            s.hud.pins["example-pack:score"].size.w,
+            Some(40),
+            "the size stays"
+        );
+        assert!(s.hud_command("unpin radar").contains("no longer pinned"));
+        assert!(!s.hud.pins.contains_key("radar"));
+        s.hud_changed = false;
+        for bad in [
+            "pin nonsense",
+            "pin chat",
+            "pin chat lines=x",
+            "pin radar row",
+            "pin radar half=100",
+            "pin example-pack:score side=90",
+            "pin bad=pack:x hidden",
+            "hide pack:Bad-Name",
+            "packs maybe",
+            "fly",
+        ] {
+            let reply = s.hud_command(bad);
+            assert!(reply.starts_with("HUD: "), "{bad}: {reply}");
+            assert!(!s.hud_changed, "{bad} changed nothing");
+        }
+        assert_eq!(s.hud_command("packs off"), "HUD: packs may not change it");
+        assert!(!s.hud.packs_on);
+        assert_eq!(s.hud_command("reset"), "HUD reset to classic.");
+        assert!(s.hud.pins.is_empty() && s.hud_changed);
+        assert!(s.hud_command("").contains("Pinned: none"));
     }
 }
