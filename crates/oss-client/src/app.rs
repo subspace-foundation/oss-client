@@ -2251,8 +2251,6 @@ mod tests {
         assert_eq!(STEP_BETWEEN_DRAWS.is_some(), cfg!(target_arch = "wasm32"));
     }
 
-    /// A display switch flipped in the same frame as leaving the game is
-    /// still written to the settings file.
     /// A HUD pin the player set (`?hud pin`) is written to the settings
     /// file with the rest of it, and read back from there.
     #[test]
@@ -2279,6 +2277,8 @@ mod tests {
         assert!(!game.hud_changed);
     }
 
+    /// A display switch flipped in the same frame as leaving the game is
+    /// still written to the settings file.
     #[test]
     fn a_switch_flipped_while_leaving_is_saved() {
         let dir = std::env::temp_dir().join(format!("oss-client-b250-{}", std::process::id()));

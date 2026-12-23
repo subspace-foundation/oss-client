@@ -130,6 +130,11 @@ impl Layout {
                 refs[i].1 += (my - cy) as f32;
             }
         }
+        // Reference 9 is the top left of the radar's line, which goes under
+        // a radar moved to the top of the screen (`radar_text_y`).
+        if let Some(m) = self.moved(Slot::Radar) {
+            refs[9].1 = radar_text_y(m.y as f32, m.h as f32);
+        }
     }
 }
 
@@ -156,7 +161,20 @@ const ICON_W: f32 = 26.0;
 pub(super) const CHAT_LINE: f32 = 12.0;
 const CHAT_FOOT: f32 = 4.0;
 
-fn whole(x: f32, y: f32, w: f32, h: f32) -> Rect {
+/// Where the chat log goes in a slot someone moved or resized: its left
+/// edge, the top of its last row, its columns and its rows. A row on every
+/// line of the slot, so a slot `lines` high shows that many, the last on the
+/// slot's last line; as many columns as fit across, and never fewer than 16.
+pub(super) fn chat_in_slot(m: Rect) -> (f32, f32, usize, usize) {
+    (
+        m.x as f32,
+        (m.y + m.h) as f32 - CHAT_LINE,
+        ((m.w - 4) / 8).max(16) as usize,
+        (m.h / CHAT_LINE as i32).max(1) as usize,
+    )
+}
+
+pub(super) fn whole(x: f32, y: f32, w: f32, h: f32) -> Rect {
     let (x, y) = (x.floor(), y.floor());
     Rect::new(x as i32, y as i32, w.max(0.0) as i32, h.max(0.0) as i32)
 }
@@ -176,8 +194,12 @@ pub fn classic(
 ) -> Classic {
     let (w, h) = (c.view_w, c.view_h);
     let centre = (w / 2.0).floor();
-    // The gauge as drawn: the bar (with its art), or the frame alone.
-    let fit = gauge(w, statbox_right(s));
+    // The gauge as drawn: the bar (with its art), or the frame alone. A bar
+    // the player pinned is the measured one wherever the list is, since it
+    // is drawn in its own slot; the list squeezes it there only where the
+    // two meet (`pinned_gauge`).
+    let list_right = if bar_pinned(s) { 0.0 } else { statbox_right(s) };
+    let fit = gauge(w, list_right);
     let bar = fit.bar_half.filter(|_| s.art.gradient.w > 0).unwrap_or(0.0);
     let frame = if fit.frame && s.art.hlthbar.w > 0 {
         FRAME_HALF
@@ -548,6 +570,63 @@ fn statbox_right(s: &Sandbox) -> f32 {
 /// The gauge's height: the `hlthbar` frame's, 28.
 const GAUGE_H: f32 = 28.0;
 
+/// Whether the energy bar is the player's or a pack's rather than the
+/// client's: pinned now, or moved when it was last laid out.
+fn bar_pinned(s: &Sandbox) -> bool {
+    s.hud.pins.contains_key(Slot::EnergyBar.name()) || s.hud_layout.moved(Slot::EnergyBar).is_some()
+}
+
+/// The player list's box where it was last drawn, `(x, y, w, h)`: moved with
+/// its slot, and `None` while it is closed or hidden.
+pub(super) fn statbox_drawn(s: &Sandbox) -> Option<(f32, f32, f32, f32)> {
+    let (x, y, w, h) = s.statbox_rect?;
+    if !s.hud_layout.drawn(Slot::StatBox) {
+        return None;
+    }
+    let (dx, dy) = s.hud_layout.offset(Slot::StatBox);
+    Some((x + dx, y + dy, w, h))
+}
+
+/// What of a gauge in the slot `bar` there is room to draw while the player
+/// list is drawn at `list`. The gauge stays centred in its slot, and gives
+/// way to the list as the classic one does ([`gauge`]) only when the list is
+/// on the gauge's rows and reaches into it; anywhere else the list takes
+/// nothing from it. A slot with no width draws nothing, frame included.
+fn pinned_gauge(bar: Rect, list: Option<(f32, f32, f32, f32)>) -> Gauge {
+    let half = (bar.w / 2) as f32;
+    if half <= 0.0 {
+        return Gauge {
+            bar_half: None,
+            frame: false,
+        };
+    }
+    let whole_bar = Gauge {
+        bar_half: Some(half),
+        frame: true,
+    };
+    let Some((lx, ly, lw, lh)) = list.filter(|l| l.2 > 0.0 && l.3 > 0.0) else {
+        return whole_bar;
+    };
+    let (top, bottom) = (bar.y as f32, bar.y as f32 + GAUGE_H);
+    if ly >= bottom || ly + lh <= top {
+        return whole_bar;
+    }
+    let centre = (bar.x + bar.w / 2) as f32;
+    // From the centre to the list's near edge, less the gap.
+    let room = if lx + lw / 2.0 < centre {
+        centre - (lx + lw) - STATBOX_GAP
+    } else {
+        lx - centre - STATBOX_GAP
+    };
+    if room >= half {
+        return whole_bar;
+    }
+    Gauge {
+        bar_half: (room >= BAR_HALF_MIN).then_some(room),
+        frame: room >= FRAME_HALF,
+    }
+}
+
 /// What of the top-centre gauge there is room to draw.
 #[derive(Debug, PartialEq)]
 struct Gauge {
@@ -610,13 +689,8 @@ fn draw_energy(s: &Sandbox, c: &Canvas, r: &mut Renderer) -> f32 {
             ((c.view_w / 2.0).floor(), 0.0, fit.bar_half, fit.frame)
         }
         Some(m) => {
-            let half = (m.w / 2) as f32;
-            (
-                (m.x + m.w / 2) as f32,
-                m.y as f32,
-                (half > 0.0).then_some(half),
-                true,
-            )
+            let fit = pinned_gauge(m, statbox_drawn(s));
+            ((m.x + m.w / 2) as f32, m.y as f32, fit.bar_half, fit.frame)
         }
     };
     let center_y = top + 14.0;
@@ -907,6 +981,14 @@ fn ensure_radar(s: &mut Sandbox, r: &mut Renderer, view_w: u32) {
     }
 }
 
+/// The top of the line over a radar someone moved, whose top is at `y` and
+/// side `dim`: 16 above it, as measured for the classic radar, unless that
+/// is off the top of the screen (a radar pinned to the top), when it goes
+/// just under the radar instead.
+fn radar_text_y(y: f32, dim: f32) -> f32 {
+    if y >= 16.0 { y - 16.0 } else { y + dim + 4.0 }
+}
+
 /// Whether the radar is on screen: Esc+F4 turns the small one off, and Alt
 /// shows the whole map either way.
 pub(super) fn radar_shown(s: &Sandbox) -> bool {
@@ -967,7 +1049,12 @@ fn draw_radar(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
         // This used to be `view_w - 5` and `-14`, which put the run one pixel right
         // and two pixels low; reference 9 is the top-left of this very run, so the
         // two have to agree.
-        c.text_right(r, x0 + dim, y0 - 16.0, color::WHITE, &s.radar_line);
+        let text_y = if s.hud_layout.moved(Slot::Radar).is_some() {
+            radar_text_y(y0, dim)
+        } else {
+            y0 - 16.0
+        };
+        c.text_right(r, x0 + dim, text_y, color::WHITE, &s.radar_line);
     }
 
     if s.cosmetics.radar_view
@@ -1111,15 +1198,21 @@ fn draw_messages(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
         &present,
         s.world.tick,
     ) {
-        c.text(r, 4.0, fps_line_y(s.statbox_corner.1), color::WHITE, &line);
+        c.text(
+            r,
+            4.0,
+            fps_line_y(fps_list_bottom(s, c.view_w)),
+            color::WHITE,
+            &line,
+        );
     }
     if s.fps_view == FpsView::Net {
-        draw_net_graph(c, r, s, fps_line_y(s.statbox_corner.1) + LINE);
+        draw_net_graph(c, r, s, fps_line_y(fps_list_bottom(s, c.view_w)) + LINE);
     }
     if s.fps_view == FpsView::Detail {
         // How often the game is updated and drawn: in a browser the two differ,
         // and a player reporting choppy flying can read both from here.
-        let y = fps_line_y(s.statbox_corner.1) + LINE;
+        let y = fps_line_y(fps_list_bottom(s, c.view_w)) + LINE;
         c.text(r, 4.0, y, color::WHITE, &s.pacing().line());
     }
 }
@@ -1157,6 +1250,26 @@ fn draw_net_graph(c: &Canvas, r: &mut Renderer, s: &Sandbox, top: f32) {
 
 /// How far below the frame-rate line the F12 block reaches, for whatever is
 /// drawn under it: one line, or the net graph's figures and bars as well.
+/// The bottom of the player list where it pushes the frame-rate line (and
+/// the net graph and the spectating line under it) down: what
+/// [`fps_line_y`] takes. The list's own corner while its slot is the
+/// client's, as always. A list someone moved or hid pushes the line only
+/// while it is drawn at the top left, where the line goes, and on its
+/// rows; anywhere else the line keeps its place at the top.
+pub(super) fn fps_list_bottom(s: &Sandbox, view_w: f32) -> f32 {
+    if s.hud_layout.moved(Slot::StatBox).is_none() {
+        return s.statbox_corner.1;
+    }
+    match statbox_drawn(s) {
+        Some((x, y, _, h))
+            if x < view_w / 2.0 && y < fps_line_y(0.0) + fps_block_height(s.fps_view) =>
+        {
+            y + h
+        }
+        _ => 0.0,
+    }
+}
+
 pub(super) fn fps_block_height(view: FpsView) -> f32 {
     match view {
         FpsView::Net => LINE * 5.0 + 2.0 + STRIP * 2.0 + 2.0,
@@ -1706,6 +1819,183 @@ mod tests {
         // The rest are classic, as measured.
         for i in [0, 1, 2, 3, 10, 11] {
             assert_eq!(moved[i], refs[i], "reference {i}");
+        }
+    }
+
+    /// The full player list (about 455 across) on a 1024x768 HUD leaves the
+    /// classic gauge no room at all. An energy bar pinned to the bottom is
+    /// out of the list's way: it keeps the measured 480 and its frame, on
+    /// the screen, wherever along the bottom it is pinned.
+    #[test]
+    fn a_pinned_energy_bar_is_not_squeezed_by_a_list_it_does_not_meet() {
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), (1024, 768), 1, (0.0, 0.0));
+        s.statbox_rect = Some((0.0, 0.0, 455.0, 100.0));
+        s.statbox_corner = (455.0, 100.0);
+        let (classic, _) = s.classic_hud(&c);
+        assert_eq!(
+            classic.rects[Slot::EnergyBar as usize].w,
+            0,
+            "no room up top"
+        );
+        for (pin, x) in [("at=bl,0,0", 0), ("at=bc,0,0", 272), ("at=br,0,0", 544)] {
+            s.hud
+                .pins
+                .insert("energy_bar".into(), crate::config::parse_pin(pin).unwrap());
+            // The first frame after pinning, then the next, laid out from it.
+            for _ in 0..2 {
+                let (classic, _) = s.classic_hud(&c);
+                s.hud_layout = Layout::new(classic, &s.hud_state());
+            }
+            let m = s.hud_layout.moved(Slot::EnergyBar).expect("pinned");
+            assert_eq!(m, Rect::new(x, 740, 480, 28), "{pin}");
+            let fit = pinned_gauge(m, statbox_drawn(&s));
+            assert_eq!(
+                fit,
+                Gauge {
+                    bar_half: Some(BAR_HALF),
+                    frame: true
+                },
+                "{pin}"
+            );
+            let frame_x = (m.x + m.w / 2) as f32 - FRAME_HALF;
+            assert!(
+                frame_x >= 0.0 && frame_x + 2.0 * FRAME_HALF <= 1024.0,
+                "{pin}"
+            );
+        }
+    }
+
+    /// A pinned gauge gives way to the list only where the list is on its
+    /// rows and reaches into it, from whichever side; a slot with no width
+    /// draws no frame either.
+    #[test]
+    fn a_pinned_energy_bar_gives_way_only_where_the_list_meets_it() {
+        let bar = Rect::new(300, 0, 480, 28);
+        let whole_bar = Gauge {
+            bar_half: Some(240.0),
+            frame: true,
+        };
+        assert_eq!(pinned_gauge(bar, None), whole_bar);
+        // Below the bar's rows, or short of it: nothing taken.
+        assert_eq!(
+            pinned_gauge(bar, Some((0.0, 28.0, 700.0, 100.0))),
+            whole_bar
+        );
+        assert_eq!(pinned_gauge(bar, Some((0.0, 0.0, 290.0, 100.0))), whole_bar);
+        // From the left into it: squeezed about its centre, 540.
+        assert_eq!(
+            pinned_gauge(bar, Some((0.0, 0.0, 400.0, 100.0))),
+            Gauge {
+                bar_half: Some(132.0),
+                frame: true
+            }
+        );
+        // From the right, close to the middle: the frame alone does not fit.
+        assert_eq!(
+            pinned_gauge(bar, Some((600.0, 10.0, 300.0, 100.0))),
+            Gauge {
+                bar_half: None,
+                frame: false
+            }
+        );
+        // No width, no gauge: neither the bar nor a frame hanging off it.
+        assert_eq!(
+            pinned_gauge(Rect::new(0, 0, 0, 28), None),
+            Gauge {
+                bar_half: None,
+                frame: false
+            }
+        );
+    }
+
+    /// A radar pinned to the top of the screen has no room for its line
+    /// above it: the line, and reference 9 with it, go just under the radar.
+    /// Anywhere else the line stays 16 above, as measured.
+    #[test]
+    fn a_radar_at_the_top_has_its_line_under_it() {
+        for (pin, y) in [("at=tr,0,0", 0), ("at=tl,0,10", 10)] {
+            let (layout, _, moved) = layout_at((1280, 720), &[("radar", pin)]);
+            let m = layout.moved(Slot::Radar).expect("pinned");
+            assert_eq!((m.y, m.h), (y, 212), "{pin}");
+            assert_eq!(radar_text_y(m.y as f32, 212.0), (y + 216) as f32, "{pin}");
+            assert_eq!(moved[9].1, (y + 216) as f32, "{pin}");
+            assert!(moved[9].1 >= 0.0);
+        }
+        let (layout, refs, moved) = layout_at((1280, 720), &[("radar", "at=bl,0,0")]);
+        assert_eq!(layout.moved(Slot::Radar).unwrap().y, 508);
+        assert_eq!(moved[9].1, 492.0);
+        assert_eq!(moved[9].1, refs[9].1 + 6.0, "the classic offset");
+    }
+
+    /// A chat slot `lines` high shows that many rows, the last on the
+    /// slot's last line.
+    #[test]
+    fn a_moved_chat_shows_as_many_rows_as_its_lines() {
+        for lines in [1, 4, 16] {
+            let slot = Rect::new(110, 40, 1060, lines * 12);
+            let (x, last, cols, rows) = chat_in_slot(slot);
+            assert_eq!(rows, lines as usize);
+            assert_eq!(x, 110.0);
+            assert_eq!(last, (40 + lines * 12 - 12) as f32, "the last row's top");
+            assert_eq!(cols, 132);
+            // The first row's top is the slot's top.
+            assert_eq!(last - (rows as f32 - 1.0) * CHAT_LINE, 40.0);
+        }
+    }
+
+    /// A list pinned to the bottom right was laid out, while it was closed,
+    /// from an empty box: opened, it is placed by its own size at once, on
+    /// the screen, not a frame later.
+    #[test]
+    fn a_pinned_list_is_on_the_screen_the_frame_it_opens() {
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+        s.hud.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("at=br,0,0").unwrap(),
+        );
+        // Closed: laid out from nothing.
+        s.statbox_rect = None;
+        let (classic, _) = s.classic_hud(&c);
+        s.hud_layout = Layout::new(classic, &s.hud_state());
+        // Opened: the box it is drawn at this frame.
+        s.statbox_rect = Some((0.0, 0.0, 200.0, 60.0));
+        s.place_statbox_slot(whole(0.0, 0.0, 200.0, 60.0));
+        assert_eq!(s.hud_layout.offset(Slot::StatBox), (1080.0, 660.0));
+        let (x, y, w, h) = statbox_drawn(&s).expect("drawn");
+        assert_eq!((x + w, y + h), (1280.0, 720.0), "flush in the corner");
+    }
+
+    /// The frame-rate line drops under the list where the list is drawn at
+    /// the top left, as before, and keeps its place when the list was moved
+    /// away from there.
+    #[test]
+    fn the_frame_rate_line_follows_a_moved_list() {
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+        s.statbox_rect = Some((0.0, 0.0, 200.0, 60.0));
+        s.statbox_corner = (200.0, 60.0);
+        let lay_out = |s: &mut crate::game::sandbox::Sandbox| {
+            let (classic, _) = s.classic_hud(&c);
+            s.hud_layout = Layout::new(classic, &s.hud_state());
+        };
+        lay_out(&mut s);
+        assert_eq!(fps_list_bottom(&s, 1280.0), 60.0, "classic: its corner");
+        for (pin, bottom) in [
+            ("at=bl,0,0", 0.0),
+            ("at=tr,0,0", 0.0),
+            ("hidden", 0.0),
+            ("at=tl,0,10", 70.0),
+        ] {
+            s.hud
+                .pins
+                .insert("stat_box".into(), crate::config::parse_pin(pin).unwrap());
+            lay_out(&mut s);
+            assert_eq!(fps_list_bottom(&s, 1280.0), bottom, "{pin}");
         }
     }
 

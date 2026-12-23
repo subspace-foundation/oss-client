@@ -1324,7 +1324,7 @@ impl Sandbox {
 
     /// What the HUD's slots are laid out from besides their classic rects:
     /// the player's pins and "Let packs change my HUD".
-    fn hud_state(&self) -> slots::State {
+    pub(super) fn hud_state(&self) -> slots::State {
         slots::State {
             pack_slots: None,
             packs_on: self.hud.packs_on,
@@ -4072,6 +4072,11 @@ impl Sandbox {
         let (x, y, w, h) = l.rect;
         self.statbox_corner = (x + w + 3.0, y + h);
         self.statbox_rect = Some((x, y, w + 3.0, h));
+        // The slots were laid out from the box as it was last drawn. When it
+        // has just opened, or changed view, lay them out again from this one,
+        // so a list pinned to the right or the bottom is placed by its own
+        // size now, not one frame late (off the screen as it opens).
+        self.place_statbox_slot(hud::whole(x, y, w + 3.0, h));
         if !self.hud_layout.drawn(Slot::StatBox) {
             return;
         }
@@ -4110,6 +4115,19 @@ impl Sandbox {
                 statbox::Align::Center => (t.x - width / 2.0).floor(),
             };
             c.text(r, x + dx, t.y + dy, t.color, &t.text);
+        }
+    }
+
+    /// Lays the HUD's slots out again when the player list's box, `now`, is
+    /// not the one they were laid out from (see `draw_statbox`). Nothing
+    /// before the first frame is laid out.
+    pub(super) fn place_statbox_slot(&mut self, now: slots::Rect) {
+        if self.hud_layout.resolved.is_some()
+            && self.hud_layout.classic.rects[Slot::StatBox as usize] != now
+        {
+            let mut classic = self.hud_layout.classic;
+            classic.rects[Slot::StatBox as usize] = now;
+            self.hud_layout = hud::Layout::new(classic, &self.hud_state());
         }
     }
 
@@ -4168,9 +4186,10 @@ impl Sandbox {
         self.link_spots.clear();
         // The log stops short of the radar, as in Continuum, and wraps there,
         // while its slot is the client's. In a slot someone moved or resized
-        // it fills the slot: its last row on the slot's last line, a row on
-        // each line above but the top one (the tab strip's and ticker's), as
-        // many columns as fit across.
+        // it fills the slot: its last row on the slot's last line and a row
+        // on every line above (a slot `lines` high shows that many), as many
+        // columns as fit across. The tab strip takes a row inside it, and
+        // the ticker shows only while its line fits.
         let (x0, mut y, width, mut rows) = match self.hud_layout.moved(Slot::Chat) {
             None => (
                 0.0,
@@ -4178,12 +4197,7 @@ impl Sandbox {
                 chat_width(c, hud::radar_shown(self)),
                 self.chat.visible_rows(c.view_h, self.menu),
             ),
-            Some(m) => (
-                m.x as f32,
-                (m.y + m.h) as f32 - hud::CHAT_LINE,
-                ((m.w - 4) / 8).max(16) as usize,
-                (m.h / hud::CHAT_LINE as i32 - 1).max(1) as usize,
-            ),
+            Some(m) => hud::chat_in_slot(m),
         };
         if !self.chat.input.is_empty() {
             let line = &self.chat.input;
@@ -4314,7 +4328,9 @@ impl Sandbox {
         let hint_y = if self.fps_view == hud::FpsView::Off {
             40.0
         } else {
-            (hud::fps_line_y(self.statbox_corner.1) + hud::fps_block_height(self.fps_view) + 2.0)
+            (hud::fps_line_y(hud::fps_list_bottom(self, c.view_w))
+                + hud::fps_block_height(self.fps_view)
+                + 2.0)
                 .max(40.0)
         };
         if self.spectating
