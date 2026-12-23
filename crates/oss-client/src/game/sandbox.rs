@@ -1559,13 +1559,18 @@ impl Sandbox {
         // The pad's Start or B puts the HUD menu or its editor away, as Esc
         // does, so a player with only a pad is never stuck in them.
         let pads = input.take_pad_presses();
+        let closer = pads
+            .iter()
+            .copied()
+            .find(|b| matches!(b, PadButton::Start | PadButton::East));
         if self.hud_edit.open()
-            && pads
-                .iter()
-                .any(|b| matches!(b, PadButton::Start | PadButton::East))
+            && let Some(b) = closer
         {
             self.hud_edit_input(&[Stroke::press(KeyCode::Escape)], false);
             edges.clear();
+            // Still held as the menu goes: it is the menu's until let go,
+            // so B that closed it doesn't drop a bomb on the next tick.
+            input.take_pad_button(b);
         }
         self.ui_input(&mut edges, &strokes, mods);
         for key in std::mem::take(&mut self.keys_taken) {
@@ -5438,23 +5443,42 @@ mod hidden_tests {
 
     /// A player with only a pad gets out of the HUD menu and its editor:
     /// B cancels the editor, and Start closes the menu, without opening the
-    /// game's Esc menu.
+    /// game's Esc menu. B is also the bomb: held on after it closes the
+    /// editor it drops none, however long it stays down; let go and
+    /// pressed again, it bombs.
     #[test]
     fn the_pad_puts_the_hud_menu_away() {
         let (mut s, t0) = flying((8192, 5000), (0, 0));
+        let at = |ms| t0 + Duration::from_millis(ms);
         let mut input = InputState::default();
         s.open_hud_menu();
         s.open_hud_editor(None);
         input.pad_button(PadButton::East, true);
-        s.update_at(&mut input, t0 + Duration::from_millis(50));
+        s.update_at(&mut input, at(50));
         assert!(!s.hud_edit.editing(), "B cancels the editor");
         assert!(!s.hud_edit.open());
+        for ms in [150, 300, 600, 900] {
+            s.update_at(&mut input, at(ms));
+        }
+        assert_eq!(
+            s.world.projectiles.len(),
+            0,
+            "the B that closed it is no bomb"
+        );
         input.pad_button(PadButton::East, false);
+        s.update_at(&mut input, at(1000));
+        input.pad_button(PadButton::East, true);
+        s.update_at(&mut input, at(1100));
+        assert!(!s.world.projectiles.is_empty(), "a fresh B bombs");
+        input.pad_button(PadButton::East, false);
+
         s.open_hud_menu();
         input.pad_button(PadButton::Start, true);
-        s.update_at(&mut input, t0 + Duration::from_millis(100));
+        s.update_at(&mut input, at(1200));
         assert!(!s.hud_edit.open(), "Start closes the menu");
         assert!(!s.menu, "and doesn't open the Esc menu");
+        s.update_at(&mut input, at(1400));
+        assert!(!s.menu, "nor does Start still held");
     }
 
     /// A remote ship 8, alive at (8000, 5000), in a sandbox flying ship 0.
