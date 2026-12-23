@@ -43,6 +43,8 @@ use scripts::LOCAL_PACK_IDX;
 pub(crate) use scripts::flags_hidden;
 
 mod arena_settings_panel;
+mod banner_editor_panel;
+pub use banner_editor_panel::OWN_BANNER_FILE;
 mod arenas;
 mod clock;
 mod commands;
@@ -181,6 +183,8 @@ pub struct Sandbox {
     pack_list: PackList,
     /// The arena settings window (`?quickfix`), while it is up.
     arena_settings: Option<crate::game::arena_settings::ArenaSettingsUi>,
+    /// The banner editor (Esc+B), while it is up.
+    banner_editor: Option<crate::game::banner_editor::BannerEditor>,
     /// The last `?quickfix` or `?getsettings` line sent, which the window
     /// sends again to reload.
     settings_query: String,
@@ -229,7 +233,7 @@ pub struct Sandbox {
     /// The player changed `hud`; the app saves it.
     pub hud_changed: bool,
     /// Your banner's file (`[profile] banner`), sent to each arena you enter
-    /// and with Esc+B.
+    /// and with L in the banner editor (Esc+B).
     pub banner_file: Option<std::path::PathBuf>,
     /// This arena has not had your banner yet: it goes once you are a
     /// spectator, the only time a zone takes one.
@@ -239,6 +243,16 @@ pub struct Sandbox {
     pub(super) banners: banner_seq::Banners,
     /// Your own sequence, from `[profile] banner` and `banner_hold`, once read.
     pub(super) own_banner: Option<banner_seq::Sequence>,
+    /// A banner saved in the editor, for the app to keep in the settings
+    /// folder ([`Sandbox::write_own_banner`]) and in `[profile]`.
+    pub banner_to_save: Option<banner_seq::Sequence>,
+    /// Your own sequence is newer than `banner_file`: the editor saved it,
+    /// and it isn't in the file yet (the write failed, or there is no
+    /// settings folder). Arenas then get it, not the file.
+    own_banner_unsaved: bool,
+    /// The art rules' warning on the banner last saved (team colours),
+    /// shown with each answer to that save.
+    banner_warning: Option<String>,
     /// How long each frame of your banner shows, in 10 ms units
     /// (`[profile] banner_hold`).
     pub banner_hold: u8,
@@ -682,6 +696,7 @@ impl Sandbox {
             pack_reserved: packs::always_reserved(),
             pack_list: PackList::default(),
             arena_settings: None,
+            banner_editor: None,
             settings_query: String::new(),
             pointer_at: None,
             pack_pending: Vec::new(),
@@ -720,6 +735,9 @@ impl Sandbox {
             banner_due: false,
             banners: banner_seq::Banners::default(),
             own_banner: None,
+            banner_to_save: None,
+            own_banner_unsaved: false,
+            banner_warning: None,
             banner_hold: banner_seq::DEFAULT_HOLD,
             pack_banners: std::collections::HashMap::new(),
             own_seq_wait: false,
@@ -1150,10 +1168,24 @@ impl Sandbox {
             .push(Message::received(kind, sender, text).by_player(pid));
     }
 
-    /// Reads your banner's file (`[profile] banner`), matches it to the
-    /// game's colours and sends it to the zone. The error says why not, in a
-    /// sentence for the player.
-    pub(super) fn send_banner(&mut self) -> Result<(), String> {
+    /// Sends your banner to the zone: the one the editor saved, while that
+    /// isn't in the file yet, or else your banner's file (`[profile]
+    /// banner`), matched to the game's colours. `Ok(false)` when it waits
+    /// for you to be a spectator ([`Sandbox::offer_banner`]). The error says
+    /// why not, in a sentence for the player.
+    pub(super) fn send_banner(&mut self) -> Result<bool, String> {
+        if self.own_banner_unsaved
+            && let Some(own) = self.own_banner.clone()
+        {
+            return self.offer_banner(own);
+        }
+        let own = self.load_banner_file()?;
+        self.offer_banner(own)
+    }
+
+    /// Your banner's file (`[profile] banner`), matched to the game's
+    /// colours, or why it can't be read, in a sentence for the player.
+    pub(super) fn load_banner_file(&self) -> Result<banner_seq::Sequence, String> {
         let path = self.banner_file.as_deref().ok_or(
             "No banner is set: put a 12x8 picture's file, or a strip of up to 16 of \
              them for an animated one, in the settings file, [profile] banner",
@@ -1163,30 +1195,70 @@ impl Sandbox {
             .banner_palette
             .as_deref()
             .ok_or("The game's colours (tiles.bm2) are missing, so no banner can be made")?;
-        let img = banner::read_file(path)?;
-        let frames = banner::frames_from_image(&img, palette)?;
+        super::banner_profile::load(path, palette, self.banner_hold)
+    }
+
+    /// `own` against the art rules for this zone: the refusal, in a
+    /// sentence for the player.
+    pub(super) fn check_banner(&self, own: &banner_seq::Sequence) -> Result<(), String> {
+        let palette = self
+            .art
+            .banner_palette
+            .as_deref()
+            .ok_or("The game's colours (tiles.bm2) are missing, so no banner can be made")?;
+        let max_frames = self
+            .net
+            .as_ref()
+            .and_then(|n| n.session.banner_options())
+            .map_or(banner_seq::MAX_FRAMES, |o| usize::from(o.max_frames));
+        super::banner_editor::check_for_zone(own, palette, max_frames)
+            .map(|_| ())
+            .map_err(|fault| format!("Your banner wasn't sent. {}", fault.text))
+    }
+
+    /// Makes `own` your banner and sends it to the zone, once it passes the
+    /// art rules for this zone (a flashing banner is refused, with the
+    /// reason). A zone with animated banners gets the sequence once its own
+    /// copy has had time to arrive; any other gets frame 0 as the classic
+    /// banner, now if you are a spectator, or else (`Ok(false)`) when you
+    /// next are one, since a zone refuses it from a player in a ship.
+    fn offer_banner(&mut self, own: banner_seq::Sequence) -> Result<bool, String> {
+        self.check_banner(&own)?;
         let net = self
             .net
             .as_mut()
             .filter(|n| !n.is_replay())
             .ok_or("A banner goes to a zone, and there is none here")?;
-        if net.session.animated_banners() {
+        let now = if net.session.animated_banners() {
             // The whole sequence goes as BANNER_SEQ_SET, once the zone's own
             // copy has had time to arrive. Not C2S 0x19 as well: a zone
             // takes that as a still banner in place of the sequence.
             self.own_seq_wait = true;
-        } else {
+            true
+        } else if self.spectating {
             // Frame 0 is the classic banner, which every zone takes.
-            net.session.set_banner(&frames[0]);
-        }
-        self.own_banner = banner_seq::Sequence::new(self.banner_hold, frames);
-        Ok(())
+            net.session.set_banner(&own.frames[0]);
+            true
+        } else {
+            self.banner_due = true;
+            false
+        };
+        self.own_banner = Some(own);
+        Ok(now)
+    }
+
+    /// A new arena: your banner goes to it ([`Sandbox::send_banner_if_due`])
+    /// if you have one, in the file or from the editor.
+    fn banner_for_new_arena(&mut self) {
+        self.banner_due = self.banner_file.is_some() || self.own_banner_unsaved;
+        self.send_banner_if_due();
     }
 
     /// Sends your banner to this arena if it has not had it and you are a
     /// spectator: a zone refuses a banner from a player in a ship, so one
     /// who enters in a ship sends it on first going to spectator. Tried once
-    /// an arena; a failure goes to the log (Esc+B says it to the player).
+    /// an arena; a failure goes to the log (the editor's L says it to the
+    /// player).
     pub(super) fn send_banner_if_due(&mut self) {
         if !self.banner_due || !self.spectating {
             return;
@@ -1810,6 +1882,11 @@ impl Sandbox {
             edges.clear();
             return;
         }
+        if self.banner_editor.is_some() {
+            self.banner_editor_input(strokes, shift, ctrl);
+            edges.clear();
+            return;
+        }
         if self.help_open {
             self.help_input(strokes);
             edges.clear();
@@ -2109,11 +2186,13 @@ impl Sandbox {
         self.chat.complete_name(&refs, &commands);
     }
 
-    /// Whether the player is typing: the chat line has something on it, or a
-    /// pack's text field has focus. Keys that type are then the line's or the
-    /// field's, not the game's.
+    /// Whether the player is typing: the chat line has something on it, a
+    /// pack's text field has focus, or the banner editor is up. Keys that
+    /// type are then the line's, the field's or the editor's, not the game's.
     fn typing(&self) -> bool {
-        !self.chat.input.is_empty() || self.pack_host.field_focused()
+        !self.chat.input.is_empty()
+            || self.pack_host.field_focused()
+            || self.banner_editor.is_some()
     }
 
     /// Whether `key` would fire a macro, and so belongs to the game rather than to
@@ -2463,8 +2542,7 @@ impl Sandbox {
                 SessionEvent::Playing if self.arena_change => {
                     self.arena_change = false;
                     self.enter_arena();
-                    self.banner_due = self.banner_file.is_some();
-                    self.send_banner_if_due();
+                    self.banner_for_new_arena();
                 }
                 SessionEvent::PlayerEntered(pid) => {
                     let Some(p) = self
@@ -3977,6 +4055,7 @@ impl Sandbox {
             self.draw_packs_panel(&ui, r);
         }
         self.draw_arena_settings(&ui, r);
+        self.draw_banner_editor(&ui, r);
         if self.help_open {
             self.draw_help(&ui, r);
         }

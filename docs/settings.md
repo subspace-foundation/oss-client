@@ -114,9 +114,26 @@ It's a 12x8 PNG or BMP, under 64 KiB. A relative path is read from beside the se
 Each pixel is matched to the nearest of the game's 256 colours, and a see-through pixel becomes
 colour 0. A zone only takes a banner from a spectator, so the client sends yours to each arena
 while you're one: on entering if you come in as a spectator, otherwise the first time you switch
-to spectator there. Esc then B sends it again and says in the chat whether it went. A zone shows
-your banner once you're in a ship, and may set rules on who can have one. There's no banner
-editor: draw the picture in any paint program.
+to spectator there. A zone shows your banner once you're in a ship, and may set rules on who can
+have one. A banner that flashes (its brightness jumping more than 3 times a second) is never
+sent, and the client says why.
+
+Esc then B opens the banner editor, on your banner. In it you draw up to 16 frames in the game's
+colours, with the previous frame showing faintly beneath (onion skin), a preview, and the hold.
+Its tools are buttons along the top: pencil (P), eraser (E), fill (F), pick colour (K), undo
+(Ctrl+Z), redo (Ctrl+Y), clear the frame (C), new frame (N), duplicate (D), delete frame (X),
+copy and paste a frame (Ctrl+C, Ctrl+V) and onion skin (O). The pointer over a button shows its
+key. The left mouse button uses the picked tool and paints as it drags; the right button erases.
+The arrows and Space draw from the keyboard, Tab steps through the frames, `,` and `.` pick the
+colour and `[` and `]` the hold. L sends your banner's file again
+and shows it, and says in the chat whether it went. Ctrl+S saves: the editor first refuses a
+banner that flashes, naming the frames at fault, and warns about one much of whose colour is the
+yellow or blue of team names. The banner then goes to the zone at once, and is kept as
+`oss-banner.png` beside the settings file, which `banner` and `banner_hold` then name. The editor
+never replaces an `oss-banner.png` it didn't make. That file is an indexed PNG that any paint
+program opens, and the client reads its colours back exactly. Any other picture, including an
+indexed PNG from a paint program, is matched by colour. In a browser there is no settings
+folder, so a banner saved there lasts until the game is closed.
 
 #### Animated banners
 
@@ -136,7 +153,9 @@ a zone a few seconds after you enter an arena, unless the zone already holds it,
 keeps your banner under your name. A zone may keep fewer pictures than you sent (its
 `MaxFrames`, 8 unless it says otherwise): it then shows the first ones, and the client says so
 once. It keeps your whole strip for zones that allow more. A zone may also limit how often you
-change your banner. With Esc then B, the client offers it again.
+change your banner (30 seconds by default), and then says so in the chat. L in the banner
+editor (Esc then B) offers it again. `banner_hold` sets the hold, even for a file that keeps one
+of its own, such as one the editor saved.
 
 In such a zone, banners can show in more places than the stat box: before a player's name on
 their chat lines, and after the name tag beside their ship. The zone says which places it

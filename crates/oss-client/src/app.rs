@@ -459,6 +459,10 @@ struct App {
     /// The left button went up and the game has not been told: a pack's
     /// dragged window drops.
     released: bool,
+    /// The right button went down, or up, and the game has not been told:
+    /// the banner editor's eraser.
+    right_clicked: bool,
+    right_released: bool,
     /// This machine's password store, if it has one, for "Remember password".
     vault: crate::game::remember::Vault,
     /// The zone list as it stood when the player last pressed Play, as
@@ -590,6 +594,8 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
         pointed: 0,
         clicked: false,
         released: false,
+        right_clicked: false,
+        right_released: false,
         cursor: None,
         // A browser has no password store (and no thread to ask one on), so
         // there it is None.
@@ -1145,6 +1151,15 @@ impl ApplicationHandler<AppEvent> for App {
                 button: MouseButton::Left,
                 ..
             } => self.released = true,
+            // The right button is the banner editor's eraser.
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } => match state {
+                ElementState::Pressed => self.right_clicked = true,
+                ElementState::Released => self.right_released = true,
+            },
             WindowEvent::MouseWheel { delta, .. } => {
                 // `zoneup`/`zonedown` in the skin format are buttons beside the
                 // list. The wheel over the list is where a pointer looks for
@@ -1783,6 +1798,11 @@ impl App {
                         }
                     }
                     game.pointer(cursor, std::mem::take(&mut self.released));
+                    game.right_button(
+                        cursor,
+                        std::mem::take(&mut self.right_clicked),
+                        std::mem::take(&mut self.right_released),
+                    );
                     game.update(&mut self.input);
                 } else {
                     // The world keeps running; your ship idles while the screen is open.
@@ -1978,16 +1998,17 @@ fn current_config(o: &Options) -> crate::config::Config {
 
 /// An Esc-menu display switch was flipped in game: kept in the settings
 /// file (or the browser's store) at once, with the rest of the file as it
-/// was saved, so the next run starts the same way.
-fn save_display(options: &mut Options, display: crate::config::Display) {
+/// was saved, so the next run starts the same way. The error says why the
+/// file couldn't be written.
+fn save_display(options: &mut Options, display: crate::config::Display) -> Result<(), String> {
     options.display = display;
     options.saved.display = display;
     let text = options.saved.to_text(&options.supplied.mechanisms);
     if let Some(path) = &options.settings_path {
-        if let Err(e) = std::fs::write(path, text) {
+        return std::fs::write(path, text).map_err(|e| {
             log::warn!("couldn't save the display switches: {e}");
-        }
-        return;
+            e.to_string()
+        });
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -1995,24 +2016,72 @@ fn save_display(options: &mut Options, display: crate::config::Display) {
         let (area, key) = crate::web::storage::SETTINGS;
         if let Err(e) = crate::web::storage::area(area).write(key, text.as_bytes()) {
             log::warn!("couldn't save the display switches: {e}");
+            return Err(e.to_string());
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = text;
+    Ok(())
 }
 
-/// After the game's update: saves a display switch the player flipped, or
-/// the HUD layout they changed, and says whether the game is being left.
-/// The save comes first, so a switch flipped on the way out is kept.
-fn settle_display(options: &mut Options, game: &mut Sandbox) -> bool {
+/// After the game's update: saves a display switch the player flipped, the
+/// HUD layout they changed, or the banner they made, and says whether the
+/// game is being left. The save comes first, so a switch flipped on the way
+/// out is kept.
+pub(crate) fn settle_display(options: &mut Options, game: &mut Sandbox) -> bool {
     let hud = std::mem::take(&mut game.hud_changed);
     if hud {
         options.saved.hud = game.hud.clone();
     }
-    if std::mem::take(&mut game.display_changed) || hud {
-        save_display(options, game.display);
+    let banner = game.banner_to_save.take();
+    let mut wrote_banner = false;
+    if let Some(seq) = &banner {
+        wrote_banner = keep_banner(options, game, seq);
+    }
+    if std::mem::take(&mut game.display_changed) || hud || banner.is_some() {
+        let written = save_display(options, game.display);
+        if let Err(e) = written
+            && wrote_banner
+        {
+            game.settings_not_written(&e);
+        }
     }
     game.leave
+}
+
+/// `[profile] banner`'s file: a relative path is read from beside the
+/// settings file.
+pub(crate) fn banner_path(file: &str, settings: Option<&std::path::Path>) -> PathBuf {
+    let file = std::path::Path::new(file);
+    match settings.and_then(std::path::Path::parent) {
+        Some(dir) if file.is_relative() => dir.join(file),
+        _ => file.to_path_buf(),
+    }
+}
+
+/// The banner editor saved `seq`: its file goes in the settings folder, and
+/// `[profile] banner` and `banner_hold` name it, so the next run sends it.
+/// Whether the file was written. With no settings folder, or when the
+/// write fails, the settings and this run's options keep the old file and
+/// its hold, so a new game plays the old file as it was (this game holds
+/// the new banner until it closes).
+fn keep_banner(
+    options: &mut Options,
+    game: &mut Sandbox,
+    seq: &crate::game::banner_seq::Sequence,
+) -> bool {
+    let dir = options
+        .settings_path
+        .as_deref()
+        .and_then(std::path::Path::parent);
+    let Some(path) = game.write_own_banner(seq, dir) else {
+        return false;
+    };
+    options.banner = Some(path);
+    options.banner_hold = seq.hold;
+    options.saved.banner = Some(crate::game::sandbox::OWN_BANNER_FILE.into());
+    options.saved.banner_hold = seq.hold;
+    true
 }
 
 impl App {
@@ -2051,13 +2120,10 @@ impl App {
         o.cosmetics = cfg.cosmetics;
         o.lighting = cfg.lighting;
         o.display = cfg.display;
-        o.banner = cfg.banner.as_deref().map(|file| {
-            let file = std::path::Path::new(file);
-            match o.settings_path.as_deref().and_then(std::path::Path::parent) {
-                Some(dir) if file.is_relative() => dir.join(file),
-                _ => file.to_path_buf(),
-            }
-        });
+        o.banner = cfg
+            .banner
+            .as_deref()
+            .map(|file| banner_path(file, o.settings_path.as_deref()));
         o.banner_hold = cfg.banner_hold;
         o.pad = cfg.pad.clone();
         self.input.set_bindings(cfg.bindings.clone());
