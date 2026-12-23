@@ -250,6 +250,9 @@ pub struct Sandbox {
     /// and it isn't in the file yet (the write failed, or there is no
     /// settings folder). Arenas then get it, not the file.
     own_banner_unsaved: bool,
+    /// The art rules' warning on the banner last saved (team colours),
+    /// shown with each answer to that save.
+    banner_warning: Option<String>,
     /// How long each frame of your banner shows, in 10 ms units
     /// (`[profile] banner_hold`).
     pub banner_hold: u8,
@@ -734,6 +737,7 @@ impl Sandbox {
             own_banner: None,
             banner_to_save: None,
             own_banner_unsaved: false,
+            banner_warning: None,
             banner_hold: banner_seq::DEFAULT_HOLD,
             pack_banners: std::collections::HashMap::new(),
             own_seq_wait: false,
@@ -1175,6 +1179,13 @@ impl Sandbox {
         {
             return self.offer_banner(own);
         }
+        let own = self.load_banner_file()?;
+        self.offer_banner(own)
+    }
+
+    /// Your banner's file (`[profile] banner`), matched to the game's
+    /// colours, or why it can't be read, in a sentence for the player.
+    pub(super) fn load_banner_file(&self) -> Result<banner_seq::Sequence, String> {
         let path = self.banner_file.as_deref().ok_or(
             "No banner is set: put a 12x8 picture's file, or a strip of up to 16 of \
              them for an animated one, in the settings file, [profile] banner",
@@ -1184,17 +1195,12 @@ impl Sandbox {
             .banner_palette
             .as_deref()
             .ok_or("The game's colours (tiles.bm2) are missing, so no banner can be made")?;
-        let own = super::banner_profile::load(path, palette, self.banner_hold)?;
-        self.offer_banner(own)
+        super::banner_profile::load(path, palette, self.banner_hold)
     }
 
-    /// Makes `own` your banner and sends it to the zone, once it passes the
-    /// art rules for this zone (a flashing banner is refused, with the
-    /// reason). A zone with animated banners gets the sequence once its own
-    /// copy has had time to arrive; any other gets frame 0 as the classic
-    /// banner, now if you are a spectator, or else (`Ok(false)`) when you
-    /// next are one, since a zone refuses it from a player in a ship.
-    fn offer_banner(&mut self, own: banner_seq::Sequence) -> Result<bool, String> {
+    /// `own` against the art rules for this zone: the refusal, in a
+    /// sentence for the player.
+    pub(super) fn check_banner(&self, own: &banner_seq::Sequence) -> Result<(), String> {
         let palette = self
             .art
             .banner_palette
@@ -1205,8 +1211,19 @@ impl Sandbox {
             .as_ref()
             .and_then(|n| n.session.banner_options())
             .map_or(banner_seq::MAX_FRAMES, |o| usize::from(o.max_frames));
-        super::banner_editor::check_for_zone(&own, palette, max_frames)
-            .map_err(|fault| format!("Your banner wasn't sent. {}", fault.text))?;
+        super::banner_editor::check_for_zone(own, palette, max_frames)
+            .map(|_| ())
+            .map_err(|fault| format!("Your banner wasn't sent. {}", fault.text))
+    }
+
+    /// Makes `own` your banner and sends it to the zone, once it passes the
+    /// art rules for this zone (a flashing banner is refused, with the
+    /// reason). A zone with animated banners gets the sequence once its own
+    /// copy has had time to arrive; any other gets frame 0 as the classic
+    /// banner, now if you are a spectator, or else (`Ok(false)`) when you
+    /// next are one, since a zone refuses it from a player in a ship.
+    fn offer_banner(&mut self, own: banner_seq::Sequence) -> Result<bool, String> {
+        self.check_banner(&own)?;
         let net = self
             .net
             .as_mut()

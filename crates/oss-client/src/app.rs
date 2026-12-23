@@ -1998,16 +1998,17 @@ fn current_config(o: &Options) -> crate::config::Config {
 
 /// An Esc-menu display switch was flipped in game: kept in the settings
 /// file (or the browser's store) at once, with the rest of the file as it
-/// was saved, so the next run starts the same way.
-fn save_display(options: &mut Options, display: crate::config::Display) {
+/// was saved, so the next run starts the same way. The error says why the
+/// file couldn't be written.
+fn save_display(options: &mut Options, display: crate::config::Display) -> Result<(), String> {
     options.display = display;
     options.saved.display = display;
     let text = options.saved.to_text(&options.supplied.mechanisms);
     if let Some(path) = &options.settings_path {
-        if let Err(e) = std::fs::write(path, text) {
+        return std::fs::write(path, text).map_err(|e| {
             log::warn!("couldn't save the display switches: {e}");
-        }
-        return;
+            e.to_string()
+        });
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -2015,10 +2016,12 @@ fn save_display(options: &mut Options, display: crate::config::Display) {
         let (area, key) = crate::web::storage::SETTINGS;
         if let Err(e) = crate::web::storage::area(area).write(key, text.as_bytes()) {
             log::warn!("couldn't save the display switches: {e}");
+            return Err(e.to_string());
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = text;
+    Ok(())
 }
 
 /// After the game's update: saves a display switch the player flipped, the
@@ -2031,11 +2034,17 @@ pub(crate) fn settle_display(options: &mut Options, game: &mut Sandbox) -> bool 
         options.saved.hud = game.hud.clone();
     }
     let banner = game.banner_to_save.take();
+    let mut wrote_banner = false;
     if let Some(seq) = &banner {
-        keep_banner(options, game, seq);
+        wrote_banner = keep_banner(options, game, seq);
     }
     if std::mem::take(&mut game.display_changed) || hud || banner.is_some() {
-        save_display(options, game.display);
+        let written = save_display(options, game.display);
+        if let Err(e) = written
+            && wrote_banner
+        {
+            game.settings_not_written(&e);
+        }
     }
     game.leave
 }
@@ -2052,19 +2061,26 @@ pub(crate) fn banner_path(file: &str, settings: Option<&std::path::Path>) -> Pat
 
 /// The banner editor saved `seq`: its file goes in the settings folder, and
 /// `[profile] banner` and `banner_hold` name it, so the next run sends it.
-/// With no settings folder only the hold is kept (the game holds the banner
-/// until it closes).
-fn keep_banner(options: &mut Options, game: &mut Sandbox, seq: &crate::game::banner_seq::Sequence) {
+/// Whether the file was written. With no settings folder, or when the
+/// write fails, the settings keep the old file and its hold (the game holds
+/// the new banner until it closes).
+fn keep_banner(
+    options: &mut Options,
+    game: &mut Sandbox,
+    seq: &crate::game::banner_seq::Sequence,
+) -> bool {
     let dir = options
         .settings_path
         .as_deref()
         .and_then(std::path::Path::parent);
-    if let Some(path) = game.write_own_banner(seq, dir) {
-        options.banner = Some(path);
-        options.saved.banner = Some(crate::game::sandbox::OWN_BANNER_FILE.into());
-    }
     options.banner_hold = seq.hold;
+    let Some(path) = game.write_own_banner(seq, dir) else {
+        return false;
+    };
+    options.banner = Some(path);
+    options.saved.banner = Some(crate::game::sandbox::OWN_BANNER_FILE.into());
     options.saved.banner_hold = seq.hold;
+    true
 }
 
 impl App {

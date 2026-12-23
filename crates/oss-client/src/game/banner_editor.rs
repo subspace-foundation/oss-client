@@ -54,8 +54,9 @@ const MAX_PATHS: usize = 1024;
 pub enum Action {
     None,
     /// Keep this sequence as the player's own and send it to the zone. It
-    /// has passed [`check`].
-    Save(Sequence),
+    /// has passed [`check`]; the text is its warning, if it has one (team
+    /// colours), for the game to show with the save's result.
+    Save(Sequence, Option<String>),
     /// Load the banner file named in the settings, as Esc+B did before the
     /// editor.
     LoadFile,
@@ -172,8 +173,8 @@ pub fn check(seq: &Sequence, palette: &Palette) -> Result<Option<Finding>, Findi
         return Err(Finding {
             frames: vec![at, next],
             text: format!(
-                "Frames {} and {} flash: the brightness jumps {count} times a second, and \
-                 {FLASH_MAX} is the most. Make them closer in brightness, or slow the hold",
+                "Frames {} and {} flash {count} times a second, and {FLASH_MAX} is the most. \
+                 Make them closer in brightness, or slow the hold",
                 at + 1,
                 next + 1
             ),
@@ -266,6 +267,9 @@ const BUTTON: f32 = 20.0;
 const BUTTON_PITCH: f32 = 22.0;
 /// The height of a text button at the foot.
 const TEXT_BUTTON_H: f32 = 14.0;
+/// Lines for messages: enough for the longest refusal, or a save's result
+/// with its warning, without cutting it.
+const STATUS_LINES: usize = 3;
 /// The most changes Ctrl+Z takes back.
 const UNDO_DEPTH: usize = 64;
 
@@ -288,7 +292,7 @@ pub struct Layout {
     pub slider: Rect,
     /// The first frame slot; the others follow, 30 pixels apart.
     pub slots: Rect,
-    /// The two lines for messages, under the slots.
+    /// The lines for messages, under the slots.
     pub status_y: f32,
     /// The line of keys (or, over a button, what it does).
     pub legend_y: f32,
@@ -311,7 +315,7 @@ impl Layout {
             + 2.0
             + 20.0
             + 6.0
-            + 2.0 * LINE
+            + STATUS_LINES as f32 * LINE
             + 2.0
             + LINE
             + 4.0
@@ -336,7 +340,7 @@ impl Layout {
             16.0 + 2.0 * SLOT_PAD,
         );
         let status_y = slots_y + 20.0 + 6.0;
-        let legend_y = status_y + 2.0 * LINE + 2.0;
+        let legend_y = status_y + STATUS_LINES as f32 * LINE + 2.0;
         Self {
             panel: Rect::new(x, y, w, h),
             tools_y,
@@ -560,6 +564,9 @@ pub struct BannerEditor {
     /// those undone, for redo.
     undo: Vec<(Vec<Frame>, usize)>,
     redo: Vec<(Vec<Frame>, usize)>,
+    /// The frames before the change under way (a key, a click, a whole
+    /// drag), kept for undo once it ends, if it changed them.
+    before: Option<(Vec<Frame>, usize)>,
     drag: Option<Drag>,
     /// What the last frame drew.
     layout: Layout,
@@ -590,7 +597,7 @@ impl BannerEditor {
             hold: start.hold,
             max_frames,
             current: 0,
-            colour: 1,
+            colour: brightest(palette),
             cursor: (0, 0),
             tool: Tool::Pencil,
             tool_before: Tool::Pencil,
@@ -602,6 +609,7 @@ impl BannerEditor {
             warned: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            before: None,
             drag: None,
             layout: Layout::new(640.0, 480.0),
             spots: Vec::new(),
@@ -740,6 +748,7 @@ impl BannerEditor {
                 Mode::Import(_) => self.import_key(stroke),
                 Mode::Draw => self.draw_key(stroke, shift, ctrl),
             };
+            self.commit();
             if action != Action::None {
                 return action;
             }
@@ -843,6 +852,12 @@ impl BannerEditor {
     /// colour, a frame or the hold, or presses a button; the right button
     /// (`erase`) erases cells as it drags.
     pub fn pointer_down(&mut self, x: f32, y: f32, erase: bool) -> Action {
+        let action = self.press_at(x, y, erase);
+        self.commit();
+        action
+    }
+
+    fn press_at(&mut self, x: f32, y: f32, erase: bool) -> Action {
         let l = self.layout;
         if erase {
             if self.mode == Mode::Draw
@@ -907,6 +922,7 @@ impl BannerEditor {
     /// The pointer's button went up: the stroke ends.
     pub fn pointer_up(&mut self) {
         self.drag = None;
+        self.commit();
     }
 
     /// A click: pressed and let go at (`x`, `y`).
@@ -1019,34 +1035,45 @@ impl BannerEditor {
         Action::None
     }
 
-    /// Keeps the frames as they are, for undo, before a change. A change
-    /// clears what was undone.
+    /// Notes the frames as they are, before a change: [`BannerEditor::commit`]
+    /// keeps them for undo once the change ends.
     fn remember(&mut self) {
-        let now = (self.frames.clone(), self.current);
-        if self.undo.last() != Some(&now) {
-            self.undo.push(now);
+        if self.before.is_none() {
+            self.before = Some((self.frames.clone(), self.current));
+        }
+    }
+
+    /// The change under way has ended: if it changed the frames, they go on
+    /// the undo list as they were before it, and what was undone is gone. A
+    /// change that changed nothing (a pencil on a cell of its colour, a
+    /// clear of a blank frame) leaves both lists as they were.
+    fn commit(&mut self) {
+        if self.drag.is_some() {
+            return;
+        }
+        let Some(before) = self.before.take() else {
+            return;
+        };
+        if before.0 != self.frames {
+            self.undo.push(before);
             if self.undo.len() > UNDO_DEPTH {
                 self.undo.remove(0);
             }
+            self.redo.clear();
         }
-        self.redo.clear();
     }
 
     /// Takes back the last change (`back`), or puts back the last one taken
     /// back.
     fn step_history(&mut self, back: bool) {
+        self.drag = None;
+        self.commit();
         let (from, to) = if back {
             (&mut self.undo, &mut self.redo)
         } else {
             (&mut self.redo, &mut self.undo)
         };
-        // A step that changed nothing (a pencil on a cell of its colour)
-        // is passed over, so each undo shows a change.
-        let mut step = from.pop();
-        while step.as_ref().is_some_and(|(f, _)| *f == self.frames) {
-            step = from.pop();
-        }
-        let Some((frames, current)) = step else {
+        let Some((frames, current)) = from.pop() else {
             let text = if back {
                 "Nothing to undo"
             } else {
@@ -1097,11 +1124,8 @@ impl BannerEditor {
                 Action::None
             }
             Ok(warning) => {
-                match warning {
-                    Some(w) => self.tell(w.text, color::YELLOW),
-                    None => self.status = None,
-                }
-                Action::Save(seq)
+                self.status = None;
+                Action::Save(seq, warning.map(|w| w.text))
             }
         }
     }
@@ -1154,6 +1178,15 @@ impl BannerEditor {
         swings(&self.frames, self.hold, &self.palette).is_some_and(|(n, _)| n > FLASH_MAX)
     }
 
+    /// The picked colour's label, beside its swatch.
+    fn colour_text(&self) -> String {
+        if self.colour == 0 {
+            "See-through".to_string()
+        } else {
+            format!("Colour {}", self.colour)
+        }
+    }
+
     /// Whether a button shows as on: the picked tool, the onion skin.
     fn lit(&self, foot: Foot) -> bool {
         match foot {
@@ -1190,11 +1223,7 @@ impl BannerEditor {
         put(side, top + 3.0 * LINE, color::GREEN, &frame, side_room);
         let hold = format!("Hold {}.{:02} s", self.hold / 100, self.hold % 100);
         put(side, top + 4.0 * LINE + 2.0, color::GREEN, &hold, side_room);
-        let colour = if self.colour == 0 {
-            "See-through".to_string()
-        } else {
-            format!("Colour {}", self.colour)
-        };
+        let colour = self.colour_text();
         put(
             side,
             top + 7.0 * LINE,
@@ -1232,7 +1261,7 @@ impl BannerEditor {
             }
             Mode::Draw => {
                 if let Some((text, colour)) = &self.status {
-                    for (i, line) in wrap(text, l.line_room(), 2).iter().enumerate() {
+                    for (i, line) in wrap(text, l.line_room(), STATUS_LINES).iter().enumerate() {
                         put(
                             p.x + PAD,
                             l.status_y + i as f32 * LINE,
@@ -1372,7 +1401,12 @@ impl BannerEditor {
         let (lo, hi) = (f32::from(*HOLD_RANGE.start()), f32::from(*HOLD_RANGE.end()));
         let knob = s.x + (f32::from(self.hold) - lo) / (hi - lo) * s.w;
         c.color_rect(r, ui_color::HIGHLIGHT, knob - 2.0, s.y, 4.0, s.h);
-        let swatch = Rect::new(side + SIDE_W - 20.0, top + 7.0 * LINE, 16.0, 10.0);
+        let swatch = Rect::new(
+            side + (self.colour_text().len() + 1) as f32 * CHAR_W,
+            top + 7.0 * LINE,
+            16.0,
+            10.0,
+        );
         if self.colour == 0 {
             see_through(c, r, swatch.x, swatch.y, 10.0, true);
         } else {
@@ -1392,6 +1426,11 @@ impl BannerEditor {
             let (x, y) = (b.x + SLOT_PAD, b.y + SLOT_PAD);
             c.rect(r, x, y, 24.0, 16.0, [0.0, 0.0, 0.0, 1.0]);
             draw_frame(c, r, &self.palette, &self.frames[i], x, y, 2.0);
+            if i == self.current {
+                outline(c, r, b, [1.0; 4]);
+            } else {
+                c.rect(r, x, y, 24.0, 16.0, [0.0, 0.0, 0.0, 0.45]);
+            }
         }
         if self.frames.len() < self.max_frames {
             let b = l.slot(self.frames.len());
@@ -1404,6 +1443,16 @@ impl BannerEditor {
             c.text(r, x, y, colour, &text);
         }
     }
+}
+
+/// The brightest colour in `palette` (the first, of equals), to paint with
+/// at the start: colour 1 is a dark grey in the game's own palette.
+fn brightest(palette: &Palette) -> u8 {
+    let light = |[r, g, b]: [u8; 3]| 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
+    (1..=255u8)
+        .rev()
+        .max_by_key(|&i| light(palette[usize::from(i)]))
+        .unwrap_or(1)
 }
 
 /// `text` cut to what fits in `room` pixels of the game's font, with `..`
@@ -1490,8 +1539,8 @@ fn fill(frame: &mut Frame, col: usize, row: usize, index: u8) {
     }
 }
 
-/// A button's icon, 12x12: `#` the outline, `o` the accent colour, `.`
-/// nothing; and the accent.
+/// A button's icon, 12x12: `#` the outline, `o` the accent colour, `+` the
+/// accent faint, `*` light grey, `.` nothing; and the accent.
 fn icon(foot: Foot) -> Option<(&'static [&'static str; 12], [f32; 4])> {
     const ORANGE: [f32; 4] = [0.95, 0.60, 0.20, 1.0];
     const PINK: [f32; 4] = [0.95, 0.55, 0.65, 1.0];
@@ -1532,16 +1581,16 @@ const ICON_PENCIL: [&str; 12] = [
 ];
 const ICON_ERASER: [&str; 12] = [
     "............",
-    "............",
-    "............",
-    ".##########.",
-    ".#oooo#....#",
-    ".#oooo#....#",
-    ".#oooo#....#",
-    ".##########.",
-    "............",
-    "............",
-    "..########..",
+    ".......####.",
+    "......#oooo#",
+    ".....#oooo#.",
+    "....#oooo#..",
+    "...#*#oo#...",
+    "..#***#o#...",
+    ".#*****#....",
+    "#*****#.....",
+    ".#***#......",
+    "..###.......",
     "............",
 ];
 const ICON_FILL: [&str; 12] = [
@@ -1629,17 +1678,17 @@ const ICON_NEW: [&str; 12] = [
     "............",
 ];
 const ICON_DUPLICATE: [&str; 12] = [
-    "...#########",
-    "...#.......#",
-    "...#.......#",
-    "#########..#",
-    "#ooooooo#..#",
-    "#ooooooo#..#",
-    "#ooooooo#..#",
-    "#ooooooo####",
-    "#ooooooo#...",
-    "#########...",
-    "............",
+    "..########..",
+    "..#oooooo#..",
+    "..#oooooo#..",
+    "..########..",
+    ".....oo.....",
+    "....oooo....",
+    "...oooooo...",
+    "..########..",
+    "..#oooooo#..",
+    "..#oooooo#..",
+    "..########..",
     "............",
 ];
 const ICON_DELETE: [&str; 12] = [
@@ -1659,13 +1708,13 @@ const ICON_DELETE: [&str; 12] = [
 const ICON_COPY: [&str; 12] = [
     "######......",
     "#....#......",
-    "#..#######..",
-    "#..#ooooo#..",
-    "#..#ooooo#..",
-    "####ooooo#..",
-    "...#ooooo#..",
-    "...#ooooo#..",
-    "...#######..",
+    "#.######....",
+    "#.#....#....",
+    "#.#.**.#....",
+    "###....#....",
+    "..#.**.#....",
+    "..#....#....",
+    "..######....",
     "............",
     "............",
     "............",
@@ -1685,17 +1734,17 @@ const ICON_PASTE: [&str; 12] = [
     "............",
 ];
 const ICON_ONION: [&str; 12] = [
-    "............",
-    "....########",
-    "....#oooooo#",
-    "....#oooooo#",
-    "########ooo#",
-    "#......#ooo#",
-    "#......#####",
-    "#......#....",
-    "#......#....",
-    "########....",
-    "............",
+    "++++++......",
+    "+....+......",
+    "+..++++++...",
+    "+..+....+...",
+    "+++.....+...",
+    "...+..######",
+    "...+..#oooo#",
+    "...++++oooo#",
+    "......#oooo#",
+    "......#oooo#",
+    "......######",
     "............",
 ];
 
@@ -1707,6 +1756,8 @@ fn draw_icon(c: &Canvas, r: &mut Renderer, rows: &[&str; 12], accent: [f32; 4], 
             let colour = match ch {
                 '#' => INK,
                 'o' => accent,
+                '+' => [accent[0], accent[1], accent[2], 0.4],
+                '*' => [0.75, 0.75, 0.75, 1.0],
                 _ => continue,
             };
             c.rect(r, x + dx as f32, y + dy as f32, 1.0, 1.0, colour);

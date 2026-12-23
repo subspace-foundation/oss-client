@@ -137,10 +137,23 @@ fn team_colours_warn_but_save() {
         }
     }
     match ctrl(&mut ed, KeyCode::KeyS) {
-        Action::Save(seq) => assert_eq!(seq.frames, vec![[3u8; BANNER_BYTES]]),
+        Action::Save(seq, Some(warning)) => {
+            assert_eq!(seq.frames, vec![[3u8; BANNER_BYTES]]);
+            assert!(warning.contains("team names"), "{warning}");
+        }
         other => panic!("{other:?}"),
     }
-    assert!(ed.status().unwrap().contains("team names"));
+}
+
+/// The editor starts on the palette's brightest colour, not colour 1 (a
+/// dark grey in the game's own palette).
+#[test]
+fn it_starts_on_a_bright_colour() {
+    let mut p = palette();
+    p[1] = [40, 40, 40];
+    p[200] = [250, 250, 250];
+    assert_eq!(BannerEditor::new(&p, None, 16).colour(), 200);
+    assert_eq!(editor().colour(), 1, "white in the test palette");
 }
 
 /// Painting from the keyboard: the arrows move the cell, Space paints it,
@@ -259,7 +272,7 @@ fn a_flashing_banner_is_not_saved() {
     for _ in 0..4 {
         press(&mut ed, &[ch(']')]);
     }
-    let Action::Save(seq) = ctrl(&mut ed, KeyCode::KeyS) else {
+    let Action::Save(seq, None) = ctrl(&mut ed, KeyCode::KeyS) else {
         panic!("saves at 0.5 s a frame");
     };
     assert_eq!(seq.hold, 50);
@@ -401,7 +414,7 @@ fn the_pointer_edits() {
     ed.click(fx, fy);
     assert!(!ed.onion());
     let (sx, sy) = centre(spot(&ed, Foot::Save));
-    assert!(matches!(ed.click(sx, sy), Action::Save(_)));
+    assert!(matches!(ed.click(sx, sy), Action::Save(..)));
 }
 
 /// Where button `foot` was laid out.
@@ -560,9 +573,29 @@ fn undo_and_redo() {
     assert_eq!(ed.sequence().frames.len(), 2, "delete undone");
 
     tap(&mut ed, Foot::Undo);
+    ed.colour = 4;
     press(&mut ed, &[ch(' ')]);
     tap(&mut ed, Foot::Redo);
     assert_eq!(ed.status(), Some("Nothing to redo"), "a change drops redo");
+
+    // A change that changes nothing (a clear of a blank frame, a pencil on
+    // a cell of its colour) keeps what redo has.
+    let mut ed = editor();
+    let (x, y) = cell_centre(&ed, 0, 0);
+    ed.click(x, y);
+    ctrl(&mut ed, KeyCode::KeyZ);
+    tap(&mut ed, Foot::Clear);
+    ctrl(&mut ed, KeyCode::KeyY);
+    assert_eq!(
+        ed.sequence().frames[0][0],
+        1,
+        "clear on a blank frame kept redo"
+    );
+    ed.click(x, y);
+    ctrl(&mut ed, KeyCode::KeyZ);
+    assert_eq!(ed.sequence().frames[0][0], 0);
+    ctrl(&mut ed, KeyCode::KeyY);
+    assert_eq!(ed.sequence().frames[0][0], 1);
 
     // A pencil on a cell of its own colour changes nothing, and one undo
     // takes back the paint before it, not that.
@@ -619,7 +652,7 @@ fn it_fits_at_640x480_and_1440x900() {
         assert!(l.grid.y + l.grid.h < l.slots.y, "slots under the grid");
         assert!(l.slots.y + l.slots.h < l.status_y, "status under the slots");
         assert!(
-            l.status_y + 2.0 * LINE <= l.legend_y,
+            l.status_y + STATUS_LINES as f32 * LINE <= l.legend_y,
             "keys under the status"
         );
         assert!(l.legend_y + LINE <= l.foot_y, "buttons under the keys");
@@ -712,43 +745,67 @@ fn pictures_are_imported() {
 /// button's hint, a long message, and on the import line.
 #[test]
 fn all_text_stays_inside_the_box() {
-    let long = "Frames 1, 2, 3, 4, 5, 6, 7 and 8 flash more than 3 times a second. \
-                Slow them down, or make them closer in brightness, and save again";
+    // The longest messages: a zone's cut that flashes, at two-digit frames
+    // and a three-digit count; and a save's answer with its warning.
+    let mut frames = vec![[2; BANNER_BYTES]; 10];
+    for i in 0..6 {
+        frames.push([if i % 2 == 0 { 1 } else { 2 }; BANNER_BYTES]);
+    }
+    let strobe = Sequence::new(10, frames).unwrap();
+    let fault = check(&strobe, &palette()).unwrap_err().text;
+    assert!(fault.starts_with("Frames 10 and 11 flash"), "{fault}");
+    let flash = format!("This zone shows the first 15 frames, and {fault}");
+    let team = check(
+        &Sequence::new(30, vec![[3; BANNER_BYTES]]).unwrap(),
+        &palette(),
+    )
+    .unwrap()
+    .unwrap()
+    .text;
+    let answer =
+        format!("Sent to the zone. If it refuses a change this soon, it says so here. {team}");
     for (w, h) in [(640.0, 480.0), (1440.0, 900.0)] {
-        let mut ed = BannerEditor::new(&palette(), None, 16);
-        ed.tell(long, color::RED);
-        ed.colour = 255;
-        ed.lay_out(w, h);
-        let p = ed.layout().panel;
-        let check = |ed: &BannerEditor, hover: Option<Foot>| {
-            let texts = ed.texts(hover);
-            assert!(texts.len() > 5);
-            for (x, y, _, text) in texts {
-                let right = x + text.chars().count() as f32 * CHAR_W;
-                assert!(x >= p.x + PAD, "{text:?} at {w}x{h}");
-                assert!(right <= p.x + p.w - PAD, "{text:?} at {w}x{h}: {right}");
-                assert!(y >= p.y && y + LINE <= p.y + p.h, "{text:?} at {w}x{h}");
+        for long in [&flash, &answer] {
+            let mut ed = BannerEditor::new(&palette(), None, 16);
+            ed.tell(long.as_str(), color::RED);
+            ed.colour = 255;
+            ed.lay_out(w, h);
+            let p = ed.layout().panel;
+            let check = |ed: &BannerEditor, hover: Option<Foot>| {
+                let texts = ed.texts(hover);
+                assert!(texts.len() > 5);
+                for (x, y, _, text) in texts {
+                    let right = x + text.chars().count() as f32 * CHAR_W;
+                    assert!(x >= p.x + PAD, "{text:?} at {w}x{h}");
+                    assert!(right <= p.x + p.w - PAD, "{text:?} at {w}x{h}: {right}");
+                    assert!(y >= p.y + 2.0, "{text:?} at {w}x{h}: top");
+                    assert!(y + LINE <= p.y + p.h - PAD, "{text:?} at {w}x{h}: bottom");
+                    // Nothing is cut to fit: every word shows. (The import
+                    // line scrolls instead, and never ends in "..".)
+                    assert!(!text.ends_with(".."), "{text:?} cut at {w}x{h}");
+                }
+            };
+            let mut hovers: Vec<Option<Foot>> = ed.spots.iter().map(|s| Some(s.foot)).collect();
+            hovers.push(None);
+            for &hover in &hovers {
+                check(&ed, hover);
             }
-        };
-        let mut hovers: Vec<Option<Foot>> = ed.spots.iter().map(|s| Some(s.foot)).collect();
-        hovers.push(None);
-        for &hover in &hovers {
-            check(&ed, hover);
+            // The message wraps rather than running off, and all of it shows.
+            let lines = ed.texts(None);
+            let shown: Vec<&str> = lines
+                .iter()
+                .filter(|t| t.1 >= ed.layout().status_y && t.1 < ed.layout().legend_y)
+                .map(|t| t.3.as_str())
+                .collect();
+            assert_eq!(shown.join(" "), long.as_str(), "at {w}x{h}");
+            press(&mut ed, &[ch('i')]);
+            for _ in 0..200 {
+                press(&mut ed, &[ch('a')]);
+            }
+            ed.lay_out(w, h);
+            check(&ed, None);
+            check(&ed, Some(Foot::Accept));
         }
-        // The message wraps to two lines rather than running off.
-        let lines = ed.texts(None);
-        assert!(lines.iter().any(|t| t.3.starts_with("Frames 1, 2")));
-        assert!(
-            lines.iter().any(|t| t.3.contains("brightness")),
-            "second line"
-        );
-        press(&mut ed, &[ch('i')]);
-        for _ in 0..200 {
-            press(&mut ed, &[ch('a')]);
-        }
-        ed.lay_out(w, h);
-        check(&ed, None);
-        check(&ed, Some(Foot::Accept));
     }
 }
 
