@@ -107,6 +107,10 @@ pub struct Manifest {
     /// 0.5.0 "Look"). A bad one doesn't make the pack invalid; [`Pack::look`]
     /// checks them against the pack's files.
     pub look: crate::look::LookDecl,
+    /// The `[stock_sheets]` table as written (pack-format "Stock sheets"). A
+    /// bad entry doesn't make the pack invalid;
+    /// [`crate::stock_sheets::resolve`] checks it.
+    pub stock_sheets: crate::stock_sheets::StockSheetsDecl,
 }
 
 /// One of a pack's named, ready-made layouts (pack-format 0.4.0 "Layouts").
@@ -535,6 +539,7 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
         layout_problem,
         banners: crate::banner_pack::decls(doc.as_table()),
         look: crate::look::LookDecl::from_manifest(doc.as_table()),
+        stock_sheets: crate::stock_sheets::StockSheetsDecl::from_manifest(doc.as_table()),
     })
 }
 

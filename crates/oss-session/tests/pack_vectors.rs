@@ -1,11 +1,12 @@
 //! Runs the vendored pack-format conformance vectors (`tests/vectors/pack-format`,
 //! see its README for their source) against `oss_session::pack`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use oss_session::look::{self, Kind, Look, Setting, Value as LookValue};
 use oss_session::pack::{self, Manifest, PackError};
+use oss_session::stock_sheets::{self, Choice, StockSheetsDecl};
 use serde_json::{Value, json};
 
 fn dir() -> PathBuf {
@@ -374,4 +375,152 @@ fn look_value_vectors() {
             c["id"]
         );
     }
+}
+
+/// A pack's `stock_sheets` as the vectors give it, in JSON.
+fn stock_decl(v: &Value) -> StockSheetsDecl {
+    match v {
+        Value::Null => StockSheetsDecl::Absent,
+        Value::Object(o) => StockSheetsDecl::Table(
+            o.iter()
+                .map(|(k, v)| (k.clone(), v.as_str().map(str::to_string)))
+                .collect(),
+        ),
+        _ => StockSheetsDecl::NotTable,
+    }
+}
+
+/// One vector pack: its source, table and image sizes.
+struct VectorPack {
+    source: String,
+    decl: StockSheetsDecl,
+    images: BTreeMap<String, Option<(u32, u32)>>,
+}
+
+impl VectorPack {
+    fn from_json(v: &Value) -> VectorPack {
+        let images = v["images"]
+            .as_object()
+            .map(|o| {
+                o.iter()
+                    .map(|(p, s)| {
+                        let size = s.as_object().map(|s| {
+                            (
+                                s["width"].as_u64().unwrap() as u32,
+                                s["height"].as_u64().unwrap() as u32,
+                            )
+                        });
+                        (p.clone(), size)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        VectorPack {
+            source: v["source"].as_str().unwrap().to_string(),
+            decl: stock_decl(&v["stock_sheets"]),
+            images,
+        }
+    }
+
+    fn source(&self) -> stock_sheets::Source<'_> {
+        stock_sheets::Source {
+            source: &self.source,
+            decl: &self.decl,
+            images: &self.images,
+        }
+    }
+}
+
+fn choice_json(c: &Choice) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    m.insert("from".into(), json!(c.from.name()));
+    m.insert("source".into(), opt(&c.source));
+    m.insert("path".into(), opt(&c.path));
+    m
+}
+
+#[test]
+fn stock_sheets_vectors() {
+    let all = cases("stock-sheets.json");
+    assert!(!all.is_empty());
+    for c in all {
+        assert_eq!(c["op"], "stock_sheets", "{}", c["id"]);
+        let input = &c["input"];
+        let packs = |key: &str| -> Vec<VectorPack> {
+            input[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(VectorPack::from_json)
+                .collect()
+        };
+        let zone_files: BTreeSet<String> = input["zone_files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap().to_string())
+            .collect();
+        let zone = packs("zone_packs");
+        let personal = packs("personal");
+        let style = match input.get("style") {
+            Some(v) if !v.is_null() => Some(VectorPack::from_json(v)),
+            _ => None,
+        };
+        let zone_src: Vec<_> = zone.iter().map(VectorPack::source).collect();
+        let personal_src: Vec<_> = personal.iter().map(VectorPack::source).collect();
+        let style_src = style.as_ref().map(VectorPack::source);
+        let r = stock_sheets::resolve(
+            &zone_files,
+            &zone_src,
+            &personal_src,
+            style_src.as_ref(),
+            |_, _| false,
+        );
+        let sheets: serde_json::Map<String, Value> = r
+            .sheets
+            .iter()
+            .map(|(k, c)| (k.clone(), Value::Object(choice_json(c))))
+            .collect();
+        let ship_art: serde_json::Map<String, Value> = r
+            .ship_art
+            .iter()
+            .map(|(n, a)| {
+                let mut m = choice_json(&a.choice);
+                m.insert("sheet".into(), json!(a.sheet));
+                (format!("ship{n}"), Value::Object(m))
+            })
+            .collect();
+        let ignored: Vec<Value> = r
+            .ignored
+            .iter()
+            .map(|i| {
+                json!({
+                    "source": i.source,
+                    "sheet": opt(&i.sheet),
+                    "code": i.code,
+                    "message": i.message,
+                })
+            })
+            .collect();
+        let got = json!({ "ok": { "sheets": sheets, "ship_art": ship_art, "ignored": ignored } });
+        assert_eq!(got, c["expect"], "{}", c["id"]);
+    }
+}
+
+/// The spec's `manifest.json` cases `bad-stock-sheets-still-valid` and
+/// `stock-sheets-not-a-table-still-valid` (pack-format 0.11.0), which the
+/// vendored `manifest.json` predates: a `[stock_sheets]` that breaks every
+/// rule, or isn't a table, leaves the manifest valid, and the
+/// `stock_sheets` operation reads it.
+#[test]
+fn manifest_stock_sheets_never_make_a_pack_invalid() {
+    let base = "pack_id = \"example.name-glow\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"Name glow\"\ndescription = \"Makes names glow.\"\ncosmetic = true\n\n";
+    let bad = format!(
+        "{base}[stock_sheets]\nship9 = \"assets/ship9.png\"\nbombs = \"../bombs.jpg\"\nflag = 3\n"
+    );
+    let m = pack::validate_manifest(&bad, 2, 1).expect("still a valid manifest");
+    assert!(matches!(m.stock_sheets, StockSheetsDecl::Table(ref t) if t.len() == 3));
+    let not_table = format!("{base}stock_sheets = \"assets/ships.png\"\n");
+    let m = pack::validate_manifest(&not_table, 2, 1).expect("still a valid manifest");
+    assert_eq!(m.stock_sheets, StockSheetsDecl::NotTable);
 }

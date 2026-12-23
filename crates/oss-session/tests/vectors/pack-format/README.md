@@ -23,6 +23,9 @@ commit `ddf34c2` (subspace-extensions#173).
 0.9.0: an `int` setting's `min` and `max` lie in the 32-bit range;
 subspace-extensions#250).
 
+`stock-sheets.json` (the `stock_sheets` operation: pack-format "Stock sheets",
+0.11.0 and the HUD sheets of 0.13.0) is from spec commit `31a9d2d`.
+
 `archive_file` names in `archive.json` (`pack-format/<name>.zip`) resolve to
 `fixtures/<name>.zip` here. All of it is synthetic test data made for the spec.
 Refresh by copying the same files again; `tests/pack_vectors.rs` runs every case.
