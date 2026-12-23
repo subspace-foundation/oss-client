@@ -289,6 +289,21 @@ impl Sandbox {
         }
     }
 
+    /// `seq` is your banner, newer than the file and not in one (made on
+    /// the start-up screen, say, with no settings folder): each arena gets
+    /// it, as one the editor saved here that couldn't be written.
+    /// `banner_hold` stays the file's, for L to load it with.
+    pub fn hold_unsaved_banner(&mut self, seq: Sequence) {
+        self.own_banner = Some(seq);
+        self.own_banner_unsaved = true;
+    }
+
+    /// Your banner, while it is newer than the file: for the start-up
+    /// screen and the next game to keep.
+    pub fn unsaved_banner(&self) -> Option<Sequence> {
+        self.own_banner.clone().filter(|_| self.own_banner_unsaved)
+    }
+
     /// Draws the editor over everything else, while it is up. Its preview
     /// holds still where banners don't animate.
     pub(super) fn draw_banner_editor(&mut self, c: &Canvas, r: &mut Renderer) {
@@ -689,6 +704,81 @@ mod tests {
         pump(&mut s, &mut zone, &mut now, 500);
         assert_eq!(zone.classic, vec![dot(5)], "and to the next arena");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The start-up screen's editor, then a game handed the banner as the
+    /// app hands it ([`crate::game::banner_front::hand_banner`]), entering
+    /// an arena: what reaches the zone.
+    fn saved_on_the_start_screen(no_folder: bool, tag: &str) -> (u8, Vec<Pixels>) {
+        use crate::game::banner_front::{FrontBanner, hand_banner};
+        let mut zone = Zone::new(true);
+        let mut now = 0;
+        let (mut s, dir) = logged_in(&mut zone, &mut now, tag);
+        let settings = dir.join("settings.ini");
+        let args = ["--config", settings.to_str().unwrap()];
+        let mut o = crate::cli::options(args.iter().map(|s| s.to_string()))
+            .unwrap()
+            .unwrap();
+        if no_folder {
+            o.settings_path = None;
+        }
+        let palette = *s.art.banner_palette.clone().unwrap();
+        let mut held = None;
+        let mut front = FrontBanner::open(&palette, &o, None);
+        let ed = &mut front.editor;
+        while ed.colour() != 5 {
+            ed.input(&[Stroke::press(KeyCode::Period).typing('.')], false, false);
+        }
+        ed.input(&[Stroke::press(KeyCode::Space).typing(' ')], false, false);
+        let action = ed.input(&[Stroke::press(KeyCode::KeyS)], false, true);
+        front.act(action, &mut o, &mut held);
+        assert_eq!(held.is_some(), no_folder, "held only without a folder");
+        assert_eq!(o.banner.is_some(), !no_folder, "in the settings with one");
+
+        // The next game: nothing went before, and the arena gets it.
+        pump(&mut s, &mut zone, &mut now, 500);
+        assert!(zone.parts.is_empty() && zone.classic.is_empty());
+        hand_banner(&o, held.as_ref(), &mut s);
+        s.spectating = true;
+        s.banner_for_new_arena();
+        // Offered once the zone's own copy has had time to arrive.
+        assert!(s.own_seq_wait, "offered after the wait");
+        s.own_seq_wait = false;
+        s.offer_own_banner();
+        pump(&mut s, &mut zone, &mut now, 1_000);
+        std::fs::remove_dir_all(&dir).ok();
+        zone.sequence()
+    }
+
+    /// Saved on the start-up screen with no zone, the banner goes to the
+    /// next zone joined, from its file.
+    #[test]
+    fn a_start_screen_banner_goes_on_the_next_join() {
+        let sent = saved_on_the_start_screen(false, "front");
+        assert_eq!(sent, (DEFAULT_HOLD, vec![dot(5)]));
+    }
+
+    /// With no settings folder it is held for the run, and still goes.
+    #[test]
+    fn a_held_start_screen_banner_goes_on_the_next_join() {
+        let sent = saved_on_the_start_screen(true, "front-held");
+        assert_eq!(sent, (DEFAULT_HOLD, vec![dot(5)]));
+    }
+
+    /// A game hands back a banner it couldn't write, for the start-up
+    /// screen and the next game; one it wrote, it doesn't.
+    #[test]
+    fn a_game_hands_back_an_unsaved_banner() {
+        let mut s = Sandbox::for_test();
+        assert_eq!(s.unsaved_banner(), None);
+        let seq = Sequence {
+            hold: DEFAULT_HOLD,
+            frames: vec![dot(5)],
+        };
+        s.hold_unsaved_banner(seq.clone());
+        assert_eq!(s.unsaved_banner(), Some(seq));
+        s.own_banner_unsaved = false;
+        assert_eq!(s.unsaved_banner(), None);
     }
 
     /// A zone that shows banners still gets the first frame as the classic

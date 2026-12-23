@@ -135,6 +135,13 @@ program opens, and the client reads its colours back exactly. Any other picture,
 indexed PNG from a paint program, is matched by colour. In a browser there is no settings
 folder, so a banner saved there lasts until the game is closed.
 
+The same editor opens on the start-up screen, from its Banner entry or F6, before you join a
+zone. A save there keeps `oss-banner.png` and the settings the same way, and the banner goes to
+the next zone you join, which applies its own limits (how many frames it shows, whether it
+animates) then, with the same checks. With no settings folder, or if the file can't be written,
+the banner is kept until the game is closed and still goes to each zone you join. Esc or Close
+goes back to the start-up screen.
+
 #### Animated banners
 
 A strip of 12x8 pictures side by side, up to 16 of them (so 24x8 for two, 192x8 for sixteen),
