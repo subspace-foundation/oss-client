@@ -6,8 +6,15 @@
 //! rects the client draws its parts in, the player's pins, the packs'
 //! requests and panels and the zone's `HUD_POLICY`, and gives every slot's
 //! rect, whether it is shown and who has it, and whether each request got
-//! its slot. [`events`] compares two results for the `on_hud_slot` calls, and
-//! [`refs`] gives the `ui.ref` points on the resolved slots.
+//! its slot. [`events`] compares two results for the `on_hud_slot` calls a
+//! change makes, and [`refs`] gives the `ui.ref` points on the resolved
+//! slots.
+//!
+//! The client keeps one [`Board`] for every pack: the packs' requests and
+//! panels as they make them, resolved on each change. It tells
+//! `on_hud_slot` from what each pack was last told
+//! ([`Board::take_events`]), not from [`events`], so a slot that changes
+//! hands and back between two looks makes no call.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -825,6 +832,14 @@ impl BoardInner {
     }
 }
 
+/// A pack's requests and panels while it reloads ([`Board::forget`]).
+#[derive(Debug, Default)]
+pub struct Saved {
+    requests: Vec<(Slot, How)>,
+    panels: Vec<Panel>,
+    told: Vec<((String, Slot), bool)>,
+}
+
 /// One client's slot board, shared by every pack's sandbox: the classic
 /// HUD, the player's side and every running pack's requests and panels,
 /// resolved whenever one of them changes. Cloning shares it; it lives on
@@ -885,17 +900,42 @@ impl Board {
         }
     }
 
-    /// A reloaded pack starts over: its requests and panels go, keeping its
-    /// place in the order. Nothing is resolved or told until the next
-    /// change or [`Board::settle`], so what the new version asks for again
-    /// in `on_load` is no change to the other packs.
-    pub fn forget(&self, pack: &str) {
+    /// A pack about to reload starts over: its requests and panels go,
+    /// keeping its place in the order, and are given back to put back with
+    /// [`Board::restore`] if the new version fails to start. Nothing is
+    /// resolved or told until the next change or [`Board::settle`], so what
+    /// the new version asks for again is no change to the other packs.
+    pub fn forget(&self, pack: &str) -> Saved {
+        let mut b = self.0.borrow_mut();
+        let told = b
+            .told
+            .iter()
+            .filter(|((p, _), _)| p == pack)
+            .map(|(k, v)| (k.clone(), *v))
+            .collect();
+        b.told.retain(|(p, _), _| p != pack);
+        match b.member(pack) {
+            Some(m) => Saved {
+                requests: std::mem::take(&mut m.requests),
+                panels: std::mem::take(&mut m.panels),
+                told,
+            },
+            None => Saved::default(),
+        }
+    }
+
+    /// Puts back what [`Board::forget`] set aside, in place of whatever the
+    /// pack has now: the old version's, while its unload hook runs or when
+    /// the new version failed to start, and then the new version's.
+    pub fn restore(&self, pack: &str, saved: Saved) {
         let mut b = self.0.borrow_mut();
         b.told.retain(|(p, _), _| p != pack);
+        b.told.extend(saved.told);
         if let Some(m) = b.member(pack) {
-            m.requests.clear();
-            m.panels.clear();
+            m.requests = saved.requests;
+            m.panels = saved.panels;
         }
+        b.settle();
     }
 
     /// Resolves again now, after [`Board::forget`].

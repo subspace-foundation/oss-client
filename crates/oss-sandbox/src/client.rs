@@ -746,6 +746,12 @@ struct Inner {
     /// The slot board the pack's `oss.hud_*` calls and `ui.slot` use, and
     /// the pack's id on it ([`ClientApi::join_hud`]).
     slots: Option<(crate::hud_slots::Board, String)>,
+    /// The pack's requests and panels while a reload runs the new version's
+    /// main chunk, put back if it fails.
+    slots_saved: Option<crate::hud_slots::Saved>,
+    /// What the new version's main chunk asked for, set aside while the old
+    /// version's unload hook runs.
+    slots_new: Option<crate::hud_slots::Saved>,
     bound_keys: BTreeSet<String>,
     sends: (u64, u32),
     sounds: (u64, u32),
@@ -2320,10 +2326,43 @@ impl Api for ClientApi {
         Some("on_unload")
     }
 
+    // A reload keeps each version's HUD slot requests to itself. The old
+    // version's go before the new main chunk runs, so that what it asks for
+    // at the top level stays; if it fails, they come back and what it asked
+    // for before failing goes. If it runs, its requests are set aside and
+    // the old ones are back while the old unload hook runs; then the new
+    // ones replace whatever that hook left.
+    fn reloading(&self) {
+        let mut i = self.0.borrow_mut();
+        let saved = i.slots.as_ref().map(|(board, pack)| board.forget(pack));
+        i.slots_saved = saved;
+    }
+
+    fn reload_failed(&self) {
+        let mut i = self.0.borrow_mut();
+        let saved = i.slots_saved.take();
+        if let (Some((board, pack)), Some(saved)) = (&i.slots, saved) {
+            board.restore(pack, saved);
+        }
+    }
+
+    fn reload_started(&self) {
+        let mut i = self.0.borrow_mut();
+        let Some((board, pack)) = i.slots.clone() else {
+            return;
+        };
+        i.slots_new = Some(board.forget(&pack));
+        if let Some(old) = i.slots_saved.take() {
+            board.restore(&pack, old);
+        }
+    }
+
     fn reloaded(&self) {
         let mut i = self.0.borrow_mut();
-        if let Some((board, pack)) = &i.slots {
-            board.forget(pack);
+        i.slots_saved = None;
+        if let (Some((board, pack)), Some(new)) = (i.slots.clone(), i.slots_new.take()) {
+            board.forget(&pack);
+            board.restore(&pack, new);
         }
         i.bound_keys.clear();
         i.focus = None;

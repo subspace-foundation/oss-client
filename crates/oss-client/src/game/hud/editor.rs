@@ -976,6 +976,90 @@ mod tests {
         assert!(e.pins()["example-pack:fixed"].size == Default::default());
     }
 
+    /// A pack's panel is a part like the game's for snapping (#562): dragged
+    /// near the stat box it snaps flush beside it and breaks away past it,
+    /// a game part dragged near the panel snaps to the panel, and the
+    /// panel's corner snaps its edge while resizing.
+    #[test]
+    fn snapping_treats_a_pack_panel_as_a_part() {
+        let c = test_classic();
+        let panels = vec![oss_sandbox::hud_slots::Panel {
+            pack: "example-pack".into(),
+            name: "flags".into(),
+            w: 60,
+            h: 30,
+            min: (40, 20),
+            max: (400, 100),
+            place: Place {
+                anchor: Anchor::MC,
+                dx: 0,
+                dy: 0,
+            },
+            boxed: true,
+        }];
+        let lay = |e: &Editor| {
+            let state = State {
+                pins: e.pins().clone(),
+                panels: panels.clone(),
+                ..State::default()
+            };
+            Scene::of(&Layout::new(c, &state))
+        };
+        let rect = |e: &Editor, key: &str| lay(e).part(key).expect("a part").rect;
+        let key = "example-pack:flags";
+        let mut e = Editor::new(&BTreeMap::new());
+        let list = rect(&e, "stat_box");
+        let p = rect(&e, key);
+        // Dragged left to 3 past the list's right edge and down level with
+        // it: within the distance, so flush beside it.
+        let grab = ((p.x + 10) as f32, (p.y + 10) as f32);
+        let to = |x: i32, y: i32| ((x + 10) as f32, (y + 10) as f32);
+        e.press(&lay(&e), grab);
+        let s = lay(&e);
+        e.drag_to(&s, to(list.x + list.w + 3, list.y + 20), false);
+        assert_eq!(
+            rect(&e, key).x,
+            list.x + list.w,
+            "snapped flush to the list"
+        );
+        // On past it: over the list, where the player takes it.
+        e.drag_to(&s, to(list.x + list.w - 20, list.y + 20), false);
+        assert_eq!(rect(&e, key).x, list.x + list.w - 20);
+        assert!(
+            rect(&e, key).overlaps(&list),
+            "overlap is the player's call"
+        );
+        e.release();
+        assert_eq!(rect(&e, key).x, list.x + list.w - 20, "and it lands there");
+
+        // Back to the middle, then the radar is brought to 4 below it: it
+        // snaps flush under the panel.
+        let mut e = Editor::new(&BTreeMap::new());
+        let p = rect(&e, key);
+        let radar = rect(&e, "radar");
+        let grab = ((radar.x + 10) as f32, (radar.y + 10) as f32);
+        e.press(&lay(&e), grab);
+        let s = lay(&e);
+        e.drag_to(&s, ((p.x + 10) as f32, (p.y + p.h + 4 + 10) as f32), false);
+        assert_eq!(rect(&e, "radar").y, p.y + p.h, "snapped flush under it");
+        e.release();
+
+        // The panel's corner, dragged to 3 short of the screen's right edge,
+        // snaps its right edge there.
+        let mut e = Editor::new(&BTreeMap::new());
+        let p = rect(&e, key);
+        e.press(&lay(&e), ((p.x + 10) as f32, (p.y + 10) as f32));
+        e.release();
+        let corner = ((p.x + p.w - 2) as f32, (p.y + p.h - 2) as f32);
+        let s = lay(&e);
+        e.press(&s, corner);
+        let grow = (640 - 3 - (p.x + p.w)) as f32;
+        e.drag_to(&s, (corner.0 + grow, corner.1), false);
+        e.release();
+        let grown = rect(&e, key);
+        assert_eq!(grown.x + grown.w, 640, "its edge snapped to the screen's");
+    }
+
     /// The place a pin is given puts the part back where it was, whatever
     /// third of the screen it is in.
     #[test]
