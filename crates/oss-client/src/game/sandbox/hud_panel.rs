@@ -68,6 +68,7 @@ impl HudEdit {
 enum Row {
     Part(String),
     Packs,
+    Boxed,
     Edit,
     Reset,
     Close,
@@ -83,9 +84,9 @@ struct HudMenu {
     page: usize,
 }
 
-/// The menu's rows below the parts: a gap, Let packs change my HUD, Edit
-/// layout, Reset to classic and the closing line.
-const MENU_TAIL: usize = 5;
+/// The menu's rows below the parts: a gap, Let packs change my HUD, Boxed
+/// HUD, Edit layout, Reset to classic and the closing line.
+const MENU_TAIL: usize = 6;
 
 /// Of `parts` part rows, which the menu shows in a screen `view_h` high:
 /// the first and how many, with `scroll` kept in range. When they don't all
@@ -201,6 +202,7 @@ impl Sandbox {
         }
         let row = match key {
             KeyCode::KeyP => Row::Packs,
+            KeyCode::KeyB => Row::Boxed,
             KeyCode::KeyE => Row::Edit,
             KeyCode::KeyR => Row::Reset,
             KeyCode::Escape | KeyCode::KeyH => Row::Close,
@@ -225,6 +227,10 @@ impl Sandbox {
             Row::Part(key) => self.open_hud_editor(Some(&key)),
             Row::Packs => {
                 self.hud.packs_on = !self.hud.packs_on;
+                self.hud_changed = true;
+            }
+            Row::Boxed => {
+                self.hud.boxed = !self.hud.boxed;
                 self.hud_changed = true;
             }
             Row::Edit => self.open_hud_editor(None),
@@ -359,6 +365,12 @@ impl Sandbox {
             color::WHITE,
             Some(Row::Packs),
         ));
+        let boxed = if self.hud.boxed { "on" } else { "off" };
+        lines.push((
+            format!("{:<36}{boxed}", "B = Boxed HUD"),
+            color::WHITE,
+            Some(Row::Boxed),
+        ));
         lines.push(("E = Edit layout".into(), color::WHITE, Some(Row::Edit)));
         lines.push((
             "R = Reset to classic".into(),
@@ -415,12 +427,12 @@ mod tests {
     #[test]
     fn the_hud_menu_scrolls_when_its_rows_overflow() {
         use super::menu_window;
-        // 480 high: room for 37 rows, 32 of them parts. Ten fit whole.
+        // 480 high: room for 37 rows, 31 of them parts. Ten fit whole.
         assert_eq!(menu_window(10, 0, 480.0), (0, 10, false));
-        // 120 high: 7 rows, 2 for parts, one of them the "which" line.
+        // 120 high: 7 rows, 1 for parts: one part, and the "which" line.
         assert_eq!(menu_window(26, 0, 120.0), (0, 1, true));
         assert_eq!(menu_window(26, 99, 120.0), (25, 1, true), "kept in range");
-        assert_eq!(menu_window(40, 3, 240.0), (3, 11, true));
+        assert_eq!(menu_window(40, 3, 240.0), (3, 10, true));
 
         let mut s = Sandbox::for_test();
         s.open_hud_menu();
@@ -645,7 +657,7 @@ mod tests {
         assert_eq!((moved.x, moved.y), (460, 340));
     }
 
-    /// The menu: P flips "Let packs change my HUD", E opens the editor, and
+    /// The menu: P flips "Let packs change my HUD", B Boxed HUD, E opens the editor, and
     /// Esc in the editor goes back to the HUD as it was, Enter keeps.
     #[test]
     fn the_menu_and_the_editor_from_the_keys() {
@@ -654,6 +666,10 @@ mod tests {
         assert!(s.hud_edit.open() && s.client_menu_open());
         keys(&mut s, &[KeyCode::KeyP]);
         assert!(!s.hud.packs_on && std::mem::take(&mut s.hud_changed));
+        keys(&mut s, &[KeyCode::KeyB]);
+        assert!(s.hud.boxed && std::mem::take(&mut s.hud_changed));
+        keys(&mut s, &[KeyCode::KeyB]);
+        assert!(!s.hud.boxed && std::mem::take(&mut s.hud_changed));
         keys(&mut s, &[KeyCode::KeyE]);
         assert!(s.hud_edit.editor.is_some(), "E opens the editor");
         // The editor lays the HUD out from its copy as it changes.

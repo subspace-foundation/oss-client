@@ -1410,16 +1410,28 @@ impl Sandbox {
             pins: self.hud_edit.pins(&self.hud.pins).clone(),
             claims: board.claims,
             panels: board.panels,
+            // Pack panels the client places keep clear of the boxes.
+            margin: if self.hud.boxed {
+                hud::BOX_PAD + hud::BOX_GAP
+            } else {
+                0
+            },
         }
     }
 
     /// Lays the HUD out from `classic`, telling the packs' slot board the
     /// client's side first, so what packs read with `ui.slot` is what is
-    /// drawn.
+    /// drawn. With Boxed HUD on, the client's default places are the boxed
+    /// ones ([`hud::boxed`]), and packs read those.
     pub(super) fn lay_out_hud(&mut self, classic: slots::Classic) {
         let state = self.hud_state();
-        self.pack_host.hud_board().set_view(classic, &state);
-        self.hud_layout = hud::Layout::new(classic, &state);
+        let placed = if self.hud.boxed {
+            hud::boxed(&classic, &state)
+        } else {
+            classic
+        };
+        self.pack_host.hud_board().set_view(placed, &state);
+        self.hud_layout = hud::Layout::placed(classic, placed, &state);
     }
 
     /// The client's box under each shown pack panel with `frame = "box"`,
@@ -4102,6 +4114,7 @@ impl Sandbox {
         }
         c.draw_bars(r, &world);
         self.draw_packs(oss_sandbox::Layer::World, &c, &ui, r);
+        hud::draw_boxes(self, &ui, r);
         hud::draw(self, &ui, r);
         self.draw_panel_frames(&ui, r);
         self.draw_packs(oss_sandbox::Layer::Hud, &c, &ui, r);
@@ -4324,6 +4337,37 @@ impl Sandbox {
         }
     }
 
+    /// Where the log goes: its left edge, the top of its last row, its
+    /// columns and rows, and whether the help ticker keeps its row above.
+    /// Continuum's place and rows, as wide as the radar leaves, while its
+    /// slot is the client's. Moved, and maybe narrowed, but with the same
+    /// rows (the whole log while the menu is up) and the ticker's row,
+    /// while only Boxed HUD moved it. Filling the slot when the player or a
+    /// pack placed or sized it: a row on every line, as many columns as fit.
+    pub(super) fn log_frame(&self, c: &Canvas) -> (f32, f32, usize, usize, bool) {
+        let rows = self.chat.visible_rows(c.view_h, self.menu);
+        match self.hud_layout.moved(Slot::Chat) {
+            None => (
+                0.0,
+                c.view_h - 16.0,
+                chat_width(c, hud::radar_shown(self)),
+                rows,
+                true,
+            ),
+            Some(m) if self.hud_layout.boxed_only(Slot::Chat) => (
+                m.x as f32,
+                (m.y + m.h) as f32 - hud::CHAT_LINE,
+                ((m.w - 4) / 8).max(1) as usize,
+                rows,
+                true,
+            ),
+            Some(m) => {
+                let (x, y, cols, rows) = hud::chat_in_slot(m);
+                (x, y, cols, rows, false)
+            }
+        }
+    }
+
     /// Whether the message log is drawn: Esc+F5 hides it, except while the
     /// menu is up.
     pub(super) fn log_shown(&self) -> bool {
@@ -4338,15 +4382,7 @@ impl Sandbox {
         // on every line above (a slot `lines` high shows that many), as many
         // columns as fit across. The tab strip takes a row inside it, and
         // the ticker shows only while its line fits.
-        let (x0, mut y, width, mut rows) = match self.hud_layout.moved(Slot::Chat) {
-            None => (
-                0.0,
-                c.view_h - 16.0,
-                chat_width(c, hud::radar_shown(self)),
-                self.chat.visible_rows(c.view_h, self.menu),
-            ),
-            Some(m) => hud::chat_in_slot(m),
-        };
+        let (x0, mut y, width, mut rows, keep_ticker) = self.log_frame(c);
         if !self.chat.input.is_empty() {
             let line = &self.chat.input;
             // The line being typed wraps too, but cuts at the edge instead of at a
@@ -4454,11 +4490,13 @@ impl Sandbox {
         // The help ticker takes the row above the log (and above the tab
         // strip when that shows), the log's width.
         let ticker_y = if strip { y - 12.0 } else { y };
-        // In a slot someone moved, only while its line is inside the slot.
-        let ticker_fits = self
-            .hud_layout
-            .moved(Slot::Chat)
-            .is_none_or(|m| ticker_y >= m.y as f32);
+        // In a slot someone placed or sized, only while its line is inside
+        // the slot; it keeps its row while only Boxed HUD moved the log.
+        let ticker_fits = keep_ticker
+            || self
+                .hud_layout
+                .moved(Slot::Chat)
+                .is_none_or(|m| ticker_y >= m.y as f32);
         if self.hud_layout.drawn(Slot::Chat) && ticker_fits {
             self.draw_ticker(c, r, x0, ticker_y, width);
         }
@@ -4762,6 +4800,122 @@ fn buffer_update(
 
 #[cfg(test)]
 mod tests {
+
+    /// Boxed HUD (#523) moves the log in from the screen's edges and keeps
+    /// Continuum's rows: as many as the screen gives, with the help
+    /// ticker's row above them inside the slot with a full log, and the
+    /// whole log while the menu is up. The log's box is its slot, menu up
+    /// or down, typing or not: on screen and clear of every other box, at
+    /// 1024x768 with a full log and the player list open.
+    #[test]
+    fn a_boxed_log_keeps_its_rows_and_the_ticker() {
+        use super::{Canvas, Slot, color};
+        use crate::game::hud::{BOX_GAP, BOX_PAD, CHAT_LINE, boxes};
+        let art = crate::game::art::Art::default();
+        let c = Canvas::new(
+            &art,
+            crate::gfx::TextureId::for_test(0),
+            (1024, 768),
+            1,
+            (0.0, 0.0),
+        );
+        let mut s = super::Sandbox::for_test();
+        for i in 0..200 {
+            s.message(format!("line {i}"), color::WHITE);
+        }
+        s.statbox_rect = Some((0.0, 0.0, 200.0, 300.0));
+        s.statbox_corner = (200.0, 300.0);
+        let (_, y0, _, rows0, _) = s.log_frame(&c);
+        s.hud.boxed = true;
+        let (classic, _) = s.classic_hud(&c);
+        s.lay_out_hud(classic);
+        assert!(s.hud_layout.boxed_only(Slot::Chat));
+        let m = s.hud_layout.moved(Slot::Chat).expect("moved in");
+
+        let (x, y, width, rows, keep_ticker) = s.log_frame(&c);
+        assert_eq!(
+            (x, rows),
+            (BOX_PAD as f32, rows0),
+            "Continuum's rows, moved in"
+        );
+        assert_eq!(
+            y,
+            (m.y + m.h) as f32 - CHAT_LINE,
+            "its last row on the slot's last line"
+        );
+        // The slot already leaves the box's room below: as Continuum has it.
+        assert_eq!(y, y0);
+        assert!(keep_ticker);
+        let shown = s.chat.lines_with_banners(width, rows, false).len();
+        assert_eq!(shown, rows, "a full log");
+        // The ticker's row is the one above the log's top row, inside the slot.
+        let ticker_y = y - CHAT_LINE * shown as f32;
+        assert!(ticker_y >= m.y as f32, "{ticker_y} in {m:?}");
+
+        let slot_box = crate::game::hud::box_of(m, BOX_PAD);
+        for (menu, typing) in [(false, false), (true, false), (false, true), (true, true)] {
+            s.menu = menu;
+            s.chat.input = if typing {
+                "a line being typed".into()
+            } else {
+                String::new()
+            };
+            let (_, _, _, rows, _) = s.log_frame(&c);
+            if menu {
+                assert_eq!(rows, s.chat.visible_rows(c.view_h, true), "the whole log");
+                assert!(rows > rows0);
+            }
+            let all = boxes(&s);
+            let log = all
+                .iter()
+                .find(|(slot, _)| *slot == Slot::Chat)
+                .map(|(_, b)| *b);
+            assert_eq!(
+                log,
+                Some(slot_box),
+                "menu {menu}, typing {typing}: the slot's rows only"
+            );
+            let (sw, sh) = (c.view_w as i32, c.view_h as i32);
+            let b = slot_box;
+            assert!(
+                b.x >= 0 && b.y >= 0 && b.x + b.w <= sw && b.y + b.h <= sh,
+                "{b:?}"
+            );
+            for (other, o) in &all {
+                let list = (0, 0, 200, 300);
+                let meets = |o: (i32, i32, i32, i32)| {
+                    b.x < o.0 + o.2 + BOX_GAP
+                        && o.0 < b.x + b.w + BOX_GAP
+                        && b.y < o.1 + o.3 + BOX_GAP
+                        && o.1 < b.y + b.h + BOX_GAP
+                };
+                assert!(!meets(list), "clear of the player list");
+                if *other != Slot::Chat {
+                    assert!(!meets((o.x, o.y, o.w, o.h)), "{b:?} meets {other:?} {o:?}");
+                }
+            }
+        }
+    }
+
+    /// Boxed HUD draws every box before any of the HUD's text, so the log's
+    /// box, which the line being typed and the command hint are drawn over,
+    /// never hides them: the frame draws the boxes before the parts and the
+    /// log, and the log draws no box of its own.
+    #[test]
+    fn boxes_are_drawn_before_the_hud_s_text() {
+        let src = include_str!("sandbox.rs");
+        let frame = &src[src
+            .find("    pub fn draw(&mut self, r: &mut Renderer)")
+            .expect("draw")..];
+        let at = |needle: &str| frame.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        let boxes = at("hud::draw_boxes(self, &ui, r);");
+        assert!(boxes < at("hud::draw(self, &ui, r);"));
+        assert!(boxes < at("self.draw_statbox(&ui, r);"));
+        assert!(boxes < at("self.draw_log(&ui, r);"));
+        let log = &src[src.find("    fn draw_log(").expect("draw_log")..];
+        let log = &log[..log.find("\n    }\n").expect("its end")];
+        assert!(!log.contains("draw_box"), "the log draws no box");
+    }
     /// With Esc+F4's radar off the log runs the full width; with it on it
     /// stops short of the radar.
     #[test]

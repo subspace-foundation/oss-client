@@ -96,6 +96,23 @@ makes it one fewer and Page Down one more, never past what fits above the messag
 saved on a taller screen shows as many rows as fit on a shorter one, and is kept until Page Up or
 Page Down is pressed there: those count from what is shown, and save that.
 
+### Boxed HUD
+
+`[hud] boxed` (off by default) draws each part of the game's HUD in a box of the game's own
+style: the energy gauge and number, the status lines, the timed effects, the item and weapon
+icons, the radar and the message log. The player list keeps the panel it always has. Each box
+holds all its part draws (the item counts beside their icons, the clock and map square over the
+radar) with 4 pixels to spare, and the boxes are placed at least 4 apart: a part that would meet
+another moves to the nearest clear place, and the message log wraps narrower rather than run
+into the radar. The log keeps its rows and the help ticker's row in its box; with the menu up,
+the rows of the whole log above them show as they always have, with no box. A part with nothing
+to show (no timed effects, no status line) has no box but keeps its place, so nothing jumps when
+it fills. The kill notice in the middle of the screen is not boxed. A part you pin from the HUD
+menu, or a pack places, stays where it is put, and the boxes keep clear of it; pack panels the
+game places keep clear of the boxes.
+
+Flip it from the HUD menu: Esc, then H, then B. With it off the HUD is drawn exactly as before.
+
 `ignore_macros` (off by default) hides other players' macro messages; Esc then I flips it.
 `kill_messages` is where "killed by" notices go: `chat` (the default), `center` (the middle of
 the screen for a few seconds) or `off`; `?kill` steps through them.
