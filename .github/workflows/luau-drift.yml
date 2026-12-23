@@ -8,10 +8,11 @@ name: Luau drift
 # any advisory is written.
 #
 # Weekly, .github/scripts/luau-drift.sh compares the locked mlua, mlua-sys and
-# luau0-src with crates.io. When the lock can move, it pushes the update to a
-# `bot/luau-*` branch, starts CI on it, and opens a pull request, or, where the
-# repository does not let workflows open pull requests, an issue naming the
+# luau0-src with crates.io. When main's lock can move, it pushes the update to
+# a `bot/luau-*` branch, starts CI on it, and opens a pull request, or, where
+# the repository does not let workflows open pull requests, an issue naming the
 # branch. A release the requirements do not allow gets an issue of its own.
+# Run from any other ref, it only reports.
 #
 # Why not Dependabot: its Cargo updater resolves the whole workspace, and this
 # one has path dependencies on the sibling oss-core checkout (../oss-core),
@@ -31,11 +32,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: write # push the bot/luau-* branch
-  pull-requests: write # open the pull request
-  issues: write # or the issue, when a pull request cannot be opened
-  actions: write # start CI on the branch
+permissions: {}
 
 concurrency:
   group: luau-drift
@@ -45,6 +42,11 @@ jobs:
   drift:
     name: Is the Luau current?
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write # push the bot/luau-* branch
+      pull-requests: write # open the pull request
+      issues: write # or the issue, when a pull request cannot be opened
+      actions: write # start CI on the branch
     defaults:
       run:
         working-directory: oss-client
@@ -53,14 +55,29 @@ jobs:
         with:
           path: oss-client
       # The path dependencies need oss-core beside this checkout for Cargo to
-      # resolve the lock, exactly as in ci.yml.
+      # resolve the lock, at the commit oss-core.rev names, exactly as in
+      # ci.yml, so the lock moves only for the Luau crates.
+      - name: oss-core pin
+        id: core
+        working-directory: .
+        run: |
+          rev="$(grep -v '^#' oss-client/oss-core.rev | head -n 1 | tr -d '[:space:]')"
+          if ! [[ "$rev" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::oss-core.rev must hold one full commit hash, got '${rev}'"
+            exit 1
+          fi
+          echo "rev=${rev}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: ${{ github.repository_owner }}/oss-core
+          ref: ${{ steps.core.outputs.rev }}
           path: oss-core
-      - uses: dtolnay/rust-toolchain@stable
+      # The runner image's own Rust: `cargo update` only resolves the lock,
+      # so no toolchain action (and no unpinned action) is needed.
       - name: Compare and propose
         env:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '' }}
-        run: bash .github/scripts/luau-drift.sh
+        run: |
+          cargo --version
+          bash .github/scripts/luau-drift.sh

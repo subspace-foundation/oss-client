@@ -15,16 +15,21 @@
 # A newer release outside the requirement (a new major or 0.x minor) needs a
 # person to raise the requirement, and gets an issue of its own.
 #
-# Run from the oss-client checkout, with oss-core checked out beside it (the
-# path dependencies need it to resolve the lock), as .github/workflows/
-# luau-drift.yml does. DRY_RUN=1 reports and changes nothing: no branch, no
-# pull request, no issue, and Cargo.lock is put back.
+# Run from the oss-client checkout, with oss-core checked out beside it at the
+# commit oss-core.rev names (the path dependencies need it to resolve the
+# lock), as .github/workflows/luau-drift.yml does. DRY_RUN=1 reports and
+# changes nothing: no branch, no pull request, no issue, and Cargo.lock is put
+# back. On GitHub, a run from any ref but main is a dry run: a proposal is
+# only ever made from main's lock.
 
 # Needs bash 4 or later (associative arrays), as on the runners.
 set -euo pipefail
 
 CRATES=(mlua mlua-sys luau0-src)
 DRY_RUN="${DRY_RUN:-}"
+if [ -n "${GITHUB_REF:-}" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+  DRY_RUN=1
+fi
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/stdout}"
 
 # The version Cargo.lock pins for crate $1: the line after its `name`.
@@ -85,34 +90,46 @@ if [ -n "$DRY_RUN" ]; then
   exit 0
 fi
 
-# An open issue with exactly this title, if there is one.
-open_issue() {
-  gh issue list --state open --search "in:title \"$1\"" --json number,title \
+# An issue with exactly this title, open or closed, if there is one: a closed
+# one was dealt with, and is not opened again.
+issue_titled() {
+  gh issue list --state all --search "in:title \"$1\"" --json number,title \
     --jq ".[] | select(.title == \"$1\") | .number" | head -n 1
 }
 
-# Opens an issue titled $1 with body $2, unless one with that title is open.
+# Opens an issue titled $1 with body $2, unless one with that title exists.
 issue() {
   local n
-  n="$(open_issue "$1")"
+  n="$(issue_titled "$1")"
   if [ -n "$n" ]; then
-    echo "Already open: #$n, $1" >> "$SUMMARY"
+    echo "Already raised: #$n, $1" >> "$SUMMARY"
   else
     gh issue create --title "$1" --body "$2" >> "$SUMMARY"
   fi
 }
 
 if [ -n "$changed" ]; then
-  name="mlua ${after[mlua]}, luau0-src ${after[luau0-src]}"
-  branch="bot/luau-${after[mlua]}-${after[luau0-src]}"
+  name="mlua ${after[mlua]}, mlua-sys ${after[mlua-sys]}, luau0-src ${after[luau0-src]}"
+  branch="bot/luau-${after[mlua]}-${after[mlua-sys]}-${after[luau0-src]}"
+  title="Update Luau: $name"
   if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
-    echo "Already proposed on branch $branch." >> "$SUMMARY"
+    echo "Branch $branch is already pushed." >> "$SUMMARY"
   else
     git switch --quiet -c "$branch"
     git -c user.name="github-actions[bot]" \
       -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-      commit --quiet -m "Update Luau: $name" -- Cargo.lock
+      commit --quiet -m "$title" -- Cargo.lock
     git push --quiet origin "$branch"
+  fi
+  # Whether the branch is new or an earlier run pushed it, the bump is only
+  # proposed once a pull request from it (in any state) or an issue naming
+  # it exists. A run that pushed the branch and then failed is completed by
+  # the next one.
+  pr="$(gh pr list --head "$branch" --state all --json number --jq '.[0].number // empty')"
+  raised="$(issue_titled "$title")"
+  if [ -n "$pr" ] || [ -n "$raised" ]; then
+    echo "Already proposed:${pr:+ pull request #$pr}${raised:+ issue #$raised}." >> "$SUMMARY"
+  else
     # A push made with the workflow's own token starts no workflow, so CI
     # is started on the branch by hand.
     gh workflow run ci.yml --ref "$branch"
@@ -121,7 +138,6 @@ if [ -n "$changed" ]; then
 $(for c in "${CRATES[@]}"; do echo "- $c ${before[$c]} → ${after[$c]}"; done)
 
 Opened by the weekly Luau drift check (.github/workflows/luau-drift.yml). CI was started on the branch. A Luau security release is merged and released without waiting for other work (CONTRIBUTING.md, \"Security\")."
-    title="Update Luau: $name"
     if gh pr create --base main --head "$branch" --title "$title" --body "$body" >> "$SUMMARY" 2>&1; then
       echo "Pull request opened." >> "$SUMMARY"
     else
