@@ -869,19 +869,7 @@ impl App {
                         for path in &self.options.packs {
                             s.load_local_pack(path);
                         }
-                        s.macros = self.options.macros.clone();
-                        s.palette = self.options.palette;
-                        s.ui_scale_extra = self.options.ui_scale;
-                        s.view_cap_local = self.options.view_cap;
-                        s.set_cosmetics(self.options.cosmetics);
-                        s.lighting_caps = self.options.lighting;
-                        s.display = self.options.display;
-                        s.hud = self.options.saved.hud.clone();
-                        crate::game::banner_front::hand_banner(
-                            &self.options,
-                            self.banner_held.as_ref(),
-                            &mut s,
-                        );
+                        set_up_game(&self.options, self.banner_held.as_ref(), &mut s);
                         Screen::Game(Box::new(s))
                     }
                     Err(e) => return self.fail(event_loop, e),
@@ -1205,17 +1193,17 @@ impl ApplicationHandler<AppEvent> for App {
                 {
                     return;
                 }
+                let blocked = lobby_blocked(self.settings.as_ref(), self.front_banner.as_ref());
                 if let Screen::Login(ls) = &mut run.screen
                     && let Some((mx, my)) = cursor
-                    && ls.spots.over_list(mx, my)
+                    && lobby_wheel(
+                        &mut ls.login,
+                        &mut ls.browser,
+                        ls.spots.over_list(mx, my),
+                        rows,
+                        blocked,
+                    )
                 {
-                    ls.browser.scroll_by(rows);
-                    ls.login.focus_zones();
-                    if let Some(z) = ls.browser.zones.get(ls.browser.selected) {
-                        ls.login.server.clone_from(&z.address);
-                        ls.login.follow_list = false;
-                        ls.login.error = None;
-                    }
                     run.window.request_redraw();
                 }
             }
@@ -1397,34 +1385,27 @@ impl App {
             if self.settings.is_none()
                 && let Some(front) = self.front_banner.as_mut()
             {
-                let strokes = self.input.take_strokes();
-                self.input.take_edges();
-                let ed = &mut front.editor;
-                let mut action = ed.input(&strokes, self.input.shift(), self.input.ctrl());
-                if let Some((x, y)) = cursor {
-                    if std::mem::take(&mut self.clicked) {
-                        let pressed = ed.pointer_down(x, y, false);
-                        if pressed != crate::game::banner_editor::Action::None {
-                            action = pressed;
-                        }
-                    }
-                    if right.0 {
-                        ed.pointer_down(x, y, true);
-                    }
-                    ed.pointer_move(x, y);
-                }
-                if released || right.1 {
-                    ed.pointer_up();
-                }
-                self.clicked = false;
-                if front.act(action, &mut self.options, &mut self.banner_held) {
+                let buttons = crate::game::banner_front::Buttons {
+                    left_pressed: std::mem::take(&mut self.clicked),
+                    left_released: released,
+                    right_pressed: right.0,
+                    right_released: right.1,
+                };
+                if front.take_input(
+                    &mut self.input,
+                    cursor,
+                    buttons,
+                    &mut self.options,
+                    &mut self.banner_held,
+                ) {
                     self.front_banner = None;
                 }
             }
             // While the options or the banner editor are up they have the
-            // keyboard; the screen underneath would otherwise take every
-            // character into whichever field has focus.
-            let strokes = if self.settings.is_some() || self.front_banner.is_some() {
+            // keyboard, the clicks and the wheel; the screen underneath would
+            // otherwise take every character into whichever field has focus.
+            let blocked = lobby_blocked(self.settings.as_ref(), self.front_banner.as_ref());
+            let strokes = if blocked {
                 self.input.drop_strokes();
                 Vec::new()
             } else {
@@ -1443,7 +1424,7 @@ impl App {
             // to it does, so everything that worked before still does.
             let clicked = std::mem::take(&mut self.clicked);
             let mut pointed = None;
-            if clicked && self.settings.is_none() {
+            if clicked && !blocked {
                 pointed = cursor.and_then(|(mx, my)| ls.spots.at(mx, my));
                 match pointed {
                     Some(Spot::Field(field)) => {
@@ -1489,18 +1470,12 @@ impl App {
                     | None => {}
                 }
             }
-            let mut choice = match pointed {
-                // The four that are choices rather than changes go through the
-                // same door the keys do, so neither can do something the other
-                // cannot.
-                Some(Spot::Play) => ls.login.play(),
-                Some(Spot::Quit) => Some(Choice::Quit),
-                Some(Spot::Options) => Some(Choice::Options),
-                Some(Spot::Sandbox) => Some(Choice::Sandbox),
-                Some(Spot::Banner) => Some(Choice::Banner),
-                Some(Spot::RefreshZones) => Some(Choice::RefreshZones),
-                Some(Spot::Track) => Some(Choice::SwitchTrack),
-                _ => ls.login.input(&strokes, self.input.shift()),
+            // The spots that are choices rather than changes go through the
+            // same door the keys do, so neither can do something the other
+            // cannot.
+            let mut choice = match clicked_choice(pointed, &mut ls.login) {
+                Some(choice) => choice,
+                None => ls.login.input(&strokes, self.input.shift()),
             };
             // A waiting Play gives way to the player's next key or click: the
             // form is theirs from then on. Without this, a character typed while
@@ -1562,17 +1537,13 @@ impl App {
                 Some(Choice::Options) => {
                     self.settings = Some(SettingsUi::new(current_config(&self.options)));
                 }
-                Some(Choice::Banner) => match ls.art.banner_palette.as_deref() {
-                    Some(palette) => {
-                        self.front_banner = Some(crate::game::banner_front::FrontBanner::open(
-                            palette,
-                            &self.options,
-                            self.banner_held.as_ref(),
-                        ));
-                    }
-                    None => {
-                        ls.login.error = Some(crate::game::banner_front::NO_PALETTE.into());
-                    }
+                Some(Choice::Banner) => match crate::game::banner_front::FrontBanner::open_on(
+                    ls.art.banner_palette.as_deref(),
+                    &self.options,
+                    self.banner_held.as_ref(),
+                ) {
+                    Ok(front) => self.front_banner = Some(front),
+                    Err(e) => ls.login.error = Some(e.into()),
                 },
                 Some(Choice::SwitchTrack) => self.music_switch = true,
                 Some(Choice::RefreshZones) => {
@@ -1595,19 +1566,7 @@ impl App {
                         .flatten();
                     match Sandbox::new(&mut run.renderer, &self.dir, &level, 0, run.scale, audio) {
                         Ok(mut s) => {
-                            s.macros = self.options.macros.clone();
-                            s.palette = self.options.palette;
-                            s.ui_scale_extra = self.options.ui_scale;
-                            s.view_cap_local = self.options.view_cap;
-                            s.set_cosmetics(self.options.cosmetics);
-                            s.lighting_caps = self.options.lighting;
-                            s.display = self.options.display;
-                            s.hud = self.options.saved.hud.clone();
-                            crate::game::banner_front::hand_banner(
-                                &self.options,
-                                self.banner_held.as_ref(),
-                                &mut s,
-                            );
+                            set_up_game(&self.options, self.banner_held.as_ref(), &mut s);
                             run.screen = Screen::Game(Box::new(s));
                         }
                         Err(e) => return self.fail(event_loop, e),
@@ -1796,19 +1755,7 @@ impl App {
                     for path in &self.options.packs {
                         s.load_local_pack(path);
                     }
-                    s.macros = self.options.macros.clone();
-                    s.palette = self.options.palette;
-                    s.ui_scale_extra = self.options.ui_scale;
-                    s.view_cap_local = self.options.view_cap;
-                    s.set_cosmetics(self.options.cosmetics);
-                    s.lighting_caps = self.options.lighting;
-                    s.display = self.options.display;
-                    s.hud = self.options.saved.hud.clone();
-                    crate::game::banner_front::hand_banner(
-                        &self.options,
-                        self.banner_held.as_ref(),
-                        &mut s,
-                    );
+                    set_up_game(&self.options, self.banner_held.as_ref(), &mut s);
                     run.screen = Screen::Game(Box::new(s));
                     run.lettering.release(&mut run.renderer);
                     // In: the page can take its loading screen down.
@@ -1875,9 +1822,7 @@ impl App {
                     let mut idle = InputState::new(Default::default());
                     game.update(&mut idle);
                 }
-                let leaving = settle_display(&mut self.options, game);
-                self.banner_held = game.unsaved_banner();
-                if leaving {
+                if settle_game(&mut self.options, &mut self.banner_held, game) {
                     game.disconnect();
                     // In a browser the page around the game is its front end:
                     // the run ends and the page takes over (`ossGameEnded`).
@@ -2080,16 +2025,17 @@ fn current_config(o: &Options) -> crate::config::Config {
 fn save_display(options: &mut Options, display: crate::config::Display) -> Result<(), String> {
     options.display = display;
     options.saved.display = display;
-    write_settings(options)
+    write_settings(options, "the display switches")
 }
 
 /// Writes the settings file (or the browser's store) from
-/// [`Options::saved`]. The error says why it couldn't be.
-pub(crate) fn write_settings(options: &Options) -> Result<(), String> {
+/// [`Options::saved`], to keep `what` ("the display switches", say,
+/// for the log). The error says why it couldn't be.
+pub(crate) fn write_settings(options: &Options, what: &str) -> Result<(), String> {
     let text = options.saved.to_text(&options.supplied.mechanisms);
     if let Some(path) = &options.settings_path {
         return std::fs::write(path, text).map_err(|e| {
-            log::warn!("couldn't save the display switches: {e}");
+            log::warn!("couldn't save {what} in the settings: {e}");
             e.to_string()
         });
     }
@@ -2098,13 +2044,96 @@ pub(crate) fn write_settings(options: &Options) -> Result<(), String> {
         use oss_session::store::BlobStore;
         let (area, key) = crate::web::storage::SETTINGS;
         if let Err(e) = crate::web::storage::area(area).write(key, text.as_bytes()) {
-            log::warn!("couldn't save the display switches: {e}");
+            log::warn!("couldn't save {what} in the settings: {e}");
             return Err(e.to_string());
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = text;
     Ok(())
+}
+
+/// What every game takes from the options, however it was entered: the
+/// player's macros, palette, scales, switches, HUD layout and banner (the
+/// file, and a banner held because it isn't in one,
+/// [`crate::game::banner_front::hand_banner`]).
+fn set_up_game(
+    options: &Options,
+    held: Option<&crate::game::banner_seq::Sequence>,
+    s: &mut Sandbox,
+) {
+    s.macros = options.macros.clone();
+    s.palette = options.palette;
+    s.ui_scale_extra = options.ui_scale;
+    s.view_cap_local = options.view_cap;
+    s.set_cosmetics(options.cosmetics);
+    s.lighting_caps = options.lighting;
+    s.display = options.display;
+    s.hud = options.saved.hud.clone();
+    crate::game::banner_front::hand_banner(options, held, s);
+}
+
+/// [`settle_display`], then keeps the game's banner if it is newer than its
+/// file (none could be written), for the start-up screen and the next game;
+/// one in its file is dropped. Whether the game is being left.
+pub(crate) fn settle_game(
+    options: &mut Options,
+    held: &mut Option<crate::game::banner_seq::Sequence>,
+    game: &mut Sandbox,
+) -> bool {
+    let leaving = settle_display(options, game);
+    *held = game.unsaved_banner();
+    leaving
+}
+
+/// Whether the start-up screen's own keys, clicks and wheel are held back
+/// this frame: a window over it, the settings or the banner editor, has
+/// them, and the form and the zone list under it must not change.
+fn lobby_blocked(
+    settings: Option<&SettingsUi>,
+    front: Option<&crate::game::banner_front::FrontBanner>,
+) -> bool {
+    settings.is_some() || front.is_some()
+}
+
+/// The wheel over the zone list scrolls it and picks the zone it lands on,
+/// unless the lobby is blocked ([`lobby_blocked`]). Whether it scrolled.
+fn lobby_wheel(
+    login: &mut Login,
+    browser: &mut crate::game::zones::ZoneBrowser,
+    over_list: bool,
+    rows: i32,
+    blocked: bool,
+) -> bool {
+    if blocked || !over_list {
+        return false;
+    }
+    browser.scroll_by(rows);
+    login.focus_zones();
+    if let Some(z) = browser.zones.get(browser.selected) {
+        login.server.clone_from(&z.address);
+        login.follow_list = false;
+        login.error = None;
+    }
+    true
+}
+
+/// What a click on `spot` chooses, through the same door the keys use:
+/// `Some` for the spots that are choices rather than changes (with the
+/// choice, which Play may still refuse), `None` for the rest.
+fn clicked_choice(spot: Option<Spot>, login: &mut Login) -> Option<Option<Choice>> {
+    Some(match spot? {
+        Spot::Play => login.play(),
+        Spot::Quit => Some(Choice::Quit),
+        Spot::Options => Some(Choice::Options),
+        Spot::Sandbox => Some(Choice::Sandbox),
+        Spot::Banner => Some(Choice::Banner),
+        Spot::RefreshZones => Some(Choice::RefreshZones),
+        Spot::Track => Some(Choice::SwitchTrack),
+        Spot::Field(_) | Spot::Ship(_) | Spot::Spectate | Spot::Zone(_) | Spot::Order(_) => {
+            return None;
+        }
+    })
 }
 
 /// After the game's update: saves a display switch the player flipped, the
@@ -2643,5 +2672,159 @@ scale = 3
         assert_eq!(utc_stamp(0), "1970-01-01-000000");
         assert_eq!(utc_stamp(951_782_400), "2000-02-29-000000");
         assert_eq!(utc_stamp(1_798_765_432), "2027-01-01-010352");
+    }
+}
+
+/// The start-up screen's banner editor as the app wires it: what holds the
+/// lobby's input back, the rail's click, and the banner every game takes.
+#[cfg(test)]
+mod front_banner_tests {
+    use super::*;
+    use crate::game::banner_front::FrontBanner;
+    use crate::game::banner_seq::{DEFAULT_HOLD, Sequence};
+    use crate::game::zones::ZoneBrowser;
+
+    fn palette() -> crate::game::banner::Palette {
+        let mut p = [[0u8; 3]; 256];
+        p[5] = [200, 10, 10];
+        p
+    }
+
+    fn options(tag: &str) -> (PathBuf, Options) {
+        let dir = std::env::temp_dir().join(format!(
+            "oss-front-wiring-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("settings.ini");
+        std::fs::write(&settings, "[video]\nscale = 2\n").unwrap();
+        let args = ["--config", settings.to_str().unwrap()];
+        let o = crate::cli::options(args.iter().map(|s| s.to_string()))
+            .unwrap()
+            .unwrap();
+        (dir, o)
+    }
+
+    fn held() -> Sequence {
+        let mut f = [0u8; 96];
+        f[0] = 5;
+        Sequence {
+            hold: DEFAULT_HOLD,
+            frames: vec![f],
+        }
+    }
+
+    /// The settings window or the editor holds the lobby back; with
+    /// neither, it has its input.
+    #[test]
+    fn a_window_over_the_lobby_blocks_it() {
+        let (dir, o) = options("blocked");
+        let front = FrontBanner::open(&palette(), &o, None);
+        let ui = SettingsUi::new(o.saved.clone());
+        assert!(!lobby_blocked(None, None));
+        assert!(lobby_blocked(None, Some(&front)));
+        assert!(lobby_blocked(Some(&ui), None));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The wheel over the zone list, while the editor is up, leaves the
+    /// list and the zone picked as they were: Enter afterwards plays the
+    /// zone the player chose, not one the wheel landed on.
+    #[test]
+    fn the_wheel_under_the_editor_changes_nothing() {
+        let zone = |name: &str, address: &str| oss_session::directory::ZoneInfo {
+            name: name.into(),
+            description: String::new(),
+            address: address.into(),
+            players: 1,
+            ping_ms: None,
+        };
+        let mut browser = ZoneBrowser::open(&[]);
+        browser.zones = vec![
+            zone("Mine", "127.0.0.1:5000"),
+            zone("Other", "127.0.0.1:5001"),
+        ];
+        let mut login = Login::default();
+        login.server = "127.0.0.1:5000".into();
+        login.follow_list = false;
+        login.error = Some("kept".into());
+        let before = login.clone();
+        assert!(!lobby_wheel(&mut login, &mut browser, true, 1, true));
+        assert_eq!(login, before);
+        assert_eq!(browser.selected, 0);
+
+        // Unblocked, the same wheel picks the next zone.
+        assert!(lobby_wheel(&mut login, &mut browser, true, 1, false));
+        assert_eq!(login.server, "127.0.0.1:5001");
+        assert_eq!(login.error, None);
+    }
+
+    /// The rail's Banner entry chooses the editor, as F6 does; a click on
+    /// a field is a change, not a choice.
+    #[test]
+    fn the_rail_click_opens_the_editor() {
+        let mut login = Login::default();
+        assert_eq!(
+            clicked_choice(Some(Spot::Banner), &mut login),
+            Some(Some(Choice::Banner))
+        );
+        assert_eq!(
+            clicked_choice(
+                Some(Spot::Field(crate::game::login::Field::Name)),
+                &mut login
+            ),
+            None
+        );
+        assert_eq!(clicked_choice(None, &mut login), None);
+        let (dir, o) = options("open");
+        assert!(FrontBanner::open_on(Some(&palette()), &o, None).is_ok());
+        assert_eq!(
+            FrontBanner::open_on(None, &o, None).err(),
+            Some(crate::game::banner_front::NO_PALETTE)
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Every game the app makes is set up by [`set_up_game`], so each one
+    /// gets the banner file and a held banner.
+    #[test]
+    fn every_game_takes_the_banner() {
+        let source = include_str!("app.rs");
+        let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let made =
+            code.matches("Sandbox::new(").count() + code.matches("Sandbox::new_online(").count();
+        let set_up = code
+            .matches("set_up_game(&self.options, self.banner_held.as_ref(), &mut s);")
+            .count();
+        assert_eq!(made, 3, "the games the app makes");
+        assert_eq!(set_up, made, "each is set up with the banner");
+
+        let (dir, mut o) = options("setup");
+        o.banner = Some(dir.join("oss-banner.png"));
+        let mut s = Sandbox::for_test();
+        set_up_game(&o, Some(&held()), &mut s);
+        assert_eq!(s.banner_file, o.banner);
+        assert_eq!(s.unsaved_banner(), Some(held()));
+        let mut s = Sandbox::for_test();
+        set_up_game(&o, None, &mut s);
+        assert_eq!(s.unsaved_banner(), None);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// After each update the app keeps a game's unsaved banner, and drops
+    /// one once the game has it in a file.
+    #[test]
+    fn the_app_keeps_what_the_game_could_not_write() {
+        let (dir, mut o) = options("settle");
+        let mut kept = None;
+        let mut s = Sandbox::for_test();
+        s.hold_unsaved_banner(held());
+        assert!(!settle_game(&mut o, &mut kept, &mut s));
+        assert_eq!(kept, Some(held()));
+        let mut s = Sandbox::for_test();
+        settle_game(&mut o, &mut kept, &mut s);
+        assert_eq!(kept, None);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

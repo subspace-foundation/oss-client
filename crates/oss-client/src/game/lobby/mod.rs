@@ -1319,6 +1319,13 @@ fn group(n: u32) -> String {
 mod tests {
     use super::*;
 
+    /// The rail has the banner editor, with its key, so the start-up
+    /// screen draws a Banner entry a click opens.
+    #[test]
+    fn the_rail_has_the_banner_editor() {
+        assert!(NAV.contains(&("Banner", Some(Spot::Banner), "F6")));
+    }
+
     #[test]
     fn ping_is_coloured_by_how_far_the_zone_is() {
         assert_eq!(ping_colour(None), FAINT, "not answered yet");

@@ -1,7 +1,7 @@
 use winit::keyboard::KeyCode;
 
 use super::*;
-use crate::game::input::Stroke;
+use crate::game::input::{InputState, Stroke};
 use crate::game::login::{Choice, Login};
 
 /// An invented palette: index 5 a bright red, the rest black.
@@ -221,5 +221,57 @@ fn l_loads_the_file() {
         "{:?}",
         front.editor.status()
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// While it is open the editor takes every keystroke, so none reaches the
+/// form under it (F5 would start the sandbox), and the pointer: a click
+/// on a cell paints it.
+#[test]
+fn the_editor_takes_the_keys_and_the_pointer() {
+    let (dir, mut o) = scratch("input");
+    let mut held = None;
+    let mut front = FrontBanner::open(&palette(), &o, None);
+    let mut input = InputState::default();
+    input.press(Stroke::press(KeyCode::F5));
+    input.press(Stroke::press(KeyCode::Space).typing(' '));
+    let closed = front.take_input(&mut input, None, Buttons::default(), &mut o, &mut held);
+    assert!(!closed);
+    assert!(input.take_strokes().is_empty(), "nothing left for the form");
+    assert_eq!(
+        front.editor.sequence().frames,
+        vec![dot(5)],
+        "Space painted"
+    );
+
+    let grid = front.editor.layout().grid;
+    let cell = grid.w / 12.0;
+    let at = Some((grid.x + cell * 1.5, grid.y + cell * 0.5));
+    let press = Buttons {
+        left_pressed: true,
+        ..Buttons::default()
+    };
+    front.take_input(&mut input, at, press, &mut o, &mut held);
+    let release = Buttons {
+        left_released: true,
+        ..Buttons::default()
+    };
+    front.take_input(&mut input, at, release, &mut o, &mut held);
+    let mut both = dot(5);
+    both[1] = 5;
+    assert_eq!(
+        front.editor.sequence().frames,
+        vec![both],
+        "the click painted"
+    );
+
+    // Unsaved, the first Esc warns; the second closes the editor, rather
+    // than quitting from the start-up screen.
+    input.press(Stroke::press(KeyCode::Escape));
+    assert!(!front.take_input(&mut input, None, Buttons::default(), &mut o, &mut held));
+    assert!(input.take_strokes().is_empty());
+    input.press(Stroke::press(KeyCode::Escape));
+    assert!(front.take_input(&mut input, None, Buttons::default(), &mut o, &mut held));
+    assert!(input.take_strokes().is_empty(), "the form never sees Esc");
     std::fs::remove_dir_all(&dir).ok();
 }

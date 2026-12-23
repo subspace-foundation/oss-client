@@ -17,11 +17,21 @@ use crate::game::banner::Palette;
 use crate::game::banner_editor::{self, Action, BannerEditor};
 use crate::game::banner_profile;
 use crate::game::banner_seq::{MAX_FRAMES, Sequence};
+use crate::game::input::InputState;
 use crate::game::sandbox::{OWN_BANNER_FILE, Sandbox};
 use crate::game::view::color;
 
 /// Why the editor can't open: no colours to draw a banner in.
 pub const NO_PALETTE: &str = "The game's colours (tiles.bm2) are missing, so no banner can be made";
+
+/// The mouse buttons' edges this frame, for [`FrontBanner::take_input`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Buttons {
+    pub left_pressed: bool,
+    pub left_released: bool,
+    pub right_pressed: bool,
+    pub right_released: bool,
+}
 
 /// The editor while it is open on the start-up screen.
 pub struct FrontBanner {
@@ -53,6 +63,54 @@ impl FrontBanner {
             editor,
             palette: Box::new(*palette),
         }
+    }
+
+    /// [`FrontBanner::open`] where the game's colours are loaded; without
+    /// them, why the editor can't open.
+    pub fn open_on(
+        palette: Option<&Palette>,
+        options: &Options,
+        held: Option<&Sequence>,
+    ) -> Result<Self, &'static str> {
+        palette
+            .map(|p| Self::open(p, options, held))
+            .ok_or(NO_PALETTE)
+    }
+
+    /// This frame's keys and pointer, all of them: every keystroke is
+    /// taken from `input`, so none reaches the start-up screen under the
+    /// editor. The left button uses the tool or presses a button and
+    /// paints as it drags, the right erases, both at `at` (the pointer, in
+    /// the editor's pixels). What the editor asks is carried out
+    /// ([`FrontBanner::act`]); `true` once it has closed.
+    pub fn take_input(
+        &mut self,
+        input: &mut InputState,
+        at: Option<(f32, f32)>,
+        buttons: Buttons,
+        options: &mut Options,
+        held: &mut Option<Sequence>,
+    ) -> bool {
+        let strokes = input.take_strokes();
+        input.take_edges();
+        let ed = &mut self.editor;
+        let mut action = ed.input(&strokes, input.shift(), input.ctrl());
+        if let Some((x, y)) = at {
+            if buttons.left_pressed {
+                let pressed = ed.pointer_down(x, y, false);
+                if pressed != Action::None {
+                    action = pressed;
+                }
+            }
+            if buttons.right_pressed {
+                ed.pointer_down(x, y, true);
+            }
+            ed.pointer_move(x, y);
+        }
+        if buttons.left_released || buttons.right_released {
+            ed.pointer_up();
+        }
+        self.act(action, options, held)
     }
 
     /// Carries out what the editor asked; `true` once it has closed.
@@ -114,7 +172,7 @@ impl FrontBanner {
         options.banner_hold = seq.hold;
         options.saved.banner = Some(OWN_BANNER_FILE.into());
         options.saved.banner_hold = seq.hold;
-        match crate::app::write_settings(options) {
+        match crate::app::write_settings(options, "your banner") {
             Ok(()) => (
                 format!("Banner saved as {OWN_BANNER_FILE}. It goes to each zone you join"),
                 color::GREEN,
