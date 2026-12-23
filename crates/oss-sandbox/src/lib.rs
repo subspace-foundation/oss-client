@@ -1811,14 +1811,16 @@ mod tests {
     /// `find` is stopped, while staying far under the instruction budget.
     #[test]
     fn native_heavy_work_is_bounded_by_the_wall_clock_backstop() {
-        native_heavy_work(1);
+        native_heavy_work([1, 1, 1]);
     }
 
-    /// The same when each round does 16 times the work, as on a machine 16
-    /// times slower (#507).
+    /// The same when each round does 16 times the work from the second
+    /// second on, as on a machine that slows down 16 times while the script
+    /// runs (#507): the calls sized in the first second are 16 times longer
+    /// in the next, and are sized down again from there.
     #[test]
     fn native_heavy_work_is_bounded_when_each_round_is_slower() {
-        native_heavy_work(16);
+        native_heavy_work([1, 16, 16]);
     }
 
     /// How long a round of the work takes depends on the machine, the build
@@ -1827,9 +1829,9 @@ mod tests {
     /// it took, for about 10 ms: a machine that is slow, or slows down as
     /// the test runs, still makes several calls in each second before the
     /// second passes 250 ms. Calls stay under 256 interrupts, so the per-call
-    /// backstop is never consulted. `slow` does each round's native work
-    /// that many times over.
-    fn native_heavy_work(slow: u32) {
+    /// backstop is never consulted. `slow[s]` does each round's native work
+    /// that many times over in second `s`.
+    fn native_heavy_work(slow: [u32; 3]) {
         const TARGET: Duration = Duration::from_millis(10);
         let source = b"function f(rounds, slow)\n\
               local n = 0\n\
@@ -1841,14 +1843,16 @@ mod tests {
               end\n\
               return n\n\
             end";
-        let args = |rounds: u32| {
+        let args = |rounds: u32, slow: u32| {
             [
                 Value::Number(f64::from(rounds)),
                 Value::Number(f64::from(slow)),
             ]
         };
-        // the most rounds a call can do under 256 interrupts, measured on a
-        // copy of the script with the backstop off
+        // the most rounds a call can do under 256 interrupts at the most
+        // work a round does, measured on a copy of the script with the
+        // backstop off
+        let slowest = slow.into_iter().max().unwrap_or(1);
         let (mut probe, load) = Script::load(
             Common,
             source,
@@ -1863,7 +1867,7 @@ mod tests {
         assert!(load.result.is_ok(), "{load:?}");
         let mut interrupts = |rounds: u32| {
             let before = probe.instructions();
-            assert!(probe.call("f", &args(rounds), 0).result.is_ok());
+            assert!(probe.call("f", &args(rounds, slowest), 0).result.is_ok());
             probe.instructions() - before
         };
         let one = interrupts(1);
@@ -1881,7 +1885,11 @@ mod tests {
             // (the third second's overrun disables it on the way)
             while s.is_running() && s.cpu_time() - wall <= Duration::from_millis(250) {
                 let before = s.cpu_time();
-                let r = s.call("f", &args(rounds), second * 1000 + (k % 1000));
+                let r = s.call(
+                    "f",
+                    &args(rounds, slow[second as usize]),
+                    second * 1000 + (k % 1000),
+                );
                 assert!(r.result.is_ok(), "second {second}, call {k}: {r:?}");
                 let per_round = ((s.cpu_time() - before) / rounds).max(Duration::from_micros(1));
                 rounds = u32::try_from(TARGET.as_nanos() / per_round.as_nanos())

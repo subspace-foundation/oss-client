@@ -1415,11 +1415,17 @@ impl Sandbox {
 
     /// Lays the HUD out from `classic`, telling the packs' slot board the
     /// client's side first, so what packs read with `ui.slot` is what is
-    /// drawn.
+    /// drawn. With Boxed HUD on, the client's default places are the boxed
+    /// ones ([`hud::boxed`]), and packs read those.
     pub(super) fn lay_out_hud(&mut self, classic: slots::Classic) {
         let state = self.hud_state();
-        self.pack_host.hud_board().set_view(classic, &state);
-        self.hud_layout = hud::Layout::new(classic, &state);
+        let placed = if self.hud.boxed {
+            hud::boxed(&classic)
+        } else {
+            classic
+        };
+        self.pack_host.hud_board().set_view(placed, &state);
+        self.hud_layout = hud::Layout::placed(classic, placed, &state);
     }
 
     /// The client's box under each shown pack panel with `frame = "box"`,
@@ -4102,6 +4108,7 @@ impl Sandbox {
         }
         c.draw_bars(r, &world);
         self.draw_packs(oss_sandbox::Layer::World, &c, &ui, r);
+        hud::draw_boxes(self, &ui, r);
         hud::draw(self, &ui, r);
         self.draw_panel_frames(&ui, r);
         self.draw_packs(oss_sandbox::Layer::Hud, &c, &ui, r);

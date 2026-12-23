@@ -92,6 +92,9 @@ pub struct Cosmetics {
 pub struct Hud {
     /// "Let packs change my HUD": on by default.
     pub packs_on: bool,
+    /// Boxed HUD: the game's HUD parts drawn in boxes, placed clear of each
+    /// other. Off by default.
+    pub boxed: bool,
     /// The player's pins, by slot name, or `<pack id>:<panel>` for a pack's
     /// panel. Pins on the game's own slots hold in every zone; a panel's are
     /// keyed by its pack and name, so they hold in every zone too.
@@ -102,6 +105,7 @@ impl Default for Hud {
     fn default() -> Self {
         Self {
             packs_on: true,
+            boxed: false,
             pins: BTreeMap::new(),
         }
     }
@@ -120,11 +124,14 @@ impl Hud {
             "[hud]\n\
              ; Packs may move, resize, hide or draw the HUD's parts themselves.\n\
              packs_change_hud = {}\n\
+             ; Draw the game's HUD parts in boxes, placed clear of each other.\n\
+             boxed = {}\n\
              ; Your own places for HUD parts, which beat every pack: `?hud` sets them.\n\
              ; pin.<part> = at=<anchor>,<dx>,<dy> and any of half=, side=, lines=,\n\
              ; width=, w=, h=, row, hidden. Anchors: tl tc tr ml mc mr bl bc br.\n\
              ; Parts: {}, or <pack id>:<panel> for a pack's panel.\n",
             self.packs_on,
+            self.boxed,
             Slot::ALL.map(Slot::name).join(" ")
         );
         for (slot, pin) in &self.pins {
@@ -605,6 +612,7 @@ impl Config {
                 ("display", "chat_banners") => flag(value).map(|b| c.display.chat_banners = b),
                 ("display", "ship_banners") => flag(value).map(|b| c.display.ship_banners = b),
                 ("hud", "packs_change_hud") => flag(value).map(|b| c.hud.packs_on = b),
+                ("hud", "boxed") => flag(value).map(|b| c.hud.boxed = b),
                 ("hud", pin) if pin.starts_with("pin.") => {
                     let slot = &pin["pin.".len()..];
                     pin_slot(slot)
@@ -1252,6 +1260,7 @@ mod tests {
             banner_hold: 25,
             hud: Hud {
                 packs_on: false,
+                boxed: true,
                 pins: [
                     (
                         "energy_bar".to_string(),
@@ -1300,7 +1309,7 @@ mod tests {
     #[test]
     fn hud_pins() {
         let d = Config::default();
-        assert!(d.hud.packs_on && d.hud.pins.is_empty());
+        assert!(d.hud.packs_on && !d.hud.boxed && d.hud.pins.is_empty());
         let pin = parse_pin("at=tr,-8,60 side=96 hidden").expect("read");
         assert_eq!(
             pin.place,
