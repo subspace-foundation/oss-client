@@ -8,7 +8,7 @@
 -- list of bots. Players the zone lets manage bots also get the keys on the
 -- foot line, each one a button too:
 --
---   list:     A add a bot, M match sizes, X remove them all, a bot's Set
+--   list:     A add a bot, M team sizes, X remove them all, a bot's Set
 --             (team and priority) and Remove buttons
 --   new bot:  1-8 ship, R behaviour (idle, roam, chase, patrol, guard),
 --             T team, P priority, S skill, H senses, N name, W route
@@ -21,6 +21,14 @@
 --             edit. The form shows where you are while you type it
 --   set:      T team, P priority, S skill, H senses, D apply, Esc back
 --   match:    T team, S size (0 removes it), D apply, Esc back
+--
+-- A team size (the page's match size) limits how many of a team's bots
+-- join its pilots: they fill the places its pilots leave, highest priority
+-- first, and the rest wait out of the arena. The zone adds no bots for a
+-- size. The window cannot count a team's pilots (it sees only the players
+-- the client draws), so it says only what holds whatever their number: how
+-- the team's bots compare with its size, and so at most how many play
+-- (2.4.2).
 --
 -- 2.3.0, from the keyboard alone (lua-client-api 0.17.0's editing capture:
 -- Enter, Delete and the arrows):
@@ -151,6 +159,31 @@ local function name_field(s, i)
   return name, i + 1 + n
 end
 
+-- How team `team`'s bots compare with a size of `size`, from the count of
+-- its bots alone, as the page's who_plays places them: at most `size` of
+-- them play (fewer while pilots take places), whatever the states in the
+-- last LIST say (a bot due back still shows waiting for a few seconds).
+local function size_said(team, size)
+  local n = 0
+  for _, b in ipairs(bots) do
+    if b.team == team then n = n + 1 end
+  end
+  local bots_ = n .. (n == 1 and ' bot' or ' bots')
+  if n == 0 then
+    return 'no bots'
+  elseif n > size then
+    return bots_ .. ', at most ' .. size .. (size == 1 and ' plays' or ' play')
+  elseif n == size then
+    return bots_ .. ', as many as its size'
+  end
+  return bots_ .. ', fewer than its size'
+end
+
+-- A size's line for the list, within the window's width.
+local function size_line(team, size)
+  return 'Team ' .. team .. ', size ' .. size .. ': ' .. size_said(team, size)
+end
+
 -- A LIST that breaks the page's rules is dropped whole: the window keeps
 -- the last good one.
 local function read_list(p)
@@ -246,8 +279,11 @@ local function read_result(p)
     elseif request == MATCH_REQ then
       local team, size = 0, 0
       if asked_match then team, size = asked_match[1], asked_match[2] end
-      say(size == 0 and ('Team ' .. team .. ' has no size now.')
-        or ('Team ' .. team .. ' will be kept at ' .. size .. ' players.'), 'green')
+      if size == 0 then
+        say('Team ' .. team .. ' has no size now: all its bots can play.', 'green')
+      else
+        say('Team ' .. team .. "'s size is " .. size .. ' now: ' .. size_said(team, size), 'green')
+      end
     end
   elseif code == 2 then
     local s = #p >= 5 and (p:byte(4) + p:byte(5) * 256) or 0
@@ -984,12 +1020,15 @@ local function lines()
     return out
   end
   if view == 'match' then
-    push('-= Match size =-', 'green')
+    push('-= Team size =-', 'green')
     push('')
     field('Team', match.team, 'team')
     field('Size', match.size == '' and editing ~= 'size' and '(not set)' or match.size, 'size')
     push('')
-    push('Bots join or leave so team T has S players. S 0 removes the size.', 'green')
+    push("Size S limits how many of team T's bots join its pilots:", 'green')
+    push('they fill the places pilots leave, by priority, and the', 'green')
+    push('rest wait out of the arena. The zone adds no bots: A adds', 'green')
+    push('them. S 0 removes the size.', 'green')
     return out
   end
   if view == 'confirm' then
@@ -1031,10 +1070,8 @@ local function lines()
     if seen[st] then push(MARKS[st] .. '  ' .. SAY_STATE[st], 'yellow') end
   end
   if #matches > 0 then
-    local parts = {}
-    for _, m in ipairs(matches) do parts[#parts + 1] = 't' .. m.team .. ' ' .. m.size end
-    push('Match sizes: ' .. table.concat(parts, ', '), 'green')
-    push('Team sizes: bots join or leave to keep each team at its size', 'green')
+    push('Team sizes: pilots play first, then bots by priority', 'green')
+    for _, m in ipairs(matches) do push(size_line(m.team, m.size), 'green') end
   end
   push('')
   push((loaded and (#bots .. ' of ' .. max .. ' bots') or '') ..

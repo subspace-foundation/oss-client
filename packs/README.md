@@ -81,10 +81,16 @@ foot line, each one a button too:
 
 | View | Keys |
 | --- | --- |
-| The list | Up/Down pick a bot (marked `>`), Enter its Set form, Delete removes it (Y or Enter to confirm), A add a bot, M match sizes, X remove them all (Y to confirm), a bot's Set and Remove buttons |
+| The list | Up/Down pick a bot (marked `>`), Enter its Set form, Delete removes it (Y or Enter to confirm), A add a bot, M team sizes, X remove them all (Y to confirm), a bot's Set and Remove buttons |
 | A new bot | 1-8 ship, R behaviour (`idle`, `roam`, `chase`, `patrol`, `guard`), T team (then digits, T again), P priority (then one digit, 1-9), S skill, H senses, N name (then letters and digits), W route for a patrol, G region for a guard, D deploy, Esc back |
 | Set (a bot) | T team, P priority, S skill, H senses, D apply, Esc back |
-| Match sizes | T team, S size (1-16; 0 removes the team's), D apply, Esc back |
+| Team sizes | T team, S size (1-16; 0 removes the team's), D apply, Esc back |
+
+A team size (the page's match size) limits how many of a team's bots join its pilots: they fill
+the places its pilots leave, highest priority first, and the rest step aside and wait out of the
+arena. The zone adds no bots for a size. The window cannot count a team's pilots, so it says how
+the team's bots compare with its size ("Team 1, size 1: 2 bots, at most 1 plays", "as many as its
+size", "fewer than its size"), when the zone takes a size and in the list for every team size.
 
 Every form also works from the arrows (2.3.0, with a client that has lua-client-api 0.17.0's
 editing capture): Up/Down move the `>` marker between fields, Left/Right step a choice (ship,
@@ -137,9 +143,9 @@ click on any key takes them again.
 Offer it in a zone that loads the `bots` module:
 
 ```
-cp packs/bots.zip <zone>/packs/foundation.bots-2.4.1.zip
+cp packs/bots.zip <zone>/packs/foundation.bots-2.4.2.zip
 ```
 
-and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.4.1`. The `[Bots]`
+and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.4.2`. The `[Bots]`
 section there sets the bot program, the caps and the burst limit.
 `scripts/bots-e2e.sh` runs it end to end against a local oss-server with real bots.

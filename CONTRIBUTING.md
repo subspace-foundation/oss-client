@@ -121,3 +121,17 @@ it lands there first because this repository builds against it.
 See [`SECURITY.md`](SECURITY.md) — there is a private channel, and it is the
 right way in. The case that matters most here is what a hostile zone can do to
 somebody who connects to it.
+
+Zone scripts run in Luau, which mlua builds from source out of the luau0-src
+crate, at the versions `Cargo.lock` pins. A bug in the Luau VM is the main way
+a hostile zone could get out of the sandbox, so:
+
+- **A Luau security release goes out on its own.** When mlua, mlua-sys or
+  luau0-src ships a security fix, update `Cargo.lock` (and the requirement in
+  `crates/oss-sandbox/Cargo.toml` if it needs raising), merge, and release,
+  without waiting for other work.
+- **You hear about it.** The Luau drift check (`.github/workflows/luau-drift.yml`)
+  looks at crates.io every week and opens a pull request when the lock can
+  move, or an issue when a release needs the requirement raised. The `deny` job
+  fails on a RustSec vulnerability or unsound advisory against any crate,
+  these included.
