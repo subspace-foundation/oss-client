@@ -100,6 +100,32 @@ function on_draw_hud(ui)
   ui.line(0, 0, 10, 10, { width = 3, color = '#ff000080' })
   ui.panel(0, 0, 50, 50, { alpha = 0.8, scale = 1.5 })
   ui.button(0, 0, 50, 16, 'Ok', { id = 'ok', alpha = 0.9 })
+  -- HUD slots (API 2)
+  local bar = ui.slot('energy_bar')
+  if bar and bar.shown and bar.by == 'you' then
+    ui.rect(bar.x, bar.y, bar.w, bar.h, { color = 'green', fill = true })
+  end
+  local p = ui.slot('example.check:flags')
+  if p and p.shown and p.frame == 'box' then ui.text(p.x + 4, p.y + 4, 'Flags') end
+end
+
+---@param name string
+---@param ev oss.HudSlotEvent
+function on_hud_slot(name, ev)
+  if ev.kind == 'lost' and ev.why == 'earlier' then
+    log[#log + 1] = name
+    local ok, why = oss.hud_take('energy_bar', { draw = 'own', size = { half = 100 } })
+    oss.hud_take('items', { place = { anchor = 'bl', dx = 0, dy = -80 }, row = true, draw = 'classic' })
+    oss.hud_take('chat', { size = { lines = 4, width = 320 } })
+    oss.hud_take('radar', { draw = 'hidden', size = { side = 96 } })
+    local added, full = oss.hud_panel('flags', {
+      w = 96, h = 24, min_w = 64, min_h = 24, max_w = 200, max_h = 48,
+      place = { anchor = 'tr', dx = -4, dy = 4 }, frame = 'box',
+    })
+    oss.hud_panel('score', { w = 80, h = 20, place = { anchor = 'tc' }, frame = 'none' })
+    log[#log + 1] = tostring(ok) .. (why or '') .. tostring(added) .. (full or '')
+      .. tostring(oss.hud_release('items'))
+  end
 end
 
 ---@param ev oss.UiEvent

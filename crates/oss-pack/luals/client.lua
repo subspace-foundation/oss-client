@@ -1,5 +1,5 @@
 ---@meta
--- lua-client-api 0.17.1
+-- lua-client-api 0.18.0
 --
 -- The client pack API, for editors: stubs for the Lua language server
 -- (LuaLS) that give completion and hover docs. The client provides the real
@@ -84,6 +84,13 @@ function on_look(changed) end
 ---@param ok boolean
 ---@param reason string|nil
 function on_configured(ok, reason) end
+
+--- API 2 (since 0.18.0): a request the pack made with `oss.hud_take` got
+--- its slot, or lost it, after a change in who owns it. Never for the call
+--- that made the request, whose return says the same, nor for panels.
+---@param name string the slot's name
+---@param ev oss.HudSlotEvent
+function on_hud_slot(name, ev) end
 
 -- The oss table -------------------------------------------------------------
 
@@ -294,6 +301,40 @@ function oss.save(key, value) end
 ---@return string|number|nil
 function oss.load(key) end
 
+-- HUD slots (API 2) ---------------------------------------------------------
+
+--- API 2 (since 0.18.0): asks for a slot of the slot table (`energy_bar`,
+--- `energy_number`, `effects`, `status`, `items`, `weapons`, `radar`,
+--- `stat_box`, `chat`, `centre_note`): to place it, resize it, turn it,
+--- hide it or draw it itself. `true` if the pack has it now, or `false` and
+--- why: who has it (`"player"`, `"player_off"`, `"zone_pack"`, `"style"`,
+--- `"earlier"`, `"zone_rule"`), or `"unknown_slot"` for a name not in the
+--- table, a panel's included. The request stays in force while the pack
+--- runs; `on_hud_slot` says when it gets or loses the slot. A second call
+--- for the same slot replaces it.
+---@param name string
+---@param how oss.HudTake
+---@return boolean got
+---@return string? why
+function oss.hud_take(name, how) end
+
+--- API 2 (since 0.18.0): withdraws the pack's request for a slot, or
+--- removes one of its panels. `true` if there was one.
+---@param name string
+---@return boolean
+function oss.hud_release(name) end
+
+--- API 2 (since 0.18.0): adds a panel, a HUD part of the pack's own that the
+--- player can move, resize, hide and reset like the game's, or changes the
+--- pack's panel of that name. Its slot is `<pack id>:<name>`; `name` is 1 to
+--- 32 of `a`-`z`, `0`-`9` and `_`, and not a slot table name. `true`, or
+--- `false` and `"too_many"` for a 17th panel.
+---@param name string
+---@param spec oss.HudPanel
+---@return boolean added
+---@return string? why
+function oss.hud_panel(name, spec) end
+
 -- Game state ----------------------------------------------------------------
 
 --- The player's own state. A field is `nil` when the client does not know
@@ -408,6 +449,71 @@ function oss.load(key) end
 --- A drawing context: HUD units in `on_draw_hud`, world pixels in
 --- `on_draw_world`. Valid only during the hook it was passed to. At most 1000
 --- drawing calls per hook call.
+-- HUD slots -----------------------------------------------------------------
+
+--- A place on the HUD, as a look anchor.
+---@class oss.HudPlace
+---@field anchor "tl"|"tc"|"tr"|"ml"|"mc"|"mr"|"bl"|"bc"|"br"
+---@field dx? integer -1000 to 1000, default 0
+---@field dy? integer -1000 to 1000, default 0
+
+--- A slot's size fields. A field the slot does not have is ignored, and a
+--- value outside its range is kept within it.
+---@class oss.HudSize
+---@field half? integer `energy_bar`: half its width, 80 to 240
+---@field side? integer `radar`: its side
+---@field lines? integer `chat`: 1 to 16 lines
+---@field width? integer `chat`: 160 to the HUD's width
+
+--- How `oss.hud_take` asks for a slot.
+---@class oss.HudTake
+---@field draw? "classic"|"own"|"hidden" who draws it: the client (default), the pack in `on_draw_hud`, or nobody
+---@field place? oss.HudPlace absent, the slot stays at its home
+---@field size? oss.HudSize
+---@field row? boolean `items` and `weapons` only: the column as a row
+
+--- What `oss.hud_panel` adds.
+---@class oss.HudPanel
+---@field w integer 8 to 1000
+---@field h integer 8 to 1000
+---@field min_w? integer the smallest the player can make it; default `w`
+---@field min_h? integer default `h`
+---@field max_w? integer the largest the player can make it; default `w`
+---@field max_h? integer default `h`
+---@field place oss.HudPlace its default place
+---@field frame? "none"|"box" `"box"`: the client draws its own box beneath the pack's drawing
+
+--- Where a slot is this frame (`ui.slot`), in HUD units.
+---@class oss.HudSlot
+---@field x integer
+---@field y integer
+---@field w integer
+---@field h integer
+---@field shown boolean `false` while it is hidden
+---@field by oss.HudBy whose it is
+---@field frame? "none"|"box" a panel's frame
+
+--- Whose a slot is.
+---@alias oss.HudBy
+---| "classic" # the client's, as classic
+---| "player" # pinned by the player
+---| "pack" # another pack's
+---| "you" # this pack's: it took it, or it is its unpinned panel
+
+--- `on_hud_slot`'s event.
+---@class oss.HudSlotEvent
+---@field kind "got"|"lost"
+---@field why? oss.HudWhy for `lost`
+
+--- Who has a slot a pack asked for instead.
+---@alias oss.HudWhy
+---| "player" # the player, who pinned it
+---| "player_off" # nobody: "Let packs change my HUD" is off
+---| "zone_pack" # a pack the zone requires
+---| "style" # the player's HUD style
+---| "earlier" # a pack that loads earlier
+---| "zone_rule" # nobody: the zone's HUD_POLICY keeps packs off it
+
 ---@class oss.Draw
 ---@field width number the HUD's size in HUD units
 ---@field height number the HUD's size in HUD units
@@ -491,6 +597,13 @@ function Draw.image_size(asset) end
 ---@return number x
 ---@return number y
 function Draw.from_world(x, y) end
+
+--- API 2, HUD only (since 0.18.0): where a slot is this frame, a slot of the
+--- table or one of the pack's own panels (`<pack id>:<name>`), and `nil`
+--- for any other name. Read it in each `on_draw_hud` rather than keep it.
+---@param name string
+---@return oss.HudSlot?
+function Draw.slot(name) end
 
 -- Widgets (API 2) -----------------------------------------------------------
 

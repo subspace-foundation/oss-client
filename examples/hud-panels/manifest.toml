@@ -1,0 +1,10 @@
+pack_id = "example.hud-panels"
+version = "1.0.0"
+api_version = 2
+name = "HUD Panels"
+description = "Two boxed HUD panels at the top right that the player can move, resize and hide: kills and deaths, and the flags by who holds them. Also draws the energy number itself when it may. Shows the HUD slots API."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+
+[files]
+"scripts/main.lua" = "ca0a3fa7888d5593fe0f2d8312f7d62eb34cabac128b7bb7effb8777fc1f3850"
