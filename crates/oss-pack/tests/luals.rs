@@ -467,6 +467,37 @@ fn the_client_stub_matches_the_spec() {
     );
     assert_eq!(stub.fields("oss.ChatEvent"), &spec.brace_after("`ev` is"));
 
+    // HUD slots (since 0.18.0): what `oss.hud_take`, `oss.hud_panel` and
+    // `ui.slot` take and give, and `on_hud_slot`'s event.
+    assert_eq!(
+        stub.fields("oss.HudTake"),
+        &firsts("asks for a slot in the table. `how` is a")
+    );
+    assert_eq!(
+        stub.fields("oss.HudPanel"),
+        &firsts("goes when the pack stops. `spec` is a table:")
+    );
+    let mut size = stub.fields("oss.HudSize").clone();
+    size.insert("row".into());
+    let column: BTreeSet<String> = spec
+        .table_after("| Slot | Bit | What the client draws there |")
+        .iter()
+        .flat_map(|r| cell_names(&r[5]))
+        .collect();
+    assert_eq!(size, column, "the slot table's Size column");
+    let mut slot = spec.brace_after("**`ui.slot(name)`**, on the HUD context, returns");
+    slot.insert("frame".into());
+    assert_eq!(stub.fields("oss.HudSlot"), &slot, "and a panel's frame");
+    assert_eq!(stub.values("oss.HudBy"), &firsts("| `by` | The slot is |"));
+    assert_eq!(
+        stub.fields("oss.HudSlotEvent"),
+        &spec.brace_after("`{ kind = \"lost\", why }`")
+    );
+    assert_eq!(
+        stub.values("oss.HudWhy"),
+        &firsts("| `why` | The slot went to |")
+    );
+
     // Input events: the fields of every shape, API 2's widget events among
     // them.
     let start = spec.find("`on_ui_event(ev)` receives:");

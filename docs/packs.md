@@ -571,9 +571,6 @@ end
   what you draw.
 - **A pack that stops** gives back every slot it took and removes its panels.
 
-Editor completion and `scripts/luals-check.sh` don't know these names yet:
-the stubs still vendor lua-client-api 0.17.1 (#567).
-
 ## Sound and music (API 2)
 
 An API 2 pack can shape its sounds and play music. The player's levels always come
