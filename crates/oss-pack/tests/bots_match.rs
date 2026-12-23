@@ -90,10 +90,10 @@ impl Run {
             self.take(&o);
             self.texts.clear();
             for e in &o.effects {
-                if let Effect::Draw { op, .. } = e {
-                    if let DrawOp::Text { text, .. } = op {
-                        self.texts.push(text.clone());
-                    }
+                if let Effect::Draw { op, .. } = e
+                    && let DrawOp::Text { text, .. } = op
+                {
+                    self.texts.push(text.clone());
                 }
             }
         }
@@ -202,7 +202,7 @@ impl Zone {
             out.extend_from_slice(&team.to_le_bytes());
             out.push(*size);
         }
-        out.extend(std::iter::repeat(0).take((BOTS.len() + 1) / 2));
+        out.extend(std::iter::repeat_n(0, BOTS.len().div_ceil(2)));
         out
     }
 
