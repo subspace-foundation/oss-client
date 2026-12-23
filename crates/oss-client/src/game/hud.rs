@@ -2,6 +2,9 @@
 //! (left), weapon/toggle icons and timed effects (right), radar with the map square
 //! above it (bottom right), messages (bottom left).
 
+pub mod editor;
+pub mod snap;
+
 use oss_sandbox::hud_slots::{Anchor, By, Classic, Placed, Rect, Resolved, Slot, State, resolve};
 use oss_sim::{Ship, TileMap, cap, ship::active, tile, toggle};
 
@@ -50,6 +53,9 @@ pub struct Layout {
     pub classic: Classic,
     /// `None` until the first frame is laid out: everything is classic.
     pub resolved: Option<Resolved>,
+    /// What it was resolved from, so the layout editor can size a part as
+    /// the layout will.
+    pub state: State,
 }
 
 impl Layout {
@@ -59,6 +65,7 @@ impl Layout {
         Layout {
             resolved: Some(resolve(&classic, state)),
             classic,
+            state: state.clone(),
         }
     }
 

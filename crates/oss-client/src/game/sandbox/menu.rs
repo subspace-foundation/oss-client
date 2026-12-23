@@ -136,6 +136,9 @@ impl Sandbox {
             self.banner_editor_click(x, y);
             return None;
         }
+        if self.hud_edit_click(x, y) {
+            return None;
+        }
         if self.click_arena_list(x, y) || self.click_link(x, y) {
             self.unfocus_fields();
             return None;
@@ -165,6 +168,15 @@ impl Sandbox {
 
     /// One of the menu's own keys, or `false` for "any other key".
     fn menu_key(&mut self, ch: char) -> bool {
+        if ch.to_ascii_lowercase() == HUD_LETTER
+            && let Some(row) = self
+                .pack_rows()
+                .into_iter()
+                .find(|r| r.letter == Some(HUD_LETTER))
+        {
+            self.open_pack_menu(&row.id);
+            return true;
+        }
         let Some(choice) = menu_choice(ch, !self.news.is_empty(), self.online()) else {
             // A pack's row (#407): its menu key, as if pressed in flight.
             let ch = ch.to_ascii_lowercase();
@@ -197,6 +209,7 @@ impl Sandbox {
                 self.message(reply, color::GREEN);
             }
             MenuChoice::Banner => self.open_banner_editor(),
+            MenuChoice::Hud => self.open_hud_menu(),
         }
         true
     }
@@ -411,6 +424,11 @@ fn menu_keys(
         " B = Set banner".into(),
         Stroke::press(KeyCode::KeyB).typing('b'),
     ));
+    // H is the HUD menu's unless a pack names it as its own key: then the
+    // pack keeps it, and the HUD menu is `?hud`.
+    if !packs.iter().any(|p| p.letter == Some(HUD_LETTER)) {
+        keys.push((" H = HUD".into(), Stroke::press(KeyCode::KeyH).typing('h')));
+    }
     keys.push((
         on_off(" I = Ignore macros", display.ignore_macros),
         Stroke::press(KeyCode::KeyI).typing('i'),
@@ -556,7 +574,9 @@ struct PackRow {
 /// as taken offline and without news too). When the letters run out a pack
 /// still gets its row, without one, to click.
 fn pack_rows(entries: &[(String, String, String)]) -> Vec<PackRow> {
-    let menus = |c: char| menu_choice(c, true, true).is_some();
+    // The menu's letters are kept from packs, but for H: a pack that names
+    // it keeps it, over the HUD menu.
+    let menus = |c: char| c != HUD_LETTER && menu_choice(c, true, true).is_some();
     let own = |key: &str| -> Option<char> {
         let mut chars = key.chars();
         let c = chars.next()?.to_ascii_lowercase();
@@ -590,8 +610,11 @@ fn pack_rows(entries: &[(String, String, String)]) -> Vec<PackRow> {
 /// The letters [`pack_rows`] hands out when a pack can't have its own: from
 /// E, so the Bots pack (B, the banner) lands on E, the maintainer's choice;
 /// C and D last. None of them is ever the menu's (it has Q, O, S, N, F, A,
-/// P, I and B).
-const FREE_LETTERS: &str = "eghjklmrtuvwxyzcd";
+/// P, I, B and H).
+const FREE_LETTERS: &str = "egjklmrtuvwxyzcd";
+
+/// The HUD menu's letter, which gives way to a pack that names it.
+const HUD_LETTER: char = 'h';
 
 /// The menu box's height for `rows` rows of keys: the title, the rows, the
 /// bottom line and "Any other key".
@@ -650,6 +673,8 @@ enum MenuChoice {
     /// Esc then B: the banner editor, which can also send your banner
     /// again from its file (L).
     Banner,
+    /// Esc then H: the HUD menu, with the layout editor.
+    Hud,
 }
 
 /// What a character typed on the menu does, or `None` for "any other key to
@@ -671,6 +696,7 @@ fn menu_choice(ch: char, has_news: bool, online: bool) -> Option<MenuChoice> {
         'p' => Some(MenuChoice::Packs),
         'i' => Some(MenuChoice::IgnoreMacros),
         'b' => Some(MenuChoice::Banner),
+        'h' => Some(MenuChoice::Hud),
         d @ '1'..='8' => Some(MenuChoice::Ship(d as u8 - b'1')),
         _ => None,
     }
@@ -1016,14 +1042,14 @@ mod tests {
         ]);
         // B is the banner and Q is Quit: those packs, and the one whose key
         // isn't a letter, get free letters from E on (F is the frame rate,
-        // I the macros), in pack id order.
+        // H the HUD, I the macros), in pack id order.
         assert_eq!(
             letters(&rows),
             vec![
                 (Some('e'), "Clock"),
                 (Some('g'), "Other bots"),
-                (Some('h'), "Quiz"),
-                (Some('j'), "Bots"),
+                (Some('j'), "Quiz"),
+                (Some('k'), "Bots"),
                 (Some('v'), "Voice Menu"),
             ]
         );
@@ -1080,7 +1106,7 @@ mod tests {
             vec![
                 (Some('e'), "Arena picker"),
                 (Some('g'), "Newsreader"),
-                (Some('h'), "Bots"),
+                (Some('j'), "Bots"),
             ]
         );
         let pack_lines = |online: bool, news: bool| -> Vec<String> {
@@ -1093,7 +1119,7 @@ mod tests {
         let offline = pack_lines(false, false);
         assert_eq!(
             offline,
-            vec![" E = Arena picker", " G = Newsreader", " H = Bots"]
+            vec![" E = Arena picker", " G = Newsreader", " J = Bots"]
         );
         for (online, news) in [(true, false), (false, true), (true, true)] {
             assert_eq!(
@@ -1115,12 +1141,37 @@ mod tests {
         assert_eq!(rows.len(), 20, "every pack has a row");
         let lettered: String = rows.iter().filter_map(|r| r.letter).collect();
         assert_eq!(lettered, FREE_LETTERS, "each free letter once, in order");
-        assert!(rows[17..].iter().all(|r| r.letter.is_none()));
+        assert!(
+            rows[FREE_LETTERS.len()..]
+                .iter()
+                .all(|r| r.letter.is_none())
+        );
         assert_eq!(rows[19].id, "example.p19");
         let keys = menu_keys(&Display::default(), true, true, &rows);
         let last = keys.last().unwrap();
         assert_eq!(last.0, "   = Pack 19");
         assert_eq!(last.1, Spot::Pack("example.p19".into()));
+    }
+
+    /// A pack that names H as its own key keeps it: the HUD row gives way
+    /// (the HUD menu is still `?hud`), and no other pack's letter moves.
+    #[test]
+    fn a_pack_naming_h_keeps_it() {
+        let rows = pack_rows(&[
+            entry("example.a", "Bots", "B"),
+            entry("example.h", "Helper", "H"),
+        ]);
+        assert_eq!(
+            letters(&rows),
+            vec![(Some('e'), "Bots"), (Some('h'), "Helper")]
+        );
+        let keys = menu_keys(&Display::default(), true, true, &rows);
+        assert!(!keys.iter().any(|(t, _)| t == " H = HUD"), "{keys:?}");
+        assert!(keys.iter().any(|(t, _)| t == " H = Helper"), "{keys:?}");
+        // Without it, H is the HUD's and no pack is handed it.
+        let rows = pack_rows(&[entry("example.a", "Bots", "B")]);
+        let keys = menu_keys(&Display::default(), true, true, &rows);
+        assert!(keys.iter().any(|(t, _)| t == " H = HUD"));
     }
 
     /// Esc then up a sandbox with the Bots pack running.
@@ -1261,8 +1312,8 @@ mod tests {
     }
 
     /// The middle of the row drawn under Spectator whose text starts with
-    /// `text`, in a 640x240 view: 13 rows of the client's own, three packs in
-    /// the key column, five under Spectator and "+4 more (P)". Found from
+    /// `text`, in a 640x240 view: 14 rows of the client's own, two packs in
+    /// the key column, five under Spectator and "+5 more (P)". Found from
     /// where [`Sandbox::draw_menu`] draws it, so a click there tests that the
     /// clickable rows match the drawn ones.
     #[cfg(feature = "scripts")]
@@ -1283,7 +1334,7 @@ mod tests {
     #[test]
     fn a_pack_under_spectator_opens_by_click_and_by_key() {
         let (mut s, mut input) = crowded_menu_up(12);
-        let (x, y) = drawn_at(&mut s, " K = Pack");
+        let (x, y) = drawn_at(&mut s, " L = Pack");
         assert_eq!(s.click(x, y), None);
         assert!(!s.menu, "the menu is put away");
         s.update(&mut input);
@@ -1293,17 +1344,17 @@ mod tests {
             opened(&s)
         );
 
-        // By its letter: the fifth free one, k.
+        // By its letter: the fifth free one, l.
         let (mut s, mut input) = crowded_menu_up(12);
         let rows = s.pack_rows();
         let letter = rows
             .iter()
             .find(|p| p.id == "example.p04")
             .and_then(|p| p.letter);
-        assert_eq!(letter, Some('k'));
-        input.press(Stroke::press(KeyCode::KeyK).typing('k'));
+        assert_eq!(letter, Some('l'));
+        input.press(Stroke::press(KeyCode::KeyL).typing('l'));
         s.update(&mut input);
-        input.release(KeyCode::KeyK);
+        input.release(KeyCode::KeyL);
         s.update(&mut input);
         assert!(!s.menu);
         assert!(
@@ -1323,11 +1374,11 @@ mod tests {
         let m = s.lay_out_menu(640.0, 240.0);
         assert_eq!(
             m.more.last().map(String::as_str),
-            Some("+4 more (P)"),
+            Some("+5 more (P)"),
             "{:?}",
             m.more
         );
-        let (x, y) = drawn_at(&mut s, "+4 more");
+        let (x, y) = drawn_at(&mut s, "+5 more");
         // A click on a key row is that keystroke, for the input queue.
         let stroke = s.click(x, y).expect("the row is a keystroke");
         assert_eq!(Spot::Key(stroke), p);

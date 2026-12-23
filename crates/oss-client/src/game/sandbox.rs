@@ -29,7 +29,7 @@ use super::banner_seq::{self, Place};
 use super::chat::{self, ChatContext, ChatLog, ChatPlayer, Line, Message};
 use super::flags::{Flags, Toucher};
 use super::hud::{self, RadarCache};
-use super::input::{Action, InputState, Stroke};
+use super::input::{Action, InputState, PadButton, Stroke};
 use super::lvz::{Lvz, ScreenRefs};
 use super::online::Online;
 use super::pack_list::PackList;
@@ -44,6 +44,7 @@ pub(crate) use scripts::flags_hidden;
 
 mod arena_settings_panel;
 mod banner_editor_panel;
+mod hud_panel;
 pub use banner_editor_panel::OWN_BANNER_FILE;
 mod arenas;
 mod clock;
@@ -185,6 +186,9 @@ pub struct Sandbox {
     arena_settings: Option<crate::game::arena_settings::ArenaSettingsUi>,
     /// The banner editor (Esc+B), while it is up.
     banner_editor: Option<crate::game::banner_editor::BannerEditor>,
+    /// The HUD menu and layout editor (Esc+H, `?hud`), and the reset key's
+    /// undo.
+    pub(super) hud_edit: hud_panel::HudEdit,
     /// The last `?quickfix` or `?getsettings` line sent, which the window
     /// sends again to reload.
     settings_query: String,
@@ -697,6 +701,7 @@ impl Sandbox {
             pack_list: PackList::default(),
             arena_settings: None,
             banner_editor: None,
+            hud_edit: Default::default(),
             settings_query: String::new(),
             pointer_at: None,
             pack_pending: Vec::new(),
@@ -1400,7 +1405,7 @@ impl Sandbox {
         slots::State {
             pack_slots: None,
             packs_on: self.hud.packs_on,
-            pins: self.hud.pins.clone(),
+            pins: self.hud_edit.pins(&self.hud.pins).clone(),
             claims: Vec::new(),
             panels: Vec::new(),
         }
@@ -1551,6 +1556,22 @@ impl Sandbox {
             edges.retain(|e| *e != Action::Menu);
         }
         let strokes = self.route_pack_keys(strokes);
+        // The pad's Start or B puts the HUD menu or its editor away, as Esc
+        // does, so a player with only a pad is never stuck in them.
+        let pads = input.take_pad_presses();
+        let closer = pads
+            .iter()
+            .copied()
+            .find(|b| matches!(b, PadButton::Start | PadButton::East));
+        if self.hud_edit.open()
+            && let Some(b) = closer
+        {
+            self.hud_edit_input(&[Stroke::press(KeyCode::Escape)], false);
+            edges.clear();
+            // Still held as the menu goes: it is the menu's until let go,
+            // so B that closed it doesn't drop a bomb on the next tick.
+            input.take_pad_button(b);
+        }
         self.ui_input(&mut edges, &strokes, mods);
         for key in std::mem::take(&mut self.keys_taken) {
             input.take_key(key);
@@ -1682,7 +1703,9 @@ impl Sandbox {
                     report_events.clear();
                 }
             }
-            let mut ship_input = if self.spectating || self.hidden {
+            // The HUD menu and its editor have the keys, the pointer and the
+            // pad: a held pad button or stick flies nothing under them.
+            let mut ship_input = if self.spectating || self.hidden || self.hud_edit.open() {
                 ShipInput::default()
             } else {
                 let mut i = input.ship_input(self.tick_edges.waiting());
@@ -1887,6 +1910,11 @@ impl Sandbox {
             edges.clear();
             return;
         }
+        if self.hud_edit.open() {
+            self.hud_edit_input(strokes, shift);
+            edges.clear();
+            return;
+        }
         if self.help_open {
             self.help_input(strokes);
             edges.clear();
@@ -1987,6 +2015,11 @@ impl Sandbox {
             match e {
                 Action::ShowFps => self.fps_view = self.fps_view.next(),
                 Action::Spectate => self.toggle_spectator(),
+                Action::HudReset => {
+                    let again = self.hud_edit.reset_key.clone();
+                    let text = self.hud_reset(&again);
+                    self.message(text, color::YELLOW);
+                }
                 Action::HidePackWidgets => {
                     let hidden = !self.pack_host.widgets_hidden();
                     self.pack_host.set_widgets_hidden(hidden);
@@ -2187,12 +2220,14 @@ impl Sandbox {
     }
 
     /// Whether the player is typing: the chat line has something on it, a
-    /// pack's text field has focus, or the banner editor is up. Keys that
-    /// type are then the line's, the field's or the editor's, not the game's.
+    /// pack's text field has focus, or the banner editor or the HUD menu or
+    /// editor is up. Keys that type are then the line's, the field's or the
+    /// editor's, not the game's.
     fn typing(&self) -> bool {
         !self.chat.input.is_empty()
             || self.pack_host.field_focused()
             || self.banner_editor.is_some()
+            || self.hud_edit.open()
     }
 
     /// Whether `key` would fire a macro, and so belongs to the game rather than to
@@ -4056,6 +4091,7 @@ impl Sandbox {
         }
         self.draw_arena_settings(&ui, r);
         self.draw_banner_editor(&ui, r);
+        self.draw_hud_edit(&ui, r);
         if self.help_open {
             self.draw_help(&ui, r);
         }
@@ -5386,6 +5422,63 @@ mod hidden_tests {
             hidden.update_at(&mut input, t0 + Duration::from_secs(k));
         }
         assert_eq!(speed(&hidden), before, "it coasts");
+    }
+
+    /// The pad doesn't fly the ship while the HUD menu or its editor is
+    /// up; put away, the same held button does.
+    #[test]
+    fn the_pad_flies_nothing_under_the_hud_menu() {
+        let speed = |s: &Sandbox| s.me().vel.to_wire().length();
+        let mut input = InputState::default();
+        input.pad_button(PadButton::DPadUp, true);
+        let (mut s, t0) = flying((8192, 5000), (0, -200));
+        let before = speed(&s);
+        s.open_hud_menu();
+        s.update_at(&mut input, t0 + Duration::from_millis(200));
+        assert_eq!(speed(&s), before, "it coasts under the menu");
+        s.hud_edit = Default::default();
+        s.update_at(&mut input, t0 + Duration::from_millis(400));
+        assert!(speed(&s) > before, "thrust once it is put away");
+    }
+
+    /// A player with only a pad gets out of the HUD menu and its editor:
+    /// B cancels the editor, and Start closes the menu, without opening the
+    /// game's Esc menu. B is also the bomb: held on after it closes the
+    /// editor it drops none, however long it stays down; let go and
+    /// pressed again, it bombs.
+    #[test]
+    fn the_pad_puts_the_hud_menu_away() {
+        let (mut s, t0) = flying((8192, 5000), (0, 0));
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let mut input = InputState::default();
+        s.open_hud_menu();
+        s.open_hud_editor(None);
+        input.pad_button(PadButton::East, true);
+        s.update_at(&mut input, at(50));
+        assert!(!s.hud_edit.editing(), "B cancels the editor");
+        assert!(!s.hud_edit.open());
+        for ms in [150, 300, 600, 900] {
+            s.update_at(&mut input, at(ms));
+        }
+        assert_eq!(
+            s.world.projectiles.len(),
+            0,
+            "the B that closed it is no bomb"
+        );
+        input.pad_button(PadButton::East, false);
+        s.update_at(&mut input, at(1000));
+        input.pad_button(PadButton::East, true);
+        s.update_at(&mut input, at(1100));
+        assert!(!s.world.projectiles.is_empty(), "a fresh B bombs");
+        input.pad_button(PadButton::East, false);
+
+        s.open_hud_menu();
+        input.pad_button(PadButton::Start, true);
+        s.update_at(&mut input, at(1200));
+        assert!(!s.hud_edit.open(), "Start closes the menu");
+        assert!(!s.menu, "and doesn't open the Esc menu");
+        s.update_at(&mut input, at(1400));
+        assert!(!s.menu, "nor does Start still held");
     }
 
     /// A remote ship 8, alive at (8000, 5000), in a sandbox flying ship 0.

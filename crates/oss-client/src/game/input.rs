@@ -62,10 +62,13 @@ pub enum Action {
     Spectate,
     /// Hide every pack's widgets, or show them again.
     HidePackWidgets,
+    /// Put the HUD back to classic (every pin cleared), or, pressed again
+    /// soon after, put the pins back.
+    HudReset,
 }
 
 impl Action {
-    pub const ALL: [Action; 36] = [
+    pub const ALL: [Action; 37] = [
         Action::Forward,
         Action::Backward,
         Action::Left,
@@ -102,6 +105,7 @@ impl Action {
         Action::Screenshot,
         Action::Spectate,
         Action::HidePackWidgets,
+        Action::HudReset,
     ];
 
     /// Name used in the config file.
@@ -143,6 +147,7 @@ impl Action {
             Action::Screenshot => "screenshot",
             Action::Spectate => "spectate",
             Action::HidePackWidgets => "hide_pack_widgets",
+            Action::HudReset => "hud_reset",
         }
     }
 
@@ -255,9 +260,14 @@ impl Bindings {
         }
     }
 
-    /// Replaces all bindings for `action`.
+    /// Replaces all of `action`'s bindings with `bindings`; an empty list
+    /// leaves it unbound, the same table as one that never had it.
     pub fn set(&mut self, action: Action, bindings: Vec<Binding>) {
-        self.map.insert(action, bindings);
+        if bindings.is_empty() {
+            self.map.remove(&action);
+        } else {
+            self.map.insert(action, bindings);
+        }
     }
 
     pub fn get(&self, action: Action) -> &[Binding] {
@@ -787,6 +797,12 @@ pub struct InputState {
     pub pad_bindings: PadBindings,
     /// Gamepad buttons held.
     pad_held: HashSet<PadButton>,
+    /// Gamepad buttons pressed since [`InputState::take_pad_presses`], for
+    /// screens that answer to the pad's buttons themselves.
+    pad_presses: Vec<PadButton>,
+    /// Gamepad buttons a menu has taken: held, but driving no action until
+    /// let go, as [`InputState::take_key`] does for keys.
+    pad_taken: HashSet<PadButton>,
     held: HashSet<KeyCode>,
     /// Actions whose key went down since the last tick (edge-triggered actions).
     edges: Vec<Action>,
@@ -829,6 +845,8 @@ impl InputState {
             bindings,
             pad_bindings: PadBindings::default(),
             pad_held: HashSet::new(),
+            pad_presses: Vec::new(),
+            pad_taken: HashSet::new(),
             held: HashSet::new(),
             edges: Vec::new(),
             strokes: Vec::new(),
@@ -931,6 +949,14 @@ impl InputState {
         }
     }
 
+    /// A menu used this gamepad button: while it stays down it drives no
+    /// action, so B that closes the HUD menu doesn't then drop a bomb.
+    pub fn take_pad_button(&mut self, b: PadButton) {
+        if self.pad_held.contains(&b) {
+            self.pad_taken.insert(b);
+        }
+    }
+
     /// A key going down or coming up with no character on it: the plain form of
     /// [`InputState::press`] and [`InputState::release`].
     pub fn key(&mut self, code: KeyCode, down: bool) {
@@ -1021,7 +1047,7 @@ impl InputState {
             .pad_bindings
             .get(action)
             .iter()
-            .any(|b| self.pad_held.contains(b))
+            .any(|b| self.pad_held.contains(b) && !self.pad_taken.contains(b))
     }
 
     /// Takes the keystrokes since the last call, in the order they arrived.
@@ -1098,6 +1124,8 @@ impl InputState {
             EventType::Disconnected => {
                 self.pad = PadState::default();
                 self.pad_held.clear();
+                self.pad_taken.clear();
+                self.pad_taken.clear();
             }
             _ => {}
         }
@@ -1111,19 +1139,27 @@ impl InputState {
             self.pad_held.insert(b);
         } else {
             self.pad_held.remove(&b);
+            self.pad_taken.remove(&b);
         }
         if down && !was {
             let actions: Vec<Action> = self.pad_bindings.actions(b).collect();
             self.edges.extend(actions);
+            self.pad_presses.push(b);
             return Some(b);
         }
         None
+    }
+
+    /// The gamepad buttons pressed since the last call, in order.
+    pub fn take_pad_presses(&mut self) -> Vec<PadButton> {
+        std::mem::take(&mut self.pad_presses)
     }
 
     /// Replaces the gamepad button table.
     pub fn set_pad_bindings(&mut self, bindings: PadBindings) {
         self.pad_bindings = bindings;
         self.pad_held.clear();
+        self.pad_taken.clear();
     }
 }
 
@@ -1263,6 +1299,24 @@ mod tests {
         // An action with nothing bound says so rather than showing a blank.
         b.set(Action::Bomb, Vec::new());
         assert_eq!(b.label(Action::Bomb), "(unbound)");
+    }
+
+    /// Ctrl is the gun: held to fire, Home still toggles stealth and F7
+    /// still attaches, so the HUD reset has no key by default (Alt is the
+    /// big radar), only R in the HUD menu and `?hud reset` until bound.
+    #[test]
+    fn keys_still_work_with_the_gun_held() {
+        let mut i = InputState::default();
+        i.key(KeyCode::ControlLeft, true);
+        i.press(Stroke::press(KeyCode::Home));
+        let edges = i.take_edges();
+        assert!(edges.contains(&Action::Stealth), "{edges:?}");
+        assert!(!edges.contains(&Action::HudReset), "{edges:?}");
+        i.release(KeyCode::Home);
+        i.press(Stroke::press(KeyCode::F7));
+        let edges = i.take_edges();
+        assert!(edges.contains(&Action::Attach), "{edges:?}");
+        assert!(i.bindings.get(Action::HudReset).is_empty());
     }
 
     #[test]
