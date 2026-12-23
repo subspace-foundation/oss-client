@@ -65,6 +65,8 @@ pub enum Spot {
     RefreshZones,
     /// The offline sandbox, which is ours and has no skin name either.
     Sandbox,
+    /// The banner editor, which Continuum kept on its splash screen.
+    Banner,
     /// One of the lobby's tabs over the zone list: order it this way.
     Order(Order),
     /// The credit for what is playing: switch to the other track.
@@ -93,6 +95,7 @@ impl Spot {
             Spot::Options => "Settings: keys, sound, display.",
             Spot::RefreshZones => "Ask the directory servers again.",
             Spot::Sandbox => "Fly offline, with no zone.",
+            Spot::Banner => "Draw your banner, which goes to each zone you join.",
             Spot::Track => "Switch between the music and the shipyard ambience.",
             Spot::Order(Order::Busiest) => "List the busiest zones first.",
             Spot::Order(Order::Nearest) => "List the zones with the shortest round trip first.",
