@@ -7,8 +7,9 @@
 #      and an idle Spider. Both bot programs log in on their one-time passes,
 #      enter the arena, and the staff player's window lists them playing.
 #   1b. (#540) The staff player gives team 1 a size of 1 (M): the zone
-#      places the bots again, one steps aside, and the window says so. A
-#      size of 0 then removes it, and the window says all its bots can play.
+#      puts one of its two bots aside, and the window says at most 1 plays.
+#      A size of 0 then removes it, and the window says all its bots can
+#      play.
 #   2. A player without the managebots capability opens the window and
 #      presses A and D: its window is read only, so nothing is added. (The
 #      zone's own refusal of such a request is tested in oss-server.)
@@ -122,8 +123,7 @@ sleep 7
 expect staff "Bots: Adding a bot..."
 
 say "a team size of 1 puts one of team 1's two bots aside, and 0 removes it"
-expect staff "Bots: Team 1 fields 1 player now."
-expect staff "Bots: Team 1, size 1: 1 bot plays, 1 steps aside"
+expect staff "Bots: Team 1's size is 1 now: 2 bots, at most 1 plays"
 
 sleep 6
 expect staff "Bots: Team 1 has no size now: all its bots can play."

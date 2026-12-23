@@ -22,11 +22,13 @@
 --   set:      T team, P priority, S skill, H senses, D apply, Esc back
 --   match:    T team, S size (0 removes it), D apply, Esc back
 --
--- A team size (the page's match size) is how many players a team fields:
--- its pilots first, then its bots by priority, and its other bots wait out
--- of the arena. The zone adds no bots for it, so a team short of bots
--- fields fewer. After the zone takes a size, the window says what it did
--- with that team's bots, from the zone's next list (2.4.2).
+-- A team size (the page's match size) limits how many of a team's bots
+-- join its pilots: they fill the places its pilots leave, highest priority
+-- first, and the rest wait out of the arena. The zone adds no bots for a
+-- size. The window cannot count a team's pilots (it sees only the players
+-- the client draws), so it says only what holds whatever their number: how
+-- the team's bots compare with its size, and so at most how many play
+-- (2.4.2).
 --
 -- 2.3.0, from the keyboard alone (lua-client-api 0.17.0's editing capture:
 -- Enter, Delete and the arrows):
@@ -138,7 +140,6 @@ local status, status_color, status_until = nil, 'yellow', 0
 local clock = 0
 local asked -- the name we last asked to add, for the status line
 local asked_match -- the team and size we last asked for, for the result line
-local told_match  -- a size the zone took, said again from its next list
 
 -- The status line; also printed, for the client's log and headless runs.
 local function say(text, color, seconds)
@@ -158,32 +159,33 @@ local function name_field(s, i)
   return name, i + 1 + n
 end
 
+-- How team `team`'s bots compare with a size of `size`, from the count of
+-- its bots alone, as the page's who_plays places them: at most `size` of
+-- them play (fewer while pilots take places), whatever the states in the
+-- last LIST say (a bot due back still shows waiting for a few seconds).
+local function size_said(team, size)
+  local n = 0
+  for _, b in ipairs(bots) do
+    if b.team == team then n = n + 1 end
+  end
+  local bots_ = n .. (n == 1 and ' bot' or ' bots')
+  if n == 0 then
+    return 'no bots'
+  elseif n > size then
+    return bots_ .. ', at most ' .. size .. (size == 1 and ' plays' or ' play')
+  elseif n == size then
+    return bots_ .. ', as many as its size'
+  end
+  return bots_ .. ', fewer than its size'
+end
+
+-- A size's line for the list, within the window's width.
+local function size_line(team, size)
+  return 'Team ' .. team .. ', size ' .. size .. ': ' .. size_said(team, size)
+end
+
 -- A LIST that breaks the page's rules is dropped whole: the window keeps
 -- the last good one.
--- How many of team `team`'s bots play (or are joining) and how many are
--- stepping aside or waiting.
-local function team_bots(team)
-  local plays, out = 0, 0
-  for _, b in ipairs(bots) do
-    if b.team == team then
-      if b.state == 'playing' or b.state == 'joining' then plays = plays + 1 else out = out + 1 end
-    end
-  end
-  return plays, out
-end
-
--- What a size does for its team's bots, in one line of the window's width.
-local function size_line(team, size)
-  local plays, out = team_bots(team)
-  local line = 'Team ' .. team .. ', size ' .. size .. ': ' .. plays .. (plays == 1 and ' bot plays' or ' bots play')
-  if out > 0 then
-    return line .. ', ' .. out .. (out == 1 and ' steps aside' or ' step aside')
-  elseif plays < size then
-    return line .. ', room for ' .. (size - plays) .. ' more'
-  end
-  return line
-end
-
 local function read_list(p)
   if #p < 4 then return end
   local flags, m, count = p:byte(2), p:byte(3), p:byte(4)
@@ -240,10 +242,6 @@ local function read_list(p)
     end
   end
   manage, max, bots, matches, loaded = flags % 2 == 1, m, list, sizes, true
-  if told_match then
-    say(size_line(told_match[1], told_match[2]), 'green')
-    told_match = nil
-  end
   machine_default, no_machine, senses_shown = math.floor(flags / 2) % 2 == 1, math.floor(flags / 4) % 2 == 1, shown
   if no_machine then
     if draft.senses == 2 then draft.senses = 0 end
@@ -284,9 +282,7 @@ local function read_result(p)
       if size == 0 then
         say('Team ' .. team .. ' has no size now: all its bots can play.', 'green')
       else
-        -- The zone places the bots again and sends its list next.
-        say('Team ' .. team .. ' fields ' .. size .. (size == 1 and ' player' or ' players') .. ' now.', 'green')
-        told_match = { team, size }
+        say('Team ' .. team .. "'s size is " .. size .. ' now: ' .. size_said(team, size), 'green')
       end
     end
   elseif code == 2 then
@@ -319,7 +315,6 @@ end
 function on_arena_leave()
   open, held, view, editing = false, false, 'list', nil
   manage, max, bots, matches, loaded = false, 0, {}, {}, false
-  told_match = nil
 end
 
 function on_tick(dt)
@@ -1030,9 +1025,10 @@ local function lines()
     field('Team', match.team, 'team')
     field('Size', match.size == '' and editing ~= 'size' and '(not set)' or match.size, 'size')
     push('')
-    push('Team T fields S players: its pilots first, then its bots', 'green')
-    push('by priority. Its other bots wait out of the arena.', 'green')
-    push('The zone adds no bots: add them with A. S 0 removes it.', 'green')
+    push("Size S limits how many of team T's bots join its pilots:", 'green')
+    push('they fill the places pilots leave, by priority, and the', 'green')
+    push('rest wait out of the arena. The zone adds no bots: A adds', 'green')
+    push('them. S 0 removes the size.', 'green')
     return out
   end
   if view == 'confirm' then

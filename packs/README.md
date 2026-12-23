@@ -86,12 +86,11 @@ foot line, each one a button too:
 | Set (a bot) | T team, P priority, S skill, H senses, D apply, Esc back |
 | Team sizes | T team, S size (1-16; 0 removes the team's), D apply, Esc back |
 
-A team size (the page's match size) is how many players the zone lets a team field: its pilots
-first, then its bots by priority, highest first; its other bots step aside and wait out of the
-arena until there is room. The zone adds no bots for a size, so a team with fewer bots than its
-size fields fewer, until a pilot joins or A adds more. After the zone takes a size, the window
-says what it did with that team's bots ("Team 1, size 2: 2 bots play, 1 steps aside"), and the
-list shows the same line for every team size.
+A team size (the page's match size) limits how many of a team's bots join its pilots: they fill
+the places its pilots leave, highest priority first, and the rest step aside and wait out of the
+arena. The zone adds no bots for a size. The window cannot count a team's pilots, so it says how
+the team's bots compare with its size ("Team 1, size 1: 2 bots, at most 1 plays", "as many as its
+size", "fewer than its size"), when the zone takes a size and in the list for every team size.
 
 Every form also works from the arrows (2.3.0, with a client that has lua-client-api 0.17.0's
 editing capture): Up/Down move the `>` marker between fields, Left/Right step a choice (ship,

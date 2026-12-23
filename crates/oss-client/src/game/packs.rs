@@ -6569,8 +6569,8 @@ end";
     }
 
     /// The list shows each bot's priority, says in words what a waiting or
-    /// stepping-aside bot is doing, and lists the team sizes with what each
-    /// does for its team's bots (#540).
+    /// stepping-aside bot is doing, and lists the team sizes with how each
+    /// team's bots compare with its size (#540).
     #[test]
     fn the_bots_window_lists_priorities_waiting_bots_and_match_sizes() {
         let mut packs = bots_listing(
@@ -6599,11 +6599,11 @@ end";
             "{shown}"
         );
         assert!(
-            shown.contains("Team 1, size 4: 1 bot plays, room for 3 more"),
+            shown.contains("Team 1, size 4: 1 bot, fewer than its size"),
             "{shown}"
         );
         assert!(
-            shown.contains("Team 2, size 3: 0 bots play, 1 steps aside"),
+            shown.contains("Team 2, size 3: 1 bot, fewer than its size"),
             "{shown}"
         );
         assert!(shown.contains("2 of 8 bots"), "{shown}");
@@ -6673,11 +6673,13 @@ end";
     }
 
     /// #540, through the spec's own `who_plays`: the zone places team 1's
-    /// bots for each size, as oss-server does, and sends its `LIST`; the
-    /// window then says how many of the team's bots play and step aside, or
-    /// how much room is left, counting only team 1's bots.
+    /// bots as oss-server does, for each size and number of pilots, and the
+    /// window's line, from the count of team 1's bots alone, holds whatever
+    /// the pilots: at most the size plays, and it never says more play than
+    /// do. The `LIST` after a raise can still show a bot waiting (it is due
+    /// back in a few seconds): its states come from the size before.
     #[test]
-    fn the_bots_window_says_what_a_size_did_as_who_plays_places_the_bots() {
+    fn the_bots_window_says_what_holds_as_who_plays_places_the_bots() {
         use oss_proto::ext::bots::who_plays;
         // Added in this order: three bots on team 1 (priorities 5, 9, 2) and
         // one on team 2, which never counts for team 1.
@@ -6687,55 +6689,79 @@ end";
             (1, 2, "Rhea"),
             (2, 5, "Juno"),
         ];
-        let zone_list = |size: u8, pilots: u32| {
-            let play = who_plays(
+        let placed = |size: u8, pilots: u32| {
+            who_plays(
                 &seats.map(|(team, priority, _)| Seat { team, priority }),
                 |t| (t == 1).then_some(size),
                 |t| if t == 1 { pilots } else { 0 },
-            );
-            let bots = seats
+            )
+        };
+        let entries = |play: &[bool]| -> Vec<BotEntry> {
+            seats
                 .iter()
                 .zip(play)
-                .map(|(&(team, prio, name), plays)| {
+                .map(|(&(team, prio, name), &plays)| {
                     let state = if plays {
                         State::Playing
                     } else {
-                        State::Leaving
+                        State::Waiting
                     };
                     bot(state, BotDoes::Roam, team, prio, name)
                 })
-                .collect();
+                .collect()
+        };
+        let zone_list = |size: u8, play: &[bool]| {
             BotsMessage::List {
                 manage: true,
                 max: 8,
-                bots,
+                bots: entries(play),
                 matches: vec![MatchSize { team: 1, size }],
                 senses: ArenaSenses::default(),
             }
             .encode()
             .expect("a LIST")
         };
-        // (size, pilots on team 1, what the window says once the zone took it)
-        for (size, pilots, says) in [
-            (2, 0, "Team 1, size 2: 2 bots play, 1 steps aside"),
-            (2, 1, "Team 1, size 2: 1 bot plays, 2 step aside"),
-            (3, 0, "Team 1, size 3: 3 bots play"),
-            (5, 0, "Team 1, size 5: 3 bots play, room for 2 more"),
-            (1, 3, "Team 1, size 1: 0 bots play, 3 step aside"),
+        // (size before, size, pilots on team 1, the window's line)
+        for (before, size, pilots, says) in [
+            (3, 2, 0, "Team 1, size 2: 3 bots, at most 2 play"),
+            (3, 2, 1, "Team 1, size 2: 3 bots, at most 2 play"),
+            (3, 1, 3, "Team 1, size 1: 3 bots, at most 1 plays"),
+            (3, 3, 0, "Team 1, size 3: 3 bots, as many as its size"),
+            // Room left over with pilots: no count of places is given.
+            (3, 5, 1, "Team 1, size 5: 3 bots, fewer than its size"),
+            // Raised from 1: the list still shows two bots waiting, due back.
+            (1, 3, 0, "Team 1, size 3: 3 bots, as many as its size"),
+            (1, 2, 0, "Team 1, size 2: 3 bots, at most 2 play"),
         ] {
-            let mut packs = bots_listing(Vec::new(), Vec::new());
+            let now = placed(size, pilots);
+            let playing = now[..3].iter().filter(|&&p| p).count();
+            let at_most = usize::from(size).min(3);
+            assert!(playing <= at_most, "who_plays keeps to the size");
+            // The window open on the arena as it was, at the size before.
+            let mut packs = bots_listing(
+                entries(&placed(before, pilots)),
+                vec![MatchSize {
+                    team: 1,
+                    size: before,
+                }],
+            );
             let keys = format!("M T 1 T S {size} S D");
             assert_eq!(
                 bots_keys(&mut packs, &keys),
                 vec![BotsMessage::MatchReq { team: 1, size }]
             );
             packs.ext(3, &[0x11, 0x06, 0]);
-            packs.ext(3, &zone_list(size, pilots));
+            // The list the zone sends right after: states from the size before.
+            packs.ext(3, &zone_list(size, &placed(before, pilots)));
             let shown = hud_text(&mut packs);
-            assert_eq!(
-                shown.iter().filter(|t| t.as_str() == says).count(),
-                2,
-                "size {size}, {pilots} pilots: on the status line and in the list: {shown:?}"
+            assert!(
+                shown.iter().any(|t| t == says),
+                "{before} to {size}, {pilots} pilots: {shown:?}"
+            );
+            let status = format!("Team 1's size is {size} now: {}", &says[16..]);
+            assert!(
+                shown.contains(&status),
+                "{before} to {size}, {pilots} pilots, the status line {status:?}: {shown:?}"
             );
         }
     }
