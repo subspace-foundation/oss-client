@@ -131,6 +131,7 @@ local match = { team = '0', size = '' }            -- the match form
 local status, status_color, status_until = nil, 'yellow', 0
 local clock = 0
 local asked -- the name we last asked to add, for the status line
+local asked_match -- the team and size we last asked for, for the result line
 
 -- The status line; also printed, for the client's log and headless runs.
 local function say(text, color, seconds)
@@ -243,7 +244,10 @@ local function read_result(p)
     elseif request == SET_REQ then
       say('Changed.', 'green')
     elseif request == MATCH_REQ then
-      say('Match size changed.', 'green')
+      local team, size = 0, 0
+      if asked_match then team, size = asked_match[1], asked_match[2] end
+      say(size == 0 and ('Team ' .. team .. ' has no size now.')
+        or ('Team ' .. team .. ' will be kept at ' .. size .. ' players.'), 'green')
     end
   elseif code == 2 then
     local s = #p >= 5 and (p:byte(4) + p:byte(5) * 256) or 0
@@ -408,7 +412,9 @@ local function set_match()
   if not size then
     return say('Type the size: S, then 1-16 (0 removes it).', 'red')
   end
-  oss.send(string.char(MATCH_REQ) .. u16(tonumber(match.team) or 0) .. string.char(size))
+  local team = tonumber(match.team) or 0
+  asked_match = { team, size }
+  oss.send(string.char(MATCH_REQ) .. u16(team) .. string.char(size))
   view, editing = 'list', nil
 end
 
@@ -983,7 +989,7 @@ local function lines()
     field('Team', match.team, 'team')
     field('Size', match.size == '' and editing ~= 'size' and '(not set)' or match.size, 'size')
     push('')
-    push('How many players a team fields, pilots and bots: 1-16, 0 removes it.', 'green')
+    push('Bots join or leave so team T has S players. S 0 removes the size.', 'green')
     return out
   end
   if view == 'confirm' then
@@ -1028,6 +1034,7 @@ local function lines()
     local parts = {}
     for _, m in ipairs(matches) do parts[#parts + 1] = 't' .. m.team .. ' ' .. m.size end
     push('Match sizes: ' .. table.concat(parts, ', '), 'green')
+    push('Team sizes: bots join or leave to keep each team at its size', 'green')
   end
   push('')
   push((loaded and (#bots .. ' of ' .. max .. ' bots') or '') ..
@@ -1072,7 +1079,7 @@ local function keys()
     return { { 'Y Yes', 'rm_yes' }, { 'N No', 'back' } }
   end
   if manage then
-    return { { 'A Add a bot', 'add' }, { 'M Match', 'match' }, { 'X Remove all', 'all' }, { esc('Close'), 'close' } }
+    return { { 'A Add a bot', 'add' }, { 'M Team sizes', 'match' }, { 'X Remove all', 'all' }, { esc('Close'), 'close' } }
   end
   return { { esc('Close'), 'close' } }
 end

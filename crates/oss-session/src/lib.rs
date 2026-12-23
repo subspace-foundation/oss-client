@@ -354,9 +354,9 @@ pub const STEER_SEND_TICKS: u32 = POSITION_RATE_OFFER as u32;
 /// most the spec allows, was measured: about 13% faster where the path carries
 /// it, but on a 1280-byte path that does not fragment it cuts the player off
 /// (`docs/pack-downloads.md`). A front end on a path that
-/// carries less offers less in [`SessionConfig::extensions`]; behind a
-/// WebSocket relay that is at most the relay's own datagram limit (1024 for
-/// oss-core's relay).
+/// carries less offers less in [`SessionConfig::extensions`], or reports it
+/// as its link's limit ([`transport::DatagramLink::max_datagram`]): the
+/// browser's WebTransport link reports at most 1152, its gateway's limit.
 ///
 /// From the `CAPS` on, the session accepts datagrams of this size and the
 /// 64-packet reliable window, and keeps doing so for the rest of the session
@@ -364,6 +364,17 @@ pub const STEER_SEND_TICKS: u32 = POSITION_RATE_OFFER as u32;
 /// `CAPS_ACK` grants them, and then with the granted size
 /// ([`Session::max_datagram`]).
 pub const MAX_DATAGRAM_OFFER: u16 = 1200;
+
+/// A `max_datagram` offer over a link that carries at most `link` bytes: no
+/// larger, and none when that is below the spec's least (512). Without a link
+/// limit, the offer as it was.
+fn link_offer(offer: Option<u16>, link: Option<u16>) -> Option<u16> {
+    let (Some(offer), Some(link)) = (offer, link) else {
+        return offer;
+    };
+    let n = offer.min(link);
+    (n >= *ext::MAX_DATAGRAM_RANGE.start()).then_some(n)
+}
 
 /// Where the session is in the login sequence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -879,6 +890,9 @@ pub struct Session {
     /// `(0, 0)` until a driver supplies them; see
     /// [`Session::set_local_endpoint`].
     endpoint: (u32, u16),
+    /// The largest datagram the link carries, when it limits the offer; see
+    /// [`Session::set_link_max_datagram`].
+    link_max_datagram: Option<u16>,
     state: State,
     pid: Option<i16>,
     players: BTreeMap<i16, Player>,
@@ -977,6 +991,9 @@ pub struct Session {
     packs_wanted: std::collections::BTreeMap<[u8; 32], u64>,
     /// Hashes that failed on this connection: not asked for again.
     packs_failed: std::collections::BTreeSet<[u8; 32]>,
+    /// When the last slice of any sized transfer arrived (ms), the progress
+    /// that keeps a `PACK_WANT` from being given up on ([`PACK_WANT_QUIET_MS`]).
+    last_transfer_ms: u64,
 }
 
 /// A valid handshake: the terms and the packs the server listed.
@@ -1003,6 +1020,23 @@ struct PendingList {
 /// whole list before it goes on with the packs listed so far (spec page
 /// `extension-packet`, "Assembling the list").
 pub const PACK_LIST_WAIT_MS: u64 = 5_000;
+
+/// How long a `PACK_WANT` may go without an answer and without any progress
+/// of a sized transfer from the zone before the session gives up on it
+/// (spec page `extension-packet`, "A `PACK_WANT` with no answer", which asks
+/// for at least 30 s). The quiet counts from the request and again from each
+/// slice of any sized transfer, so a pack still arriving, or queued behind
+/// another transfer, is never given up on.
+pub const PACK_WANT_QUIET_MS: u64 = 60_000;
+
+/// How long a `PACK_WANT` may stay unanswered at all, progress or not, before
+/// the session gives up on it: the spec's optional overall limit, so a zone
+/// that keeps sending other transfers cannot hold one open for ever. The
+/// largest pack is 4 MiB ([`pack::MAX_ARCHIVE`]): about 7 s on the desktop or
+/// 48 s on a classic connection at a 100 ms round trip (docs/pack-downloads.md).
+/// Even queued behind a 16 MiB sized transfer on a classic link at 200 ms it
+/// takes under 8 minutes, so ten leaves room.
+pub const PACK_WANT_LIMIT_MS: u64 = 600_000;
 
 impl Session {
     /// A session using VIE encryption (what SubSpace servers expect).
@@ -1031,6 +1065,15 @@ impl Session {
     /// `u32::from(Ipv4Addr)` gives); 0 for IPv6, which the field cannot carry.
     pub fn set_local_endpoint(&mut self, server_ip: u32, bound_port: u16) {
         self.endpoint = (server_ip, bound_port);
+    }
+
+    /// The largest datagram the link carries each way, if it carries less than
+    /// the offer: the `max_datagram` the session offers is capped at it, and
+    /// dropped when that is below the spec's least. A driver supplies it with
+    /// the endpoint, before the `CAPS` ([`transport::DatagramLink::max_datagram`]);
+    /// one set after the offer is sent changes nothing.
+    pub fn set_link_max_datagram(&mut self, limit: Option<u16>) {
+        self.link_max_datagram = limit;
     }
 
     /// The server address and local port the login will carry, as last set
@@ -1065,6 +1108,7 @@ impl Session {
             jitter: netstats::JitterMeter::default(),
             cfg,
             endpoint: (0, 0),
+            link_max_datagram: None,
             state: State::Connecting,
             pid: None,
             players: BTreeMap::new(),
@@ -1114,6 +1158,7 @@ impl Session {
             pack_cache: None,
             fetch_packs: true,
             packs_wanted: Default::default(),
+            last_transfer_ms: 0,
             packs_failed: Default::default(),
         }
     }
@@ -1413,7 +1458,54 @@ impl Session {
         self.conn.tick(now_ms);
         self.drain_net(now_ms);
         self.pack_list_timeout(now_ms);
+        self.pack_want_timeout(now_ms);
         self.pack_settings_timeout(now_ms);
+    }
+
+    /// Gives up on each `PACK_WANT` that has had neither an answer nor any
+    /// sized-transfer progress for [`PACK_WANT_QUIET_MS`], or no answer at all
+    /// for [`PACK_WANT_LIMIT_MS`]: the pack stays inactive and the player is
+    /// told, as for `PACK_UNAVAILABLE`. It is not asked for again in this
+    /// session; an answer that comes later is dropped as one nobody asked for.
+    fn pack_want_timeout(&mut self, now_ms: u64) {
+        let given_up: Vec<([u8; 32], String)> = self
+            .packs_wanted
+            .iter()
+            .filter_map(|(sha, &asked)| {
+                let why = if now_ms.saturating_sub(asked) >= PACK_WANT_LIMIT_MS {
+                    format!(
+                        "The zone did not send this pack within {} minutes of the request.",
+                        PACK_WANT_LIMIT_MS / 60_000
+                    )
+                } else if now_ms.saturating_sub(asked.max(self.last_transfer_ms))
+                    >= PACK_WANT_QUIET_MS
+                {
+                    format!(
+                        "The zone did not answer the request for this pack within {} s.",
+                        PACK_WANT_QUIET_MS / 1000
+                    )
+                } else {
+                    return None;
+                };
+                Some((*sha, why))
+            })
+            .collect();
+        for (sha, why) in given_up {
+            // Off the wanted list and onto the failed one even when the
+            // listing is gone, so the hash is never asked for again.
+            self.packs_wanted.remove(&sha);
+            let listing = self
+                .ext_grant
+                .as_ref()
+                .and_then(|g| g.packs.iter().find(|p| p.pack.sha256 == sha).cloned());
+            match listing {
+                Some(listing) => self.pack_failed(listing, why),
+                None => {
+                    log::warn!("gave up on pack {}: {why}", pack::hex(&sha));
+                    self.packs_failed.insert(sha);
+                }
+            }
+        }
     }
 
     /// Ends the pack settings changes whose answer is overdue.
@@ -1580,6 +1672,18 @@ impl Session {
         self.conn.send(data, reliable);
     }
 
+    /// A slice of a sized transfer from the zone arrived: the zone is still
+    /// sending, which keeps every `PACK_WANT` from being given up on.
+    fn on_transfer_progress(&mut self, now_ms: u64, received: usize, total: usize) {
+        self.last_transfer_ms = now_ms;
+        let name = self.transfer_name();
+        self.events.push_back(SessionEvent::TransferProgress {
+            name,
+            received,
+            total,
+        });
+    }
+
     fn drain_net(&mut self, now_ms: u64) {
         while let Some(ev) = self.conn.poll_event() {
             match ev {
@@ -1590,12 +1694,7 @@ impl Session {
                 }
                 NetEvent::Packet(p) => self.handle_packet(now_ms, &p),
                 NetEvent::SizedProgress { received, total } => {
-                    let name = self.transfer_name();
-                    self.events.push_back(SessionEvent::TransferProgress {
-                        name,
-                        received,
-                        total,
-                    });
+                    self.on_transfer_progress(now_ms, received, total);
                 }
                 NetEvent::Disconnected(reason) => {
                     self.state = State::Closed;
@@ -2186,6 +2285,7 @@ impl Session {
                 // A session that fetches nothing has no use for the list,
                 // nor for packs the zone adds later.
                 pack_list: caps.pack_list && self.fetch_packs,
+                max_datagram: link_offer(caps.max_datagram, self.link_max_datagram),
                 ..caps
             },
             packs: Vec::new(),
@@ -4873,6 +4973,36 @@ mod tests {
         assert_eq!(send.max_datagram, 512);
     }
 
+    /// Over a link that carries less (a browser's gateway), the offer is the
+    /// link's limit, and the session accepts no more than it offered.
+    #[test]
+    fn a_link_with_a_smaller_limit_caps_the_offer() {
+        let offered = |link: Option<u16>| {
+            let mut s = Session::new(SessionConfig::default(), 0, 1);
+            s.set_link_max_datagram(link);
+            s.offer_extensions();
+            let offer = s.ext_offer.as_ref().map(|o| o.caps.max_datagram);
+            (offer, s.connection().limits().0.max_datagram)
+        };
+        let default = MAX_DATAGRAM_OFFER;
+        assert_eq!(offered(None), (Some(Some(default)), usize::from(default)));
+        // a browser behind the gateway: min(1152, maxDatagramSize)
+        assert_eq!(offered(Some(1152)), (Some(Some(1152)), 1152));
+        assert_eq!(offered(Some(1100)), (Some(Some(1100)), 1100));
+        // a link that carries more changes nothing
+        assert_eq!(
+            offered(Some(1400)),
+            (Some(Some(default)), usize::from(default))
+        );
+        // below the spec's least, no max_datagram at all: the classic limits
+        let classic = Session::new(SessionConfig::default(), 0, 1)
+            .connection()
+            .limits()
+            .0
+            .max_datagram;
+        assert_eq!(offered(Some(400)), (Some(None), classic));
+    }
+
     /// The default offer carries `position_rate` with the shortest delay the
     /// session keeps.
     #[test]
@@ -5826,6 +5956,128 @@ mod tests {
                 "case {n}: the arena is asked for"
             );
         }
+    }
+
+    /// A `PACK_WANT` the zone never answers ends, after
+    /// [`PACK_WANT_QUIET_MS`] of quiet, as `PackFailed` with a reason that
+    /// says the zone did not answer, and is not asked for again; an answer
+    /// that comes after is dropped.
+    #[test]
+    fn a_pack_want_the_zone_never_answers_fails_after_the_quiet_period() {
+        let mut s = granted(ext::Capabilities::default());
+        assert_eq!(wanted(&sent(&mut s)), [[0x11; 32]]);
+        s.tick(PACK_WANT_QUIET_MS - 1);
+        assert!(
+            !drained(&mut s)
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PackFailed { .. })),
+            "not before the quiet period"
+        );
+        s.tick(PACK_WANT_QUIET_MS);
+        let events = drained(&mut s);
+        let failed: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::PackFailed { listing, reason } => Some((listing, reason)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(failed.len(), 1, "{events:?}");
+        assert_eq!(failed[0].0.pack.sha256, [0x11; 32]);
+        assert!(failed[0].1.contains("did not answer"), "{}", failed[0].1);
+        // never asked for again in this session, whatever is listed later
+        s.fetch_packs();
+        assert!(wanted(&sent(&mut s)).is_empty());
+        s.tick(3 * PACK_WANT_QUIET_MS);
+        // a late answer is dropped: no second event for the pack
+        let late = ext::Frame::control(ext::Message::PackUnavailable {
+            sha256: [0x11; 32],
+            reason: 3,
+        });
+        s.handle_packet(
+            3 * PACK_WANT_QUIET_MS,
+            &late.encode(ext::Via::DATAGRAM).unwrap(),
+        );
+        assert!(
+            !drained(&mut s)
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PackFailed { .. })),
+            "the late answer changes nothing"
+        );
+        // nor does a late archive: the pack stays inactive this session
+        let blob = ext::Frame::control(ext::Message::PackBlob {
+            sha256: [0x11; 32],
+            zip: b"a late archive".to_vec(),
+        });
+        s.handle_packet(
+            3 * PACK_WANT_QUIET_MS,
+            &blob.encode(ext::Via::DATAGRAM).unwrap(),
+        );
+        let late = drained(&mut s);
+        assert!(
+            !late.iter().any(|e| matches!(
+                e,
+                SessionEvent::PackFailed { .. } | SessionEvent::PackReady { .. }
+            )),
+            "{late:?}"
+        );
+    }
+
+    /// Progress of any sized transfer from the zone restarts the quiet
+    /// period, so a pack still arriving, or queued behind another
+    /// transfer, is not given up on.
+    #[test]
+    fn sized_transfer_progress_keeps_a_pack_want_waiting() {
+        let mut s = granted(ext::Capabilities::default());
+        assert_eq!(wanted(&sent(&mut s)), [[0x11; 32]]);
+        let step = PACK_WANT_QUIET_MS / 2;
+        for k in 1..=4 {
+            s.on_transfer_progress(k * step, (k as usize) * 480, 16_000);
+            s.tick(k * step + step / 2);
+            assert!(
+                !drained(&mut s)
+                    .iter()
+                    .any(|e| matches!(e, SessionEvent::PackFailed { .. })),
+                "still arriving at {} ms",
+                k * step
+            );
+        }
+        // then the transfer stops: the quiet counts from its last slice
+        s.tick(4 * step + PACK_WANT_QUIET_MS);
+        assert!(
+            drained(&mut s)
+                .iter()
+                .any(|e| matches!(e, SessionEvent::PackFailed { .. }))
+        );
+    }
+
+    /// Transfers of other things that never stop cannot hold a `PACK_WANT`
+    /// open past [`PACK_WANT_LIMIT_MS`] from the request.
+    #[test]
+    fn a_pack_want_is_given_up_after_the_overall_limit_whatever_arrives() {
+        let mut s = granted(ext::Capabilities::default());
+        assert_eq!(wanted(&sent(&mut s)), [[0x11; 32]]);
+        let step = PACK_WANT_QUIET_MS / 2;
+        let mut now = 0;
+        while now + step < PACK_WANT_LIMIT_MS {
+            now += step;
+            s.on_transfer_progress(now, 480, 16_000);
+            s.tick(now);
+            assert!(
+                !drained(&mut s)
+                    .iter()
+                    .any(|e| matches!(e, SessionEvent::PackFailed { .. })),
+                "still within the limit at {now} ms"
+            );
+        }
+        s.on_transfer_progress(PACK_WANT_LIMIT_MS, 480, 16_000);
+        s.tick(PACK_WANT_LIMIT_MS);
+        let events = drained(&mut s);
+        assert!(
+            events.iter().any(|e| matches!(e,
+                SessionEvent::PackFailed { reason, .. } if reason.contains("10 minutes"))),
+            "{events:?}"
+        );
     }
 
     /// `n` invented packs, the first two required, `pack_idx` = position.

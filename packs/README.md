@@ -137,9 +137,9 @@ click on any key takes them again.
 Offer it in a zone that loads the `bots` module:
 
 ```
-cp packs/bots.zip <zone>/packs/foundation.bots-2.4.0.zip
+cp packs/bots.zip <zone>/packs/foundation.bots-2.4.1.zip
 ```
 
-and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.4.0`. The `[Bots]`
+and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.4.1`. The `[Bots]`
 section there sets the bot program, the caps and the burst limit.
 `scripts/bots-e2e.sh` runs it end to end against a local oss-server with real bots.

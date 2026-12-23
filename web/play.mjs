@@ -54,6 +54,7 @@ globalThis.openGateway = () => {
   const bridge = {
     serverIp: 0,
     boundPort: 0,
+    maxDatagram: 0,
     error: undefined,
     receive: () => queue.shift(),
     send: (packet) => { link?.send(packet); },
@@ -75,9 +76,10 @@ globalThis.openGateway = () => {
       if (closed) return connected.close();
       link = connected;
       bridge.serverIp = link.serverIp;
+      bridge.maxDatagram = link.maxDatagram;
       bridge.boundPort = link.boundPort;
     })
-    .catch((error) => failed(new Error(
+    .catch((error) => failed(error?.name === "LinkTooSmall" ? error : new Error(
       `Couldn't reach the zone's gateway (${error?.message ?? error}). It may be down or full, ` +
       "or not set up to accept this page's address.")));
   return bridge;

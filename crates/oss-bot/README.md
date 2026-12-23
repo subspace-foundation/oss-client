@@ -69,7 +69,11 @@ first; a ship coming into view or changing course changes its plan only after `-
 varying by `--react-spread-ms`, 80); and it sees ships only within `--aware-px` (900). To fight the
 bot at its fastest instead, `--senses machine` adds no delay or reaction time and sees every ship
 the zone sends. Either way it never sees a cloaked enemy, nor a stealthed one off screen, as no
-client shows them, and each of the four settings can be given on its own over either profile.
+client shows them, and each setting can be given on its own over either profile.
+
+By default bots hunt across the whole map. Set `--radar-px 2400` (or `radar_px=2400` in a
+bench pilot) to hunt only enemies within 2400 pixels of the bot. The radius also limits enemies
+in direct view, even with machine senses. Omit it for whole-map hunting.
 
 Beyond its awareness a bot has its radar, as a player does with Alt: every enemy the zone has
 reported, at its last reported place, but none cloaked or stealthed, nor one not heard of for 5 s.
@@ -224,7 +228,7 @@ senses at every level, and the level sets the rest. Each knob flag given goes ov
 Without `--skill`, every knob keeps its own default.
 
 The levels were tuned on the ladder so that each beats the one below it 70–80% of the time (400
-fights a pair: expert beats hard 78%, hard beats normal 75%, normal beats easy 77%). For tuning,
+fights a pair: expert beats hard 79%, hard beats normal 78%, normal beats easy 79%). For tuning,
 `--skill-file <file>` sets the knobs one by one, `name = value` a line, with a `skill = "hard"` line
 to start from a level and `#` for comments:
 

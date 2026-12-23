@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 oss-session.workspace = true
 oss-proto.workspace = true
+oss-npc.workspace = true
 oss-bot = { path = "../oss-bot" }
 oss-sandbox = { workspace = true, features = ["lua"] }
 flate2 = "1"

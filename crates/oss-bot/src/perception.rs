@@ -23,7 +23,8 @@
 //!   at its last reported place, as a player's radar (Alt shows the whole
 //!   map) dots it: not a cloaked or stealthed one, nor one not heard of for
 //!   [`RADAR_STALE_MS`]. The brain only flies towards these; it fights only
-//!   what it is aware of.
+//!   what it is aware of. An optional `radar_px` radius limits enemies on
+//!   both radar and in direct view.
 //!
 //! - **Enemy energy**: with the ships' settings
 //!   ([`Perception::with_ships`]), each ship's energy is estimated as a
@@ -88,6 +89,7 @@ pub struct Knobs {
     pub react_ms: u32,
     pub react_spread_ms: u32,
     pub aware_px: f64,
+    pub radar_px: f64,
 }
 
 impl Default for Knobs {
@@ -98,6 +100,7 @@ impl Default for Knobs {
             react_ms: 300,
             react_spread_ms: 80,
             aware_px: 900.0,
+            radar_px: f64::INFINITY,
         }
     }
 }
@@ -112,6 +115,7 @@ impl Knobs {
             react_ms: 0,
             react_spread_ms: 0,
             aware_px: f64::INFINITY,
+            radar_px: f64::INFINITY,
         }
     }
 }
@@ -153,6 +157,7 @@ pub struct Overrides {
     pub react_ms: Option<u32>,
     pub react_spread_ms: Option<u32>,
     pub aware_px: Option<f64>,
+    pub radar_px: Option<f64>,
 }
 
 impl Overrides {
@@ -163,6 +168,7 @@ impl Overrides {
             react_ms: self.react_ms.unwrap_or(base.react_ms),
             react_spread_ms: self.react_spread_ms.unwrap_or(base.react_spread_ms),
             aware_px: self.aware_px.unwrap_or(base.aware_px),
+            radar_px: self.radar_px.unwrap_or(base.radar_px),
         }
     }
 }
@@ -590,7 +596,7 @@ impl Perception {
                 let hidden = enemy
                     && (s.status & status::CLOAK != 0
                         || (s.status & status::STEALTH != 0 && d > SCREEN_PX));
-                if d > aware || hidden {
+                if d > aware || (enemy && d > self.knobs.radar_px) || hidden {
                     t.in_view_at = None;
                     t.out_since_ms.get_or_insert(now_ms);
                     return None;
@@ -629,17 +635,21 @@ impl Perception {
     }
 
     /// The enemies of `freq` on the bot's radar at `now_ms`, in pid order:
-    /// every one perceived alive, at its last reported place, but a cloaked
+    /// every one in range perceived alive, at its last reported place, but a cloaked
     /// or stealthed one (a radar shows neither without X-radar), or one not
     /// reported for [`RADAR_STALE_MS`]. No reaction time: a dot on the radar
     /// is only somewhere to fly to.
-    pub fn radar(&self, freq: i16, now_ms: f64) -> Vec<Blip> {
+    pub fn radar(&self, me_x: f64, me_y: f64, freq: i16, now_ms: f64) -> Vec<Blip> {
         self.tracks
             .iter()
             .filter_map(|(&pid, t)| {
                 // The latest report perceived, even one whose change the
                 // brain has yet to react to.
                 let s = t.pending.map(|(_, p)| p).or(t.shown)?;
+                let radius = self.knobs.radar_px;
+                if radius.is_finite() && (s.x - me_x).hypot(s.y - me_y) > radius {
+                    return None;
+                }
                 let hidden = s.status & (status::CLOAK | status::STEALTH) != 0;
                 (s.freq != freq && !hidden && now_ms - s.at_ms < RADAR_STALE_MS).then_some(Blip {
                     pid,
@@ -671,6 +681,7 @@ mod tests {
             react_ms,
             react_spread_ms: 0,
             aware_px: 2000.0,
+            radar_px: f64::INFINITY,
         }
     }
 
@@ -893,6 +904,7 @@ mod tests {
                     react_ms: 300,
                     react_spread_ms: 80,
                     aware_px: 2000.0,
+                    radar_px: f64::INFINITY,
                 },
                 seed,
             );
@@ -980,9 +992,12 @@ mod tests {
         p.report(4, 0, 0, &pos(9000, 8000, 0, 0), 0, 0.0); // a teammate
         p.report(5, 1, 0, &pos(1000, 1000, 0, 0), 0, 0.0);
         p.advance(50.0);
-        assert!(p.radar(0, 50.0).is_empty(), "not perceived yet");
+        assert!(
+            p.radar(8000.0, 8000.0, 0, 50.0).is_empty(),
+            "not perceived yet"
+        );
         p.advance(100.0);
-        let blips = p.radar(0, 100.0);
+        let blips = p.radar(8000.0, 8000.0, 0, 100.0);
         assert_eq!(
             blips,
             vec![
@@ -1002,12 +1017,16 @@ mod tests {
         // A ship the zone stops sending drops off the radar.
         p.report(5, 1, 0, &pos(1100, 1000, 0, 0), 0, 4000.0);
         p.advance(5050.0);
-        let pids: Vec<i16> = p.radar(0, 5050.0).iter().map(|b| b.pid).collect();
+        let pids: Vec<i16> = p
+            .radar(8000.0, 8000.0, 0, 5050.0)
+            .iter()
+            .map(|b| b.pid)
+            .collect();
         assert_eq!(pids, vec![5], "pid 1 is stale");
-        assert_eq!(p.radar(0, 5050.0)[0].x, 1100.0);
+        assert_eq!(p.radar(8000.0, 8000.0, 0, 5050.0)[0].x, 1100.0);
         p.killed(5, 5100.0);
         p.advance(5300.0);
-        assert!(p.radar(0, 5300.0).is_empty(), "dead");
+        assert!(p.radar(8000.0, 8000.0, 0, 5300.0).is_empty(), "dead");
     }
 
     #[test]
@@ -1046,6 +1065,7 @@ mod tests {
             burner_speed: 0.0,
             thrust: 0.0,
             radius: 14,
+            multifire: None,
         };
         // An enemy to the right, reported at 0 and 500 ms.
         let stream = [(0, pos(8400, 8000, 0, 0)), (500, pos(8400, 8000, 0, 0))];

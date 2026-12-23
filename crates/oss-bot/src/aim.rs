@@ -153,6 +153,8 @@ impl AimKnobs {
 /// What a weapon does, for the bot's ship.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Weapon {
+    /// Side shot angle in radians, zero for single fire.
+    pub spread: f64,
     /// Pixels per second.
     pub speed: f64,
     /// Seconds a shot lives.
@@ -166,6 +168,46 @@ pub struct Weapon {
     /// Wall bounces a shot makes before it ends on a wall (`u8::MAX` for
     /// bouncing bullets, which bounce until they die).
     pub bounces: u8,
+}
+
+/// A dodge by one ship width clears the centre bullet. Use that lateral
+/// offset of a side bullet as the centre of the switching band.
+const DODGE_ROOM: f64 = 2.0 * TARGET_RADIUS;
+// Keep the current mode within 10% of that offset to avoid toggling on range jitter.
+const MULTIFIRE_ON: f64 = 1.1 * DODGE_ROOM;
+const MULTIFIRE_OFF: f64 = 0.9 * DODGE_ROOM;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Multifire {
+    on: bool,
+    spread: f64,
+    cost: f64,
+}
+
+impl Multifire {
+    pub fn available(ship: &oss_sim::Ship, s: &oss_sim::ShipSettings) -> Option<Self> {
+        if !ship.has(oss_sim::cap::MULTIFIRE) || ship.guns == 0 || s.multi_fire_angle == 0 {
+            return None;
+        }
+        let shot = Fired::Bullet {
+            level: ship.guns - 1,
+            multifire: true,
+        };
+        Some(Self {
+            on: ship.multifire,
+            spread: (f64::from(s.multi_fire_angle) / 111.0).to_radians(),
+            cost: f64::from(fire_cost(s, shot)) / 1000.0,
+        })
+    }
+
+    pub fn toggle(self, dist: f64) -> bool {
+        let offset = dist * self.spread.sin();
+        if self.on {
+            offset < MULTIFIRE_OFF
+        } else {
+            offset > MULTIFIRE_ON
+        }
+    }
 }
 
 /// The weapons of the bot's ship, read from the arena's settings.
@@ -185,6 +227,7 @@ impl Arms {
         let gun = (guns > 0).then(|| {
             let level = guns - 1;
             Weapon {
+                spread: 0.0,
                 speed: f64::from(s.bullet_speed) / 10.0,
                 life_s: f64::from(a.bullet_alive_time) / 100.0,
                 cost: points(Fired::Bullet {
@@ -201,6 +244,7 @@ impl Arms {
         let bomb = (bombs > 0).then(|| {
             let level = bombs - 1;
             Weapon {
+                spread: 0.0,
                 speed: f64::from(s.bomb_speed) / 10.0,
                 life_s: f64::from(a.bomb_alive_time) / 100.0,
                 cost: points(Fired::Bomb { level }),
@@ -247,9 +291,18 @@ pub fn holding(direction: u8) -> f64 {
 }
 
 /// A unit vector along `direction` (0 is up, clockwise; y grows down).
-fn unit(direction: u8) -> (f64, f64) {
+fn best_ray(w: &Weapon, direction: u8, trace: impl Fn((f64, f64)) -> (Chance, u8)) -> (Chance, u8) {
     let t = f64::from(direction) / HEADINGS * std::f64::consts::TAU;
-    (t.sin(), -t.cos())
+    let mut best = trace((t.sin(), -t.cos()));
+    if w.spread > 0.0 {
+        for side in [t - w.spread, t + w.spread] {
+            let shot = trace((side.sin(), -side.cos()));
+            if shot.0.chance > best.0.chance {
+                best = shot;
+            }
+        }
+    }
+    best
 }
 
 /// Where the bot predicts `e` will be `t` seconds from now, relative to
@@ -323,7 +376,10 @@ pub fn lead_heading(me: &Me, e: &Other, w: &Weapon, knobs: &AimKnobs) -> Option<
 
 /// A shot with `w` along `direction`, now, at `e`, as the bot predicts it.
 pub fn chance(me: &Me, e: &Other, w: &Weapon, direction: u8, knobs: &AimKnobs) -> Chance {
-    let u = unit(direction);
+    best_ray(w, direction, |u| (along(me, e, w, u, knobs), 0)).0
+}
+
+fn along(me: &Me, e: &Other, w: &Weapon, u: (f64, f64), knobs: &AimKnobs) -> Chance {
     // How far the shot is from the target at time t (the shot carries the
     // bot's velocity, which `predict` already takes off).
     let dist2 = |t: f64| {
@@ -388,7 +444,22 @@ pub fn traced(
     bounces: u8,
     horizon_s: f64,
 ) -> (Chance, u8) {
-    let u = unit(direction);
+    best_ray(w, direction, |u| {
+        trace_ray(map, me, e, w, u, knobs, bounces, horizon_s)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn trace_ray(
+    map: &TileMap,
+    me: &Me,
+    e: &Other,
+    w: &Weapon,
+    u: (f64, f64),
+    knobs: &AimKnobs,
+    bounces: u8,
+    horizon_s: f64,
+) -> (Chance, u8) {
     let (mut x, mut y) = (me.x, me.y);
     let (mut vx, mut vy) = (w.speed * u.0 + me.vx, w.speed * u.1 + me.vy);
     // Steps short enough not to pass through a tile.
@@ -468,6 +539,7 @@ pub struct Firing {
     pub heading: Option<f64>,
     pub gun: bool,
     pub bomb: bool,
+    pub toggle_multifire: bool,
 }
 
 /// Aims at `e` and decides what to fire. `error` is this shot's aim error
@@ -483,6 +555,29 @@ pub fn fire(
     map: Option<&TileMap>,
 ) -> Firing {
     let dist = (e.x - me.x).hypot(e.y - me.y);
+    let mut arms = *arms;
+    let mut toggle = false;
+    if let (Some(m), Some(gun)) = (me.multifire, &mut arms.gun) {
+        toggle = m.toggle(dist);
+        if m.on != toggle {
+            gun.cost = m.cost;
+            gun.spread = m.spread;
+        }
+    }
+    let mut firing = choose_fire(me, e, &arms, knobs, error, map, dist);
+    firing.toggle_multifire = toggle;
+    firing
+}
+
+fn choose_fire(
+    me: &Me,
+    e: &Other,
+    arms: &Arms,
+    knobs: &AimKnobs,
+    error: f64,
+    map: Option<&TileMap>,
+    dist: f64,
+) -> Firing {
     let bomb = arms
         .bomb
         .filter(|b| knobs.weapons != Weapons::Gun && dist > b.blast + BOMB_SAFE);
@@ -669,6 +764,7 @@ mod tests {
             burner_speed: 0.0,
             thrust: 0.0,
             radius: 14,
+            multifire: None,
         }
     }
 
@@ -687,6 +783,7 @@ mod tests {
 
     fn gun() -> Weapon {
         Weapon {
+            spread: 0.0,
             speed: 500.0,
             life_s: 2.0,
             cost: 20.0,
@@ -769,6 +866,7 @@ mod tests {
         let arms = Arms {
             gun: Some(gun()),
             bomb: Some(Weapon {
+                spread: 0.0,
                 speed: 400.0,
                 life_s: 2.0,
                 cost: 100.0,
@@ -801,6 +899,7 @@ mod tests {
         assert_eq!(
             fire(&facing, &e, &arms, &guns, 0.0, None),
             Firing {
+                toggle_multifire: false,
                 heading: Some(holding(0)),
                 gun: true,
                 bomb: false
@@ -936,5 +1035,40 @@ mod tests {
         assert!(!fire(&facing, &e, &plain, &k, 0.0, Some(&map)).gun);
         let none = AimKnobs { bounces: 0, ..k };
         assert!(!fire(&facing, &e, &bouncing, &none, 0.0, Some(&map)).gun);
+    }
+
+    #[test]
+    fn multifire_holds_its_state_when_range_jitters() {
+        let mut m = Multifire {
+            on: false,
+            spread: 5.0_f64.to_radians(),
+            cost: 1.0,
+        };
+        let range = DODGE_ROOM / m.spread.sin();
+        for factor in [1.2, 0.8] {
+            assert!(m.toggle(factor * range));
+            m.on = !m.on;
+            for jitter in [0.98, 1.02, 0.98, 1.02] {
+                assert!(!m.toggle(jitter * range));
+            }
+        }
+    }
+
+    #[test]
+    fn items_count_a_side_shot_that_the_centre_misses() {
+        let mut w = oss_sim::World::new(TileMap::empty(), ArenaSettings::sandbox(), 1);
+        w.add_ship(1, 0, 0);
+        w.ships[0].caps &= !oss_sim::cap::MULTIFIRE;
+        w.ships[0].rotation = 0;
+        let arms = Arms::new(&w.settings, 0, 1, 0);
+        let shoots = |w: &oss_sim::World| {
+            let me = Me::in_world(w, 0, 0);
+            let e = target(me.x + 28.0, me.y - 400.0, 0.0, 0.0);
+            fire(&me, &e, &arms, &AimKnobs::default(), 0.0, None).gun
+        };
+        assert!(!shoots(&w));
+        w.ships[0].caps |= oss_sim::cap::MULTIFIRE;
+        w.ships[0].multifire = true;
+        assert!(shoots(&w));
     }
 }

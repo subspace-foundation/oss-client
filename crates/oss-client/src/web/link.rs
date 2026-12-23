@@ -28,6 +28,12 @@ extern "C" {
     #[wasm_bindgen(method, getter, js_name = boundPort)]
     fn bound_port(this: &Link) -> u16;
 
+    /// The largest datagram this session carries each way: 1152, or the
+    /// gateway's own limit or the browser's when smaller (0 until the gateway
+    /// has said its port).
+    #[wasm_bindgen(method, getter, js_name = maxDatagram)]
+    fn max_datagram(this: &Link) -> u16;
+
     /// Why the session failed, once it has.
     #[wasm_bindgen(method, getter)]
     fn error(this: &Link) -> Option<String>;
@@ -78,10 +84,24 @@ impl DatagramLink for WebLink {
         Ok(())
     }
 
+    fn failure(&self) -> io::Result<()> {
+        match self.link.error() {
+            Some(error) => Err(io::Error::other(error)),
+            None => Ok(()),
+        }
+    }
+
     fn endpoint(&self) -> Option<(u32, u16)> {
         match self.link.bound_port() {
             0 => None,
             port => Some((self.link.server_ip(), port)),
+        }
+    }
+
+    fn max_datagram(&self) -> Option<u16> {
+        match self.link.max_datagram() {
+            0 => None,
+            n => Some(n),
         }
     }
 

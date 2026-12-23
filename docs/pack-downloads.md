@@ -18,9 +18,9 @@ Seconds from `PACK_WANT` to the checked archive:
 | **Desktop**: `max_datagram` granted, 1200 B, 64 in flight | 40 ms | 0.8 | 2.0 | 3.2 |
 | | 100 ms | 1.7 | 4.4 | 7.1 |
 | | 200 ms | 3.2 | 8.3 | 13.2 |
-| **Browser**: `max_datagram` granted, 1024 B, 64 in flight | 40 ms | 1.0 | 2.4 | 3.8 |
-| | 100 ms | 2.2 | 5.2 | 8.4 |
-| | 200 ms | 4.1 | 9.9 | 15.8 |
+| **Browser**: `max_datagram` granted, 1152 B, 64 in flight | 40 ms | 0.9 | 2.2 | 3.4 |
+| | 100 ms | 2.0 | 4.7 | 7.4 |
+| | 200 ms | 3.7 | 8.7 | 13.9 |
 | **Classic**: no `max_datagram`, 512 B, 24 in flight | 40 ms | 5.7 | 14.2 | 23.0 |
 | | 100 ms | 12.0 | 30.0 | 48.2 |
 | | 200 ms | 22.5 | 56.1 | 89.8 |
@@ -30,8 +30,19 @@ The rate depends almost entirely on the window and the round trip. The desktop c
 ## What the datagram size is in each case
 
 - **Desktop** (oss-client, oss-bot): the session offers `max_datagram` 1200 (`MAX_DATAGRAM_OFFER`). A zone that leaves `Extensions:MaxDatagram` at its default grants it, and sends with 1200-byte datagrams, 1168-byte slices and 64 reliables in flight.
-- **Browser**: the game offers no more than its WebTransport gateway carries: 1024 bytes (`WEB_MAX_DATAGRAM`, oss-net's `relay::MAX_DATAGRAM`). It always offers it, so a zone that grants `max_datagram` at all grants the browser 1024. The browser therefore always gets the larger window, but slices about 15% smaller than the desktop's.
-  - The browser rows were measured natively, with the zone's `MaxDatagram` set to 1024. That is exactly the grant a browser session gets.
+- **Browser**: the game offers the smallest of three limits:
+  - 1152 bytes (`WEB_MAX_DATAGRAM`);
+  - the gateway's own limit;
+  - the browser's own WebTransport datagram limit (`datagrams.maxDatagramSize`, read once the session is ready; Chrome reports 1211).
+
+  The gateway's limit depends on what its first message says:
+  - A gateway that states its limit (an 8-byte endpoint record) is taken at its word.
+  - One that doesn't (the 6-byte record every earlier gateway sends) is taken to carry 1024.
+  - Below 512 the page refuses the connection and says why.
+
+  So a zone that grants `max_datagram` at all grants the browser 1152 behind a gateway that says it carries 1152, and 1024 behind one that says nothing. Either way the browser gets the larger window, with slices about 4% (1152) or 15% (1024) smaller than the desktop's.
+  - The browser rows were remeasured on 17 December 2026 (oss-client #387, with oss-server 66fdd8a and oss-core 9f62468), natively, with the zone's `MaxDatagram` set to 1152. That is exactly the grant a browser session gets. At 1024, the earlier limit, 2.5 MiB at 100 ms took 5.2 s; at 1152 it takes 4.7 s.
+  - Through a 1280-byte path that drops what doesn't fit, 2.5 MiB at 100 ms still takes 4.6 s: a 1152-byte datagram is 1180 bytes on the wire in IPv4.
   - They don't include the browser's own path: WebTransport to the gateway, the gateway's UDP hop, and the wasm build. On one machine that adds very little, but these rows are the transport's speed, not a browser measured end to end.
   - A browser run needs oss-server's test-zone kit, whose gateway installs `aioquic` from PyPI, and a headless Chrome with WebTransport. That run hasn't been done.
 - **Classic**: a zone with `MaxDatagram = 0`, or a client that doesn't offer `max_datagram` (Continuum, `--no-extensions`), gets the core protocol's 512-byte datagrams with 24 in flight. That is about 7 times slower.
@@ -39,11 +50,18 @@ The rate depends almost entirely on the window and the round trip. The desktop c
 ## What this means for the recommended pack size
 
 The design (subspace-extensions#173) worked these out at 1400-byte datagrams, about 87 KB per round trip, and recommended at most 2.5 MiB for a required pack or a mode's HUD: "about 3 s at 100 ms". Measured:
-- 2.5 MiB at 100 ms takes **4.4 s on the desktop and 5.2 s in the browser**, not 3 s.
+- 2.5 MiB at 100 ms takes **4.4 s on the desktop and 4.7 s in the browser**, not 3 s.
 - The zone grants 1200 bytes, not 1400: the client offers 1200.
-- The browser gets 1024.
+- The browser gets 1152 behind a gateway that says it carries 1152 (1024 behind one that says nothing), or its own datagram limit if smaller.
 
-To stay near 3 s at 100 ms, a required pack would need to be about **1.7 MiB on the desktop and 1.4 MiB in the browser**. Offering 1400 on the desktop was measured as a way to close some of the gap, and ruled out (next section). The browser gateway's limit is a separate decision.
+To stay near 3 s at 100 ms, a required pack would need to be about **1.7 MiB on the desktop and 1.6 MiB in the browser**. Offering 1400 on the desktop was measured as a way to close some of the gap, and ruled out (next section). The browser's limit was raised from 1024 to 1152 (oss-client #387): the most the test-zone gateway carries with a margin under its QUIC packets.
+
+## When the zone doesn't answer
+
+The session gives up on a `PACK_WANT` (extension-packet 0.14.0, "A `PACK_WANT` with no answer"):
+- **After 60 s with no answer and no progress** (`PACK_WANT_QUIET_MS`). Each slice of any sized transfer from the zone, a pack or the map, restarts the 60 s. So a pack that is still arriving, or queued behind another transfer, is never given up on.
+- **After 10 minutes with no answer at all** (`PACK_WANT_LIMIT_MS`), whatever else arrives. The slowest case above, 4 MiB over a classic connection at 200 ms, takes about 90 s.
+- **What follows:** the pack stays off, and the player sees "Pack … is off: The zone did not answer …". The pack isn't asked for again in that session; the next session asks again.
 
 ## Why the desktop offers 1200, not 1400
 

@@ -372,6 +372,7 @@ mod tests {
             burner_speed: 0.0,
             thrust: 0.0,
             radius: 14,
+            multifire: None,
         }
     }
 

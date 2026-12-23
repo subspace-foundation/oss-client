@@ -6,8 +6,9 @@
 #   for each datagram mode (large: the zone grants max_datagram, 1200 B, as it
 #   does a desktop client by default; max: MaxDatagram = 1400, the most the
 #   spec allows, so the zone grants whatever the client offers; browser:
-#   MaxDatagram = 1024, what the browser client is granted, since it offers no
-#   more than its WebTransport gateway carries; classic: MaxDatagram = 0, the
+#   MaxDatagram = 1152, what the browser client is granted where the browser
+#   carries that much, since it offers no more than its WebTransport gateway
+#   carries; classic: MaxDatagram = 0, the
 #   512-byte datagrams a session without max_datagram gets), each pack size
 #   and each round trip, one oss-bot with an
 #   empty pack cache logs in to a zone that offers that one pack, and the
@@ -187,7 +188,7 @@ for mode in $modes; do
 	case $mode in
 	large) ceiling='' ;;
 	max) ceiling=1400 ;;
-	browser) ceiling=1024 ;;
+	browser) ceiling=1152 ;;
 	classic) ceiling=0 ;;
 	*) fail "unknown mode $mode (large, max, browser or classic)" ;;
 	esac

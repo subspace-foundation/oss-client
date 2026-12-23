@@ -11,7 +11,7 @@
 
 use oss_session::look::{self, Kind, Setting, Toml, Value};
 
-use super::pack_list::{MARKER_GAP, first_shown, marker_x};
+use super::pack_list::{MARKER_GAP, PackWindow, first_shown, marker_x};
 use super::view::{Canvas, color};
 use crate::gfx::Renderer;
 
@@ -215,9 +215,9 @@ impl LookPage {
         });
         let keys = if teams {
             out.push((color::WHITE, cut(PRESET_KEYS, width)));
-            "Up/Down pick  1-4 preset  Del zone's  R reset all  Esc back"
+            "Up/Down pick  1-4 preset  Del restore default  R reset all  Esc back"
         } else {
-            "Up/Down pick  Left/Right change  Del zone's  R reset all  Esc back"
+            "Up/Down pick  Left/Right change  Del restore default  R reset all  Esc back"
         };
         out.push((color::WHITE, cut(keys, width)));
         out
@@ -398,33 +398,27 @@ fn step(s: &Setting, v: &Value, dir: i64) -> Option<Toml> {
 }
 
 /// Draws the page over the game, as the Packs list is.
-pub fn draw(c: &Canvas, r: &mut Renderer, page: &LookPage, items: &[Item]) {
-    let width = columns(c.view_w);
-    c.rect(
-        r,
-        8.0,
-        8.0,
-        c.view_w - 16.0,
-        c.view_h - 16.0,
-        [0.0, 0.0, 0.0, 0.9],
-    );
+pub fn draw(c: &Canvas, r: &mut Renderer, window: PackWindow, page: &LookPage, items: &[Item]) {
+    let PackWindow { x, y, w, h } = window;
+    let width = columns(w);
+    let left = x + 16.0;
     let title = format!("Look: {} (* is yours; Esc back)", page.pack_name);
-    c.text(r, 16.0, 16.0, color::YELLOW, &cut(&title, width));
-    let mut y = TOP;
+    c.text(r, left, y + 16.0, color::YELLOW, &cut(&title, width));
+    let mut y = window.y + TOP;
     if items.is_empty() {
         c.text(
             r,
-            16.0,
+            left,
             y,
             color::WHITE,
             &cut("This pack has nothing you can change.", width),
         );
     }
-    let win = page.window(items.len(), c.view_w, c.view_h);
+    let win = page.window(items.len(), w, h);
     let lines = page.lines(items, win.width);
     for line in lines.iter().skip(win.first).take(win.shown) {
-        c.text(r, 16.0, y, line.colour, &line.text);
-        let mut x = 16.0 + (line.text.chars().count() as f32 + 1.0) * 8.0;
+        c.text(r, left, y, line.colour, &line.text);
+        let mut x = left + (line.text.chars().count() as f32 + 1.0) * 8.0;
         for s in &line.swatches {
             c.rect(r, x, y, 10.0, 10.0, [1.0, 1.0, 1.0, 0.6]);
             c.rect(r, x + 1.0, y + 1.0, 8.0, 8.0, *s);
@@ -433,26 +427,17 @@ pub fn draw(c: &Canvas, r: &mut Renderer, page: &LookPage, items: &[Item]) {
         y += LINE_H;
     }
     if win.up {
-        c.text(r, marker_x(c.view_w), TOP, color::WHITE, "^");
+        c.text(r, x + marker_x(w), window.y + TOP, color::WHITE, "^");
     }
     if win.down {
-        let last = TOP + (win.shown - 1) as f32 * LINE_H;
-        c.text(r, marker_x(c.view_w), last, color::WHITE, "v");
+        let last = window.y + TOP + (win.shown - 1) as f32 * LINE_H;
+        c.text(r, x + marker_x(w), last, color::WHITE, "v");
     }
-    // The foot, on an opaque strip to the window's edges, so the chat under
-    // it does not show.
     let foot = page.foot(items, width);
-    let top = c.view_h - 16.0 - foot.len() as f32 * 12.0;
-    c.rect(
-        r,
-        0.0,
-        top - 4.0,
-        c.view_w,
-        c.view_h - top + 4.0,
-        [0.0, 0.0, 0.0, 1.0],
-    );
+    let top = window.y + h - 16.0 - foot.len() as f32 * 12.0;
+    c.separator(r, x + 12.0, top - 4.0, w - 24.0);
     for (i, (colour, text)) in foot.iter().enumerate() {
-        c.text(r, 16.0, top + i as f32 * 12.0, *colour, text);
+        c.text(r, left, top + i as f32 * 12.0, *colour, text);
     }
 }
 

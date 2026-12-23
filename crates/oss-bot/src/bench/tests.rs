@@ -457,3 +457,59 @@ fn a_patrol_does_not_grind_on_walls() {
         );
     }
 }
+
+#[test]
+fn svs_damage_is_in_energy_points_after_decoding() {
+    let settings = conf::load(include_str!("svs.conf")).unwrap().settings;
+    assert_eq!(settings.bullet_damage_level, 200);
+    assert_eq!(settings.bullet_damage_upgrade, 100);
+    assert_eq!(settings.bomb_damage_level, 750);
+}
+
+#[test]
+#[ignore = "runs 180 one-minute fights"]
+fn svs_ship_comparison() {
+    let settings = conf::load(include_str!("svs.conf")).unwrap().settings;
+    for ship in [1, 2, 5] {
+        for map in ["open", "pillars", "corridors"] {
+            let a = Arena::built(map, settings.clone()).unwrap();
+            for target in ["jink", "probe:stationary"] {
+                let p = pilots(&[&format!("brain,skill=normal,ship={ship}"), target]);
+                let r = run(&a, &p, Net::default(), 60, 1, 10);
+                let m = &r.pilots[0].1;
+                println!(
+                    "ship {ship} {map} {target}: {} kills, {} walls",
+                    m.kills, m.wall_hits
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn wall_hits_by_mode_add_up_across_fights() {
+    let p = pilots(&["brain", "jink"]);
+    let r = run(&arena("bounce"), &p, Net::default(), 30, 3, 2);
+    assert!(
+        r.pilots.iter().any(|(_, m)| m.wall_hits > 0),
+        "someone hits a wall"
+    );
+    for (_, m) in r.pilots {
+        assert_eq!(m.wall_hits, m.walls_by_mode.iter().sum::<u32>());
+    }
+}
+
+#[test]
+fn a_wall_hit_counts_by_what_the_ship_was_doing() {
+    let keys = |forward, backward| ShipInput {
+        forward,
+        backward,
+        ..Default::default()
+    };
+    // Dodging comes first, then reverse (braking counts), forward, drift.
+    assert_eq!(super::wall_mode(true, &keys(true, false)), 0);
+    assert_eq!(super::wall_mode(false, &keys(false, true)), 1);
+    assert_eq!(super::wall_mode(false, &keys(true, true)), 1);
+    assert_eq!(super::wall_mode(false, &keys(true, false)), 2);
+    assert_eq!(super::wall_mode(false, &keys(false, false)), 3);
+}
