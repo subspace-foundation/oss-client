@@ -11,6 +11,10 @@ yanked = "deny"
 # Vulnerabilities fail at any depth; "unmaintained" only for crates we depend on
 # directly (transitive ones are tracked in the decisions notes instead).
 unmaintained = "workspace"
+# "unsound" fails at any depth too: an unsound Luau VM (luau0-src, which mlua
+# builds) is how a hostile zone could get out of the sandbox, and it is only a
+# transitive dependency. Keep it "all" (CONTRIBUTING.md, "Security").
+unsound = "all"
 
 [sources]
 unknown-registry = "deny"
