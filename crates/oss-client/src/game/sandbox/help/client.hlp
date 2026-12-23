@@ -7,6 +7,7 @@
 %Y ?ignore [name] %WHide or show a player's chat (ticked one)
 %Y ?kill          %WKill notices: chat, mid-screen or none
 %Y ?news          %WThe zone's news
+%Y ?hud           %WMove or hide parts of the HUD (shows how)
 %Y ?quit          %WBack to the login screen
 %pOn the menu (Esc)
 %Y A              %WThe arena list: PgUp, PgDn and Enter
