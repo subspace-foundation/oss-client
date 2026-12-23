@@ -140,6 +140,8 @@ impl Scene {
 pub const HANDLE: i32 = 6;
 /// The smallest a drag makes a part; the slot's own range then applies.
 const MIN_SIDE: i32 = 8;
+/// How far, in HUD units, the pointer goes before a press becomes a drag.
+const DRAG_START: i32 = 3;
 
 fn handle(r: &Rect) -> Rect {
     Rect::new(r.x + r.w - HANDLE, r.y + r.h - HANDLE, HANDLE, HANDLE)
@@ -183,7 +185,7 @@ fn size_pin(pin: &mut Pin, kind: Kind, r: Rect, chat_line: i32) {
     let z = &mut pin.size;
     match kind {
         Kind::Slot(Slot::EnergyBar) => z.half = Some(r.w / 2),
-        Kind::Slot(Slot::Radar) => z.side = Some(r.w.max(r.h)),
+        Kind::Slot(Slot::Radar) => z.side = Some(r.w),
         Kind::Slot(Slot::Chat) => {
             z.lines = Some(((r.h + chat_line / 2) / chat_line).max(1));
             z.width = Some(r.w);
@@ -309,7 +311,9 @@ impl Editor {
         let dx = (at.0 - d.from.0).round() as i32;
         let dy = (at.1 - d.from.1).round() as i32;
         if !d.moved {
-            if dx == 0 && dy == 0 {
+            // A click's jitter is not a drag: nothing moves, pins or snaps
+            // until the pointer has gone a few units.
+            if dx.abs().max(dy.abs()) < DRAG_START {
                 return;
             }
             if let Some(drag) = self.drag.as_mut() {
@@ -322,7 +326,26 @@ impl Editor {
             .filter(|p| p.key != d.key && p.shown)
             .map(|p| p.rect)
             .collect();
-        let (rect, guides) = if d.resize {
+        let square = part.kind == Kind::Slot(Slot::Radar);
+        let (rect, guides) = if d.resize && square {
+            // The radar is square: its side follows the axis dragged further,
+            // in or out, and only that axis's edge snaps, so the snapped edge
+            // stays flush and the other one follows it.
+            let across = dx.abs() >= dy.abs();
+            let side = (d.rect.w + if across { dx } else { dy }).max(MIN_SIDE);
+            let raw = Rect::new(d.rect.x, d.rect.y, side, side);
+            if free {
+                (raw, Vec::new())
+            } else {
+                let (snapped, guides) = snap::snap_resize(raw, &others, scene.screen);
+                let side = if across { snapped.w } else { snapped.h };
+                let guides = guides
+                    .into_iter()
+                    .filter(|g| matches!(g, Guide::Vertical(_)) == across)
+                    .collect();
+                (Rect::new(d.rect.x, d.rect.y, side, side), guides)
+            }
+        } else if d.resize {
             let raw = Rect::new(
                 d.rect.x,
                 d.rect.y,
@@ -732,6 +755,46 @@ mod tests {
             assert_eq!(scene(&e), before, "nothing moved");
         }
         assert_eq!(e.picked.as_deref(), Some("energy_bar"));
+    }
+
+    /// A click's jitter, under three units, is not a drag: the part stays
+    /// where it is, unpinned, even next to an edge a snap would pull it to.
+    /// Three units on, it moves with the pointer, and doesn't jump.
+    #[test]
+    fn click_jitter_moves_nothing() {
+        let mut e = Editor::new(&BTreeMap::new());
+        let s = scene(&e);
+        let before = s.clone();
+        e.press(&s, (580.0, 420.0));
+        e.drag_to(&s, (582.0, 418.0), false);
+        e.drag_to(&s, (578.4, 421.0), false);
+        assert!(e.pins().is_empty(), "nothing pinned");
+        assert_eq!(scene(&e), before, "nothing moved");
+        assert!(e.guides.is_empty());
+        e.drag_to(&s, (560.0, 380.0), true);
+        e.release();
+        assert_eq!(rect_of(&e, Slot::Radar), Rect::new(500, 320, 114, 114));
+    }
+
+    /// The radar's side follows the axis dragged further: in along x alone
+    /// it shrinks, though its height was not pulled; down along y it grows
+    /// to the screen's bottom edge and snaps flush there, the width
+    /// following, with only that guide shown.
+    #[test]
+    fn the_radar_resizes_along_the_axis_dragged() {
+        let mut e = Editor::new(&BTreeMap::new());
+        let s = scene(&e);
+        e.pick("radar");
+        e.press(&s, (631.0, 471.0));
+        e.drag_to(&s, (601.0, 469.0), false);
+        e.release();
+        assert_eq!(rect_of(&e, Slot::Radar), Rect::new(520, 360, 84, 84));
+        let s = scene(&e);
+        e.press(&s, (601.0, 441.0));
+        e.drag_to(&s, (602.0, 474.0), false);
+        assert_eq!(e.guides, [Guide::Horizontal(480)]);
+        e.release();
+        assert_eq!(rect_of(&e, Slot::Radar), Rect::new(520, 360, 120, 120));
     }
 
     /// T turns the items and not the energy bar, H hides and shows, R puts a

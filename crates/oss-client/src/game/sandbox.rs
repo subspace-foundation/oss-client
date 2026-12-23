@@ -29,7 +29,7 @@ use super::banner_seq::{self, Place};
 use super::chat::{self, ChatContext, ChatLog, ChatPlayer, Line, Message};
 use super::flags::{Flags, Toucher};
 use super::hud::{self, RadarCache};
-use super::input::{Action, InputState, Stroke};
+use super::input::{Action, InputState, PadButton, Stroke};
 use super::lvz::{Lvz, ScreenRefs};
 use super::online::Online;
 use super::pack_list::PackList;
@@ -1556,6 +1556,17 @@ impl Sandbox {
             edges.retain(|e| *e != Action::Menu);
         }
         let strokes = self.route_pack_keys(strokes);
+        // The pad's Start or B puts the HUD menu or its editor away, as Esc
+        // does, so a player with only a pad is never stuck in them.
+        let pads = input.take_pad_presses();
+        if self.hud_edit.open()
+            && pads
+                .iter()
+                .any(|b| matches!(b, PadButton::Start | PadButton::East))
+        {
+            self.hud_edit_input(&[Stroke::press(KeyCode::Escape)], false);
+            edges.clear();
+        }
         self.ui_input(&mut edges, &strokes, mods);
         for key in std::mem::take(&mut self.keys_taken) {
             input.take_key(key);
@@ -5412,7 +5423,6 @@ mod hidden_tests {
     /// up; put away, the same held button does.
     #[test]
     fn the_pad_flies_nothing_under_the_hud_menu() {
-        use crate::game::input::PadButton;
         let speed = |s: &Sandbox| s.me().vel.to_wire().length();
         let mut input = InputState::default();
         input.pad_button(PadButton::DPadUp, true);
@@ -5424,6 +5434,27 @@ mod hidden_tests {
         s.hud_edit = Default::default();
         s.update_at(&mut input, t0 + Duration::from_millis(400));
         assert!(speed(&s) > before, "thrust once it is put away");
+    }
+
+    /// A player with only a pad gets out of the HUD menu and its editor:
+    /// B cancels the editor, and Start closes the menu, without opening the
+    /// game's Esc menu.
+    #[test]
+    fn the_pad_puts_the_hud_menu_away() {
+        let (mut s, t0) = flying((8192, 5000), (0, 0));
+        let mut input = InputState::default();
+        s.open_hud_menu();
+        s.open_hud_editor(None);
+        input.pad_button(PadButton::East, true);
+        s.update_at(&mut input, t0 + Duration::from_millis(50));
+        assert!(!s.hud_edit.editing(), "B cancels the editor");
+        assert!(!s.hud_edit.open());
+        input.pad_button(PadButton::East, false);
+        s.open_hud_menu();
+        input.pad_button(PadButton::Start, true);
+        s.update_at(&mut input, t0 + Duration::from_millis(100));
+        assert!(!s.hud_edit.open(), "Start closes the menu");
+        assert!(!s.menu, "and doesn't open the Esc menu");
     }
 
     /// A remote ship 8, alive at (8000, 5000), in a sandbox flying ship 0.

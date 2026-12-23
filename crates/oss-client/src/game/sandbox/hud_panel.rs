@@ -1,5 +1,5 @@
 //! The player's side of the HUD slots (lua-client-api, "The player's side"):
-//! the HUD menu, the layout editor in the game, and the reset key.
+//! the HUD menu, the layout editor in the game, and the reset.
 //!
 //! - **The HUD menu**, from the Esc menu (H) or `?hud`: who draws each part,
 //!   "Let packs change my HUD", Edit layout and Reset to classic. A click on
@@ -7,12 +7,13 @@
 //! - **The layout editor** ([`crate::game::hud::editor`]) edits a copy of the
 //!   pins, which the HUD is laid out from while it is up; Enter keeps the
 //!   copy, Esc throws it away.
-//! - **The reset key** (`hud_reset`, Ctrl+Home) clears every pin, the HUD
-//!   menu's Reset to classic, and the same key within 10 seconds puts them
-//!   back.
+//! - **The reset** (the menu's R, `?hud reset`, or `hud_reset` once the
+//!   player binds a key to it; it has none by default, as Ctrl is the gun)
+//!   clears every pin, and the same again within 10 seconds puts them back.
 //!
-//! While the menu or the editor is up they are drawn over every pack, and no
-//! pack gets a key, a click or the wheel.
+//! While the menu or the editor is up they are drawn over every pack, no
+//! pack gets a key, a click or the wheel, and the gamepad flies nothing;
+//! the pad's Start or B (East) closes them.
 
 use std::collections::BTreeMap;
 
@@ -45,6 +46,11 @@ pub struct HudEdit {
 }
 
 impl HudEdit {
+    /// Whether the layout editor is up.
+    pub fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
     /// Whether the menu or the editor is up.
     pub fn open(&self) -> bool {
         self.menu.is_some() || self.editor.is_some()
@@ -90,7 +96,7 @@ impl Sandbox {
     }
 
     /// The layout editor, on the player's pins, with `pick` picked.
-    fn open_hud_editor(&mut self, pick: Option<&str>) {
+    pub(super) fn open_hud_editor(&mut self, pick: Option<&str>) {
         let mut editor = Editor::new(&self.hud.pins);
         if let Some(key) = pick {
             editor.pick(key);

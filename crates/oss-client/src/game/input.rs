@@ -798,6 +798,9 @@ pub struct InputState {
     pub pad_bindings: PadBindings,
     /// Gamepad buttons held.
     pad_held: HashSet<PadButton>,
+    /// Gamepad buttons pressed since [`InputState::take_pad_presses`], for
+    /// screens that answer to the pad's buttons themselves.
+    pad_presses: Vec<PadButton>,
     held: HashSet<KeyCode>,
     /// Actions whose key went down since the last tick (edge-triggered actions).
     edges: Vec<Action>,
@@ -840,6 +843,7 @@ impl InputState {
             bindings,
             pad_bindings: PadBindings::default(),
             pad_held: HashSet::new(),
+            pad_presses: Vec::new(),
             held: HashSet::new(),
             edges: Vec::new(),
             strokes: Vec::new(),
@@ -1126,9 +1130,15 @@ impl InputState {
         if down && !was {
             let actions: Vec<Action> = self.pad_bindings.actions(b).collect();
             self.edges.extend(actions);
+            self.pad_presses.push(b);
             return Some(b);
         }
         None
+    }
+
+    /// The gamepad buttons pressed since the last call, in order.
+    pub fn take_pad_presses(&mut self) -> Vec<PadButton> {
+        std::mem::take(&mut self.pad_presses)
     }
 
     /// Replaces the gamepad button table.
