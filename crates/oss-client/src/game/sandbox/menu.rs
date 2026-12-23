@@ -1366,6 +1366,31 @@ mod tests {
         assert!(s.banner_editor.is_none(), "Esc closes it");
         assert!(!s.menu, "and doesn't open the menu");
 
+        // The pointer, as the app hands it over each frame: a left press
+        // and drag paints a stroke until let go, the right button erases.
+        let (mut s, mut input) = menu_up();
+        s.art.banner_palette = Some(Box::new([[0u8; 3]; 256]));
+        tap_char(&mut s, &mut input, KeyCode::KeyB, 'b');
+        let grid = s.banner_editor.as_ref().unwrap().layout().grid;
+        let cell = |col: f32| (grid.x + col * 16.0 + 8.0, grid.y + 8.0);
+        let row =
+            |s: &Sandbox| s.banner_editor.as_ref().unwrap().sequence().frames[0][..6].to_vec();
+        let (x, y) = cell(0.0);
+        assert_eq!(s.click(x, y), None);
+        s.pointer(Some(cell(4.0)), false);
+        s.pointer(Some(cell(4.0)), true);
+        s.pointer(Some(cell(5.0)), false);
+        assert_eq!(
+            row(&s),
+            [1, 1, 1, 1, 1, 0],
+            "painted to where it was let go"
+        );
+        s.right_button(Some(cell(1.0)), true, false);
+        s.pointer(Some(cell(2.0)), false);
+        s.right_button(Some(cell(2.0)), false, true);
+        s.pointer(Some(cell(3.0)), false);
+        assert_eq!(row(&s), [1, 0, 0, 1, 1, 0], "erased while held");
+
         let (mut s, mut input) = menu_up();
         s.art.banner_palette = None;
         input.press(Stroke::press(KeyCode::KeyB).typing('b'));
@@ -1461,6 +1486,7 @@ mod tests {
         let (mut s, mut server, dir) = with_session_and_banner();
         let mut input = InputState::default();
         s.menu = true;
+        s.spectating = true;
         input.press(Stroke::press(KeyCode::KeyB).typing('b'));
         s.update(&mut input);
         input.release(KeyCode::KeyB);

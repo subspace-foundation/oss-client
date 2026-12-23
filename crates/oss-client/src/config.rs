@@ -446,7 +446,8 @@ pub struct Config {
     pub hud: Hud,
     /// `[profile] banner`: the file holding your banner, a 12x8 picture
     /// sent to each arena while you are a spectator there (the only time a
-    /// zone takes one) and again with Esc+B. `None` for none.
+    /// zone takes one) and again with L in the banner editor (Esc+B), whose
+    /// save sets it. `None` for none.
     pub banner: Option<String>,
     /// `[profile] banner_hold`: how long each frame of an animated banner
     /// shows, 10-255 in hundredths of a second.
@@ -826,11 +827,12 @@ impl Config {
         s += &format!(
             "[profile]\n\
              ; Your banner: a 12x8 PNG or BMP, matched to the game's colours, sent to\n\
-             ; each arena you enter and again with Esc+B. Empty for none. A strip of\n\
-             ; up to 16 of them, side by side, is an animated banner.\n\
+             ; each arena you enter. Empty for none. A strip of up to 16 of them, side\n\
+             ; by side, is an animated banner. Esc then B opens the banner editor,\n\
+             ; whose save keeps it here as oss-banner.png.\n\
              banner = {}\n\
              ; How long each frame of an animated banner shows, 10-255 hundredths\n\
-             ; of a second.\n\
+             ; of a second (this, not any hold kept in the file).\n\
              banner_hold = {}\n\n",
             self.banner.as_deref().unwrap_or(""),
             self.banner_hold

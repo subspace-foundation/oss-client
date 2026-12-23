@@ -3,14 +3,22 @@
 //! palette.
 //!
 //! Drawn in the game's box and font, like the arena settings window:
+//! - a row of icon buttons: pencil, eraser, fill and pick colour; undo, redo
+//!   and clear; new, duplicate and delete frame; copy, paste and onion skin.
+//!   Each has a key, shown with what it does while the pointer is over it;
 //! - the picked frame, large, with the previous frame faint beneath it
-//!   (onion skin) where this one is see-through;
+//!   (onion skin) where this one is see-through. The left button uses the
+//!   picked tool and paints as it drags; the right button erases;
 //! - the game's 256 colours (from `tiles.bm2`), index 0 see-through;
 //! - the preview, playing at 1× and 2× as the player list and the player card
 //!   show it;
 //! - the hold, as a slider;
 //! - a slot for every frame, up to what the zone allows (16 offline);
-//! - a yellow line of keys that are buttons as well.
+//! - two lines for messages, a short line of the keys no button shows, and
+//!   the Import, Load file, Save and Close buttons.
+//!
+//! Every line of text is cut to the room it has, so nothing
+//! reaches the box's edge at any window size.
 //!
 //! Before it is saved the sequence goes through the creator kit's art rules
 //! ([`check`]): no flashing, and a warning when much of it is the yellow or
@@ -179,6 +187,30 @@ pub fn check(seq: &Sequence, palette: &Palette) -> Result<Option<Finding>, Findi
     }))
 }
 
+/// [`check`] for a zone that shows only the first `max_frames` frames: the
+/// whole sequence, which other zones show, and the cut this zone plays.
+pub fn check_for_zone(
+    seq: &Sequence,
+    palette: &Palette,
+    max_frames: usize,
+) -> Result<Option<Finding>, Finding> {
+    let warning = check(seq, palette)?;
+    if (1..seq.frames.len()).contains(&max_frames) {
+        let cut = Sequence {
+            hold: seq.hold,
+            frames: seq.frames[..max_frames].to_vec(),
+        };
+        check(&cut, palette).map_err(|mut f| {
+            f.text = format!(
+                "This zone shows the first {max_frames} frames, and {}",
+                f.text
+            );
+            f
+        })?;
+    }
+    Ok(warning)
+}
+
 /// Frames from the files named in `list`, in order: each a 12x8 picture, or a
 /// strip of them, matched to the nearest palette colour
 /// ([`banner::frames_from_image`]). Names are split at `;` or a line break,
@@ -216,21 +248,35 @@ const SWATCH: f32 = 8.0;
 const SLOT_PAD: f32 = 2.0;
 /// Room from one frame slot to the next.
 const SLOT_PITCH: f32 = 30.0;
-/// The panel's inside width: the frame, the palette and the side column.
+/// The panel's width.
 const PANEL_W: f32 = 528.0;
+/// Space kept between anything drawn and the panel's sides.
+const PAD: f32 = 8.0;
 /// The side column's width.
-const SIDE_W: f32 = 168.0;
+const SIDE_W: f32 = 160.0;
 /// The hold slider's width.
-const SLIDER_W: f32 = 152.0;
+const SLIDER_W: f32 = 144.0;
 /// A line of text.
 const LINE: f32 = 12.0;
+/// A character of the game's font.
+const CHAR_W: f32 = 8.0;
+/// A tool button, square.
+const BUTTON: f32 = 20.0;
+/// Room from one tool button to the next.
+const BUTTON_PITCH: f32 = 22.0;
+/// The height of a text button at the foot.
+const TEXT_BUTTON_H: f32 = 14.0;
+/// The most changes Ctrl+Z takes back.
+const UNDO_DEPTH: usize = 64;
 
 /// Where everything is, for a view of a given size: what the last frame drew,
 /// so a click lands where the player saw it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Layout {
-    /// The panel's inside.
+    /// The panel.
     pub panel: Rect,
+    /// The row of tool buttons.
+    pub tools_y: f32,
     /// The picked frame's 12x8 cells.
     pub grid: Rect,
     /// The 16x16 palette.
@@ -242,39 +288,58 @@ pub struct Layout {
     pub slider: Rect,
     /// The first frame slot; the others follow, 30 pixels apart.
     pub slots: Rect,
-    /// The line for messages, under the slots.
+    /// The two lines for messages, under the slots.
     pub status_y: f32,
-    /// The first line of keys.
+    /// The line of keys (or, over a button, what it does).
+    pub legend_y: f32,
+    /// The row of text buttons at the foot.
     pub foot_y: f32,
 }
 
 impl Layout {
     /// The layout in a view `view_w` × `view_h` game pixels, the panel
     /// centred, or at the top left when the view is smaller than it.
-    pub fn new(view_w: f32, view_h: f32, foot_lines: usize) -> Self {
+    pub fn new(view_w: f32, view_h: f32) -> Self {
         let w = PANEL_W;
         let body = BANNER_HEIGHT as f32 * CELL;
-        let h = 16.0 + body + 8.0 + LINE + 2.0 + 20.0 + 6.0 + LINE + 4.0 + foot_lines as f32 * LINE;
+        let h = 18.0
+            + BUTTON
+            + 6.0
+            + body
+            + 6.0
+            + LINE
+            + 2.0
+            + 20.0
+            + 6.0
+            + 2.0 * LINE
+            + 2.0
+            + LINE
+            + 4.0
+            + TEXT_BUTTON_H
+            + PAD;
         let x = ((view_w - w) / 2.0).floor().max(4.0);
         let y = ((view_h - h) / 2.0).floor().max(4.0);
-        let top = y + 16.0;
-        let grid = Rect::new(x + 6.0, top, BANNER_WIDTH as f32 * CELL, body);
+        let tools_y = y + 18.0;
+        let top = tools_y + BUTTON + 6.0;
+        let grid = Rect::new(x + PAD, top, BANNER_WIDTH as f32 * CELL, body);
         let pal_x = grid.x + grid.w + 12.0;
         let palette = Rect::new(pal_x, top, 16.0 * SWATCH, 16.0 * SWATCH);
-        let side = x + w - SIDE_W;
+        let side = x + w - PAD - SIDE_W;
         let preview1 = Rect::new(side, top + LINE + 4.0, 12.0, 8.0);
         let preview2 = Rect::new(side + 24.0, top + LINE + 4.0, 24.0, 16.0);
         let slider = Rect::new(side, top + 5.0 * LINE + 6.0, SLIDER_W, 8.0);
-        let slots_y = top + body + 8.0 + LINE + 2.0;
+        let slots_y = top + body + 6.0 + LINE + 2.0;
         let slots = Rect::new(
-            x + 6.0,
+            x + PAD,
             slots_y,
             24.0 + 2.0 * SLOT_PAD,
             16.0 + 2.0 * SLOT_PAD,
         );
         let status_y = slots_y + 20.0 + 6.0;
+        let legend_y = status_y + 2.0 * LINE + 2.0;
         Self {
             panel: Rect::new(x, y, w, h),
+            tools_y,
             grid,
             palette,
             preview1,
@@ -282,7 +347,8 @@ impl Layout {
             slider,
             slots,
             status_y,
-            foot_y: status_y + LINE + 4.0,
+            legend_y,
+            foot_y: legend_y + LINE + 4.0,
         }
     }
 
@@ -294,6 +360,11 @@ impl Layout {
             self.slots.w,
             self.slots.h,
         )
+    }
+
+    /// How many characters of text fit on a line across the panel.
+    fn line_room(&self) -> usize {
+        ((self.panel.w - 2.0 * PAD) / CHAR_W) as usize
     }
 
     /// The cell of the picked frame at (`x`, `y`), as (column, row).
@@ -314,6 +385,16 @@ impl Layout {
         })
     }
 
+    /// The slider with room above and below to grab it.
+    fn slider_grip(&self) -> Rect {
+        Rect::new(
+            self.slider.x,
+            self.slider.y - 4.0,
+            self.slider.w,
+            self.slider.h + 8.0,
+        )
+    }
+
     /// The hold at `x` along the slider.
     fn hold_at(&self, x: f32) -> u8 {
         let (lo, hi) = (*HOLD_RANGE.start() as f32, *HOLD_RANGE.end() as f32);
@@ -322,21 +403,33 @@ impl Layout {
     }
 }
 
-/// The keys on the foot line, each a button too.
+/// What a drawing click does to the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    /// Paints the picked colour, cell by cell as the pointer drags.
+    Pencil,
+    /// Makes cells see-through (index 0).
+    Eraser,
+    /// Paints every touching cell of the clicked cell's colour.
+    Fill,
+    /// Takes the clicked cell's colour, then goes back to the tool before.
+    Pick,
+}
+
+/// The buttons: the tools and actions along the top, the file buttons along
+/// the foot. Each has a key as well.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Foot {
-    Paint,
-    Colour,
-    Pick,
-    NextFrame,
+    Tool(Tool),
+    Undo,
+    Redo,
+    Clear,
     NewFrame,
     Duplicate,
     DeleteFrame,
     Copy,
     Paste,
-    Clear,
     Onion,
-    Hold,
     Import,
     LoadFile,
     Save,
@@ -347,6 +440,72 @@ enum Foot {
     Back,
 }
 
+impl Foot {
+    /// What the button does, and its key, shown while the pointer is over
+    /// it.
+    fn hint(self, onion: bool) -> String {
+        match self {
+            Foot::Tool(Tool::Pencil) => "Pencil (P). Right-drag erases".into(),
+            Foot::Tool(Tool::Eraser) => "Eraser (E)".into(),
+            Foot::Tool(Tool::Fill) => "Fill (F)".into(),
+            Foot::Tool(Tool::Pick) => "Pick colour (K)".into(),
+            Foot::Undo => "Undo (Ctrl+Z)".into(),
+            Foot::Redo => "Redo (Ctrl+Y)".into(),
+            Foot::Clear => "Clear frame (C)".into(),
+            Foot::NewFrame => "New frame (N)".into(),
+            Foot::Duplicate => "Duplicate frame (D)".into(),
+            Foot::DeleteFrame => "Delete frame (X)".into(),
+            Foot::Copy => "Copy frame (Ctrl+C)".into(),
+            Foot::Paste => "Paste frame (Ctrl+V)".into(),
+            Foot::Onion => format!("Onion skin: {} (O)", if onion { "on" } else { "off" }),
+            Foot::Import => "Import pictures (I)".into(),
+            Foot::LoadFile => "Load your banner file (L)".into(),
+            Foot::Save => "Save and send (Ctrl+S)".into(),
+            Foot::Close => "Close (Esc)".into(),
+            Foot::Accept => "Import these files (Enter)".into(),
+            Foot::Back => "Back (Esc)".into(),
+        }
+    }
+
+    /// A text button's label; `None` for an icon button.
+    fn label(self) -> Option<&'static str> {
+        Some(match self {
+            Foot::Import => "Import",
+            Foot::LoadFile => "Load file",
+            Foot::Save => "Save",
+            Foot::Close => "Close",
+            Foot::Accept => "Import",
+            Foot::Back => "Back",
+            _ => return None,
+        })
+    }
+}
+
+/// The icon buttons along the top, left to right: the drawing tools, then
+/// (after a gap) undo, redo and clear; over the palette, the frame tools.
+const TOOL_ROW: [Option<Foot>; 8] = [
+    Some(Foot::Tool(Tool::Pencil)),
+    Some(Foot::Tool(Tool::Eraser)),
+    Some(Foot::Tool(Tool::Fill)),
+    Some(Foot::Tool(Tool::Pick)),
+    None,
+    Some(Foot::Undo),
+    Some(Foot::Redo),
+    Some(Foot::Clear),
+];
+const FRAME_ROW: [Option<Foot>; 7] = [
+    Some(Foot::NewFrame),
+    Some(Foot::Duplicate),
+    Some(Foot::DeleteFrame),
+    None,
+    Some(Foot::Copy),
+    Some(Foot::Paste),
+    Some(Foot::Onion),
+];
+
+/// The line of keys under the messages: short, the ones no button shows.
+const LEGEND: &str = "Space draw  Right-drag erase  Tab frame  , . colour  [ ] hold";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Mode {
     Draw,
@@ -354,11 +513,20 @@ enum Mode {
     Import(String),
 }
 
-/// Something the pointer can be over, in the foot line.
+/// A button, where it was drawn.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct FootSpot {
+struct Spot {
     rect: Rect,
     foot: Foot,
+}
+
+/// What a held pointer is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drag {
+    /// Painting this index into each cell it crosses.
+    Paint(u8),
+    /// Moving the hold slider.
+    Slider,
 }
 
 /// The banner editor's state.
@@ -375,6 +543,9 @@ pub struct BannerEditor {
     colour: u8,
     /// The keyboard's cell in the picked frame, (column, row).
     cursor: (usize, usize),
+    tool: Tool,
+    /// The tool to go back to after [`Tool::Pick`].
+    tool_before: Tool,
     onion: bool,
     clipboard: Option<Frame>,
     mode: Mode,
@@ -382,11 +553,17 @@ pub struct BannerEditor {
     status: Option<(String, u32)>,
     /// What was last saved (or opened), to tell an unsaved change.
     saved: Sequence,
-    /// Esc was pressed once with unsaved changes.
-    warned_close: bool,
+    /// Esc (close) or L (load the file) was pressed once with unsaved
+    /// changes; the same key again goes ahead.
+    warned: Option<Foot>,
+    /// The frames (and picked frame) before each change, for undo; and
+    /// those undone, for redo.
+    undo: Vec<(Vec<Frame>, usize)>,
+    redo: Vec<(Vec<Frame>, usize)>,
+    drag: Option<Drag>,
     /// What the last frame drew.
     layout: Layout,
-    foot_spots: Vec<FootSpot>,
+    spots: Vec<Spot>,
 }
 
 impl BannerEditor {
@@ -415,14 +592,19 @@ impl BannerEditor {
             current: 0,
             colour: 1,
             cursor: (0, 0),
+            tool: Tool::Pencil,
+            tool_before: Tool::Pencil,
             onion: true,
             clipboard: None,
             mode: Mode::Draw,
             status,
             saved: start,
-            warned_close: false,
-            layout: Layout::new(640.0, 480.0, 3),
-            foot_spots: Vec::new(),
+            warned: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            drag: None,
+            layout: Layout::new(640.0, 480.0),
+            spots: Vec::new(),
         };
         ed.lay_out(640.0, 480.0);
         ed
@@ -446,6 +628,12 @@ impl BannerEditor {
     #[cfg(test)]
     pub fn colour(&self) -> u8 {
         self.colour
+    }
+
+    /// The picked tool.
+    #[cfg(test)]
+    pub fn tool(&self) -> Tool {
+        self.tool
     }
 
     /// The hold, in 10 ms units.
@@ -480,10 +668,10 @@ impl BannerEditor {
     /// The game saved and sent what [`Action::Save`] carried.
     pub fn saved(&mut self, seq: &Sequence) {
         self.saved = seq.clone();
-        self.warned_close = false;
+        self.warned = None;
     }
 
-    /// Shows a message on the editor's status line (the game's answer to a
+    /// Shows a message on the editor's status lines (the game's answer to a
     /// save, say).
     pub fn tell(&mut self, text: impl Into<String>, colour: u32) {
         self.status = Some((text.into(), colour));
@@ -499,22 +687,49 @@ impl BannerEditor {
     /// what [`BannerEditor::draw`] does before drawing, so a click is
     /// checked against what was drawn.
     pub fn lay_out(&mut self, view_w: f32, view_h: f32) {
-        let keys = self.foot_keys();
-        let lines = foot_lines(&keys, PANEL_W - 8.0);
-        self.layout = Layout::new(view_w, view_h, lines.len());
-        self.foot_spots.clear();
-        for (line, row) in lines.iter().enumerate() {
-            let y = self.layout.foot_y + line as f32 * LINE;
-            let mut x = self.layout.panel.x + 4.0;
-            for &k in row {
-                let (text, foot) = &keys[k];
-                let w = text.chars().count() as f32 * 8.0;
-                self.foot_spots.push(FootSpot {
-                    rect: Rect::new(x, y - 1.0, w, LINE),
-                    foot: *foot,
-                });
-                x += w + 16.0;
+        let l = Layout::new(view_w, view_h);
+        self.layout = l;
+        self.spots.clear();
+        if self.mode == Mode::Draw {
+            for (row, x0) in [(&TOOL_ROW[..], l.grid.x), (&FRAME_ROW[..], l.palette.x)] {
+                let mut x = x0;
+                for foot in row {
+                    match foot {
+                        Some(foot) => {
+                            self.spots.push(Spot {
+                                rect: Rect::new(x, l.tools_y, BUTTON, BUTTON),
+                                foot: *foot,
+                            });
+                            x += BUTTON_PITCH;
+                        }
+                        None => x += 8.0,
+                    }
+                }
             }
+        }
+        // The file buttons: the first ones from the left, Save and Close (or
+        // the import line's own) from the right.
+        let (left, right): (&[Foot], &[Foot]) = match self.mode {
+            Mode::Draw => (&[Foot::Import, Foot::LoadFile], &[Foot::Save, Foot::Close]),
+            Mode::Import(_) => (&[], &[Foot::Accept, Foot::Back]),
+        };
+        let width = |f: Foot| f.label().map_or(0, str::len) as f32 * CHAR_W + 12.0;
+        let mut x = l.panel.x + PAD;
+        for &foot in left {
+            self.spots.push(Spot {
+                rect: Rect::new(x, l.foot_y, width(foot), TEXT_BUTTON_H),
+                foot,
+            });
+            x += width(foot) + 6.0;
+        }
+        let mut x = l.panel.x + l.panel.w - PAD;
+        for &foot in right.iter().rev() {
+            x -= width(foot);
+            self.spots.push(Spot {
+                rect: Rect::new(x, l.foot_y, width(foot), TEXT_BUTTON_H),
+                foot,
+            });
+            x -= 6.0;
         }
     }
 
@@ -556,21 +771,30 @@ impl BannerEditor {
     }
 
     fn draw_key(&mut self, stroke: Stroke, shift: bool, ctrl: bool) -> Action {
-        if stroke.key != Some(KeyCode::Escape) {
-            self.warned_close = false;
+        let warn_key =
+            stroke.key == Some(KeyCode::Escape) || matches!(stroke.text, Some('l' | 'L'));
+        if !warn_key {
+            self.warned = None;
         }
         let (col, row) = self.cursor;
+        let once = !stroke.repeat;
         match stroke.key {
             Some(KeyCode::ArrowLeft) => self.cursor.0 = col.saturating_sub(1),
             Some(KeyCode::ArrowRight) => self.cursor.0 = (col + 1).min(BANNER_WIDTH - 1),
             Some(KeyCode::ArrowUp) => self.cursor.1 = row.saturating_sub(1),
             Some(KeyCode::ArrowDown) => self.cursor.1 = (row + 1).min(BANNER_HEIGHT - 1),
-            Some(KeyCode::Backspace) => self.set_pixel(col, row, 0),
-            Some(KeyCode::Tab) if !stroke.repeat => self.step_frame(if shift { -1 } else { 1 }),
-            Some(KeyCode::Escape) if !stroke.repeat => return self.press(Foot::Close),
-            Some(KeyCode::KeyC) if ctrl && !stroke.repeat => return self.press(Foot::Copy),
-            Some(KeyCode::KeyV) if ctrl && !stroke.repeat => return self.press(Foot::Paste),
-            Some(KeyCode::KeyS) if ctrl && !stroke.repeat => return self.press(Foot::Save),
+            Some(KeyCode::Backspace) => {
+                self.remember();
+                self.set_pixel(col, row, 0);
+            }
+            Some(KeyCode::Tab) if once => self.step_frame(if shift { -1 } else { 1 }),
+            Some(KeyCode::Escape) if once => return self.press(Foot::Close),
+            Some(KeyCode::KeyZ) if ctrl && shift => return self.press(Foot::Redo),
+            Some(KeyCode::KeyZ) if ctrl => return self.press(Foot::Undo),
+            Some(KeyCode::KeyY) if ctrl => return self.press(Foot::Redo),
+            Some(KeyCode::KeyC) if ctrl && once => return self.press(Foot::Copy),
+            Some(KeyCode::KeyV) if ctrl && once => return self.press(Foot::Paste),
+            Some(KeyCode::KeyS) if ctrl && once => return self.press(Foot::Save),
             _ if ctrl => {}
             _ => {
                 if let Some(c) = stroke.text {
@@ -584,7 +808,10 @@ impl BannerEditor {
     fn draw_char(&mut self, c: char, repeat: bool) -> Action {
         // Keys that step a value repeat while held; one-shot keys don't.
         match c {
-            ' ' => return self.press(Foot::Paint),
+            ' ' => {
+                let (col, row) = self.cursor;
+                self.use_tool(col, row, self.tool);
+            }
             ',' => self.step_colour(-1),
             '.' => self.step_colour(1),
             '<' => self.step_colour(-16),
@@ -594,7 +821,10 @@ impl BannerEditor {
             '[' => self.step_hold(-10),
             ']' => self.step_hold(10),
             _ if repeat => {}
-            'e' | 'E' => return self.press(Foot::Pick),
+            'p' | 'P' => return self.press(Foot::Tool(Tool::Pencil)),
+            'e' | 'E' => return self.press(Foot::Tool(Tool::Eraser)),
+            'f' | 'F' => return self.press(Foot::Tool(Tool::Fill)),
+            'k' | 'K' => return self.press(Foot::Tool(Tool::Pick)),
             'n' | 'N' => return self.press(Foot::NewFrame),
             'd' | 'D' => return self.press(Foot::Duplicate),
             'x' | 'X' => return self.press(Foot::DeleteFrame),
@@ -607,28 +837,43 @@ impl BannerEditor {
         Action::None
     }
 
-    /// A click at (`x`, `y`), against what the last frame drew. A click on a
-    /// cell paints it in the picked colour, or makes it see-through if it is
-    /// that colour already.
-    pub fn click(&mut self, x: f32, y: f32) -> Action {
-        self.warned_close = false;
+    /// The pointer pressed at (`x`, `y`), against what the last frame drew:
+    /// the left button (`erase` false) uses the picked tool on a cell and
+    /// keeps painting as it drags ([`BannerEditor::pointer_move`]), picks a
+    /// colour, a frame or the hold, or presses a button; the right button
+    /// (`erase`) erases cells as it drags.
+    pub fn pointer_down(&mut self, x: f32, y: f32, erase: bool) -> Action {
         let l = self.layout;
-        if let Some(spot) = self.foot_spots.iter().find(|s| s.rect.holds(x, y)) {
+        if erase {
+            if self.mode == Mode::Draw
+                && let Some((col, row)) = l.cell_at(x, y)
+            {
+                self.cursor = (col, row);
+                self.use_tool(col, row, Tool::Eraser);
+                self.drag = Some(Drag::Paint(0));
+            }
+            return Action::None;
+        }
+        if let Some(spot) = self.spots.iter().find(|s| s.rect.holds(x, y)) {
             return self.press(spot.foot);
         }
+        self.warned = None;
         if self.mode != Mode::Draw {
             return Action::None;
         }
         if let Some((col, row)) = l.cell_at(x, y) {
             self.cursor = (col, row);
-            let now = self.frames[self.current][row * BANNER_WIDTH + col];
-            let paint = if now == self.colour { 0 } else { self.colour };
-            self.set_pixel(col, row, paint);
+            self.use_tool(col, row, self.tool);
+            self.drag = match self.tool {
+                Tool::Pencil => Some(Drag::Paint(self.colour)),
+                Tool::Eraser => Some(Drag::Paint(0)),
+                Tool::Fill | Tool::Pick => None,
+            };
         } else if let Some(index) = l.swatch_at(x, y) {
             self.colour = index;
-        } else if Rect::new(l.slider.x, l.slider.y - 4.0, l.slider.w, l.slider.h + 8.0).holds(x, y)
-        {
+        } else if l.slider_grip().holds(x, y) {
             self.hold = l.hold_at(x);
+            self.drag = Some(Drag::Slider);
         } else if let Some(i) = (0..=self.frames.len()).find(|&i| l.slot(i).holds(x, y)) {
             if i < self.frames.len() {
                 self.current = i;
@@ -639,22 +884,77 @@ impl BannerEditor {
         Action::None
     }
 
-    fn press(&mut self, foot: Foot) -> Action {
-        match foot {
-            Foot::Paint => {
-                let (col, row) = self.cursor;
+    /// The pointer moved to (`x`, `y`) with a button held: a paint or erase
+    /// stroke goes on into each cell it reaches, the slider follows.
+    pub fn pointer_move(&mut self, x: f32, y: f32) {
+        let l = self.layout;
+        match self.drag {
+            Some(Drag::Paint(index)) => {
+                // A quick pointer skips cells between frames: the line from
+                // the last cell is painted, so the stroke has no gaps.
+                if let Some(to) = l.cell_at(x, y) {
+                    for (col, row) in line(self.cursor, to) {
+                        self.set_pixel(col, row, index);
+                    }
+                    self.cursor = to;
+                }
+            }
+            Some(Drag::Slider) => self.hold = l.hold_at(x),
+            None => {}
+        }
+    }
+
+    /// The pointer's button went up: the stroke ends.
+    pub fn pointer_up(&mut self) {
+        self.drag = None;
+    }
+
+    /// A click: pressed and let go at (`x`, `y`).
+    #[cfg(test)]
+    pub fn click(&mut self, x: f32, y: f32) -> Action {
+        let action = self.pointer_down(x, y, false);
+        self.pointer_up();
+        action
+    }
+
+    /// Uses `tool` on cell (`col`, `row`) of the picked frame.
+    fn use_tool(&mut self, col: usize, row: usize, tool: Tool) {
+        match tool {
+            Tool::Pencil => {
+                self.remember();
                 self.set_pixel(col, row, self.colour);
             }
-            Foot::Colour => self.step_colour(1),
-            Foot::Pick => {
-                let (col, row) = self.cursor;
-                self.colour = self.frames[self.current][row * BANNER_WIDTH + col];
+            Tool::Eraser => {
+                self.remember();
+                self.set_pixel(col, row, 0);
             }
-            Foot::NextFrame => self.step_frame(1),
+            Tool::Fill => {
+                self.remember();
+                fill(&mut self.frames[self.current], col, row, self.colour);
+            }
+            Tool::Pick => {
+                self.colour = self.frames[self.current][row * BANNER_WIDTH + col];
+                self.tool = self.tool_before;
+            }
+        }
+    }
+
+    fn press(&mut self, foot: Foot) -> Action {
+        let warned = self.warned.take();
+        match foot {
+            Foot::Tool(tool) => {
+                if tool == Tool::Pick && self.tool != Tool::Pick {
+                    self.tool_before = self.tool;
+                }
+                self.tool = tool;
+            }
+            Foot::Undo => self.step_history(true),
+            Foot::Redo => self.step_history(false),
             Foot::NewFrame => self.add_frame([0; BANNER_BYTES]),
             Foot::Duplicate => self.add_frame(self.frames[self.current]),
             Foot::DeleteFrame => {
                 if self.frames.len() > 1 {
+                    self.remember();
                     self.frames.remove(self.current);
                     self.current = self.current.min(self.frames.len() - 1);
                     self.tell("Frame deleted", color::GREEN);
@@ -668,6 +968,7 @@ impl BannerEditor {
             }
             Foot::Paste => match self.clipboard {
                 Some(frame) => {
+                    self.remember();
                     self.frames[self.current] = frame;
                     self.tell(
                         format!("Pasted over frame {}", self.current + 1),
@@ -676,18 +977,30 @@ impl BannerEditor {
                 }
                 None => self.tell("Nothing copied yet: Ctrl+C copies a frame", color::YELLOW),
             },
-            Foot::Clear => self.frames[self.current] = [0; BANNER_BYTES],
+            Foot::Clear => {
+                self.remember();
+                self.frames[self.current] = [0; BANNER_BYTES];
+            }
             Foot::Onion => self.onion = !self.onion,
-            Foot::Hold => self.step_hold(1),
             Foot::Import => {
                 self.mode = Mode::Import(String::new());
                 self.status = None;
             }
-            Foot::LoadFile => return Action::LoadFile,
+            Foot::LoadFile => {
+                if self.changed() && warned != Some(foot) {
+                    self.warned = Some(foot);
+                    self.tell(
+                        "Not saved: L again loads the file over your drawing, Ctrl+S saves",
+                        color::YELLOW,
+                    );
+                } else {
+                    return Action::LoadFile;
+                }
+            }
             Foot::Save => return self.save(),
             Foot::Close => {
-                if self.changed() && !self.warned_close {
-                    self.warned_close = true;
+                if self.changed() && warned != Some(foot) {
+                    self.warned = Some(foot);
                     self.tell(
                         "Not saved: Esc again closes without saving, Ctrl+S saves",
                         color::YELLOW,
@@ -706,6 +1019,46 @@ impl BannerEditor {
         Action::None
     }
 
+    /// Keeps the frames as they are, for undo, before a change. A change
+    /// clears what was undone.
+    fn remember(&mut self) {
+        let now = (self.frames.clone(), self.current);
+        if self.undo.last() != Some(&now) {
+            self.undo.push(now);
+            if self.undo.len() > UNDO_DEPTH {
+                self.undo.remove(0);
+            }
+        }
+        self.redo.clear();
+    }
+
+    /// Takes back the last change (`back`), or puts back the last one taken
+    /// back.
+    fn step_history(&mut self, back: bool) {
+        let (from, to) = if back {
+            (&mut self.undo, &mut self.redo)
+        } else {
+            (&mut self.redo, &mut self.undo)
+        };
+        // A step that changed nothing (a pencil on a cell of its colour)
+        // is passed over, so each undo shows a change.
+        let mut step = from.pop();
+        while step.as_ref().is_some_and(|(f, _)| *f == self.frames) {
+            step = from.pop();
+        }
+        let Some((frames, current)) = step else {
+            let text = if back {
+                "Nothing to undo"
+            } else {
+                "Nothing to redo"
+            };
+            self.tell(text, color::YELLOW);
+            return;
+        };
+        to.push((std::mem::replace(&mut self.frames, frames), self.current));
+        self.current = current.min(self.frames.len() - 1);
+    }
+
     /// Imports the frames of the files named in `list` ([`import_files`]) in
     /// place of all the frames, or says why not.
     pub fn import(&mut self, list: &str) {
@@ -720,6 +1073,7 @@ impl BannerEditor {
             ),
             Ok(frames) => {
                 let n = frames.len();
+                self.remember();
                 self.frames = frames;
                 self.current = 0;
                 self.tell(
@@ -734,7 +1088,7 @@ impl BannerEditor {
     /// Runs the art rules and, when they pass, asks the game to save.
     fn save(&mut self) -> Action {
         let seq = self.sequence();
-        match check(&seq, &self.palette) {
+        match check_for_zone(&seq, &self.palette, self.max_frames) {
             Err(fault) => {
                 if let Some(&first) = fault.frames.first() {
                     self.current = first;
@@ -764,6 +1118,7 @@ impl BannerEditor {
             );
             return;
         }
+        self.remember();
         self.current += 1;
         self.frames.insert(self.current, frame);
     }
@@ -782,51 +1137,170 @@ impl BannerEditor {
         self.hold = (i32::from(self.hold) + step).clamp(lo, hi) as u8;
     }
 
-    fn foot_keys(&self) -> Vec<(String, Foot)> {
-        match self.mode {
-            Mode::Import(_) => vec![
-                ("Enter = Import".into(), Foot::Accept),
-                ("Esc = Back".into(), Foot::Back),
-            ],
-            Mode::Draw => vec![
-                ("Arrows, Space = Paint".into(), Foot::Paint),
-                (", . = Colour".into(), Foot::Colour),
-                ("E = Pick colour".into(), Foot::Pick),
-                ("Tab = Next frame".into(), Foot::NextFrame),
-                ("N = New frame".into(), Foot::NewFrame),
-                ("D = Duplicate".into(), Foot::Duplicate),
-                ("X = Delete frame".into(), Foot::DeleteFrame),
-                ("C = Clear".into(), Foot::Clear),
-                ("Ctrl+C = Copy".into(), Foot::Copy),
-                ("Ctrl+V = Paste".into(), Foot::Paste),
-                (
-                    format!("O = Onion skin {}", if self.onion { "on" } else { "off" }),
-                    Foot::Onion,
-                ),
-                ("- + = Hold".into(), Foot::Hold),
-                ("I = Import".into(), Foot::Import),
-                ("L = Load file".into(), Foot::LoadFile),
-                ("Ctrl+S = Save".into(), Foot::Save),
-                ("Esc = Close".into(), Foot::Close),
-            ],
+    /// The frame the preview shows at `t_ms` on the game's clock: the first,
+    /// held still, where banners don't animate (`animate` off, as "Animate
+    /// banners" or the system's reduced motion asks) and while the drawing
+    /// flashes; otherwise the frame playing then.
+    pub fn preview_frame(&self, t_ms: u64, animate: bool) -> usize {
+        if !animate || self.flashes() {
+            0
+        } else {
+            banner_seq::frame_at(self.hold, self.frames.len(), t_ms)
         }
     }
 
-    /// Draws the editor in a view the size of `c`, the preview playing at
-    /// `t_ms` on the game's clock, the key under `cursor` lit.
-    pub fn draw(&mut self, c: &Canvas, r: &mut Renderer, cursor: Option<(f32, f32)>, t_ms: u64) {
+    /// Whether the drawing breaks the flashing rule as it stands.
+    fn flashes(&self) -> bool {
+        swings(&self.frames, self.hold, &self.palette).is_some_and(|(n, _)| n > FLASH_MAX)
+    }
+
+    /// Whether a button shows as on: the picked tool, the onion skin.
+    fn lit(&self, foot: Foot) -> bool {
+        match foot {
+            Foot::Tool(t) => t == self.tool,
+            Foot::Onion => self.onion,
+            _ => false,
+        }
+    }
+
+    /// Every line of text the editor draws as it stands, where it starts
+    /// and how wide it may be, without the drawing; [`BannerEditor::draw`]
+    /// draws these. `hover` is the button under the pointer, whose hint
+    /// takes the place of the line of keys.
+    fn texts(&self, hover: Option<Foot>) -> Vec<(f32, f32, u32, String)> {
+        let l = self.layout;
+        let p = l.panel;
+        let side = l.preview1.x;
+        let top = l.grid.y;
+        let side_room = SIDE_W;
+        let mut out = Vec::new();
+        let mut put = |x: f32, y: f32, colour: u32, text: &str, room: f32| {
+            out.push((x, y, colour, fit(text, room)));
+        };
+        let title = "-= Banner editor =-";
+        let title_x = p.x + (p.w - title.len() as f32 * CHAR_W) / 2.0;
+        put(title_x, p.y + 3.0, color::GREEN, title, p.w - 2.0 * PAD);
+        let preview = if self.flashes() {
+            "Preview (still)"
+        } else {
+            "Preview"
+        };
+        put(side, top, color::DARK_RED, preview, side_room);
+        let frame = format!("Frame {} of {}", self.current + 1, self.frames.len());
+        put(side, top + 3.0 * LINE, color::GREEN, &frame, side_room);
+        let hold = format!("Hold {}.{:02} s", self.hold / 100, self.hold % 100);
+        put(side, top + 4.0 * LINE + 2.0, color::GREEN, &hold, side_room);
+        let colour = if self.colour == 0 {
+            "See-through".to_string()
+        } else {
+            format!("Colour {}", self.colour)
+        };
+        put(
+            side,
+            top + 7.0 * LINE,
+            color::GREEN,
+            &colour,
+            side_room - 28.0,
+        );
+        let frames = format!("Frames (up to {})", self.max_frames);
+        let label_y = l.slots.y - LINE - 2.0;
+        put(
+            l.slots.x,
+            label_y,
+            color::DARK_RED,
+            &frames,
+            p.w - 2.0 * PAD,
+        );
+        let line_w = p.w - 2.0 * PAD;
+        match &self.mode {
+            Mode::Import(text) => {
+                put(p.x + PAD, l.status_y, color::DARK_RED, "Files", line_w);
+                let mut line = text.clone();
+                line.push('_');
+                let room = l.line_room() - 6;
+                let skip = line.chars().count().saturating_sub(room);
+                let line: String = line.chars().skip(skip).collect();
+                put(
+                    p.x + PAD + 48.0,
+                    l.status_y,
+                    color::WHITE,
+                    &line,
+                    line_w - 48.0,
+                );
+                let hint = "Picture files, split with ;";
+                put(p.x + PAD, l.status_y + LINE, color::GREEN, hint, line_w);
+            }
+            Mode::Draw => {
+                if let Some((text, colour)) = &self.status {
+                    for (i, line) in wrap(text, l.line_room(), 2).iter().enumerate() {
+                        put(
+                            p.x + PAD,
+                            l.status_y + i as f32 * LINE,
+                            *colour,
+                            line,
+                            line_w,
+                        );
+                    }
+                }
+            }
+        }
+        let legend = match hover {
+            Some(foot) => foot.hint(self.onion),
+            None if self.mode == Mode::Draw => LEGEND.to_string(),
+            None => String::new(),
+        };
+        put(p.x + PAD, l.legend_y, color::YELLOW, &legend, line_w);
+        for spot in &self.spots {
+            if let Some(label) = spot.foot.label() {
+                let b = spot.rect;
+                put(b.x + 6.0, b.y + 2.0, color::WHITE, label, b.w - 12.0);
+            }
+        }
+        out
+    }
+
+    /// Draws the editor in a view the size of `c`, the preview at `t_ms` on
+    /// the game's clock ([`BannerEditor::preview_frame`]), the button under
+    /// `cursor` lit and its hint shown.
+    pub fn draw(
+        &mut self,
+        c: &Canvas,
+        r: &mut Renderer,
+        cursor: Option<(f32, f32)>,
+        t_ms: u64,
+        animate: bool,
+    ) {
         self.lay_out(c.view_w, c.view_h);
         let l = self.layout;
         let p = l.panel;
         c.panel(r, p.x, p.y, p.w, p.h);
-        c.text_center(
-            r,
-            p.x + p.w / 2.0,
-            p.y + 1.0,
-            color::GREEN,
-            "-= Banner editor =-",
-        );
-        c.separator(r, p.x, p.y + 13.0, p.w);
+        c.separator(r, p.x, p.y + 15.0, p.w);
+
+        // --- The buttons ---------------------------------------------------------------
+        let hover = cursor.and_then(|(mx, my)| {
+            self.spots
+                .iter()
+                .find(|s| s.rect.holds(mx, my))
+                .map(|s| s.foot)
+        });
+        for spot in &self.spots {
+            let b = spot.rect;
+            let row = if self.lit(spot.foot) {
+                ui_color::HIGHLIGHT
+            } else {
+                ui_color::BORDER3
+            };
+            c.color_rect(r, row, b.x, b.y, b.w, b.h);
+            let edge = if hover == Some(spot.foot) {
+                [1.0; 4]
+            } else {
+                [0.45, 0.45, 0.45, 1.0]
+            };
+            outline(c, r, b, edge);
+            if let Some((rows, accent)) = icon(spot.foot) {
+                draw_icon(c, r, rows, accent, b.x + 4.0, b.y + 4.0);
+            }
+        }
 
         // --- The picked frame, with the one before it beneath ---------------------
         let frame = self.frames[self.current];
@@ -887,42 +1361,26 @@ impl BannerEditor {
             [1.0; 4],
         );
 
-        // --- The side column: preview, frame, hold, colour ----------------------------
+        // --- The side column: preview, hold, colour -----------------------------------
         let side = l.preview1.x;
         let top = l.grid.y;
-        c.text(r, side, top, color::DARK_RED, "Preview");
-        let shown = &self.frames[banner_seq::frame_at(self.hold, self.frames.len(), t_ms)];
+        let shown = &self.frames[self.preview_frame(t_ms, animate)];
         draw_frame(c, r, &self.palette, shown, l.preview1.x, l.preview1.y, 1.0);
         draw_frame(c, r, &self.palette, shown, l.preview2.x, l.preview2.y, 2.0);
-        c.text(r, side, top + 3.0 * LINE, color::GREEN, &self.frame_text());
-        let hold = format!("Hold {}.{:02} s", self.hold / 100, self.hold % 100);
-        c.text(r, side, top + 4.0 * LINE + 2.0, color::GREEN, &hold);
         let s = l.slider;
         c.color_rect(r, ui_color::BORDER1, s.x, s.y + 3.0, s.w, 2.0);
         let (lo, hi) = (f32::from(*HOLD_RANGE.start()), f32::from(*HOLD_RANGE.end()));
         let knob = s.x + (f32::from(self.hold) - lo) / (hi - lo) * s.w;
         c.color_rect(r, ui_color::HIGHLIGHT, knob - 2.0, s.y, 4.0, s.h);
-        let colour = if self.colour == 0 {
-            "Colour: see-through".to_string()
+        let swatch = Rect::new(side + SIDE_W - 20.0, top + 7.0 * LINE, 16.0, 10.0);
+        if self.colour == 0 {
+            see_through(c, r, swatch.x, swatch.y, 10.0, true);
         } else {
-            format!("Colour {}", self.colour)
-        };
-        let cy = top + 7.0 * LINE;
-        c.text(r, side, cy, color::GREEN, &colour);
-        if self.colour != 0 {
-            c.rect(
-                r,
-                side + SIDE_W - 24.0,
-                cy,
-                16.0,
-                10.0,
-                banner::colour(&self.palette, self.colour),
-            );
+            let colour = banner::colour(&self.palette, self.colour);
+            c.rect(r, swatch.x, swatch.y, swatch.w, swatch.h, colour);
         }
 
         // --- The frame slots ----------------------------------------------------------
-        let label_y = l.slots.y - LINE - 2.0;
-        c.text(r, l.slots.x, label_y, color::DARK_RED, "Frames");
         for i in 0..self.frames.len() {
             let b = l.slot(i);
             let row = if i == self.current {
@@ -932,7 +1390,6 @@ impl BannerEditor {
             };
             c.color_rect(r, row, b.x, b.y, b.w, b.h);
             let (x, y) = (b.x + SLOT_PAD, b.y + SLOT_PAD);
-            see_through(c, r, x, y, 24.0, true);
             c.rect(r, x, y, 24.0, 16.0, [0.0, 0.0, 0.0, 1.0]);
             draw_frame(c, r, &self.palette, &self.frames[i], x, y, 2.0);
         }
@@ -942,68 +1399,319 @@ impl BannerEditor {
             c.text_center(r, b.x + b.w / 2.0, b.y + 4.0, color::GREEN, "+");
         }
 
-        // --- Messages, the import line, and the keys ----------------------------------
-        match &self.mode {
-            Mode::Import(text) => {
-                c.text(r, p.x + 4.0, l.status_y, color::DARK_RED, "Files");
-                let mut line = text.clone();
-                line.push('_');
-                let room = ((p.w - 56.0) / 8.0) as usize;
-                let skip = line.chars().count().saturating_sub(room);
-                let line: String = line.chars().skip(skip).collect();
-                c.text(r, p.x + 52.0, l.status_y, color::WHITE, &line);
-            }
-            Mode::Draw => {
-                if let Some((text, colour)) = &self.status {
-                    let room = ((p.w - 8.0) / 8.0) as usize;
-                    let text: String = text.chars().take(room).collect();
-                    c.text(r, p.x + 4.0, l.status_y, *colour, &text);
-                }
-            }
+        // --- Every line of text ---------------------------------------------------------
+        for (x, y, colour, text) in self.texts(hover) {
+            c.text(r, x, y, colour, &text);
         }
-        let keys = self.foot_keys();
-        for spot in &self.foot_spots {
-            let lit = cursor.is_some_and(|(mx, my)| spot.rect.holds(mx, my));
-            if lit {
-                let b = spot.rect;
-                c.color_rect(r, ui_color::HIGHLIGHT, b.x - 2.0, b.y, b.w + 4.0, b.h);
-            }
-            if let Some((text, _)) = keys.iter().find(|(_, f)| *f == spot.foot) {
-                c.text(r, spot.rect.x, spot.rect.y + 1.0, color::YELLOW, text);
-            }
-        }
-    }
-
-    fn frame_text(&self) -> String {
-        format!(
-            "Frame {} of {} (up to {})",
-            self.current + 1,
-            self.frames.len(),
-            self.max_frames
-        )
     }
 }
 
-/// The foot keys broken into lines no wider than `width`, as indices into
-/// `keys`.
-fn foot_lines(keys: &[(String, Foot)], width: f32) -> Vec<Vec<usize>> {
-    let mut lines: Vec<Vec<usize>> = vec![Vec::new()];
-    let mut used = 0.0;
-    for (i, (text, _)) in keys.iter().enumerate() {
-        let w = text.chars().count() as f32 * 8.0;
-        let gap = if used > 0.0 { 16.0 } else { 0.0 };
-        if used > 0.0 && used + gap + w > width {
-            lines.push(Vec::new());
-            used = 0.0;
-        } else {
-            used += gap;
+/// `text` cut to what fits in `room` pixels of the game's font, with `..`
+/// where it was cut.
+fn fit(text: &str, room: f32) -> String {
+    let room = (room / CHAR_W).max(0.0) as usize;
+    if text.chars().count() <= room {
+        return text.to_string();
+    }
+    let mut cut: String = text.chars().take(room.saturating_sub(2)).collect();
+    cut.push_str("..");
+    cut.chars().take(room).collect()
+}
+
+/// `text` broken at spaces into at most `lines` lines of `room` characters,
+/// the last [`fit`] if more remains.
+fn wrap(text: &str, room: usize, lines: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut line = String::new();
+    for word in text.split(' ') {
+        let n = line.chars().count();
+        if n > 0 && n + 1 + word.chars().count() > room {
+            out.push(std::mem::take(&mut line));
         }
-        used += w;
-        if let Some(line) = lines.last_mut() {
-            line.push(i);
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    out.push(line);
+    if out.len() > lines {
+        let rest = out[lines - 1..].join(" ");
+        out.truncate(lines - 1);
+        out.push(fit(&rest, room as f32 * CHAR_W));
+    }
+    out
+}
+
+/// The cells on a straight line from `from` to `to`, both ends included.
+fn line(from: (usize, usize), to: (usize, usize)) -> Vec<(usize, usize)> {
+    let (x0, y0) = (from.0 as i32, from.1 as i32);
+    let (x1, y1) = (to.0 as i32, to.1 as i32);
+    let steps = (x1 - x0).abs().max((y1 - y0).abs());
+    (0..=steps)
+        .map(|i| {
+            let t = if steps == 0 {
+                0.0
+            } else {
+                i as f32 / steps as f32
+            };
+            let x = x0 as f32 + t * (x1 - x0) as f32;
+            let y = y0 as f32 + t * (y1 - y0) as f32;
+            (x.round() as usize, y.round() as usize)
+        })
+        .collect()
+}
+
+/// Fills the cell (`col`, `row`) of `frame`, and every cell touching it
+/// across or down of its colour, with `index`.
+fn fill(frame: &mut Frame, col: usize, row: usize, index: u8) {
+    let from = frame[row * BANNER_WIDTH + col];
+    if from == index {
+        return;
+    }
+    let mut todo = vec![(col, row)];
+    while let Some((c, r)) = todo.pop() {
+        let i = r * BANNER_WIDTH + c;
+        if frame[i] != from {
+            continue;
+        }
+        frame[i] = index;
+        if c > 0 {
+            todo.push((c - 1, r));
+        }
+        if c + 1 < BANNER_WIDTH {
+            todo.push((c + 1, r));
+        }
+        if r > 0 {
+            todo.push((c, r - 1));
+        }
+        if r + 1 < BANNER_HEIGHT {
+            todo.push((c, r + 1));
         }
     }
-    lines
+}
+
+/// A button's icon, 12x12: `#` the outline, `o` the accent colour, `.`
+/// nothing; and the accent.
+fn icon(foot: Foot) -> Option<(&'static [&'static str; 12], [f32; 4])> {
+    const ORANGE: [f32; 4] = [0.95, 0.60, 0.20, 1.0];
+    const PINK: [f32; 4] = [0.95, 0.55, 0.65, 1.0];
+    const BLUE: [f32; 4] = [0.35, 0.65, 0.95, 1.0];
+    const GREEN: [f32; 4] = [0.45, 0.85, 0.45, 1.0];
+    const RED: [f32; 4] = [0.95, 0.35, 0.30, 1.0];
+    Some(match foot {
+        Foot::Tool(Tool::Pencil) => (&ICON_PENCIL, ORANGE),
+        Foot::Tool(Tool::Eraser) => (&ICON_ERASER, PINK),
+        Foot::Tool(Tool::Fill) => (&ICON_FILL, BLUE),
+        Foot::Tool(Tool::Pick) => (&ICON_PICK, BLUE),
+        Foot::Undo => (&ICON_UNDO, GREEN),
+        Foot::Redo => (&ICON_REDO, GREEN),
+        Foot::Clear => (&ICON_CLEAR, RED),
+        Foot::NewFrame => (&ICON_NEW, GREEN),
+        Foot::Duplicate => (&ICON_DUPLICATE, GREEN),
+        Foot::DeleteFrame => (&ICON_DELETE, RED),
+        Foot::Copy => (&ICON_COPY, GREEN),
+        Foot::Paste => (&ICON_PASTE, ORANGE),
+        Foot::Onion => (&ICON_ONION, BLUE),
+        _ => return None,
+    })
+}
+
+const ICON_PENCIL: [&str; 12] = [
+    "..........#.",
+    ".........###",
+    "........#o#.",
+    ".......#o#..",
+    "......#o#...",
+    ".....#o#....",
+    "....#o#.....",
+    "...#o#......",
+    "..#o#.......",
+    "..##........",
+    ".##.........",
+    "#...........",
+];
+const ICON_ERASER: [&str; 12] = [
+    "............",
+    "............",
+    "............",
+    ".##########.",
+    ".#oooo#....#",
+    ".#oooo#....#",
+    ".#oooo#....#",
+    ".##########.",
+    "............",
+    "............",
+    "..########..",
+    "............",
+];
+const ICON_FILL: [&str; 12] = [
+    "....##......",
+    "...#..#.....",
+    "...#..##....",
+    "..#######...",
+    ".#ooooo#.#..",
+    "#ooooo#...#.",
+    ".#ooo#...#.o",
+    "..#o#...#.oo",
+    "...##..#..oo",
+    "....###....o",
+    "............",
+    "............",
+];
+const ICON_PICK: [&str; 12] = [
+    ".........##.",
+    "........####",
+    ".......#####",
+    "......####..",
+    ".....#.##...",
+    "....#.#.....",
+    "...#.#......",
+    "..#o#.......",
+    ".#o#........",
+    ".o#.........",
+    "oo..........",
+    "o...........",
+];
+const ICON_UNDO: [&str; 12] = [
+    "............",
+    "...o........",
+    "..oo........",
+    ".ooooooooo..",
+    "..oo......#.",
+    "...o.......#",
+    "...........#",
+    "...........#",
+    "..........#.",
+    "......####..",
+    "............",
+    "............",
+];
+const ICON_REDO: [&str; 12] = [
+    "............",
+    "........o...",
+    "........oo..",
+    "..ooooooooo.",
+    ".#......oo..",
+    "#.......o...",
+    "#...........",
+    "#...........",
+    ".#..........",
+    "..####......",
+    "............",
+    "............",
+];
+const ICON_CLEAR: [&str; 12] = [
+    "....####....",
+    "############",
+    ".#........#.",
+    ".#.o.oo.o.#.",
+    ".#.o.oo.o.#.",
+    ".#.o.oo.o.#.",
+    ".#.o.oo.o.#.",
+    ".#.o.oo.o.#.",
+    ".#........#.",
+    "..########..",
+    "............",
+    "............",
+];
+const ICON_NEW: [&str; 12] = [
+    "............",
+    "############",
+    "#..........#",
+    "#....oo....#",
+    "#....oo....#",
+    "#..oooooo..#",
+    "#..oooooo..#",
+    "#....oo....#",
+    "#....oo....#",
+    "#..........#",
+    "############",
+    "............",
+];
+const ICON_DUPLICATE: [&str; 12] = [
+    "...#########",
+    "...#.......#",
+    "...#.......#",
+    "#########..#",
+    "#ooooooo#..#",
+    "#ooooooo#..#",
+    "#ooooooo#..#",
+    "#ooooooo####",
+    "#ooooooo#...",
+    "#########...",
+    "............",
+    "............",
+];
+const ICON_DELETE: [&str; 12] = [
+    "............",
+    "############",
+    "#..........#",
+    "#..o....o..#",
+    "#...o..o...#",
+    "#....oo....#",
+    "#....oo....#",
+    "#...o..o...#",
+    "#..o....o..#",
+    "#..........#",
+    "############",
+    "............",
+];
+const ICON_COPY: [&str; 12] = [
+    "######......",
+    "#....#......",
+    "#..#######..",
+    "#..#ooooo#..",
+    "#..#ooooo#..",
+    "####ooooo#..",
+    "...#ooooo#..",
+    "...#ooooo#..",
+    "...#######..",
+    "............",
+    "............",
+    "............",
+];
+const ICON_PASTE: [&str; 12] = [
+    "....####....",
+    ".###oooo###.",
+    ".#..####..#.",
+    ".#........#.",
+    ".#.######.#.",
+    ".#........#.",
+    ".#.######.#.",
+    ".#........#.",
+    ".#.####...#.",
+    ".#........#.",
+    ".##########.",
+    "............",
+];
+const ICON_ONION: [&str; 12] = [
+    "............",
+    "....########",
+    "....#oooooo#",
+    "....#oooooo#",
+    "########ooo#",
+    "#......#ooo#",
+    "#......#####",
+    "#......#....",
+    "#......#....",
+    "########....",
+    "............",
+    "............",
+];
+
+/// Draws a 12x12 icon with its top left at (`x`, `y`).
+fn draw_icon(c: &Canvas, r: &mut Renderer, rows: &[&str; 12], accent: [f32; 4], x: f32, y: f32) {
+    const INK: [f32; 4] = [0.92, 0.92, 0.92, 1.0];
+    for (dy, line) in rows.iter().enumerate() {
+        for (dx, ch) in line.chars().enumerate() {
+            let colour = match ch {
+                '#' => INK,
+                'o' => accent,
+                _ => continue,
+            };
+            c.rect(r, x + dx as f32, y + dy as f32, 1.0, 1.0, colour);
+        }
+    }
 }
 
 /// A frame's pixels at `scale`, index 0 left as it is.

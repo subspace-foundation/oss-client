@@ -467,6 +467,15 @@ impl Sandbox {
     /// release drops or folds a window.
     pub fn pointer(&mut self, at: Option<(f32, f32)>, released: bool) {
         self.pointer_at = at;
+        // The banner editor paints as the pointer drags, until let go.
+        if let Some(editor) = self.banner_editor.as_mut() {
+            if let Some((x, y)) = at {
+                editor.pointer_move(x, y);
+            }
+            if released {
+                editor.pointer_up();
+            }
+        }
         let Some((x, y)) = at else {
             return;
         };

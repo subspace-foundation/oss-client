@@ -459,6 +459,10 @@ struct App {
     /// The left button went up and the game has not been told: a pack's
     /// dragged window drops.
     released: bool,
+    /// The right button went down, or up, and the game has not been told:
+    /// the banner editor's eraser.
+    right_clicked: bool,
+    right_released: bool,
     /// This machine's password store, if it has one, for "Remember password".
     vault: crate::game::remember::Vault,
     /// The zone list as it stood when the player last pressed Play, as
@@ -590,6 +594,8 @@ Put the game graphics in assets/classic beside the program, or point --assets-di
         pointed: 0,
         clicked: false,
         released: false,
+        right_clicked: false,
+        right_released: false,
         cursor: None,
         // A browser has no password store (and no thread to ask one on), so
         // there it is None.
@@ -1145,6 +1151,15 @@ impl ApplicationHandler<AppEvent> for App {
                 button: MouseButton::Left,
                 ..
             } => self.released = true,
+            // The right button is the banner editor's eraser.
+            WindowEvent::MouseInput {
+                state,
+                button: MouseButton::Right,
+                ..
+            } => match state {
+                ElementState::Pressed => self.right_clicked = true,
+                ElementState::Released => self.right_released = true,
+            },
             WindowEvent::MouseWheel { delta, .. } => {
                 // `zoneup`/`zonedown` in the skin format are buttons beside the
                 // list. The wheel over the list is where a pointer looks for
@@ -1783,6 +1798,11 @@ impl App {
                         }
                     }
                     game.pointer(cursor, std::mem::take(&mut self.released));
+                    game.right_button(
+                        cursor,
+                        std::mem::take(&mut self.right_clicked),
+                        std::mem::take(&mut self.right_released),
+                    );
                     game.update(&mut self.input);
                 } else {
                     // The world keeps running; your ship idles while the screen is open.

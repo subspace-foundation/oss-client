@@ -159,8 +159,11 @@ fn the_keyboard_paints() {
         ],
     );
     assert_eq!(ed.sequence().frames[0][BANNER_WIDTH + 2], 1);
-    press(&mut ed, &[ch('.'), ch('.'), ch('e')]);
+    press(&mut ed, &[ch('.'), ch('.'), ch('k')]);
+    assert_eq!(ed.tool(), Tool::Pick);
+    press(&mut ed, &[ch(' ')]);
     assert_eq!(ed.colour(), 1, "picked back from the cell");
+    assert_eq!(ed.tool(), Tool::Pencil, "and back to the pencil");
     press(&mut ed, &[key(KeyCode::Backspace)]);
     assert_eq!(ed.sequence().frames[0][BANNER_WIDTH + 2], 0);
     // The cell stops at the edges.
@@ -276,7 +279,62 @@ fn closing_and_loading_the_file() {
     assert_eq!(press(&mut ed, &[key(KeyCode::Escape)]), Action::None);
     assert!(ed.status().unwrap().contains("Esc again"));
     assert_eq!(press(&mut ed, &[key(KeyCode::Escape)]), Action::Close);
+}
+
+/// L loads the banner file at once with nothing to lose; over an unsaved
+/// drawing it warns first, as Esc does, and a second L loads. Any other key
+/// between starts the warning again.
+#[test]
+fn loading_the_file_warns_over_a_drawing() {
+    let mut ed = editor();
     assert_eq!(press(&mut ed, &[ch('l')]), Action::LoadFile);
+    press(&mut ed, &[ch(' ')]);
+    assert_eq!(press(&mut ed, &[ch('l')]), Action::None);
+    assert!(ed.status().unwrap().contains("L again"));
+    press(&mut ed, &[key(KeyCode::ArrowRight)]);
+    assert_eq!(press(&mut ed, &[ch('l')]), Action::None, "warned again");
+    assert_eq!(press(&mut ed, &[ch('L')]), Action::LoadFile);
+    let seq = ed.sequence();
+    ed.saved(&seq);
+    assert_eq!(
+        press(&mut ed, &[ch('l')]),
+        Action::LoadFile,
+        "saved: no warning"
+    );
+}
+
+/// The preview plays the frames, but holds still on the first where
+/// banners don't animate, and while the drawing flashes.
+#[test]
+fn the_preview_holds_still_when_it_should() {
+    let calm = Sequence::new(25, vec![[4; BANNER_BYTES], [5; BANNER_BYTES]]).unwrap();
+    let ed = BannerEditor::new(&palette(), Some(&calm), 16);
+    assert_eq!(ed.preview_frame(0, true), 0);
+    assert_eq!(ed.preview_frame(250, true), 1, "plays");
+    assert_eq!(ed.preview_frame(250, false), 0, "animation off");
+    let strobe = Sequence::new(10, vec![[1; BANNER_BYTES], [2; BANNER_BYTES]]).unwrap();
+    let ed = BannerEditor::new(&palette(), Some(&strobe), 16);
+    assert_eq!(ed.preview_frame(100, true), 0, "flashing: still");
+}
+
+/// A sequence that is calm as a whole but flashes when cut to the zone's
+/// frames is refused for that zone, with why.
+#[test]
+fn the_zones_cut_is_checked_too() {
+    let (w, d, g) = ([1; BANNER_BYTES], [2; BANNER_BYTES], [4; BANNER_BYTES]);
+    // White, dark, then 14 frames of green: over the whole loop at 0.1 s a
+    // frame, at most 3 swings a second; cut to the first 2 frames, 10.
+    let mut frames = vec![w, d];
+    frames.extend([g; 14]);
+    let seq = Sequence::new(10, frames).unwrap();
+    assert!(check(&seq, &palette()).is_ok(), "whole: calm");
+    let fault = check_for_zone(&seq, &palette(), 2).unwrap_err();
+    assert!(fault.text.contains("first 2 frames"), "{}", fault.text);
+    assert!(check_for_zone(&seq, &palette(), 16).is_ok());
+    let ed = BannerEditor::new(&palette(), Some(&seq), 2);
+    let mut ed = ed;
+    press(&mut ed, &[ch(' ')]);
+    assert_eq!(ctrl(&mut ed, KeyCode::KeyS), Action::None, "not saved here");
 }
 
 /// The player's own sequence opens in the editor; one longer than the zone
@@ -297,9 +355,9 @@ fn the_own_sequence_opens() {
     assert_eq!(BannerEditor::new(&palette(), None, 99).max_frames(), 16);
 }
 
-/// The pointer: a cell paints, and clears when it already has the colour; a
+/// The pointer: a cell takes the picked tool, the right button erases; a
 /// swatch picks; a slot picks its frame and the last one adds a frame; the
-/// slider sets the hold; the keys at the foot are buttons.
+/// slider sets the hold; the buttons press.
 #[test]
 fn the_pointer_edits() {
     let mut ed = editor();
@@ -310,7 +368,18 @@ fn the_pointer_edits() {
     ed.click(x, y);
     assert_eq!(ed.sequence().frames[0][3 * 12 + 5], 1);
     ed.click(x, y);
-    assert_eq!(ed.sequence().frames[0][3 * 12 + 5], 0, "same colour clears");
+    assert_eq!(
+        ed.sequence().frames[0][3 * 12 + 5],
+        1,
+        "the pencil keeps painting"
+    );
+    ed.pointer_down(x, y, true);
+    ed.pointer_up();
+    assert_eq!(
+        ed.sequence().frames[0][3 * 12 + 5],
+        0,
+        "right button erases"
+    );
 
     ed.click(l.palette.x + 3.0 * 8.0 + 1.0, l.palette.y + 2.0 * 8.0 + 1.0);
     assert_eq!(ed.colour(), 2 * 16 + 3);
@@ -328,24 +397,181 @@ fn the_pointer_edits() {
     ed.click(l.slider.x + l.slider.w - 0.1, l.slider.y + 2.0);
     assert_eq!(ed.hold(), 255);
 
-    ed.lay_out(640.0, 480.0);
-    let onion = ed
-        .foot_spots
-        .iter()
-        .find(|s| s.foot == Foot::Onion)
-        .unwrap()
-        .rect;
-    let (fx, fy) = centre(onion);
+    let (fx, fy) = centre(spot(&ed, Foot::Onion));
     ed.click(fx, fy);
     assert!(!ed.onion());
-    let save = ed
-        .foot_spots
-        .iter()
-        .find(|s| s.foot == Foot::Save)
-        .unwrap()
-        .rect;
-    let (sx, sy) = centre(save);
+    let (sx, sy) = centre(spot(&ed, Foot::Save));
     assert!(matches!(ed.click(sx, sy), Action::Save(_)));
+}
+
+/// Where button `foot` was laid out.
+fn spot(ed: &BannerEditor, foot: Foot) -> Rect {
+    ed.spots
+        .iter()
+        .find(|s| s.foot == foot)
+        .unwrap_or_else(|| panic!("no {foot:?} button"))
+        .rect
+}
+
+/// Clicks button `foot`.
+fn tap(ed: &mut BannerEditor, foot: Foot) -> Action {
+    let (x, y) = centre(spot(ed, foot));
+    ed.click(x, y)
+}
+
+/// The centre of cell (`col`, `row`) of the picked frame.
+fn cell_centre(ed: &BannerEditor, col: usize, row: usize) -> (f32, f32) {
+    let g = ed.layout().grid;
+    (
+        g.x + col as f32 * CELL + CELL / 2.0,
+        g.y + row as f32 * CELL + CELL / 2.0,
+    )
+}
+
+/// Held down, the left button paints every cell the pointer crosses, and
+/// stops when let go; the right button erases the same way. The slider
+/// follows a drag.
+#[test]
+fn dragging_paints_and_erases() {
+    let mut ed = editor();
+    let (x, y) = cell_centre(&ed, 0, 2);
+    ed.pointer_down(x, y, false);
+    for col in 1..6 {
+        let (x, y) = cell_centre(&ed, col, 2);
+        ed.pointer_move(x, y);
+    }
+    ed.pointer_up();
+    let (x, y) = cell_centre(&ed, 8, 2);
+    ed.pointer_move(x, y);
+    let row: Vec<u8> = ed.sequence().frames[0][2 * 12..3 * 12].to_vec();
+    assert_eq!(row, [1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0], "{row:?}");
+
+    let (x, y) = cell_centre(&ed, 1, 2);
+    ed.pointer_down(x, y, true);
+    for col in 2..4 {
+        let (x, y) = cell_centre(&ed, col, 2);
+        ed.pointer_move(x, y);
+    }
+    ed.pointer_up();
+    let row: Vec<u8> = ed.sequence().frames[0][2 * 12..3 * 12].to_vec();
+    assert_eq!(row, [1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0], "{row:?}");
+
+    let s = ed.layout().slider;
+    ed.pointer_down(s.x, s.y + 2.0, false);
+    ed.pointer_move(s.x + s.w, s.y + 2.0);
+    ed.pointer_up();
+    assert_eq!(ed.hold(), 255);
+}
+
+/// The tool buttons, and their keys: the eraser clears cells, fill paints
+/// the touching cells of one colour, pick takes a colour and goes back to
+/// the tool before.
+#[test]
+fn the_tools() {
+    let mut ed = editor();
+    // A wall of colour 1 down column 4.
+    for row in 0..8 {
+        let (x, y) = cell_centre(&ed, 4, row);
+        ed.click(x, y);
+    }
+    tap(&mut ed, Foot::Tool(Tool::Fill));
+    assert_eq!(ed.tool(), Tool::Fill);
+    ed.colour = 4;
+    let (x, y) = cell_centre(&ed, 0, 0);
+    ed.click(x, y);
+    let f = ed.sequence().frames[0];
+    assert!(
+        (0..8).all(|r| (0..4).all(|c| f[r * 12 + c] == 4)),
+        "left side filled"
+    );
+    assert!((0..8).all(|r| f[r * 12 + 4] == 1), "the wall stays");
+    assert!(
+        (0..8).all(|r| (5..12).all(|c| f[r * 12 + c] == 0)),
+        "right side not"
+    );
+
+    tap(&mut ed, Foot::Tool(Tool::Eraser));
+    let (x, y) = cell_centre(&ed, 4, 0);
+    ed.click(x, y);
+    assert_eq!(ed.sequence().frames[0][4], 0);
+
+    tap(&mut ed, Foot::Tool(Tool::Pick));
+    let (x, y) = cell_centre(&ed, 4, 1);
+    ed.click(x, y);
+    assert_eq!(ed.colour(), 1);
+    assert_eq!(ed.tool(), Tool::Eraser, "back to the tool before");
+
+    for (c, tool) in [
+        ('f', Tool::Fill),
+        ('p', Tool::Pencil),
+        ('e', Tool::Eraser),
+        ('k', Tool::Pick),
+    ] {
+        press(&mut ed, &[ch(c)]);
+        assert_eq!(ed.tool(), tool, "{c}");
+    }
+}
+
+/// Undo takes back each change (a stroke, a clear, a new or deleted frame),
+/// redo puts it back, and a new change after undo drops what redo had. The
+/// buttons and Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z do the same.
+#[test]
+fn undo_and_redo() {
+    let mut ed = editor();
+    tap(&mut ed, Foot::Undo);
+    assert_eq!(ed.status(), Some("Nothing to undo"));
+    let (x, y) = cell_centre(&ed, 0, 0);
+    ed.pointer_down(x, y, false);
+    let (x2, y2) = cell_centre(&ed, 3, 0);
+    ed.pointer_move(x2, y2);
+    ed.pointer_up();
+    let stroke = ed.sequence();
+    assert_eq!(stroke.frames[0][..4], [1, 1, 1, 1]);
+    tap(&mut ed, Foot::Clear);
+    assert_eq!(ed.sequence().frames[0], [0; BANNER_BYTES]);
+    ctrl(&mut ed, KeyCode::KeyZ);
+    assert_eq!(ed.sequence(), stroke, "clear undone");
+    ctrl(&mut ed, KeyCode::KeyZ);
+    assert_eq!(
+        ed.sequence().frames[0],
+        [0; BANNER_BYTES],
+        "the whole stroke undone at once"
+    );
+    ctrl(&mut ed, KeyCode::KeyY);
+    assert_eq!(ed.sequence(), stroke, "redone");
+    ed.input(&[key(KeyCode::KeyZ)], true, true);
+    assert_eq!(
+        ed.sequence().frames[0],
+        [0; BANNER_BYTES],
+        "Ctrl+Shift+Z redoes the clear"
+    );
+    ctrl(&mut ed, KeyCode::KeyZ);
+    assert_eq!(ed.sequence(), stroke);
+
+    tap(&mut ed, Foot::NewFrame);
+    assert_eq!((ed.sequence().frames.len(), ed.current()), (2, 1));
+    tap(&mut ed, Foot::Undo);
+    assert_eq!((ed.sequence().frames.len(), ed.current()), (1, 0));
+    tap(&mut ed, Foot::Redo);
+    assert_eq!(ed.sequence().frames.len(), 2);
+    tap(&mut ed, Foot::DeleteFrame);
+    assert_eq!(ed.sequence().frames.len(), 1);
+    tap(&mut ed, Foot::Undo);
+    assert_eq!(ed.sequence().frames.len(), 2, "delete undone");
+
+    tap(&mut ed, Foot::Undo);
+    press(&mut ed, &[ch(' ')]);
+    tap(&mut ed, Foot::Redo);
+    assert_eq!(ed.status(), Some("Nothing to redo"), "a change drops redo");
+
+    // A pencil on a cell of its own colour changes nothing, and one undo
+    // takes back the paint before it, not that.
+    let mut ed = editor();
+    let (x, y) = cell_centre(&ed, 0, 0);
+    ed.click(x, y);
+    ed.click(x, y);
+    ctrl(&mut ed, KeyCode::KeyZ);
+    assert_eq!(ed.sequence().frames[0][0], 0, "one undo shows a change");
 }
 
 /// Everything sits inside the panel and the panel inside the view, at the
@@ -370,8 +596,20 @@ fn it_fits_at_640x480_and_1440x900() {
         ] {
             assert!(inside(r), "{name} at {w}x{h}");
         }
-        for s in &ed.foot_spots {
+        for s in &ed.spots {
             assert!(inside(s.rect), "{:?} at {w}x{h}", s.foot);
+            if s.rect.y < l.grid.y {
+                assert!(s.rect.y + s.rect.h < l.grid.y, "{:?} over the grid", s.foot);
+            }
+        }
+        for (i, a) in ed.spots.iter().enumerate() {
+            for b in &ed.spots[i + 1..] {
+                let apart = a.rect.x + a.rect.w <= b.rect.x
+                    || b.rect.x + b.rect.w <= a.rect.x
+                    || a.rect.y + a.rect.h <= b.rect.y
+                    || b.rect.y + b.rect.h <= a.rect.y;
+                assert!(apart, "{:?} and {:?} at {w}x{h}", a.foot, b.foot);
+            }
         }
         assert!(l.grid.x + l.grid.w < l.palette.x, "grid beside the palette");
         assert!(
@@ -380,7 +618,11 @@ fn it_fits_at_640x480_and_1440x900() {
         );
         assert!(l.grid.y + l.grid.h < l.slots.y, "slots under the grid");
         assert!(l.slots.y + l.slots.h < l.status_y, "status under the slots");
-        assert!(l.status_y + LINE <= l.foot_y, "keys under the status");
+        assert!(
+            l.status_y + 2.0 * LINE <= l.legend_y,
+            "keys under the status"
+        );
+        assert!(l.legend_y + LINE <= l.foot_y, "buttons under the keys");
     }
 }
 
@@ -465,20 +707,65 @@ fn pictures_are_imported() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The foot keys wrap into lines no wider than the panel.
+/// Every line of text the editor draws stays inside the box, clear of
+/// its sides, at 640x480 and 1440x900: with the line of keys or any
+/// button's hint, a long message, and on the import line.
 #[test]
-fn the_foot_keys_wrap() {
-    let ed = editor();
-    let keys = ed.foot_keys();
-    let lines = foot_lines(&keys, PANEL_W - 8.0);
-    assert!(lines.len() >= 2);
-    assert_eq!(lines.iter().map(Vec::len).sum::<usize>(), keys.len());
-    for line in &lines {
-        let w: f32 = line
-            .iter()
-            .map(|&i| keys[i].0.chars().count() as f32 * 8.0)
-            .sum::<f32>()
-            + 16.0 * (line.len() as f32 - 1.0);
-        assert!(w <= PANEL_W - 8.0, "{w}");
+fn all_text_stays_inside_the_box() {
+    let long = "Frames 1, 2, 3, 4, 5, 6, 7 and 8 flash more than 3 times a second. \
+                Slow them down, or make them closer in brightness, and save again";
+    for (w, h) in [(640.0, 480.0), (1440.0, 900.0)] {
+        let mut ed = BannerEditor::new(&palette(), None, 16);
+        ed.tell(long, color::RED);
+        ed.colour = 255;
+        ed.lay_out(w, h);
+        let p = ed.layout().panel;
+        let check = |ed: &BannerEditor, hover: Option<Foot>| {
+            let texts = ed.texts(hover);
+            assert!(texts.len() > 5);
+            for (x, y, _, text) in texts {
+                let right = x + text.chars().count() as f32 * CHAR_W;
+                assert!(x >= p.x + PAD, "{text:?} at {w}x{h}");
+                assert!(right <= p.x + p.w - PAD, "{text:?} at {w}x{h}: {right}");
+                assert!(y >= p.y && y + LINE <= p.y + p.h, "{text:?} at {w}x{h}");
+            }
+        };
+        let mut hovers: Vec<Option<Foot>> = ed.spots.iter().map(|s| Some(s.foot)).collect();
+        hovers.push(None);
+        for &hover in &hovers {
+            check(&ed, hover);
+        }
+        // The message wraps to two lines rather than running off.
+        let lines = ed.texts(None);
+        assert!(lines.iter().any(|t| t.3.starts_with("Frames 1, 2")));
+        assert!(
+            lines.iter().any(|t| t.3.contains("brightness")),
+            "second line"
+        );
+        press(&mut ed, &[ch('i')]);
+        for _ in 0..200 {
+            press(&mut ed, &[ch('a')]);
+        }
+        ed.lay_out(w, h);
+        check(&ed, None);
+        check(&ed, Some(Foot::Accept));
     }
+}
+
+/// Over a button, the line of keys shows what it does and its key.
+#[test]
+fn a_button_says_what_it_does() {
+    let ed = editor();
+    let legend_y = ed.layout().legend_y;
+    let at = |hover| {
+        ed.texts(hover)
+            .into_iter()
+            .find(|t| t.1 == legend_y)
+            .map(|t| t.3)
+            .unwrap()
+    };
+    assert!(at(None).contains("Right-drag erase"));
+    assert_eq!(at(Some(Foot::Tool(Tool::Fill))), "Fill (F)");
+    assert_eq!(at(Some(Foot::Undo)), "Undo (Ctrl+Z)");
+    assert_eq!(at(Some(Foot::Onion)), "Onion skin: on (O)");
 }

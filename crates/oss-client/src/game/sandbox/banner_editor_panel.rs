@@ -1,22 +1,24 @@
 //! The banner editor in the game: Esc+B opens it, it takes the keys and the
-//! pointer while it is up, and a save keeps your banner and sends it to the
-//! zone. The editor itself is [`crate::game::banner_editor`]; keeping the
-//! saved file in the settings folder is the app's
-//! ([`Sandbox::banner_to_save`], [`Sandbox::write_own_banner`]).
+//! pointer while it is up, and a save sends your banner to the zone and
+//! leaves it for the app to keep. The editor itself is
+//! [`crate::game::banner_editor`]; keeping the saved file in the settings
+//! folder is the app's ([`Sandbox::banner_to_save`],
+//! [`Sandbox::write_own_banner`]).
 
 use std::path::{Path, PathBuf};
 
 use super::Sandbox;
 use crate::game::banner_editor::{Action, BannerEditor};
 use crate::game::banner_profile;
-use crate::game::banner_seq::{MAX_FRAMES, Sequence};
+use crate::game::banner_seq::{self, MAX_FRAMES, Sequence};
 use crate::game::input::Stroke;
 use crate::game::view::{Canvas, color};
 use crate::gfx::Renderer;
 
 /// The file the editor saves your banner to, beside the settings file. It is
-/// what `[profile] banner` names after a save.
-pub const OWN_BANNER_FILE: &str = "banner.png";
+/// what `[profile] banner` names after a save. A picture there that the
+/// editor didn't make is never replaced ([`banner_profile::save`]).
+pub const OWN_BANNER_FILE: &str = "oss-banner.png";
 
 /// Why no banner can be made without the game's colours.
 const NO_PALETTE: &str = "The game's colours (tiles.bm2) are missing, so no banner can be made";
@@ -61,13 +63,38 @@ impl Sandbox {
         self.banner_editor_act(action);
     }
 
-    /// A click while the editor is up: it has the pointer.
+    /// A left press while the editor is up: it has the pointer. A stroke
+    /// it starts goes on as the pointer drags ([`Sandbox::pointer`]) until
+    /// the button is let go.
     pub(super) fn banner_editor_click(&mut self, x: f32, y: f32) {
         let Some(editor) = self.banner_editor.as_mut() else {
             return;
         };
-        let action = editor.click(x, y);
+        let action = editor.pointer_down(x, y, false);
         self.banner_editor_act(action);
+    }
+
+    /// The right button, pressed (`pressed`) at `at` or let go
+    /// (`released`): in the editor it erases, as a stroke while held. The
+    /// rest of the game has no use for it.
+    pub fn right_button(&mut self, at: Option<(f32, f32)>, pressed: bool, released: bool) {
+        let Some(editor) = self.banner_editor.as_mut() else {
+            return;
+        };
+        if pressed && let Some((x, y)) = at {
+            editor.pointer_down(x, y, true);
+        }
+        if released {
+            editor.pointer_up();
+        }
+    }
+
+    /// Says `text` in chat and on the editor's status line.
+    fn tell_banner(&mut self, text: String, colour: u32) {
+        self.message(text.clone(), colour);
+        if let Some(editor) = self.banner_editor.as_mut() {
+            editor.tell(text, colour);
+        }
     }
 
     /// Carries out what the editor asked.
@@ -76,117 +103,137 @@ impl Sandbox {
             Action::None => {}
             Action::Close => self.banner_editor = None,
             Action::Save(seq) => {
-                let (text, colour) = self.keep_own_banner(seq.clone());
-                self.message(text.clone(), colour);
-                if let Some(editor) = self.banner_editor.as_mut() {
-                    editor.saved(&seq);
-                    editor.tell(text, colour);
-                }
+                let (text, colour) = self.keep_own_banner(seq);
+                self.tell_banner(text, colour);
             }
             Action::LoadFile => {
-                // Chosen now, so offered to this zone even if one went before.
+                // The file is your banner again, chosen now, so offered to
+                // this zone even if one went before.
+                self.own_banner_unsaved = false;
                 self.own_seq_sent = false;
                 let (text, colour) = match self.send_banner() {
-                    Ok(()) => {
+                    Ok(now) => {
                         // The editor shows what was sent.
                         self.open_banner_editor();
-                        (
-                            "Banner sent from its file. A zone shows it once you are in a ship, \
-                             if it allows banners"
-                                .to_string(),
-                            color::GREEN,
-                        )
+                        let text = if now {
+                            "Banner sent from its file. A zone shows it once you are in a \
+                             ship, if it allows banners"
+                        } else {
+                            "Banner loaded from its file. It goes to this zone once you are \
+                             a spectator"
+                        };
+                        (text.to_string(), color::GREEN)
                     }
                     Err(e) => (e, color::YELLOW),
                 };
-                self.message(text.clone(), colour);
-                if let Some(editor) = self.banner_editor.as_mut() {
-                    editor.tell(text, colour);
-                }
+                self.tell_banner(text, colour);
             }
         }
     }
 
-    /// The editor saved `seq`: it becomes your banner, goes to the zone now,
-    /// and is left for the app to keep ([`Sandbox::banner_to_save`]). The
-    /// answer is a sentence for the player. A zone that refuses the change
-    /// (one sooner than its limit allows) says so in chat itself.
+    /// The editor saved `seq`: it becomes your banner, goes to the zone now
+    /// (or, for a zone that takes only still banners, once you are a
+    /// spectator), and is left for the app to keep
+    /// ([`Sandbox::banner_to_save`]). It counts as saved in the editor once
+    /// the app has written it ([`Sandbox::write_own_banner`]). The answer is
+    /// a sentence for the player. A zone that refuses the change (one sooner
+    /// than its limit allows) says so in chat itself.
     fn keep_own_banner(&mut self, seq: Sequence) -> (String, u32) {
         self.banner_hold = seq.hold;
         self.banner_to_save = Some(seq.clone());
+        self.own_banner_unsaved = true;
         self.banner_cut_noted = false;
         self.own_seq_sent = false;
         let first = seq.frames[0];
         let (hold, frames) = (seq.hold, seq.frames.clone());
         self.own_banner = Some(seq);
+        let spectating = self.spectating;
         let Some(net) = self.net.as_mut().filter(|n| !n.is_replay()) else {
-            return (
-                "Banner saved. It goes to each zone you join".into(),
-                color::GREEN,
-            );
+            return ("It goes to each zone you join".into(), color::GREEN);
         };
         let still = !net.session.animated_banners()
             || net.session.banner_options().is_some_and(|o| !o.animated);
+        if still && !spectating {
+            self.banner_due = true;
+            return (
+                "This zone shows banners still: your first frame goes to it once you are a \
+                 spectator"
+                    .into(),
+                color::GREEN,
+            );
+        }
         if still {
             // Frame 0 is the classic banner, which every zone takes.
             net.session.set_banner(&first);
             let text = if frames.len() > 1 {
-                "Banner saved and sent. This zone shows banners still, so it shows your first frame"
+                "Sent to the zone. It shows banners still, so it shows your first frame"
             } else {
-                "Banner saved and sent"
+                "Sent to the zone"
             };
             return (text.into(), color::GREEN);
         }
         if net.session.set_banner_seq(hold, &frames) {
             self.own_seq_sent = true;
             (
-                "Banner saved and sent. If the zone refuses a change this soon, it says so here"
-                    .into(),
+                "Sent to the zone. If it refuses a change this soon, it says so here".into(),
                 color::GREEN,
             )
         } else {
             (
-                "Banner saved, but it couldn't be sent to this zone".into(),
+                "Your banner couldn't be sent to this zone".into(),
                 color::YELLOW,
             )
         }
     }
 
     /// Keeps `seq` as [`OWN_BANNER_FILE`] in `dir`, the settings folder, and
-    /// makes it the banner file the game sends. Returns the file, or `None`
-    /// with no folder (the banner then lasts until the game is closed); a
-    /// failure is told to the player and leaves the old file as it was.
+    /// makes it the banner file the game sends; the editor then counts it
+    /// as saved. Returns the file. With no folder (`None`) the banner lasts
+    /// until the game is closed, and each arena gets it from memory. A
+    /// failed write is told to the player and leaves the editor unsaved, the
+    /// old file as it was, and arenas getting the new banner from memory.
     pub fn write_own_banner(&mut self, seq: &Sequence, dir: Option<&Path>) -> Option<PathBuf> {
         let Some(dir) = dir else {
-            self.message(
-                "There's no settings folder, so your banner is kept until you close the game",
+            if let Some(editor) = self.banner_editor.as_mut() {
+                editor.saved(seq);
+            }
+            self.tell_banner(
+                "There's no settings folder, so your banner is kept until you close the game"
+                    .into(),
                 color::YELLOW,
             );
             return None;
         };
         let Some(palette) = self.art.banner_palette.as_deref() else {
-            self.message(NO_PALETTE, color::YELLOW);
+            self.tell_banner(NO_PALETTE.into(), color::YELLOW);
             return None;
         };
         let path = dir.join(OWN_BANNER_FILE);
         match banner_profile::save(&path, seq, palette) {
             Ok(()) => {
                 self.banner_file = Some(path.clone());
+                self.own_banner_unsaved = false;
+                if let Some(editor) = self.banner_editor.as_mut() {
+                    editor.saved(seq);
+                }
+                self.tell_banner(format!("Banner saved as {OWN_BANNER_FILE}"), color::GREEN);
                 Some(path)
             }
             Err(e) => {
-                self.message(e, color::YELLOW);
+                self.tell_banner(e, color::RED);
                 None
             }
         }
     }
 
-    /// Draws the editor over everything else, while it is up.
+    /// Draws the editor over everything else, while it is up. Its preview
+    /// holds still where banners don't animate.
     pub(super) fn draw_banner_editor(&mut self, c: &Canvas, r: &mut Renderer) {
         let cursor = self.pointer_at;
         let t_ms = (f64::from(self.clock) * 1000.0) as u64;
+        let animate = banner_seq::PlayerOptions::from_display(&self.display).animate;
         if let Some(editor) = self.banner_editor.as_mut() {
-            editor.draw(c, r, cursor, t_ms);
+            editor.draw(c, r, cursor, t_ms, animate);
         }
     }
 }
@@ -199,7 +246,8 @@ mod tests {
     use winit::keyboard::KeyCode;
 
     use super::OWN_BANNER_FILE;
-    use crate::game::banner_seq::{DEFAULT_HOLD, Frame as Pixels};
+    use crate::game::banner_profile;
+    use crate::game::banner_seq::{DEFAULT_HOLD, Frame as Pixels, Sequence};
     use crate::game::input::{InputState, Stroke};
     use crate::game::sandbox::Sandbox;
 
@@ -386,11 +434,26 @@ mod tests {
             .collect()
     }
 
+    /// `index` at pixel 0 of an otherwise see-through frame.
+    fn dot(index: u8) -> Pixels {
+        let mut f = [0u8; 96];
+        f[0] = index;
+        f
+    }
+
+    /// Ctrl+S in the editor.
+    fn save(s: &mut Sandbox, input: &mut InputState) {
+        input.press(Stroke::press(KeyCode::ControlLeft));
+        press(s, input, KeyCode::KeyS, None);
+        input.release(KeyCode::ControlLeft);
+    }
+
     /// The whole path: Esc+B opens the editor, two frames are painted and
     /// saved, the zone receives them as `BANNER_SEQ_SET` parts, the app
-    /// keeps them as `banner.png` beside the settings file with
-    /// `[profile] banner` naming it, and the next save, refused by the zone
-    /// as too soon, shows the zone's answer in chat.
+    /// keeps them as [`OWN_BANNER_FILE`] beside the settings file with
+    /// `[profile] banner` naming it, the editor then counts them saved, and
+    /// the next save, refused by the zone as too soon, shows the zone's
+    /// answer in chat.
     #[test]
     fn esc_b_paint_save_reaches_the_zone_and_the_settings() {
         let mut zone = Zone::new(true);
@@ -409,38 +472,45 @@ mod tests {
         let mut input = InputState::default();
         make_two_frames(&mut s, &mut input);
         assert!(
-            shown(&s)
-                .iter()
-                .any(|l| l.contains("Banner saved and sent")),
+            shown(&s).iter().any(|l| l.contains("Sent to the zone")),
             "{:?}",
             shown(&s)
         );
+        assert!(
+            s.banner_editor.as_ref().unwrap().changed(),
+            "not saved until the file is written"
+        );
         pump(&mut s, &mut zone, &mut now, 1_000);
-        let mut first = [0u8; 96];
-        first[0] = 5;
-        let mut second = [0u8; 96];
-        second[0] = 6;
+        let (first, second) = (dot(5), dot(6));
         assert_eq!(zone.sequence(), (DEFAULT_HOLD, vec![first, second]));
         assert!(zone.classic.is_empty(), "no classic banner as well");
 
         assert!(!crate::app::settle_display(&mut o, &mut s), "not leaving");
         let file = dir.join(OWN_BANNER_FILE);
-        let kept = crate::game::banner_profile::decode_indexed(&std::fs::read(&file).unwrap());
-        assert_eq!(kept, Some((vec![first, second], Some(DEFAULT_HOLD))));
+        let palette = *s.art.banner_palette.clone().unwrap();
+        let kept = banner_profile::decode_own(&std::fs::read(&file).unwrap(), &palette);
+        assert_eq!(kept, Some(vec![first, second]));
         let text = std::fs::read_to_string(&settings).unwrap();
-        assert!(text.contains("banner = banner.png"), "{text}");
+        assert!(
+            text.contains(&format!("banner = {OWN_BANNER_FILE}")),
+            "{text}"
+        );
         assert!(
             text.contains(&format!("banner_hold = {DEFAULT_HOLD}")),
             "{text}"
         );
         assert!(text.contains("scale = 2"), "the rest kept: {text}");
         assert_eq!(s.banner_file.as_deref(), Some(file.as_path()));
+        assert!(!s.banner_editor.as_ref().unwrap().changed(), "saved now");
+        assert!(
+            shown(&s).iter().any(|l| l.contains("Banner saved as")),
+            "{:?}",
+            shown(&s)
+        );
 
         // A second change at once: the zone refuses it, and says so.
         press(&mut s, &mut input, KeyCode::Space, Some(' '));
-        input.press(Stroke::press(KeyCode::ControlLeft));
-        press(&mut s, &mut input, KeyCode::KeyS, None);
-        input.release(KeyCode::ControlLeft);
+        save(&mut s, &mut input);
         pump(&mut s, &mut zone, &mut now, 1_000);
         let refusal = zone.refusal.expect("the zone refused the second change");
         s.update(&mut input);
@@ -452,20 +522,102 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// A save whose file can't be written says why, leaves the editor
+    /// unsaved (so Esc warns), keeps the old file as the setting, and the
+    /// next arena gets the new banner, not the old file's.
+    #[test]
+    fn a_failed_write_keeps_the_new_banner() {
+        let mut zone = Zone::new(false);
+        let mut now = 0;
+        let (mut s, dir) = logged_in(&mut zone, &mut now, "fail");
+        s.spectating = true;
+        let old = dir.join("old.png");
+        let palette = *s.art.banner_palette.clone().unwrap();
+        banner_profile::save(&old, &Sequence::new(30, vec![dot(6)]).unwrap(), &palette).unwrap();
+        s.banner_file = Some(old.clone());
+        // A picture the editor didn't make where it saves: never replaced.
+        let theirs = image_png(&dir.join(OWN_BANNER_FILE));
+        let mut input = InputState::default();
+        press(&mut s, &mut input, KeyCode::Escape, None);
+        press(&mut s, &mut input, KeyCode::KeyB, Some('b'));
+        for _ in 0..4 {
+            press(&mut s, &mut input, KeyCode::Period, Some('.'));
+        }
+        press(&mut s, &mut input, KeyCode::Space, Some(' '));
+        save(&mut s, &mut input);
+        let seq = s.banner_to_save.take().expect("left to keep");
+        assert_eq!(s.write_own_banner(&seq, Some(&dir)), None);
+        assert_eq!(std::fs::read(dir.join(OWN_BANNER_FILE)).unwrap(), theirs);
+        assert_eq!(s.banner_file.as_deref(), Some(old.as_path()));
+        let editor = s.banner_editor.as_ref().unwrap();
+        assert!(editor.changed(), "still unsaved");
+        assert!(editor.status().is_some_and(|t| t.contains("didn't make")));
+        press(&mut s, &mut input, KeyCode::Escape, None);
+        assert!(s.banner_editor.is_some(), "Esc warns first");
+
+        pump(&mut s, &mut zone, &mut now, 500);
+        zone.classic.clear();
+        s.banner_for_new_arena();
+        pump(&mut s, &mut zone, &mut now, 500);
+        assert_eq!(
+            zone.classic,
+            vec![dot(5)],
+            "the new banner, not the old file"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// An indexed PNG the editor didn't make, written at `path`.
+    fn image_png(path: &std::path::Path) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, 12, 8);
+        enc.set_color(png::ColorType::Indexed);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_palette(vec![0u8; 768]);
+        let mut w = enc.write_header().unwrap();
+        w.write_image_data(&[1u8; 96]).unwrap();
+        w.finish().unwrap();
+        std::fs::write(path, &out).unwrap();
+        out
+    }
+
+    /// With no settings folder the banner is kept in memory, counts as
+    /// saved, and each new arena still gets it.
+    #[test]
+    fn without_a_settings_folder_arenas_still_get_it() {
+        let mut zone = Zone::new(false);
+        let mut now = 0;
+        let (mut s, dir) = logged_in(&mut zone, &mut now, "nofolder");
+        s.spectating = true;
+        let mut input = InputState::default();
+        make_two_frames(&mut s, &mut input);
+        let seq = s.banner_to_save.take().expect("left to keep");
+        assert_eq!(s.write_own_banner(&seq, None), None);
+        assert!(!s.banner_editor.as_ref().unwrap().changed());
+        assert!(s.banner_file.is_none());
+        pump(&mut s, &mut zone, &mut now, 500);
+        assert_eq!(zone.classic, vec![dot(5)], "sent on saving");
+        zone.classic.clear();
+        s.banner_for_new_arena();
+        pump(&mut s, &mut zone, &mut now, 500);
+        assert_eq!(zone.classic, vec![dot(5)], "and to the next arena");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// A zone that shows banners still gets the first frame as the classic
-    /// banner (C2S `0x19`), and the player is told so.
+    /// banner (C2S `0x19`) and the player is told so; saved while in a ship,
+    /// it goes once they are a spectator, as a zone takes it only then.
     #[test]
     fn a_still_zone_gets_the_first_frame() {
         let mut zone = Zone::new(false);
         let mut now = 0;
         let (mut s, dir) = logged_in(&mut zone, &mut now, "still");
         assert!(!s.net.as_ref().unwrap().session.animated_banners());
+        s.spectating = true;
         let mut input = InputState::default();
         make_two_frames(&mut s, &mut input);
         pump(&mut s, &mut zone, &mut now, 1_000);
-        let mut first = [0u8; 96];
-        first[0] = 5;
-        assert_eq!(zone.classic, vec![first]);
+        assert_eq!(zone.classic, vec![dot(5)]);
         assert!(zone.parts.is_empty());
         assert!(
             shown(&s)
@@ -474,6 +626,24 @@ mod tests {
             "{:?}",
             shown(&s)
         );
+
+        zone.classic.clear();
+        s.spectating = false;
+        press(&mut s, &mut input, KeyCode::Space, Some(' '));
+        save(&mut s, &mut input);
+        pump(&mut s, &mut zone, &mut now, 500);
+        assert!(zone.classic.is_empty(), "not from a ship");
+        assert!(
+            shown(&s)
+                .iter()
+                .any(|l| l.contains("once you are a spectator")),
+            "{:?}",
+            shown(&s)
+        );
+        s.spectating = true;
+        s.send_banner_if_due();
+        pump(&mut s, &mut zone, &mut now, 500);
+        assert_eq!(zone.classic.len(), 1, "sent on going to spectator");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -500,14 +670,45 @@ mod tests {
         for _ in 0..3 {
             press(&mut s, &mut input, KeyCode::BracketLeft, Some('['));
         }
-        input.press(Stroke::press(KeyCode::ControlLeft));
-        press(&mut s, &mut input, KeyCode::KeyS, None);
-        input.release(KeyCode::ControlLeft);
+        save(&mut s, &mut input);
         pump(&mut s, &mut zone, &mut now, 1_000);
         assert!(zone.parts.is_empty(), "nothing sent");
         assert!(s.banner_to_save.is_none(), "nothing to keep");
         let editor = s.banner_editor.as_ref().expect("still up");
         assert!(editor.status().is_some_and(|t| t.contains("flash")));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A flashing strip in the banner file is refused when L sends it, and
+    /// on entering an arena: it never reaches the zone.
+    #[test]
+    fn a_flashing_file_is_not_sent() {
+        let mut zone = Zone::new(true);
+        let mut now = 0;
+        let (mut s, dir) = logged_in(&mut zone, &mut now, "flashfile");
+        s.spectating = true;
+        let mut palette = [[0u8; 3]; 256];
+        palette[5] = [255, 255, 255];
+        palette[4] = [1, 1, 1];
+        s.art.banner_palette = Some(Box::new(palette));
+        let file = dir.join("strobe.png");
+        let strobe = Sequence::new(10, vec![dot(5), dot(4)]).unwrap();
+        banner_profile::save(&file, &strobe, &palette).unwrap();
+        s.banner_file = Some(file);
+        s.banner_hold = 10;
+        let mut input = InputState::default();
+        press(&mut s, &mut input, KeyCode::Escape, None);
+        press(&mut s, &mut input, KeyCode::KeyB, Some('b'));
+        press(&mut s, &mut input, KeyCode::KeyL, Some('l'));
+        assert!(
+            shown(&s).iter().any(|l| l.contains("wasn't sent")),
+            "{:?}",
+            shown(&s)
+        );
+        s.banner_for_new_arena();
+        pump(&mut s, &mut zone, &mut now, 4_000);
+        assert!(zone.parts.is_empty(), "nothing sent");
+        assert!(zone.classic.is_empty());
         std::fs::remove_dir_all(&dir).ok();
     }
 }
