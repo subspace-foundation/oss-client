@@ -18,7 +18,7 @@ use oss_sim::toggle;
 use super::{HEARING_RANGE, Sandbox};
 use crate::game::balls::BallState;
 use crate::game::flags::NEUTRAL;
-use crate::game::input::{Action, InputState, Stroke, key_name};
+use crate::game::input::{Action, InputState, Stroke, binding_name, key_name};
 use crate::game::packs::{self, Request, View};
 use crate::game::preview;
 use crate::game::view::Canvas;
@@ -370,6 +370,11 @@ impl Sandbox {
             keys.insert(key_name(b.key));
         }
         self.pack_reserved = keys;
+        self.hud_edit.reset_key = input
+            .bindings
+            .get(Action::HudReset)
+            .first()
+            .map_or_else(String::new, |&b| binding_name(b));
     }
 
     /// Gives packs the keys that are theirs and returns the rest. While a pack
@@ -379,7 +384,8 @@ impl Sandbox {
     /// closed and the chat line empty, a digit goes to that pack instead of
     /// starting a line.
     pub(super) fn route_pack_keys(&mut self, strokes: Vec<Stroke>) -> Vec<Stroke> {
-        if !self.pack_host.any() {
+        // No pack gets a key while the HUD menu or editor is up.
+        if !self.pack_host.any() || self.hud_edit.open() {
             return strokes;
         }
         let strokes = self.route_field_keys(strokes);
@@ -467,6 +473,11 @@ impl Sandbox {
     /// release drops or folds a window.
     pub fn pointer(&mut self, at: Option<(f32, f32)>, released: bool) {
         self.pointer_at = at;
+        // The HUD editor has the pointer while it is up: a part follows it.
+        if self.hud_edit.open() {
+            self.hud_edit_pointer(at, released);
+            return;
+        }
         // The banner editor paints as the pointer drags, until let go.
         if let Some(editor) = self.banner_editor.as_mut() {
             if let Some((x, y)) = at {
@@ -494,7 +505,7 @@ impl Sandbox {
             self.arena_settings_wheel(lines);
             return true;
         }
-        if self.banner_editor.is_some() {
+        if self.banner_editor.is_some() || self.hud_edit.open() {
             return true;
         }
         // With the menu up, the wheel over the log scrolls it, as
@@ -507,8 +518,8 @@ impl Sandbox {
     }
 
     /// Whether one of the client's own menus or pages is up: the menu, help,
-    /// the pack list, the news, the arena settings or the banner editor. They
-    /// take the keyboard and the wheel back from packs.
+    /// the pack list, the news, the arena settings, the banner editor, or the
+    /// HUD menu or editor. They take the keyboard and the wheel back from packs.
     pub(super) fn client_menu_open(&self) -> bool {
         self.menu
             || self.help_open
@@ -516,6 +527,7 @@ impl Sandbox {
             || self.news_open
             || self.arena_settings.is_some()
             || self.banner_editor.is_some()
+            || self.hud_edit.open()
     }
 
     /// A click the client took for itself (the arena list, a link) ends a
@@ -1957,6 +1969,26 @@ function on_draw_hud(ui)
   ui.panel(400, 300, 100, 40, { title = 'Panel' })
   ui.input('name', 10, 40, 120, text, { focus = want })
 end";
+
+    /// While the HUD menu or its editor is up no pack gets a key, even one
+    /// it bound; with it closed, the key is the pack's again.
+    #[test]
+    fn no_pack_hears_a_key_while_the_hud_menu_is_up() {
+        let (mut s, mut input) = session(
+            "oss.bind_key('F9')
+function on_ui_event(ev)
+  if ev.kind == 'key' and ev.down then print('key ' .. ev.key) end
+end",
+        );
+        s.open_hud_menu();
+        tap(&mut s, &mut input, Stroke::press(KeyCode::F9));
+        let heard = |s: &Sandbox| console(s).iter().any(|l| l.ends_with("key F9"));
+        assert!(!heard(&s), "{:?}", console(&s));
+        tap(&mut s, &mut input, Stroke::press(KeyCode::Escape));
+        assert!(!s.client_menu_open(), "Esc closed it");
+        tap(&mut s, &mut input, Stroke::press(KeyCode::F9));
+        assert!(heard(&s), "{:?}", console(&s));
+    }
 
     /// The field's own key is what lets `focus = true` work here: the test
     /// below would prove nothing if it did not.

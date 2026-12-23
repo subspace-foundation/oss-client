@@ -2,6 +2,9 @@
 //! (left), weapon/toggle icons and timed effects (right), radar with the map square
 //! above it (bottom right), messages (bottom left).
 
+pub mod editor;
+pub mod snap;
+
 use oss_sandbox::hud_slots::{Anchor, By, Classic, Placed, Rect, Resolved, Slot, State, resolve};
 use oss_sim::{Ship, TileMap, cap, ship::active, tile, toggle};
 

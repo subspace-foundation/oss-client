@@ -1,0 +1,793 @@
+//! The HUD layout editor (lua-client-api, "The player's side"): every part
+//! of the HUD outlined and named, to drag, resize from its corner, turn,
+//! hide and put back. Enter keeps the changes and Esc throws them away.
+//!
+//! It edits a copy of the player's pins, which the HUD is laid out from while
+//! the editor is up, so every change shows as it is made. The pins it writes
+//! are the ones `[hud]` stores and `?hud pin` sets: a place on the look anchor
+//! nearest the part, and the size fields the part has.
+//!
+//! Dragging and resizing snap ([`super::snap`]): a part brought near another
+//! part's edge, or the screen's, snaps flush beside it, and dragging on past
+//! that breaks away. Shift held turns snapping off. Nothing is ever refused
+//! for overlapping: where the player lets go is where it goes.
+
+use std::collections::BTreeMap;
+
+#[cfg(test)]
+use oss_sandbox::hud_slots::Classic;
+use oss_sandbox::hud_slots::{Anchor, Pin, Place, Rect, Slot};
+use winit::keyboard::KeyCode;
+
+use super::Layout;
+use super::snap::{self, Guide};
+use crate::game::view::{Canvas, color};
+use crate::gfx::Renderer;
+
+/// What a part is: one of the game's slots, or a pack's panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Slot(Slot),
+    Panel,
+}
+
+/// A part of the HUD as the editor shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// Its pin's key: the slot's name, or `<pack id>:<panel>`.
+    pub key: String,
+    pub kind: Kind,
+    /// Where it is now, in HUD units; empty while it takes no room (the radar
+    /// switched off, the player list closed).
+    pub rect: Rect,
+    /// Not hidden.
+    pub shown: bool,
+}
+
+impl Part {
+    /// Whether it has a size the player can change: the energy bar's
+    /// width, the radar's side, the chat's lines and width, a panel's size.
+    pub fn resizable(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Slot(Slot::EnergyBar | Slot::Radar | Slot::Chat) | Kind::Panel
+        )
+    }
+
+    /// Whether it turns between a column and a row: the items and weapons.
+    pub fn turns(&self) -> bool {
+        matches!(self.kind, Kind::Slot(Slot::Items | Slot::Weapons))
+    }
+
+    /// Its name for the player.
+    pub fn label(&self) -> String {
+        match self.kind {
+            Kind::Slot(slot) => slot_label(slot).to_string(),
+            Kind::Panel => self.key.clone(),
+        }
+    }
+
+    fn empty(&self) -> bool {
+        self.rect.w <= 0 || self.rect.h <= 0
+    }
+}
+
+/// A slot's name for the player.
+pub fn slot_label(slot: Slot) -> &'static str {
+    match slot {
+        Slot::EnergyBar => "Energy bar",
+        Slot::EnergyNumber => "Energy number",
+        Slot::Effects => "Effects",
+        Slot::Status => "Status",
+        Slot::Items => "Items",
+        Slot::Weapons => "Weapons",
+        Slot::Radar => "Radar",
+        Slot::StatBox => "Player list",
+        Slot::Chat => "Chat",
+        Slot::CentreNote => "Kill notice",
+    }
+}
+
+/// What the editor works on in a frame: every part, where it is, and the
+/// screen they are on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scene {
+    pub parts: Vec<Part>,
+    pub screen: (i32, i32),
+    /// The chat's line height, which its `lines` are counted in.
+    pub chat_line: i32,
+}
+
+impl Scene {
+    /// The parts as `layout` placed them: the slots in table order, then the
+    /// packs' panels, which are drawn over them.
+    pub fn of(layout: &Layout) -> Scene {
+        let Some(resolved) = layout.resolved.as_ref() else {
+            return Scene::default();
+        };
+        let slots = Slot::ALL
+            .into_iter()
+            .zip(&resolved.slots)
+            .map(|(slot, p)| Part {
+                key: slot.name().to_string(),
+                kind: Kind::Slot(slot),
+                rect: p.rect,
+                shown: p.shown,
+            });
+        let panels = resolved.panels.iter().map(|(key, p)| Part {
+            key: key.clone(),
+            kind: Kind::Panel,
+            rect: p.rect,
+            shown: p.shown,
+        });
+        Scene {
+            parts: slots.chain(panels).collect(),
+            screen: layout.classic.screen,
+            chat_line: layout.classic.chat_line.max(1),
+        }
+    }
+
+    fn part(&self, key: &str) -> Option<&Part> {
+        self.parts.iter().find(|p| p.key == key)
+    }
+}
+
+/// The square at a resizable part's bottom right corner that resizes it.
+pub const HANDLE: i32 = 6;
+/// The smallest a drag makes a part; the slot's own range then applies.
+const MIN_SIDE: i32 = 8;
+
+fn handle(r: &Rect) -> Rect {
+    Rect::new(r.x + r.w - HANDLE, r.y + r.h - HANDLE, HANDLE, HANDLE)
+}
+
+fn holds(r: &Rect, (x, y): (f32, f32)) -> bool {
+    let (x, y) = (x.floor() as i32, y.floor() as i32);
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+/// The look anchor whose third of the screen holds the middle of `r`, and
+/// `r`'s offset from where that anchor puts a part its size: the place that
+/// keeps it where it is, and keeps it in the same corner when the screen
+/// changes size.
+pub fn place_at(r: Rect, (sw, sh): (i32, i32)) -> Place {
+    let third = |mid: i32, size: i32| -> usize {
+        if mid * 3 < size {
+            0
+        } else if mid * 3 >= size * 2 {
+            2
+        } else {
+            1
+        }
+    };
+    let col = third(r.x + r.w / 2, sw);
+    let row = third(r.y + r.h / 2, sh);
+    use Anchor::*;
+    let anchor = [TL, TC, TR, ML, MC, MR, BL, BC, BR][row * 3 + col];
+    let (w, h) = (r.w.min(sw), r.h.min(sh));
+    let base_x = [0, (sw - w).div_euclid(2), sw - w][col];
+    let base_y = [0, (sh - h).div_euclid(2), sh - h][row];
+    Place {
+        anchor,
+        dx: r.x - base_x,
+        dy: r.y - base_y,
+    }
+}
+
+/// Writes `r`'s size into `pin` in the fields `kind` has.
+fn size_pin(pin: &mut Pin, kind: Kind, r: Rect, chat_line: i32) {
+    let z = &mut pin.size;
+    match kind {
+        Kind::Slot(Slot::EnergyBar) => z.half = Some(r.w / 2),
+        Kind::Slot(Slot::Radar) => z.side = Some(r.w.max(r.h)),
+        Kind::Slot(Slot::Chat) => {
+            z.lines = Some(((r.h + chat_line / 2) / chat_line).max(1));
+            z.width = Some(r.w);
+        }
+        Kind::Panel => {
+            z.w = Some(r.w);
+            z.h = Some(r.h);
+        }
+        Kind::Slot(_) => {}
+    }
+}
+
+/// A drag under way.
+#[derive(Clone, Debug)]
+struct Drag {
+    key: String,
+    resize: bool,
+    /// Where the pointer took hold, and the part's rect then.
+    from: (f32, f32),
+    rect: Rect,
+}
+
+/// What the editor asks for after a key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Done {
+    /// Still editing.
+    Open,
+    /// Enter: keep the changes.
+    Keep,
+    /// Esc: throw them away.
+    Cancel,
+}
+
+/// The layout editor.
+#[derive(Clone, Debug)]
+pub struct Editor {
+    pins: BTreeMap<String, Pin>,
+    before: BTreeMap<String, Pin>,
+    picked: Option<String>,
+    drag: Option<Drag>,
+    guides: Vec<Guide>,
+}
+
+impl Editor {
+    /// Opens on the player's pins, nothing picked.
+    pub fn new(pins: &BTreeMap<String, Pin>) -> Editor {
+        Editor {
+            pins: pins.clone(),
+            before: pins.clone(),
+            picked: None,
+            drag: None,
+            guides: Vec::new(),
+        }
+    }
+
+    /// The pins as edited so far: the HUD is laid out from these while the
+    /// editor is up.
+    pub fn pins(&self) -> &BTreeMap<String, Pin> {
+        &self.pins
+    }
+
+    /// Whether anything differs from the pins it opened on.
+    pub fn changed(&self) -> bool {
+        self.pins != self.before
+    }
+
+    /// Picks the part `key`, as a click on it does.
+    pub fn pick(&mut self, key: &str) {
+        self.picked = Some(key.to_string());
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// A press at `at`: on the picked part's corner it starts resizing it,
+    /// on a part it picks that part and starts moving it (the topmost, where
+    /// parts overlap), and anywhere else it picks nothing. Returns whether
+    /// it landed on a part.
+    pub fn press(&mut self, scene: &Scene, at: (f32, f32)) -> bool {
+        let on_handle = self
+            .picked
+            .as_deref()
+            .and_then(|k| scene.part(k))
+            .filter(|p| p.resizable() && !p.empty() && holds(&handle(&p.rect), at));
+        let (part, resize) = match on_handle {
+            Some(p) => (p, true),
+            None => match scene
+                .parts
+                .iter()
+                .rev()
+                .find(|p| !p.empty() && holds(&p.rect, at))
+            {
+                Some(p) => (p, false),
+                None => {
+                    self.picked = None;
+                    return false;
+                }
+            },
+        };
+        self.picked = Some(part.key.clone());
+        self.drag = Some(Drag {
+            key: part.key.clone(),
+            resize,
+            from: at,
+            rect: part.rect,
+        });
+        true
+    }
+
+    /// The pointer at `at` with the button held: the part follows, snapping
+    /// unless `free` (Shift held).
+    pub fn drag_to(&mut self, scene: &Scene, at: (f32, f32), free: bool) {
+        let Some(d) = self.drag.clone() else {
+            return;
+        };
+        let Some(part) = scene.part(&d.key) else {
+            return;
+        };
+        let dx = (at.0 - d.from.0).round() as i32;
+        let dy = (at.1 - d.from.1).round() as i32;
+        let others: Vec<Rect> = scene
+            .parts
+            .iter()
+            .filter(|p| p.key != d.key && p.shown)
+            .map(|p| p.rect)
+            .collect();
+        let (rect, guides) = if d.resize {
+            let raw = Rect::new(
+                d.rect.x,
+                d.rect.y,
+                (d.rect.w + dx).max(MIN_SIDE),
+                (d.rect.h + dy).max(MIN_SIDE),
+            );
+            if free {
+                (raw, Vec::new())
+            } else {
+                snap::snap_resize(raw, &others, scene.screen)
+            }
+        } else {
+            // The part's size as laid out now, which can differ from its size
+            // when the drag began: a pinned energy bar no longer gives way
+            // to the player list, so it is wider. Snapping works on what is
+            // drawn.
+            let (w, h) = (part.rect.w, part.rect.h);
+            let raw = Rect::new(d.rect.x + dx, d.rect.y + dy, w, h);
+            if free {
+                (raw, Vec::new())
+            } else {
+                snap::snap_move(raw, &others, scene.screen)
+            }
+        };
+        self.guides = guides;
+        self.put(part.kind, &d.key, rect, d.resize, scene);
+    }
+
+    /// The button let go: the part stays where it is.
+    pub fn release(&mut self) {
+        self.drag = None;
+        self.guides.clear();
+    }
+
+    /// Pins `key` at `rect`, with its size if `resize`.
+    fn put(&mut self, kind: Kind, key: &str, rect: Rect, resize: bool, scene: &Scene) {
+        let pin = self.pins.entry(key.to_string()).or_default();
+        pin.place = Some(place_at(rect, scene.screen));
+        if resize {
+            size_pin(pin, kind, rect, scene.chat_line);
+        }
+    }
+
+    /// Drops `key`'s pin if it no longer says anything, as `[hud]` can't
+    /// keep an empty one.
+    fn tidy(&mut self, key: &str) {
+        if self.pins.get(key).is_some_and(|p| *p == Pin::default()) {
+            self.pins.remove(key);
+        }
+    }
+
+    /// A key while the editor is up. Enter keeps and Esc cancels; on the
+    /// picked part T turns it, H hides or shows it, R puts it back where
+    /// the packs and the client have it, and the arrows move it a unit
+    /// (eight with Shift); Tab picks the next part.
+    pub fn key(&mut self, scene: &Scene, key: KeyCode, shift: bool) -> Done {
+        match key {
+            KeyCode::Enter | KeyCode::NumpadEnter => return Done::Keep,
+            KeyCode::Escape => return Done::Cancel,
+            KeyCode::Tab => self.pick_next(scene, shift),
+            _ => {}
+        }
+        let Some(part) = self.picked.as_deref().and_then(|k| scene.part(k)).cloned() else {
+            return Done::Open;
+        };
+        let step = if shift { 8 } else { 1 };
+        let nudge = match key {
+            KeyCode::ArrowLeft => Some((-step, 0)),
+            KeyCode::ArrowRight => Some((step, 0)),
+            KeyCode::ArrowUp => Some((0, -step)),
+            KeyCode::ArrowDown => Some((0, step)),
+            _ => None,
+        };
+        match key {
+            KeyCode::KeyT if part.turns() => {
+                let pin = self.pins.entry(part.key.clone()).or_default();
+                pin.row = !pin.row;
+            }
+            KeyCode::KeyH => {
+                let pin = self.pins.entry(part.key.clone()).or_default();
+                pin.hidden = !pin.hidden;
+            }
+            KeyCode::KeyR => {
+                self.pins.remove(&part.key);
+            }
+            _ => {
+                if let Some((dx, dy)) = nudge
+                    && !part.empty()
+                {
+                    let r = part.rect;
+                    let moved = Rect::new(r.x + dx, r.y + dy, r.w, r.h);
+                    self.put(part.kind, &part.key, moved, false, scene);
+                }
+            }
+        }
+        self.tidy(&part.key);
+        Done::Open
+    }
+
+    /// Tab: the next part that takes room (Shift+Tab, the one before).
+    fn pick_next(&mut self, scene: &Scene, back: bool) {
+        let keys: Vec<&str> = scene
+            .parts
+            .iter()
+            .filter(|p| !p.empty())
+            .map(|p| p.key.as_str())
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let at = self
+            .picked
+            .as_deref()
+            .and_then(|k| keys.iter().position(|&x| x == k));
+        let n = keys.len();
+        let next = match (at, back) {
+            (None, false) => 0,
+            (None, true) => n - 1,
+            (Some(i), false) => (i + 1) % n,
+            (Some(i), true) => (i + n - 1) % n,
+        };
+        self.picked = Some(keys[next].to_string());
+    }
+
+    /// Draws every part's outline and name, the picked part's corner, the
+    /// lines a drag snapped to, and the keys.
+    pub fn draw(&self, scene: &Scene, c: &Canvas, r: &mut Renderer) {
+        const PICKED: [f32; 4] = [1.0, 0.9, 0.2, 1.0];
+        const PART: [f32; 4] = [0.3, 0.9, 0.4, 0.9];
+        const HIDDEN: [f32; 4] = [0.8, 0.3, 0.3, 0.8];
+        const GUIDE: [f32; 4] = [1.0, 0.3, 1.0, 0.9];
+        const SHADE: [f32; 4] = [0.0, 0.0, 0.0, 0.35];
+        for part in scene.parts.iter().filter(|p| !p.empty()) {
+            let picked = self.picked.as_deref() == Some(part.key.as_str());
+            let colour = match (picked, part.shown) {
+                (true, _) => PICKED,
+                (false, true) => PART,
+                (false, false) => HIDDEN,
+            };
+            let b = part.rect;
+            let (x, y, w, h) = (b.x as f32, b.y as f32, b.w as f32, b.h as f32);
+            c.rect(r, x, y, w, h, SHADE);
+            c.rect(r, x, y, w, 1.0, colour);
+            c.rect(r, x, y + h - 1.0, w, 1.0, colour);
+            c.rect(r, x, y, 1.0, h, colour);
+            c.rect(r, x + w - 1.0, y, 1.0, h, colour);
+            let name = if part.shown {
+                part.label()
+            } else {
+                format!("{} (hidden)", part.label())
+            };
+            let room = ((b.w - 4) / 8).max(0) as usize;
+            let name: String = name.chars().take(room.max(4)).collect();
+            let text_colour = if picked { color::YELLOW } else { color::WHITE };
+            c.text(r, x + 2.0, y + 2.0, text_colour, &name);
+            if picked && part.resizable() {
+                let k = handle(&b);
+                c.rect(r, k.x as f32, k.y as f32, k.w as f32, k.h as f32, PICKED);
+            }
+        }
+        for g in &self.guides {
+            match *g {
+                Guide::Vertical(x) => c.rect(r, x as f32 - 0.5, 0.0, 1.0, c.view_h, GUIDE),
+                Guide::Horizontal(y) => c.rect(r, 0.0, y as f32 - 0.5, c.view_w, 1.0, GUIDE),
+            }
+        }
+        let lines = [
+            "Drag a part. Its corner resizes. Shift: no snap",
+            "T turn  H hide  R reset  Tab next part",
+            "Enter keep  Esc cancel",
+        ];
+        let w = lines.iter().map(|l| l.len()).max().unwrap_or(0) as f32 * 8.0 + 4.0;
+        let h = 14.0 + lines.len() as f32 * 12.0;
+        let x = ((c.view_w - w) / 2.0).floor();
+        let y = (c.view_h / 2.0 + 24.0).floor();
+        c.panel(r, x, y, w, h);
+        c.text_center(r, x + w / 2.0, y + 1.0, color::GREEN, "-= HUD layout =-");
+        for (i, line) in lines.iter().enumerate() {
+            let colour = if i == lines.len() - 1 {
+                color::YELLOW
+            } else {
+                color::WHITE
+            };
+            c.text_center(r, x + w / 2.0, y + 14.0 + i as f32 * 12.0, colour, line);
+        }
+    }
+}
+
+#[cfg(test)]
+/// For tests: a classic HUD on a 640x480 screen, every part a box of its own.
+pub(crate) fn test_classic() -> Classic {
+    Classic {
+        screen: (640, 480),
+        rects: [
+            Rect::new(240, 0, 160, 20),    // energy bar
+            Rect::new(560, 0, 80, 24),     // energy number
+            Rect::new(486, 77, 154, 92),   // effects
+            Rect::new(508, 26, 128, 36),   // status
+            Rect::new(0, 100, 26, 175),    // items
+            Rect::new(614, 180, 26, 150),  // weapons
+            Rect::new(520, 360, 114, 114), // radar
+            Rect::new(0, 0, 160, 80),      // player list
+            Rect::new(0, 380, 400, 96),    // chat
+            Rect::new(128, 168, 384, 12),  // kill notice
+        ],
+        radar_text: (520, 344),
+        chat_line: 12,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oss_sandbox::hud_slots::{State, resolve};
+
+    fn layout(pins: &BTreeMap<String, Pin>) -> Layout {
+        let c = test_classic();
+        let state = State {
+            pins: pins.clone(),
+            ..State::default()
+        };
+        Layout {
+            resolved: Some(resolve(&c, &state)),
+            classic: c,
+        }
+    }
+
+    fn scene(e: &Editor) -> Scene {
+        Scene::of(&layout(e.pins()))
+    }
+
+    fn rect_of(e: &Editor, slot: Slot) -> Rect {
+        scene(e).part(slot.name()).expect("a part").rect
+    }
+
+    /// Dragging the radar moves it, and the pin it leaves lays it out where
+    /// it was let go, on the anchor of the screen corner it is in.
+    #[test]
+    fn a_dragged_part_is_pinned_where_it_is_let_go() {
+        let mut e = Editor::new(&BTreeMap::new());
+        let s = scene(&e);
+        assert!(e.press(&s, (560.0, 400.0)), "the press lands on the radar");
+        assert_eq!(e.picked.as_deref(), Some("radar"));
+        e.drag_to(&s, (500.0, 380.0), false);
+        e.release();
+        assert_eq!(rect_of(&e, Slot::Radar), Rect::new(460, 340, 114, 114));
+        let place = e.pins()["radar"].place.expect("placed");
+        assert_eq!(place.anchor, Anchor::BR, "kept in its corner");
+        assert!(e.changed());
+    }
+
+    /// The part follows the pointer while held, snapping to a neighbour's
+    /// edge within the distance, and breaking away past it.
+    #[test]
+    fn a_drag_snaps_and_breaks_away() {
+        let mut e = Editor::new(&BTreeMap::new());
+        let s = scene(&e);
+        // The energy bar, 240..400 across the top: towards the player list,
+        // whose right edge is at 160.
+        e.press(&s, (300.0, 10.0));
+        e.drag_to(&s, (300.0 - 76.0, 10.0), false);
+        assert_eq!(
+            rect_of(&e, Slot::EnergyBar).x,
+            160,
+            "snapped flush to the list"
+        );
+        assert_eq!(e.guides, [Guide::Vertical(160), Guide::Horizontal(0)]);
+        e.drag_to(&s, (300.0 - 90.0, 10.0), false);
+        assert_eq!(
+            rect_of(&e, Slot::EnergyBar).x,
+            150,
+            "dragged on: over the list"
+        );
+        assert!(rect_of(&e, Slot::EnergyBar).overlaps(&rect_of(&e, Slot::StatBox)));
+        e.release();
+        assert_eq!(rect_of(&e, Slot::EnergyBar).x, 150, "and it lands there");
+        assert!(e.guides.is_empty());
+    }
+
+    /// A part whose size changes as it is dragged (a pinned energy bar is
+    /// wider, no longer giving way to the player list) snaps with the size
+    /// it has now, not the one it had when the drag began.
+    #[test]
+    fn a_drag_snaps_with_the_size_drawn_now() {
+        let part = |w| Part {
+            key: "energy_bar".into(),
+            kind: Kind::Slot(Slot::EnergyBar),
+            rect: Rect::new(100, 0, w, 20),
+            shown: true,
+        };
+        let at = |w| Scene {
+            parts: vec![part(w)],
+            screen: (640, 480),
+            chat_line: 12,
+        };
+        let mut e = Editor::new(&BTreeMap::new());
+        e.press(&at(160), (150.0, 10.0));
+        // Wider now: 100 + 336 = 436; 200 right brings its edge to 636.
+        e.drag_to(&at(336), (350.0, 210.0), false);
+        let place = e.pins["energy_bar"].place.expect("placed");
+        let r = oss_sandbox::hud_slots::place(place, 336, 20, 640, 480);
+        assert_eq!(r.x + r.w, 640, "flush with the screen's right edge");
+        assert_eq!(e.guides, [Guide::Vertical(640)]);
+    }
+
+    /// Shift held turns snapping off: the part goes exactly where the
+    /// pointer takes it, even within the distance of an edge.
+    #[test]
+    fn shift_turns_snapping_off() {
+        let mut e = Editor::new(&BTreeMap::new());
+        let s = scene(&e);
+        e.press(&s, (300.0, 10.0));
+        e.drag_to(&s, (300.0 - 76.0, 13.0), true);
+        assert_eq!(rect_of(&e, Slot::EnergyBar), Rect::new(164, 3, 160, 20));
+        assert!(e.guides.is_empty());
+    }
+
+    /// The picked part's corner resizes it, within its range, snapping the
+    /// same way; the pin keeps the size in the fields the part has.
+    #[test]
+    fn the_corner_resizes_and_snaps() {
+        let mut e = Editor::new(&BTreeMap::new());
+        let s = scene(&e);
+        e.press(&s, (60.0, 420.0));
+        assert_eq!(e.picked.as_deref(), Some("chat"));
+        e.release();
+        // The chat's corner, at (400, 476): wider, to 4 short of the radar.
+        let s = scene(&e);
+        e.press(&s, (398.0, 474.0));
+        e.drag_to(&s, (398.0 + 116.0, 474.0 - 24.0), false);
+        e.release();
+        let pin = e.pins()["chat"];
+        assert_eq!(pin.size.width, Some(520), "flush with the radar's left");
+        assert_eq!(pin.size.lines, Some(6), "two lines fewer");
+        assert_eq!(rect_of(&e, Slot::Chat), Rect::new(0, 380, 520, 72));
+        // A part with no size to change only moves from its corner.
+        let s = scene(&e);
+        e.press(&s, (10.0, 150.0));
+        e.release();
+        let s = scene(&e);
+        e.press(&s, (23.0, 272.0));
+        e.drag_to(&s, (43.0, 272.0), false);
+        e.release();
+        assert_eq!(rect_of(&e, Slot::Items).w, 26, "the items keep their size");
+    }
+
+    /// The radar stays square and within its range however it is pulled.
+    #[test]
+    fn a_resized_radar_stays_in_range() {
+        let mut e = Editor::new(&BTreeMap::new());
+        let s = scene(&e);
+        e.press(&s, (560.0, 400.0));
+        e.release();
+        let s = scene(&e);
+        e.press(&s, (631.0, 471.0));
+        e.drag_to(&s, (500.0, 400.0), false);
+        e.release();
+        let r = rect_of(&e, Slot::Radar);
+        assert_eq!((r.w, r.h), (64, 64), "the radar's smallest");
+    }
+
+    /// T turns the items and not the energy bar, H hides and shows, R puts a
+    /// part back, and a pin left saying nothing is dropped.
+    #[test]
+    fn turn_hide_and_reset_a_part() {
+        let mut e = Editor::new(&BTreeMap::new());
+        let s = scene(&e);
+        e.pick("items");
+        assert_eq!(e.key(&s, KeyCode::KeyT, false), Done::Open);
+        assert!(e.pins()["items"].row);
+        assert_eq!(rect_of(&e, Slot::Items).h, 26, "a row now");
+        e.key(&s, KeyCode::KeyT, false);
+        assert!(
+            !e.pins().contains_key("items"),
+            "turned back: nothing pinned"
+        );
+        e.pick("energy_bar");
+        e.key(&s, KeyCode::KeyT, false);
+        assert!(!e.pins().contains_key("energy_bar"), "the bar doesn't turn");
+        e.key(&s, KeyCode::KeyH, false);
+        assert!(e.pins()["energy_bar"].hidden);
+        e.key(&s, KeyCode::ArrowDown, true);
+        assert_eq!(e.pins()["energy_bar"].place.expect("moved").dy, 8);
+        e.key(&s, KeyCode::KeyR, false);
+        assert!(e.pins().is_empty() && !e.changed());
+    }
+
+    /// Enter keeps and Esc cancels; the editor reports which, and the pins
+    /// it opened on are what Esc goes back to.
+    #[test]
+    fn enter_keeps_and_esc_cancels() {
+        let mut pins = BTreeMap::new();
+        pins.insert(
+            "radar".to_string(),
+            crate::config::parse_pin("side=96").expect("pin"),
+        );
+        let mut e = Editor::new(&pins);
+        let s = scene(&e);
+        e.pick("radar");
+        e.key(&s, KeyCode::KeyH, false);
+        assert!(e.changed());
+        assert_eq!(e.key(&s, KeyCode::Escape, false), Done::Cancel);
+        assert_eq!(e.key(&s, KeyCode::Enter, false), Done::Keep);
+        assert_eq!(e.key(&s, KeyCode::NumpadEnter, false), Done::Keep);
+    }
+
+    /// Tab walks the parts that take room, and a press on nothing picks
+    /// nothing.
+    #[test]
+    fn tab_picks_and_a_miss_unpicks() {
+        let mut e = Editor::new(&BTreeMap::new());
+        let s = scene(&e);
+        e.key(&s, KeyCode::Tab, false);
+        assert_eq!(e.picked.as_deref(), Some("energy_bar"));
+        e.key(&s, KeyCode::Tab, true);
+        assert_eq!(e.picked.as_deref(), Some("centre_note"));
+        assert!(!e.press(&s, (300.0, 300.0)));
+        assert_eq!(e.picked.as_deref(), None);
+    }
+
+    /// A pack's panel is a part like the slots, keyed by pack and name, and
+    /// resizes in its own w and h.
+    #[test]
+    fn a_panel_pin_is_keyed_by_pack_and_name() {
+        use oss_sandbox::hud_slots::Panel;
+        let c = test_classic();
+        let panel = Panel {
+            pack: "example-pack".into(),
+            name: "score".into(),
+            w: 80,
+            h: 40,
+            min: (40, 20),
+            max: (200, 100),
+            place: Place {
+                anchor: Anchor::MC,
+                dx: 0,
+                dy: 0,
+            },
+            boxed: false,
+        };
+        let mut e = Editor::new(&BTreeMap::new());
+        let lay = |e: &Editor| {
+            let state = State {
+                pins: e.pins().clone(),
+                panels: vec![panel.clone()],
+                ..State::default()
+            };
+            Scene::of(&Layout {
+                resolved: Some(resolve(&c, &state)),
+                classic: c,
+            })
+        };
+        let s = lay(&e);
+        let p = s.part("example-pack:score").expect("the panel is a part");
+        assert_eq!(p.kind, Kind::Panel);
+        let at = (p.rect.x as f32 + 10.0, p.rect.y as f32 + 10.0);
+        e.press(&s, at);
+        e.release();
+        let s = lay(&e);
+        let r = s.part("example-pack:score").expect("panel").rect;
+        e.press(&s, ((r.x + r.w - 2) as f32, (r.y + r.h - 2) as f32));
+        e.drag_to(&s, ((r.x + r.w + 30) as f32, (r.y + r.h + 10) as f32), true);
+        e.release();
+        let pin = e.pins()["example-pack:score"];
+        assert_eq!((pin.size.w, pin.size.h), (Some(112), Some(52)));
+    }
+
+    /// The place a pin is given puts the part back where it was, whatever
+    /// third of the screen it is in.
+    #[test]
+    fn a_place_puts_a_part_back_where_it_was() {
+        use oss_sandbox::hud_slots::place;
+        for r in [
+            Rect::new(10, 10, 50, 20),
+            Rect::new(300, 230, 50, 20),
+            Rect::new(580, 450, 50, 20),
+            Rect::new(0, 460, 640, 20),
+        ] {
+            let p = place_at(r, (640, 480));
+            assert_eq!(place(p, r.w, r.h, 640, 480), r, "{p:?}");
+        }
+    }
+}

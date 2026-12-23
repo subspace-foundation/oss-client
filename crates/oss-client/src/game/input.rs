@@ -62,10 +62,13 @@ pub enum Action {
     Spectate,
     /// Hide every pack's widgets, or show them again.
     HidePackWidgets,
+    /// Put the HUD back to classic (every pin cleared), or, pressed again
+    /// soon after, put the pins back.
+    HudReset,
 }
 
 impl Action {
-    pub const ALL: [Action; 36] = [
+    pub const ALL: [Action; 37] = [
         Action::Forward,
         Action::Backward,
         Action::Left,
@@ -102,6 +105,7 @@ impl Action {
         Action::Screenshot,
         Action::Spectate,
         Action::HidePackWidgets,
+        Action::HudReset,
     ];
 
     /// Name used in the config file.
@@ -143,6 +147,7 @@ impl Action {
             Action::Screenshot => "screenshot",
             Action::Spectate => "spectate",
             Action::HidePackWidgets => "hide_pack_widgets",
+            Action::HudReset => "hud_reset",
         }
     }
 
@@ -229,6 +234,8 @@ impl Default for Bindings {
             // Packs' widgets never keep a player from the game: one key
             // hides them all.
             (Action::HidePackWidgets, K::KeyH, Ctrl),
+            // The HUD back to classic, whatever the player or packs did to it.
+            (Action::HudReset, K::Home, Ctrl),
         ];
         let mut b = Bindings {
             map: HashMap::new(),
@@ -850,13 +857,29 @@ impl InputState {
             if fresh && !stroke.repeat {
                 let (shift, ctrl) = (self.shift(), self.ctrl());
                 let (typing, editing) = (self.typing, self.editing);
+                let fires = |b: &Binding| {
+                    b.key == code
+                        && mods_match(b.mods, shift, ctrl, code)
+                        && !(typing && yields_to_chat(*b))
+                        && !(editing && edits(b.key))
+                };
+                // A binding that needs Ctrl is the more particular one: with
+                // Ctrl held it fires instead of one on the same key that only
+                // needs Shift up, so Ctrl+Home resets the HUD without
+                // toggling stealth (Home) as well.
+                let ctrl_wins = Action::ALL.into_iter().any(|a| {
+                    self.bindings
+                        .get(a)
+                        .iter()
+                        .any(|b| b.mods == Mods::Ctrl && fires(b))
+                });
                 for a in Action::ALL {
-                    if self.bindings.get(a).iter().any(|b| {
-                        b.key == code
-                            && mods_match(b.mods, shift, ctrl, code)
-                            && !(typing && yields_to_chat(*b))
-                            && !(editing && edits(b.key))
-                    }) {
+                    if self
+                        .bindings
+                        .get(a)
+                        .iter()
+                        .any(|b| fires(b) && !(ctrl_wins && b.mods == Mods::None))
+                    {
                         self.edges.push(a);
                     }
                 }
@@ -1263,6 +1286,22 @@ mod tests {
         // An action with nothing bound says so rather than showing a blank.
         b.set(Action::Bomb, Vec::new());
         assert_eq!(b.label(Action::Bomb), "(unbound)");
+    }
+
+    /// Ctrl+Home resets the HUD and doesn't toggle stealth too, though
+    /// stealth's Home only needs Shift up; Home alone is still stealth.
+    #[test]
+    fn a_ctrl_binding_wins_over_the_bare_key() {
+        let mut i = InputState::default();
+        i.key(KeyCode::ControlLeft, true);
+        i.press(Stroke::press(KeyCode::Home));
+        let edges = i.take_edges();
+        assert!(edges.contains(&Action::HudReset), "{edges:?}");
+        assert!(!edges.contains(&Action::Stealth), "{edges:?}");
+        i.release(KeyCode::Home);
+        i.key(KeyCode::ControlLeft, false);
+        i.press(Stroke::press(KeyCode::Home));
+        assert_eq!(i.take_edges(), vec![Action::Stealth]);
     }
 
     #[test]

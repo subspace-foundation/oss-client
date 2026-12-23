@@ -85,7 +85,7 @@ impl Sandbox {
                 self.message(reply, color::GREEN);
                 true
             }
-            // Ours: the player's own HUD layout, until the HUD menu has it.
+            // Ours: the player's own HUD layout. Alone, it opens the HUD menu.
             "?hud" => {
                 let reply = self.hud_command(rest);
                 self.message(reply, color::GREEN);
@@ -119,12 +119,13 @@ impl Sandbox {
     /// player's side"), which beat every pack, and "Let packs change my
     /// HUD". Returns the reply.
     ///
-    /// - `?hud` says what is set and how to set it;
+    /// - `?hud` opens the HUD menu and says what is set and how to set it;
     /// - `?hud pin <part> [at=<anchor>,<dx>,<dy>] [half=|side=|lines=|width=|w=|h=<n>] [row] [hidden]`
     ///   pins a part, as `[hud]` writes pins;
     /// - `?hud hide <part>` and `?hud show <part>` hide and show it;
     /// - `?hud unpin <part>` gives it back to packs and the client;
-    /// - `?hud reset` clears every pin: the classic HUD;
+    /// - `?hud reset` clears every pin: the classic HUD; again within ten
+    ///   seconds, it puts them back;
     /// - `?hud packs on|off` lets packs change the HUD, or not.
     ///
     /// A part is a slot's name (`energy_bar`, `radar`...) or a pack's panel,
@@ -136,6 +137,7 @@ impl Sandbox {
         let checked = || crate::config::pin_slot(&part).map(|()| part.clone());
         let reply = match verb.to_ascii_lowercase().as_str() {
             "" => {
+                self.open_hud_menu();
                 let packs = if self.hud.packs_on { "on" } else { "off" };
                 let pins: Vec<String> = self
                     .hud
@@ -182,10 +184,8 @@ impl Sandbox {
                 Some(_) => format!("HUD: {part} is no longer pinned"),
                 None => format!("HUD: {part} was not pinned"),
             }),
-            "reset" if args.is_empty() => {
-                self.hud.pins.clear();
-                Ok("HUD reset to classic.".to_string())
-            }
+            // As the reset key: again soon after puts the pins back.
+            "reset" if args.is_empty() => return self.hud_reset(),
             "packs" => match crate::config::Hud::packs_word(args.trim()) {
                 Some(on) => {
                     self.hud.packs_on = on;
@@ -407,7 +407,10 @@ mod tests {
         }
         assert_eq!(s.hud_command("packs off"), "HUD: packs may not change it");
         assert!(!s.hud.packs_on);
-        assert_eq!(s.hud_command("reset"), "HUD reset to classic.");
+        assert_eq!(
+            s.hud_command("reset"),
+            "HUD reset to classic. ?hud reset again to undo."
+        );
         assert!(s.hud.pins.is_empty() && s.hud_changed);
         assert!(s.hud_command("").contains("Pinned: none"));
     }

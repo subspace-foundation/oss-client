@@ -44,6 +44,7 @@ pub(crate) use scripts::flags_hidden;
 
 mod arena_settings_panel;
 mod banner_editor_panel;
+mod hud_panel;
 pub use banner_editor_panel::OWN_BANNER_FILE;
 mod arenas;
 mod clock;
@@ -185,6 +186,9 @@ pub struct Sandbox {
     arena_settings: Option<crate::game::arena_settings::ArenaSettingsUi>,
     /// The banner editor (Esc+B), while it is up.
     banner_editor: Option<crate::game::banner_editor::BannerEditor>,
+    /// The HUD menu and layout editor (Esc+H, `?hud`), and the reset key's
+    /// undo.
+    pub(super) hud_edit: hud_panel::HudEdit,
     /// The last `?quickfix` or `?getsettings` line sent, which the window
     /// sends again to reload.
     settings_query: String,
@@ -697,6 +701,7 @@ impl Sandbox {
             pack_list: PackList::default(),
             arena_settings: None,
             banner_editor: None,
+            hud_edit: Default::default(),
             settings_query: String::new(),
             pointer_at: None,
             pack_pending: Vec::new(),
@@ -1400,7 +1405,7 @@ impl Sandbox {
         slots::State {
             pack_slots: None,
             packs_on: self.hud.packs_on,
-            pins: self.hud.pins.clone(),
+            pins: self.hud_edit.pins(&self.hud.pins).clone(),
             claims: Vec::new(),
             panels: Vec::new(),
         }
@@ -1887,6 +1892,11 @@ impl Sandbox {
             edges.clear();
             return;
         }
+        if self.hud_edit.open() {
+            self.hud_edit_input(strokes, shift);
+            edges.clear();
+            return;
+        }
         if self.help_open {
             self.help_input(strokes);
             edges.clear();
@@ -1987,6 +1997,10 @@ impl Sandbox {
             match e {
                 Action::ShowFps => self.fps_view = self.fps_view.next(),
                 Action::Spectate => self.toggle_spectator(),
+                Action::HudReset => {
+                    let text = self.hud_reset();
+                    self.message(text, color::YELLOW);
+                }
                 Action::HidePackWidgets => {
                     let hidden = !self.pack_host.widgets_hidden();
                     self.pack_host.set_widgets_hidden(hidden);
@@ -2187,12 +2201,14 @@ impl Sandbox {
     }
 
     /// Whether the player is typing: the chat line has something on it, a
-    /// pack's text field has focus, or the banner editor is up. Keys that
-    /// type are then the line's, the field's or the editor's, not the game's.
+    /// pack's text field has focus, or the banner editor or the HUD menu or
+    /// editor is up. Keys that type are then the line's, the field's or the
+    /// editor's, not the game's.
     fn typing(&self) -> bool {
         !self.chat.input.is_empty()
             || self.pack_host.field_focused()
             || self.banner_editor.is_some()
+            || self.hud_edit.open()
     }
 
     /// Whether `key` would fire a macro, and so belongs to the game rather than to
@@ -4056,6 +4072,7 @@ impl Sandbox {
         }
         self.draw_arena_settings(&ui, r);
         self.draw_banner_editor(&ui, r);
+        self.draw_hud_edit(&ui, r);
         if self.help_open {
             self.draw_help(&ui, r);
         }
