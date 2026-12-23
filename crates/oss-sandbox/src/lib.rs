@@ -657,6 +657,13 @@ pub trait Api: 'static {
         None
     }
 
+    /// Called when a reload is about to run the new version's main chunk.
+    fn reloading(&self) {}
+
+    /// Called when the new version's main chunk failed: the old version
+    /// keeps running.
+    fn reload_failed(&self) {}
+
     /// Called when a reload has replaced the running version.
     fn reloaded(&self) {}
 
@@ -1480,12 +1487,14 @@ impl<A: Api> Script<A> {
         now_ms: u64,
     ) -> Result<Outcome, Outcome> {
         let old_files = files.map(|f| std::mem::replace(&mut self.files, Rc::new(f)));
+        self.api.reloading();
         let (state, outcome) = match self.start(source, now_ms) {
             Ok(started) => started,
             Err(outcome) => {
                 if let Some(old) = old_files {
                     self.files = old;
                 }
+                self.api.reload_failed();
                 return Err(outcome);
             }
         };

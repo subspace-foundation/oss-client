@@ -746,6 +746,9 @@ struct Inner {
     /// The slot board the pack's `oss.hud_*` calls and `ui.slot` use, and
     /// the pack's id on it ([`ClientApi::join_hud`]).
     slots: Option<(crate::hud_slots::Board, String)>,
+    /// The pack's requests and panels while a reload runs the new version's
+    /// main chunk, put back if it fails.
+    slots_saved: Option<crate::hud_slots::Saved>,
     bound_keys: BTreeSet<String>,
     sends: (u64, u32),
     sounds: (u64, u32),
@@ -2320,11 +2323,26 @@ impl Api for ClientApi {
         Some("on_unload")
     }
 
+    // The old version's HUD slot requests go before the new main chunk
+    // runs, so that what it asks for at the top level stays; if it fails,
+    // they come back and what it asked for before failing goes.
+    fn reloading(&self) {
+        let mut i = self.0.borrow_mut();
+        let saved = i.slots.as_ref().map(|(board, pack)| board.forget(pack));
+        i.slots_saved = saved;
+    }
+
+    fn reload_failed(&self) {
+        let mut i = self.0.borrow_mut();
+        let saved = i.slots_saved.take();
+        if let (Some((board, pack)), Some(saved)) = (&i.slots, saved) {
+            board.restore(pack, saved);
+        }
+    }
+
     fn reloaded(&self) {
         let mut i = self.0.borrow_mut();
-        if let Some((board, pack)) = &i.slots {
-            board.forget(pack);
-        }
+        i.slots_saved = None;
         i.bound_keys.clear();
         i.focus = None;
         i.shown.clear();

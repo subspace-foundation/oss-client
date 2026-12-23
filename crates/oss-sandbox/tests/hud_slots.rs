@@ -2,8 +2,8 @@
 //! `hud_slots` operation) against [`oss_sandbox::hud_slots`].
 
 use oss_sandbox::hud_slots::{
-    Anchor, By, Claim, Classic, Draw, How, Panel, Pin, Place, REF_NAMES, Rank, Rect, Resolved,
-    Size, Slot, State, energy_half_width, events, refs, resolve,
+    Anchor, Board, By, Claim, Classic, Draw, Event, How, Panel, Pin, Place, REF_NAMES, Rank, Rect,
+    Resolved, Size, Slot, State, energy_half_width, events, refs, resolve,
 };
 use serde_json::{Map, Value, json};
 
@@ -200,20 +200,25 @@ fn result_json(
         out["refs"] = Value::Object(m);
     }
     if let Some(before) = before {
-        let evs: Vec<Value> = events(before, (s, r))
-            .into_iter()
-            .map(|e| {
-                let mut v = json!({"pack": e.pack, "name": e.slot.name(),
-                    "kind": if e.got { "got" } else { "lost" }});
-                if let Some(why) = e.why.filter(|_| !e.got) {
-                    v["why"] = json!(why.name());
-                }
-                v
-            })
-            .collect();
-        out["events"] = json!(evs);
+        out["events"] = events_json(events(before, (s, r)));
     }
     out
+}
+
+/// `on_hud_slot` calls as the vectors write them.
+fn events_json(evs: Vec<Event>) -> Value {
+    let evs: Vec<Value> = evs
+        .into_iter()
+        .map(|e| {
+            let mut v = json!({"pack": e.pack, "name": e.slot.name(),
+                "kind": if e.got { "got" } else { "lost" }});
+            if let Some(why) = e.why.filter(|_| !e.got) {
+                v["why"] = json!(why.name());
+            }
+            v
+        })
+        .collect();
+    json!(evs)
 }
 
 #[test]
@@ -247,6 +252,105 @@ fn hud_slots_vectors() {
             ));
         }
     }
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
+}
+
+/// The same vectors through the client's [`Board`], as packs drive it:
+/// each state's packs join in the order they first appear, and the board
+/// is brought from one state to the next by the calls a pack makes (a
+/// `hud_take` for a new or changed request, a `hud_release` for one that
+/// went, `hud_panel` for a new or changed panel). The `on_hud_slot` calls
+/// [`Board::take_events`] then gives are the ones each vector expects:
+/// none for a request's own call, and one for each request whose `got`
+/// changed since the state before.
+#[test]
+fn the_board_tells_what_the_vectors_expect() {
+    let file: Value = serde_json::from_str(VECTORS).unwrap();
+    let mut failed = Vec::new();
+    let mut ran = 0;
+    for case in file["cases"].as_array().unwrap() {
+        let input = &case["input"];
+        let Some(want) = case["expect"]["ok"]["results"].as_array() else {
+            continue;
+        };
+        let c = classic(input);
+        let board = Board::default();
+        let mut joined: Vec<String> = Vec::new();
+        let mut prev = State::default();
+        for (i, sv) in input["states"].as_array().unwrap().iter().enumerate() {
+            let s = state(sv);
+            board.set_view(c, &s);
+            let packs = s
+                .claims
+                .iter()
+                .map(|cl| cl.pack.clone())
+                .chain(s.panels.iter().map(|p| p.pack.clone()));
+            for pack in packs {
+                if !joined.contains(&pack) {
+                    board.join(&pack, joined.len() as u16, Rank::Pack);
+                    joined.push(pack);
+                }
+            }
+            for cl in &s.claims {
+                board.set_rank(&cl.pack, cl.rank);
+            }
+            for cl in &prev.claims {
+                if !s
+                    .claims
+                    .iter()
+                    .any(|n| n.pack == cl.pack && n.slot == cl.slot)
+                {
+                    board.release(&cl.pack, cl.slot.name());
+                }
+            }
+            for p in &prev.panels {
+                if !s.panels.iter().any(|n| n.key() == p.key()) {
+                    board.release(&p.pack, &p.name);
+                }
+            }
+            for cl in &s.claims {
+                if !prev.claims.contains(cl) {
+                    board.take(&cl.pack, cl.slot, cl.how);
+                }
+            }
+            for p in &s.panels {
+                if !prev.panels.contains(p) {
+                    board.panel(p.clone());
+                }
+            }
+            // A vector gives the calls from one state to the next only; the
+            // calls that build the first state (a pack told it lost to a
+            // higher rank after its own take said yes) are not in it.
+            let got = events_json(board.take_events());
+            let Some(expect) = want[i].get("events").cloned() else {
+                prev = s;
+                continue;
+            };
+            if got != expect {
+                failed.push(format!(
+                    "{} state {i}\n  want {expect}\n  got  {got}",
+                    case["id"]
+                ));
+            }
+            ran += 1;
+            prev = s;
+        }
+    }
+    let with_events = file["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["expect"]["ok"]["results"].as_array())
+        .flatten()
+        .filter(|r| r.get("events").is_some())
+        .count();
+    assert!(with_events > 0);
+    assert_eq!(ran, with_events, "every state with calls was compared");
     assert!(
         failed.is_empty(),
         "{} failed:\n{}",

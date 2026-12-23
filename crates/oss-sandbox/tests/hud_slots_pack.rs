@@ -264,6 +264,39 @@ fn a_reload_that_asks_again_changes_nothing_for_the_others() {
     assert_eq!(text(&mut later, "heard_all", &[]), "radar got");
 }
 
+/// A reload sets the old version's requests aside before the new main
+/// chunk runs: what the new chunk asks for at its top level stays, and if
+/// it fails, the old requests come back and what it asked for before
+/// failing goes (#568 review).
+#[test]
+fn a_reload_keeps_the_new_chunks_requests_or_the_old_ones() {
+    let b = board();
+    let mut p = pack(&b, "test.watch", 1, Rank::Pack, "");
+    assert_eq!(text(&mut p, "take", &[s("radar")]), "true");
+    // The new version takes the chat and adds a panel at its top level.
+    let new = format!(
+        "{PROBES}\noss.hud_take('chat')\n\
+         oss.hud_panel('flags', {{ w = 96, h = 24, place = {{ anchor = 'tr' }} }})"
+    );
+    p.try_reload(new.as_bytes(), None, 0)
+        .expect("the new version runs");
+    b.settle();
+    assert_eq!(
+        draw_seen(&mut p, &["radar", "chat"]).replace(char::is_numeric, ""),
+        "radar     true classic; chat     true you",
+        "the old radar request went, the new chat one stayed"
+    );
+    assert_eq!(b.state().panels.len(), 1, "its panel too");
+    // A version whose main chunk asks for the radar and fails.
+    let broken = format!("{PROBES}\noss.hud_take('radar')\nerror('boom')");
+    assert!(p.try_reload(broken.as_bytes(), None, 0).is_err());
+    let st = b.state();
+    let slots: Vec<&str> = st.claims.iter().map(|c| c.slot.name()).collect();
+    assert_eq!(slots, ["chat"], "the running version's requests, only");
+    assert_eq!(st.panels.len(), 1, "and its panel");
+    assert!(b.take_events().is_empty(), "nothing changed for anyone");
+}
+
 #[test]
 fn the_energy_bar_drawn_own_keeps_its_energy_below_ref() {
     let b = board();
