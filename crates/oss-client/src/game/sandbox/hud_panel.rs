@@ -47,6 +47,7 @@ pub struct HudEdit {
 
 impl HudEdit {
     /// Whether the layout editor is up.
+    #[cfg(test)]
     pub fn editing(&self) -> bool {
         self.editor.is_some()
     }
