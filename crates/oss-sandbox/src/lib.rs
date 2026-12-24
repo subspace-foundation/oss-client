@@ -1973,10 +1973,17 @@ mod tests {
     /// and the load on it, so it is never assumed. The first call does one
     /// round, and every call after it is sized from how long the one before
     /// it took, for about 10 ms: a machine that is slow, or slows down as
-    /// the test runs, still makes several calls in each second before the
-    /// second passes 250 ms. Calls stay under 256 interrupts, so the per-call
-    /// backstop is never consulted. `slow[s]` does each round's native work
-    /// that many times over in second `s`.
+    /// the test runs, still makes several calls in each second. Calls stay
+    /// under 256 interrupts, so the per-call backstop is never consulted.
+    /// `slow[s]` does each round's native work that many times over in
+    /// second `s`.
+    ///
+    /// A second's first call is sized from the second before, so where the
+    /// work slows down it takes `slow` times the target, which on a slow
+    /// runner can be over 250 ms by itself (#585). So a second's calls go
+    /// on until 250 ms after its first call ends, not after the second
+    /// starts: every second has calls sized for it, however long the
+    /// first one took.
     fn native_heavy_work(slow: [u32; 3]) {
         const TARGET: Duration = Duration::from_millis(10);
         let source = b"function f(rounds, slow)\n\
@@ -2024,12 +2031,15 @@ mod tests {
         assert!(load.result.is_ok(), "{load:?}");
         let mut rounds = 1;
         for second in 0..3u64 {
-            let wall = s.cpu_time();
             let instructions = s.instructions();
             let mut k = 0;
-            // call within this second until its calls took over 250 ms
-            // (the third second's overrun disables it on the way)
-            while s.is_running() && s.cpu_time() - wall <= Duration::from_millis(250) {
+            // the wall-clock time this second's first call ended at
+            let mut wall = None;
+            // call within this second until its calls after the first took
+            // over 250 ms (the third second's overrun disables it on the way)
+            while s.is_running()
+                && wall.is_none_or(|w| s.cpu_time() - w <= Duration::from_millis(250))
+            {
                 let before = s.cpu_time();
                 let r = s.call(
                     "f",
@@ -2042,8 +2052,14 @@ mod tests {
                     .unwrap_or(u32::MAX)
                     .clamp(1, most);
                 k += 1;
+                wall.get_or_insert(s.cpu_time());
             }
-            assert!(k > 1, "second {second}: more than one call");
+            // only the backstop ends a second after one call: its first call
+            // alone took the second over 200 ms and was its third overrun
+            assert!(
+                k > 1 || s.disabled().is_some_and(|f| f.class == ErrorClass::Budget),
+                "second {second}: more than one call"
+            );
             assert!(
                 s.instructions() - instructions < 1_000_000 / 10,
                 "far under the instruction budget: {}",
