@@ -164,14 +164,29 @@ fn pack_archive(path: &Path) -> Result<Vec<u8>, Problem> {
     if path.is_dir() {
         return Ok(pack_dir(path)?.zip);
     }
+    read_pack(path).map(|(bytes, _)| bytes)
+}
+
+/// The checked archive's SHA-256 and default detached signature path.
+pub fn pack_identity(path: &Path) -> Result<([u8; 32], PathBuf), Problem> {
+    let (bytes, p) = read_pack(path)?;
+    let sig = path.with_file_name(format!(
+        "{}-{}.pack.sig",
+        p.manifest.pack_id, p.manifest.version
+    ));
+    Ok((pack::sha256(&bytes), sig))
+}
+
+fn read_pack(path: &Path) -> Result<(Vec<u8>, pack::Pack), Problem> {
     let bytes = std::fs::read(path).map_err(|e| {
         Problem::new(
             path.display().to_string(),
             format!("Could not read it: {e}."),
         )
     })?;
-    pack::validate_archive(&bytes, u8::MAX, u8::MAX).map_err(|e| crate::locate(path, &e))?;
-    Ok(bytes)
+    let p =
+        pack::validate_archive(&bytes, u8::MAX, u8::MAX).map_err(|e| crate::locate(path, &e))?;
+    Ok((bytes, p))
 }
 
 /// `feature.toml` with `pack` set to the pack in `zip_bytes`; unchanged when
