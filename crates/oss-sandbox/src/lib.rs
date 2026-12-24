@@ -106,6 +106,12 @@ pub struct Limits {
     /// `budget`, checked inside the call. `None` turns it off (the vectors
     /// run on host time only).
     pub call_time: Option<Duration>,
+    /// The backstop for a load in place of `call_time`: the main chunk, the
+    /// load hook and the after-load call, when the script is loaded or
+    /// reloaded. A load does more one-off work than a call, so a host may
+    /// give it longer. A load past it ends as `budget` and fails, as one
+    /// past `call_time` does. `None`: the same as `call_time`.
+    pub load_time: Option<Duration>,
 }
 
 impl Default for Limits {
@@ -116,6 +122,7 @@ impl Default for Limits {
             memory: 8 << 20,
             wall_per_second: Some(Duration::from_millis(200)),
             call_time: Some(Duration::from_millis(50)),
+            load_time: None,
         }
     }
 }
@@ -537,6 +544,11 @@ struct Meter {
     abort: Cell<Option<Abort>>,
     started: Cell<Option<Instant>>,
     call_time: Option<Duration>,
+    /// [`Limits::load_time`], or `call_time` where that is `None`.
+    load_time: Option<Duration>,
+    /// Whether the calls are a load's (main chunk, load hook, after-load),
+    /// which have `load_time` in place of `call_time`.
+    loading: Cell<bool>,
 }
 
 #[cfg(feature = "lua")]
@@ -553,7 +565,12 @@ impl Meter {
         if !used.is_multiple_of(256) {
             return None;
         }
-        match (self.call_time, self.started.get()) {
+        let max = if self.loading.get() {
+            self.load_time
+        } else {
+            self.call_time
+        };
+        match (max, self.started.get()) {
             (Some(max), Some(t)) if t.elapsed() > max => {
                 Some(u64::try_from(max.as_millis()).unwrap_or(u64::MAX))
             }
@@ -717,6 +734,8 @@ impl State {
                 abort: Cell::new(None),
                 started: Cell::new(None),
                 call_time: limits.call_time,
+                load_time: limits.load_time.or(limits.call_time),
+                loading: Cell::new(false),
             },
             timers: RefCell::new(Timers {
                 next_id: 1,
@@ -1157,6 +1176,7 @@ impl<A: Api> Script<A> {
                 script.state = Some(state);
                 let load = script.run_hook(script.api.load_hook(), now_ms);
                 let after = script.run_after_load(now_ms);
+                script.loaded();
                 merge(merge(outcome, load), after)
             }
             Err(outcome) => {
@@ -1180,6 +1200,9 @@ impl<A: Api> Script<A> {
         let main = state
             .compile(source, "main")
             .map_err(|e| Outcome::failed(classify(&e), e.to_string()))?;
+        // the load's calls (this, then the load hook and the after-load call,
+        // until `loaded`) have the load's backstop
+        state.shared.meter.loading.set(true);
         let (outcome, _) = state.run(|_| main.call::<MultiValue>(()));
         match outcome.result {
             Ok(_) => Ok((state, outcome)),
@@ -1309,6 +1332,13 @@ impl<A: Api> Script<A> {
             .map(|f| format!("disabled after {}: {}", f.class, f.message))
             .unwrap_or_else(|| "not loaded".into());
         Outcome::failed(ErrorClass::Disabled, why)
+    }
+
+    /// Ends the load: the state's later calls have `call_time` again.
+    fn loaded(&self) {
+        if let Some(state) = &self.state {
+            state.shared.meter.loading.set(false);
+        }
     }
 
     fn run_after_load(&mut self, now: u64) -> Outcome {
@@ -1515,6 +1545,7 @@ impl<A: Api> Script<A> {
         self.api.reloaded();
         let load = self.run_hook(self.api.load_hook(), now_ms);
         let after = self.run_after_load(now_ms);
+        self.loaded();
         Ok(merge(merge(merge(outcome, unload), load), after))
     }
 
@@ -1602,6 +1633,121 @@ mod tests {
         }
         assert_eq!(s.call("f", &[], 4000).error(), Some(ErrorClass::Disabled));
         assert_eq!(s.disabled().map(|f| f.class), Some(ErrorClass::Budget));
+    }
+
+    /// A main chunk that runs well past 256 interrupts, where the wall-clock
+    /// backstop is first checked, and defines `f(n)`, a loop of `n`.
+    const HEAVY_LOAD: &[u8] = b"local s = 0 for i = 1, 5000 do s = s + i end\n\
+        function f(n) local t = 0 for i = 1, n do t = t + 1 end return t end";
+
+    /// A backstop no call can stay under (passed at the first check) and
+    /// one no call in a test reaches, so these tests don't depend on how
+    /// fast the machine is.
+    const NONE_STAYS_UNDER: Duration = Duration::ZERO;
+    const NONE_REACHES: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn a_load_has_its_own_backstop_and_later_calls_have_call_time() {
+        let (mut s, load) = Script::load(
+            Common,
+            HEAVY_LOAD,
+            BTreeMap::new(),
+            Limits {
+                wall_per_second: None,
+                call_time: Some(NONE_STAYS_UNDER),
+                load_time: Some(NONE_REACHES),
+                ..Limits::default()
+            },
+            0,
+        );
+        assert!(load.result.is_ok(), "{load:?}");
+        assert!(s.is_running());
+        // a short call stays under 256 interrupts, so it is never checked
+        assert!(s.call("f", &n(10.0), 1).result.is_ok());
+        // a long one is, against call_time
+        assert_eq!(s.call("f", &n(5000.0), 2).error(), Some(ErrorClass::Budget));
+    }
+
+    #[test]
+    fn a_load_past_its_backstop_fails_and_disables_the_script() {
+        let (s, load) = Script::load(
+            Common,
+            HEAVY_LOAD,
+            BTreeMap::new(),
+            Limits {
+                wall_per_second: None,
+                call_time: Some(NONE_REACHES),
+                load_time: Some(NONE_STAYS_UNDER),
+                ..Limits::default()
+            },
+            0,
+        );
+        assert_eq!(load.error(), Some(ErrorClass::Budget));
+        assert!(!s.is_running());
+        assert_eq!(s.disabled().map(|f| f.class), Some(ErrorClass::Budget));
+    }
+
+    /// Unset, a load's backstop is `call_time`, as before `load_time`.
+    #[test]
+    fn without_load_time_a_load_has_call_time() {
+        let limits = |call_time| Limits {
+            wall_per_second: None,
+            call_time,
+            ..Limits::default()
+        };
+        let (_, load) = Script::load(
+            Common,
+            HEAVY_LOAD,
+            BTreeMap::new(),
+            limits(Some(NONE_STAYS_UNDER)),
+            0,
+        );
+        assert_eq!(load.error(), Some(ErrorClass::Budget));
+        // and with no call_time, no backstop at all
+        let (_, load) = Script::load(Common, HEAVY_LOAD, BTreeMap::new(), limits(None), 0);
+        assert!(load.result.is_ok(), "{load:?}");
+        assert_eq!(Limits::default().load_time, None);
+    }
+
+    /// The instruction budget is the real limit, for a load as for a call.
+    #[test]
+    fn a_load_is_held_to_the_instruction_budget() {
+        let (_, load) = Script::load(
+            Common,
+            HEAVY_LOAD,
+            BTreeMap::new(),
+            Limits {
+                instructions: 1000,
+                wall_per_second: None,
+                call_time: None,
+                load_time: Some(NONE_REACHES),
+                ..Limits::default()
+            },
+            0,
+        );
+        assert_eq!(load.error(), Some(ErrorClass::Budget));
+    }
+
+    #[test]
+    fn a_reload_has_the_load_backstop_too() {
+        let (mut s, load) = Script::load(
+            Common,
+            b"function f(n) return n end",
+            BTreeMap::new(),
+            Limits {
+                wall_per_second: None,
+                call_time: Some(NONE_STAYS_UNDER),
+                load_time: Some(NONE_REACHES),
+                ..Limits::default()
+            },
+            0,
+        );
+        assert!(load.result.is_ok(), "{load:?}");
+        let reload = s.try_reload(HEAVY_LOAD, None, 1);
+        assert!(reload.is_ok_and(|o| o.result.is_ok()));
+        assert!(s.is_running());
+        // after the reload, calls have call_time again
+        assert_eq!(s.call("f", &n(5000.0), 2).error(), Some(ErrorClass::Budget));
     }
 
     /// A script that loops `n` times a call.
