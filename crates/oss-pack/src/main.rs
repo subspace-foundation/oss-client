@@ -93,7 +93,8 @@ Usage: oss-pack pack <dir> [-o <file.zip>]
 
 sign writes <pack_id>-<version>.pack.sig beside the zip using a feature
 signing key. verify checks that file (or --sig) against the --trust public
-keys (64 hex digits each).
+keys (64 hex digits each). To pack a folder named sign or verify, write it
+as ./sign or ./verify.
 
 Packing a folder writes the pack's zip, ready to put in a zone's packs/ folder:
 
@@ -615,11 +616,43 @@ fn write_or_fail(path: &Path, data: &[u8], what: &str) -> Result<(), ExitCode> {
     })
 }
 
+/// The `--key` file, if the key came from one.
+fn key_file(flags: &[(String, String)]) -> Option<PathBuf> {
+    flags
+        .iter()
+        .rev()
+        .find(|(f, _)| f == "--key")
+        .map(|(_, v)| PathBuf::from(v))
+}
+
+/// Refuses a signature path that is one of the files in `keep` (the key file,
+/// the archive signed): writing the signature there would destroy it.
+fn refuse_clobber(out: &Path, keep: &[PathBuf]) -> Result<(), ExitCode> {
+    let Ok(at) = std::fs::canonicalize(out) else {
+        return Ok(()); // not there yet, so not one of them
+    };
+    for k in keep {
+        if std::fs::canonicalize(k).is_ok_and(|k| k == at) {
+            return Err(fail(&Problem {
+                file: out.display().to_string(),
+                message: format!(
+                    "Not written: that is {}, and the signature would replace it.",
+                    k.display()
+                ),
+                hint: Some("Give -o a different file.".into()),
+            }));
+        }
+    }
+    Ok(())
+}
+
 fn sign_to(
     secret: &[u8; 32],
     bundle: &oss_pack::feature::Bundle,
     out: &Path,
+    keep: &[PathBuf],
 ) -> Result<(), ExitCode> {
+    refuse_clobber(out, keep)?;
     let sig = oss_pack::sign::sign(&bundle.archive_sha256, secret);
     let mut names = out.display().to_string();
     if let Some(pack) = &bundle.pack {
@@ -633,6 +666,7 @@ fn sign_to(
             eprintln!("error: the bundle and pack signatures need different paths");
             return Err(ExitCode::FAILURE);
         }
+        refuse_clobber(&path, keep)?;
         let pack_sig = oss_pack::sign::sign_pack(&pack.archive_sha256, secret);
         write_or_fail(&path, pack_sig.as_bytes(), "the pack signature")?;
         names.push_str(&format!(" and {}", path.display()));
@@ -707,6 +741,10 @@ fn feature_build(args: &[String]) -> Result<ExitCode, Usage> {
             &secret,
             &built.bundle,
             &oss_pack::feature_dir::sig_path(&out),
+            &[key_file(&flags), Some(out.clone())]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
         )
     {
         return Ok(c);
@@ -886,12 +924,19 @@ fn archive_sign(args: &[String], pack: bool) -> Result<ExitCode, Usage> {
         .rev()
         .find(|(f, _)| f == "-o" || f == "--output")
         .map(|(_, v)| PathBuf::from(v));
+    let keep: Vec<PathBuf> = [key_file(&flags), Some(path.clone())]
+        .into_iter()
+        .flatten()
+        .collect();
     if pack {
         let (sha, default) = match oss_pack::feature_dir::pack_identity(&path) {
             Ok(p) => p,
             Err(p) => return Ok(fail(&p)),
         };
         let out = out.unwrap_or(default);
+        if let Err(c) = refuse_clobber(&out, &keep) {
+            return Ok(c);
+        }
         let sig = oss_pack::sign::sign_pack(&sha, &secret);
         if let Err(c) = write_or_fail(&out, sig.as_bytes(), "the pack signature") {
             return Ok(c);
@@ -907,7 +952,7 @@ fn archive_sign(args: &[String], pack: bool) -> Result<ExitCode, Usage> {
             Err(p) => return Ok(fail(&p)),
         };
         let out = out.unwrap_or_else(|| oss_pack::feature_dir::sig_path(&path));
-        if let Err(c) = sign_to(&secret, &bundle, &out) {
+        if let Err(c) = sign_to(&secret, &bundle, &out, &keep) {
             return Ok(c);
         }
     }

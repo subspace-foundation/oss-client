@@ -1001,3 +1001,174 @@ fn signing_a_bundle_also_signs_the_exact_pack_archive() {
     ]);
     assert_eq!(std::fs::read(dir.join("custom.pack.sig")).unwrap(), sig);
 }
+
+/// The folder `signing_a_bundle_*` and these tests share: a built pack-only
+/// bundle, its pack archive as `renamed.zip`, and a test key in `test.key`.
+fn signed_setup(dir: &Path) -> ([u8; 32], Vec<u8>) {
+    let (_, hud) = folders(dir);
+    let feat = dir.join("skin");
+    write(&feat, "feature.toml", PACK_ONLY);
+    let built = feature_dir::build(&feat, Some(&hud)).unwrap();
+    let embedded = built.bundle.pack.as_ref().unwrap();
+    std::fs::write(dir.join("renamed.zip"), &built.bundle.files[&embedded.path]).unwrap();
+    let secret = sign::new_secret().unwrap();
+    let public = sign::write_secret(&dir.join("test.key"), &secret).unwrap();
+    (public, built.bundle.files[&embedded.path].clone())
+}
+
+fn oss_pack(dir: &Path, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_oss-pack"))
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// Exit failure with `want` in what it printed.
+fn refused(o: &std::process::Output, want: &str) {
+    assert!(!o.status.success(), "{o:?}");
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(all.contains(want), "wanted {want:?} in: {all}");
+}
+
+#[test]
+fn pack_verify_refuses_what_it_should() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (public, _) = signed_setup(dir);
+    let name = "example.round-hud-0.1.0.pack.sig";
+    assert!(
+        oss_pack(dir, &["pack", "sign", "renamed.zip", "--key", "test.key"])
+            .status
+            .success()
+    );
+    let trust = pack::hex(&public);
+    assert!(
+        oss_pack(dir, &["pack", "verify", "renamed.zip", "--trust", &trust])
+            .status
+            .success()
+    );
+
+    // a key that isn't the signer's
+    let other = pack::hex(&sign::public_key(&sign::new_secret().unwrap()));
+    refused(
+        &oss_pack(dir, &["pack", "verify", "renamed.zip", "--trust", &other]),
+        "[untrusted_key]",
+    );
+
+    // no --trust: a pack signature is only worth the keys the player chose
+    refused(
+        &oss_pack(dir, &["pack", "verify", "renamed.zip"]),
+        "pack verify needs --trust",
+    );
+
+    // a truncated signature file
+    let sig = std::fs::read(dir.join(name)).unwrap();
+    std::fs::write(dir.join("short.pack.sig"), &sig[..sig.len() - 10]).unwrap();
+    refused(
+        &oss_pack(
+            dir,
+            &[
+                "pack",
+                "verify",
+                "renamed.zip",
+                "--sig",
+                "short.pack.sig",
+                "--trust",
+                &trust,
+            ],
+        ),
+        "[bad_signature_file]",
+    );
+
+    // --sig: this pack's signature, checked against another archive
+    let other_zip = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../oss-session/tests/vectors/pack-format/fixtures/explicit-entry.zip");
+    std::fs::copy(other_zip, dir.join("other.zip")).unwrap();
+    refused(
+        &oss_pack(
+            dir,
+            &[
+                "pack",
+                "verify",
+                "other.zip",
+                "--sig",
+                name,
+                "--trust",
+                &trust,
+            ],
+        ),
+        "[bad_signature]",
+    );
+    // and --sig names the file checked: without it, other.zip's own default is missing
+    refused(
+        &oss_pack(dir, &["pack", "verify", "other.zip", "--trust", &trust]),
+        "Could not read the signature",
+    );
+}
+
+#[test]
+fn signing_never_overwrites_the_key_or_the_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (_, zip) = signed_setup(dir);
+    let key = std::fs::read(dir.join("test.key")).unwrap();
+    for out in ["test.key", "renamed.zip", "./renamed.zip"] {
+        refused(
+            &oss_pack(
+                dir,
+                &[
+                    "pack",
+                    "sign",
+                    "renamed.zip",
+                    "--key",
+                    "test.key",
+                    "-o",
+                    out,
+                ],
+            ),
+            "Not written",
+        );
+    }
+    assert_eq!(std::fs::read(dir.join("test.key")).unwrap(), key);
+    assert_eq!(std::fs::read(dir.join("renamed.zip")).unwrap(), zip);
+}
+
+#[test]
+fn feature_build_with_a_key_writes_the_pack_signature_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (public, zip) = signed_setup(dir);
+    let o = oss_pack(
+        dir,
+        &[
+            "feature",
+            "build",
+            "skin",
+            "--pack",
+            "hud",
+            "--key",
+            "test.key",
+            "-o",
+            "skin.feature.zip",
+        ],
+    );
+    assert!(o.status.success(), "{o:?}");
+    let name = "example.round-hud-0.1.0.pack.sig";
+    let stdout = String::from_utf8(o.stdout).unwrap();
+    assert!(
+        stdout
+            .lines()
+            .any(|l| l.starts_with("Signed:") && l.contains(name)),
+        "{stdout}"
+    );
+    let sig = std::fs::read(dir.join(name)).unwrap();
+    assert_eq!(
+        sign::verify_pack_signature(&pack::sha256(&zip), &sig, &[public]),
+        Ok(public)
+    );
+}
