@@ -511,6 +511,37 @@ fn row_starts(text: &[char], rows: &[String]) -> Vec<usize> {
         .collect()
 }
 
+/// Whether a line of text from outside (a pack's key, a zone's error) must
+/// not show `c` as it is. Such a character could break the line, garble it
+/// on the terminal or in the log, or hide what it says:
+///
+/// - a control character (`\n` and escape among them);
+/// - a line or paragraph separator (U+2028, U+2029);
+/// - a character that changes the text's direction: U+061C, U+200E/U+200F,
+///   U+202A–U+202E, U+2066–U+2069;
+/// - a character with no width of its own: the soft hyphen (U+00AD),
+///   U+180E, U+200B–U+200D, U+2060–U+2064, U+FEFF;
+/// - the deprecated formatting characters U+206A–U+206F, the interlinear
+///   annotation characters U+FFF9–U+FFFB, and the tag characters
+///   U+E0000–U+E007F.
+///
+/// Each caller decides what to do with one: replace it, or drop it.
+pub fn unshowable(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}'
+        )
+}
+
 /// Whether `url` may be handed to the system: an `https://` address with
 /// something after the scheme, no spaces or control characters, and at most
 /// [`MAX_LINK`] bytes.
@@ -1096,6 +1127,74 @@ fn cycle_private(privates: &[String], current: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// #590: every range `unshowable` names is caught at both ends, and
+    /// ordinary text, spaces and the symbols chat shows are not.
+    #[test]
+    fn unshowable_catches_each_range_and_nothing_ordinary() {
+        let hidden = [
+            '\n',
+            '\t',
+            '\u{0}',
+            '\u{1b}',
+            '\u{7f}',
+            '\u{9f}',   // control
+            '\u{ad}',   // soft hyphen
+            '\u{61c}',  // Arabic letter mark
+            '\u{180e}', // Mongolian vowel separator
+            '\u{200b}',
+            '\u{200c}',
+            '\u{200d}',
+            '\u{200e}',
+            '\u{200f}',
+            '\u{2028}',
+            '\u{2029}', // line and paragraph separators
+            '\u{202a}',
+            '\u{202e}', // embeddings and overrides
+            '\u{2060}',
+            '\u{2064}', // word joiner .. invisible plus
+            '\u{2066}',
+            '\u{2067}',
+            '\u{2068}',
+            '\u{2069}', // isolates
+            '\u{206a}',
+            '\u{206f}', // deprecated formatting
+            '\u{feff}', // zero-width no-break space
+            '\u{fff9}',
+            '\u{fffb}', // interlinear annotation
+            '\u{e0000}',
+            '\u{e0001}',
+            '\u{e0020}',
+            '\u{e007f}', // tags
+        ];
+        for c in hidden {
+            assert!(super::unshowable(c), "U+{:04X} is unshowable", c as u32);
+        }
+        let shown = [
+            'a',
+            'Z',
+            '0',
+            ' ',
+            '?',
+            '.',
+            '×',
+            'é',
+            'ß',
+            'Ж',
+            '中',
+            '\u{a0}',   // no-break space: it has a width
+            '\u{2027}', // hyphenation point, just below the separators
+            '\u{202f}', // narrow no-break space, just past the overrides
+            '\u{2070}', // superscript zero, just past the formatting block
+            '\u{fff8}',
+            '\u{fffc}', // either side of the annotation characters
+            '\u{dffff}',
+            '\u{e0080}', // either side of the tags
+        ];
+        for c in shown {
+            assert!(!super::unshowable(c), "U+{:04X} is showable", c as u32);
+        }
+    }
+
     /// A pack's `oss.chat_input` replaces the line, unsent, without control
     /// characters and no longer than typing allows.
     #[test]
