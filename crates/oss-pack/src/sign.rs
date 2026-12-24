@@ -1,7 +1,4 @@
-//! Detached Ed25519 signatures of feature bundles: the spec's
-//! `feature-bundle` page, "Signatures". The signature file sits beside the
-//! archive as `<id>-<version>.feature.sig`; it signs the archive's SHA-256,
-//! so checking it reads nothing inside the archive.
+//! Detached Ed25519 signatures of feature bundles and packs.
 //!
 //! A secret key never comes from the command line or from this repository:
 //! [`read_secret`] takes it from a file only its owner can read, or from an
@@ -17,12 +14,26 @@ use crate::feature::Bad;
 /// The longest signature file.
 pub const MAX_SIG_FILE: usize = 512;
 
-/// The first line of a signature file.
-const HEADER: &str = "feature-bundle-signature 1";
+struct Format {
+    domain: &'static str,
+    name: &'static str,
+    signature: &'static str,
+}
 
-/// The message signed for an archive whose SHA-256 is `sha256`.
+const BUNDLE: Format = Format {
+    domain: "feature-bundle",
+    name: "bundle",
+    signature: "feature bundle signature",
+};
+const PACK: Format = Format {
+    domain: "pack",
+    name: "pack",
+    signature: "pack signature",
+};
+
+/// The message signed for a feature bundle.
 pub fn message(sha256: &[u8; 32]) -> Vec<u8> {
-    format!("feature-bundle/1 sign\n{}\n", pack::hex(sha256)).into_bytes()
+    BUNDLE.message(sha256)
 }
 
 fn lower_hex(s: &str, n: usize) -> Option<Vec<u8>> {
@@ -41,73 +52,112 @@ pub fn parse_key(s: &str) -> Option<[u8; 32]> {
     crate::parse_hex(&s.to_ascii_lowercase())?.try_into().ok()
 }
 
-fn bad_file() -> Bad {
-    Bad {
-        code: "bad_signature_file",
-        at: None,
-        message: "The signature file is not a feature bundle signature.".into(),
-        inner: None,
-    }
+/// The key and signature a feature bundle signature file holds.
+pub fn parse_file(text: &[u8]) -> Result<([u8; 32], [u8; 64]), Bad> {
+    BUNDLE.parse(text)
 }
 
-/// The key and signature a signature file holds.
-pub fn parse_file(text: &[u8]) -> Result<([u8; 32], [u8; 64]), Bad> {
-    if text.len() > MAX_SIG_FILE {
-        return Err(bad_file());
+impl Format {
+    fn message(&self, sha256: &[u8; 32]) -> Vec<u8> {
+        format!("{}/1 sign\n{}\n", self.domain, pack::hex(sha256)).into_bytes()
     }
-    let text = std::str::from_utf8(text).map_err(|_| bad_file())?;
-    let body = text.strip_suffix('\n').ok_or_else(bad_file)?;
-    let lines: Vec<&str> = body.split('\n').collect();
-    let [header, key, sig] = lines.as_slice() else {
-        return Err(bad_file());
-    };
-    if *header != HEADER {
-        return Err(bad_file());
+
+    fn parse(&self, text: &[u8]) -> Result<([u8; 32], [u8; 64]), Bad> {
+        let bad_file = || Bad {
+            code: "bad_signature_file",
+            at: None,
+            message: format!("The signature file is not a {}.", self.signature),
+            inner: None,
+        };
+        if text.len() > MAX_SIG_FILE {
+            return Err(bad_file());
+        }
+        let text = std::str::from_utf8(text).map_err(|_| bad_file())?;
+        let body = text.strip_suffix('\n').ok_or_else(bad_file)?;
+        let lines: Vec<&str> = body.split('\n').collect();
+        let [header, key, sig] = lines.as_slice() else {
+            return Err(bad_file());
+        };
+        if header.strip_suffix("-signature 1") != Some(self.domain) {
+            return Err(bad_file());
+        }
+        let key = key
+            .strip_prefix("key ")
+            .and_then(|k| lower_hex(k, 32))
+            .ok_or_else(bad_file)?;
+        let sig = sig
+            .strip_prefix("sig ")
+            .and_then(|s| lower_hex(s, 64))
+            .ok_or_else(bad_file)?;
+        Ok((
+            key.try_into().expect("32 bytes"),
+            sig.try_into().expect("64 bytes"),
+        ))
     }
-    let key = key
-        .strip_prefix("key ")
-        .and_then(|k| lower_hex(k, 32))
-        .ok_or_else(bad_file)?;
-    let sig = sig
-        .strip_prefix("sig ")
-        .and_then(|s| lower_hex(s, 64))
-        .ok_or_else(bad_file)?;
-    Ok((
-        key.try_into().expect("32 bytes"),
-        sig.try_into().expect("64 bytes"),
-    ))
+
+    fn verify(
+        &self,
+        sha256: &[u8; 32],
+        sig_file: &[u8],
+        trusted: &[[u8; 32]],
+    ) -> Result<[u8; 32], Bad> {
+        let (key, sig) = self.parse(sig_file)?;
+        if !trusted.contains(&key) {
+            return Err(Bad {
+                code: "untrusted_key",
+                at: None,
+                message: format!(
+                    "The {} is signed with a key that is not trusted here.",
+                    self.name
+                ),
+                inner: None,
+            });
+        }
+        // RFC 8032 5.1.7, cofactorless, S below the group order: dalek's
+        // `verify` refuses a non-canonical S and checks [S]B = R + [k]A. The
+        // S < L refusal holds only while dalek's `legacy_compatibility` feature
+        // stays off: it would accept S >= L (the s-plus-order vector catches it).
+        let ok = VerifyingKey::from_bytes(&key).ok().is_some_and(|k| {
+            k.verify(&self.message(sha256), &Signature::from_bytes(&sig))
+                .is_ok()
+        });
+        if !ok {
+            return Err(Bad {
+                code: "bad_signature",
+                at: None,
+                message: format!("The signature does not match the {}.", self.name),
+                inner: None,
+            });
+        }
+        Ok(key)
+    }
+
+    fn sign(&self, sha256: &[u8; 32], secret: &[u8; 32]) -> String {
+        let key = SigningKey::from_bytes(secret);
+        let sig = key.sign(&self.message(sha256));
+        format!(
+            "{}-signature 1\nkey {}\nsig {}\n",
+            self.domain,
+            pack::hex(&key.verifying_key().to_bytes()),
+            pack::hex(&sig.to_bytes())
+        )
+    }
 }
 
 /// Verifies the signature file `sig_file` for the archive whose SHA-256 is
 /// `sha256` against `trusted`, in the page's order. Returns the key that
 /// signed it.
 pub fn verify(sha256: &[u8; 32], sig_file: &[u8], trusted: &[[u8; 32]]) -> Result<[u8; 32], Bad> {
-    let (key, sig) = parse_file(sig_file)?;
-    if !trusted.contains(&key) {
-        return Err(Bad {
-            code: "untrusted_key",
-            at: None,
-            message: "The bundle is signed with a key that is not trusted here.".into(),
-            inner: None,
-        });
-    }
-    // RFC 8032 5.1.7, cofactorless, S below the group order: dalek's
-    // `verify` refuses a non-canonical S and checks [S]B = R + [k]A. The
-    // S < L refusal holds only while dalek's `legacy_compatibility` feature
-    // stays off: it would accept S >= L (the s-plus-order vector catches it).
-    let ok = VerifyingKey::from_bytes(&key).ok().is_some_and(|k| {
-        k.verify(&message(sha256), &Signature::from_bytes(&sig))
-            .is_ok()
-    });
-    if !ok {
-        return Err(Bad {
-            code: "bad_signature",
-            at: None,
-            message: "The signature does not match the bundle.".into(),
-            inner: None,
-        });
-    }
-    Ok(key)
+    BUNDLE.verify(sha256, sig_file, trusted)
+}
+
+/// Verify a detached pack signature against the trusted public keys.
+pub fn verify_pack_signature(
+    sha256: &[u8; 32],
+    sig_file: &[u8],
+    trusted: &[[u8; 32]],
+) -> Result<[u8; 32], Bad> {
+    PACK.verify(sha256, sig_file, trusted)
 }
 
 /// The public key of a secret key (its 32-byte seed).
@@ -117,13 +167,12 @@ pub fn public_key(secret: &[u8; 32]) -> [u8; 32] {
 
 /// The signature file for the archive whose SHA-256 is `sha256`.
 pub fn sign(sha256: &[u8; 32], secret: &[u8; 32]) -> String {
-    let key = SigningKey::from_bytes(secret);
-    let sig = key.sign(&message(sha256));
-    format!(
-        "{HEADER}\nkey {}\nsig {}\n",
-        pack::hex(&key.verifying_key().to_bytes()),
-        pack::hex(&sig.to_bytes())
-    )
+    BUNDLE.sign(sha256, secret)
+}
+
+/// The detached signature of a pack archive.
+pub fn sign_pack(sha256: &[u8; 32], secret: &[u8; 32]) -> String {
+    PACK.sign(sha256, secret)
 }
 
 /// A new secret key from the operating system's random source.

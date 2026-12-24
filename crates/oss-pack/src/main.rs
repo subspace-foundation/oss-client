@@ -14,6 +14,8 @@ Usage:
   oss-pack new <template> <dir> [--id <pack_id>]
   oss-pack validate <dir|zip>
   oss-pack pack <dir> [-o <file.zip>]
+  oss-pack pack sign <pack.zip> (--key <file> | --key-env <VAR>) [-o <file.pack.sig>]
+  oss-pack pack verify <pack.zip> [--sig <file>] --trust <key> [--trust <key>]...
   oss-pack stubs <dir> [--server]
   oss-pack run <dir|zip> [--key <secs>:<key>]... [--ext <secs>:<hex>]... [--me <x,y,ship,freq>]
                 [--player <name,x,y,ship,freq>]... [--arena <name>] [--duration <secs>]
@@ -86,8 +88,15 @@ Exit status: 0 valid, 1 not.";
 
 const HELP_PACK: &str = "\
 Usage: oss-pack pack <dir> [-o <file.zip>]
+  oss-pack pack sign <pack.zip> (--key <file> | --key-env <VAR>) [-o <file.pack.sig>]
+  oss-pack pack verify <pack.zip> [--sig <file>] --trust <key> [--trust <key>]...
 
-Writes the pack's zip, ready to put in a zone's packs/ folder:
+sign writes <pack_id>-<version>.pack.sig beside the zip using a feature
+signing key. verify checks that file (or --sig) against the --trust public
+keys (64 hex digits each). To pack a folder named sign or verify, write it
+as ./sign or ./verify.
+
+Packing a folder writes the pack's zip, ready to put in a zone's packs/ folder:
 
   1. lists every file with its SHA-256 in the [files] table of
      <dir>/manifest.toml (and saves that manifest.toml, if it changed);
@@ -232,7 +241,9 @@ check   Runs the spec's checks on a bundle, in the spec's order, and reports
 sign    Writes the detached signature <id>-<version>.feature.sig beside the
         bundle (or at -o): an Ed25519 signature of the bundle's SHA-256, so
         signing never changes the bundle. Zones install only bundles signed
-        by a key in their [Features] Keys.
+        by a key in their [Features] Keys. A bundle with a pack also gets
+        the pack's own signature, <pack_id>-<version>.pack.sig, beside the
+        bundle's (the same key, over the pack archive's SHA-256).
 
 keygen  Makes a new secret key in <file>, readable only by you (it never
         replaces a file), and prints its public key: the one zones trust.
@@ -498,6 +509,11 @@ fn layout_notes(m: &oss_session::pack::Manifest) -> Vec<String> {
 }
 
 fn pack(args: &[String]) -> Result<ExitCode, Usage> {
+    match args.split_first() {
+        Some((cmd, rest)) if cmd == "sign" => return archive_sign(rest, true),
+        Some((cmd, rest)) if cmd == "verify" => return pack_verify(rest),
+        _ => {}
+    }
     let (plain, flags) = split(args, &["-o", "--output"], HELP_PACK)?;
     let [dir] = plain.as_slice() else {
         return Err(Usage("pack takes one pack folder".into(), HELP_PACK));
@@ -560,7 +576,7 @@ fn feature(args: &[String]) -> Result<ExitCode, Usage> {
     match sub.as_str() {
         "build" => feature_build(rest),
         "check" => feature_check(rest),
-        "sign" => feature_sign(rest),
+        "sign" => archive_sign(rest, false),
         "keygen" => feature_keygen(rest),
         other => Err(Usage(
             format!("feature has no command {other}"),
@@ -570,7 +586,10 @@ fn feature(args: &[String]) -> Result<ExitCode, Usage> {
 }
 
 /// The secret key from `--key` or `--key-env`, if one was given.
-fn secret_from(flags: &[(String, String)]) -> Result<Option<Result<[u8; 32], String>>, Usage> {
+fn secret_from(
+    help: &'static str,
+    flags: &[(String, String)],
+) -> Result<Option<Result<[u8; 32], String>>, Usage> {
     let given: Vec<&(String, String)> = flags
         .iter()
         .filter(|(f, _)| f == "--key" || f == "--key-env")
@@ -583,10 +602,7 @@ fn secret_from(flags: &[(String, String)]) -> Result<Option<Result<[u8; 32], Str
         [(_, v)] => Ok(Some(oss_pack::sign::read_secret(
             oss_pack::sign::SecretFrom::Env(v),
         ))),
-        _ => Err(Usage(
-            "give one key: --key or --key-env, once".into(),
-            HELP_FEATURE,
-        )),
+        _ => Err(Usage("give one key: --key or --key-env, once".into(), help)),
     }
 }
 
@@ -600,13 +616,64 @@ fn write_or_fail(path: &Path, data: &[u8], what: &str) -> Result<(), ExitCode> {
     })
 }
 
-/// Signs the bundle `zip` (its bytes), writing the signature to `out`.
-fn sign_to(secret: &[u8; 32], zip: &[u8], out: &Path) -> Result<(), ExitCode> {
-    let sig = oss_pack::sign::sign(&oss_session::pack::sha256(zip), secret);
+/// The `--key` file, if the key came from one.
+fn key_file(flags: &[(String, String)]) -> Option<PathBuf> {
+    flags
+        .iter()
+        .rev()
+        .find(|(f, _)| f == "--key")
+        .map(|(_, v)| PathBuf::from(v))
+}
+
+/// Refuses a signature path that is one of the files in `keep` (the key file,
+/// the archive signed): writing the signature there would destroy it.
+fn refuse_clobber(out: &Path, keep: &[PathBuf]) -> Result<(), ExitCode> {
+    let Ok(at) = std::fs::canonicalize(out) else {
+        return Ok(()); // not there yet, so not one of them
+    };
+    for k in keep {
+        if std::fs::canonicalize(k).is_ok_and(|k| k == at) {
+            return Err(fail(&Problem {
+                file: out.display().to_string(),
+                message: format!(
+                    "Not written: that is {}, and the signature would replace it.",
+                    k.display()
+                ),
+                hint: Some("Give -o a different file.".into()),
+            }));
+        }
+    }
+    Ok(())
+}
+
+fn sign_to(
+    secret: &[u8; 32],
+    bundle: &oss_pack::feature::Bundle,
+    out: &Path,
+    keep: &[PathBuf],
+) -> Result<(), ExitCode> {
+    refuse_clobber(out, keep)?;
+    let sig = oss_pack::sign::sign(&bundle.archive_sha256, secret);
+    let mut names = out.display().to_string();
+    if let Some(pack) = &bundle.pack {
+        // a checked bundle's pack is pack/<pack_id>-<version>.zip
+        let Some(file) = Path::new(&pack.path).file_name() else {
+            eprintln!("error: the bundle's pack has no file name: {}", pack.path);
+            return Err(ExitCode::FAILURE);
+        };
+        let path = out.with_file_name(file).with_extension("pack.sig");
+        if path == out {
+            eprintln!("error: the bundle and pack signatures need different paths");
+            return Err(ExitCode::FAILURE);
+        }
+        refuse_clobber(&path, keep)?;
+        let pack_sig = oss_pack::sign::sign_pack(&pack.archive_sha256, secret);
+        write_or_fail(&path, pack_sig.as_bytes(), "the pack signature")?;
+        names.push_str(&format!(" and {}", path.display()));
+    }
     write_or_fail(out, sig.as_bytes(), "the signature")?;
     println!(
-        "Signed: {} (key {}).",
-        out.display(),
+        "Signed: {names} (key {}).",
         oss_session::pack::hex(&oss_pack::sign::public_key(secret))
     );
     Ok(())
@@ -631,7 +698,7 @@ fn feature_build(args: &[String]) -> Result<ExitCode, Usage> {
             .find(|(f, _)| names.contains(&f.as_str()))
             .map(|(_, v)| PathBuf::from(v))
     };
-    let secret = match secret_from(&flags)? {
+    let secret = match secret_from(HELP_FEATURE, &flags)? {
         None => None,
         Some(Ok(s)) => Some(s),
         Some(Err(e)) => {
@@ -670,7 +737,15 @@ fn feature_build(args: &[String]) -> Result<ExitCode, Usage> {
     );
     print_bundle(&built.bundle);
     if let Some(secret) = secret
-        && let Err(c) = sign_to(&secret, &built.zip, &oss_pack::feature_dir::sig_path(&out))
+        && let Err(c) = sign_to(
+            &secret,
+            &built.bundle,
+            &oss_pack::feature_dir::sig_path(&out),
+            &[key_file(&flags), Some(out.clone())]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
+        )
     {
         return Ok(c);
     }
@@ -707,20 +782,7 @@ fn feature_check(args: &[String]) -> Result<ExitCode, Usage> {
     let [path] = plain.as_slice() else {
         return Err(Usage("feature check takes one bundle".into(), HELP_FEATURE));
     };
-    let mut trusted = Vec::new();
-    for (f, v) in &flags {
-        if f == "--trust" {
-            match oss_pack::sign::parse_key(v) {
-                Some(k) => trusted.push(k),
-                None => {
-                    return Err(Usage(
-                        format!("--trust takes a public key of 64 hex digits, not {v}"),
-                        HELP_FEATURE,
-                    ));
-                }
-            }
-        }
-    }
+    let trusted = trusted_keys(&flags, HELP_FEATURE)?;
     let path = PathBuf::from(path);
     let bundle = match oss_pack::feature_dir::check_file(&path) {
         Ok(b) => b,
@@ -744,7 +806,34 @@ fn feature_check(args: &[String]) -> Result<ExitCode, Usage> {
     let Some(sig) = sig else {
         return Ok(ExitCode::SUCCESS);
     };
-    let text = match std::fs::read(&sig) {
+    check_signature(&sig, &bundle.archive_sha256, trusted, false)
+}
+
+fn trusted_keys(flags: &[(String, String)], help: &'static str) -> Result<Vec<[u8; 32]>, Usage> {
+    let mut trusted = Vec::new();
+    for (f, v) in flags {
+        if f == "--trust" {
+            match oss_pack::sign::parse_key(v) {
+                Some(k) => trusted.push(k),
+                None => {
+                    return Err(Usage(
+                        format!("--trust takes a public key of 64 hex digits, not {v}"),
+                        help,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(trusted)
+}
+
+fn check_signature(
+    sig: &Path,
+    sha: &[u8; 32],
+    mut trusted: Vec<[u8; 32]>,
+    pack: bool,
+) -> Result<ExitCode, Usage> {
+    let text = match std::fs::read(sig) {
         Ok(t) => t,
         Err(e) => {
             return Ok(fail(&Problem {
@@ -754,11 +843,16 @@ fn feature_check(args: &[String]) -> Result<ExitCode, Usage> {
             }));
         }
     };
-    let only_own = trusted.is_empty();
+    let only_own = !pack && trusted.is_empty();
     if only_own && let Ok((k, _)) = oss_pack::sign::parse_file(&text) {
         trusted.push(k);
     }
-    match oss_pack::sign::verify(&bundle.archive_sha256, &text, &trusted) {
+    let verify = if pack {
+        oss_pack::sign::verify_pack_signature
+    } else {
+        oss_pack::sign::verify
+    };
+    match verify(sha, &text, &trusted) {
         Ok(k) if only_own => {
             println!(
                 "  signed by {} (a valid signature; give --trust to say whose keys to accept)",
@@ -778,20 +872,44 @@ fn feature_check(args: &[String]) -> Result<ExitCode, Usage> {
     }
 }
 
-fn feature_sign(args: &[String]) -> Result<ExitCode, Usage> {
-    let (plain, flags) = split(
-        args,
-        &["--key", "--key-env", "-o", "--output"],
-        HELP_FEATURE,
-    )?;
+fn pack_verify(args: &[String]) -> Result<ExitCode, Usage> {
+    let (plain, flags) = split(args, &["--sig", "--trust"], HELP_PACK)?;
     let [path] = plain.as_slice() else {
-        return Err(Usage("feature sign takes one bundle".into(), HELP_FEATURE));
+        return Err(Usage("pack verify takes one pack zip".into(), HELP_PACK));
     };
-    let secret = match secret_from(&flags)? {
+    let trusted = trusted_keys(&flags, HELP_PACK)?;
+    if trusted.is_empty() {
+        return Err(Usage("pack verify needs --trust <key>".into(), HELP_PACK));
+    }
+    let path = Path::new(path);
+    let (sha, default) = match oss_pack::feature_dir::pack_identity(path) {
+        Ok(p) => p,
+        Err(p) => return Ok(fail(&p)),
+    };
+    let sig = flags
+        .iter()
+        .rev()
+        .find(|(f, _)| f == "--sig")
+        .map(|(_, v)| PathBuf::from(v))
+        .unwrap_or(default);
+    check_signature(&sig, &sha, trusted, true)
+}
+
+fn archive_sign(args: &[String], pack: bool) -> Result<ExitCode, Usage> {
+    let (cmd, help) = if pack {
+        ("pack sign", HELP_PACK)
+    } else {
+        ("feature sign", HELP_FEATURE)
+    };
+    let (plain, flags) = split(args, &["--key", "--key-env", "-o", "--output"], help)?;
+    let [path] = plain.as_slice() else {
+        return Err(Usage(format!("{cmd} takes one archive"), help));
+    };
+    let secret = match secret_from(help, &flags)? {
         None => {
             return Err(Usage(
-                "feature sign needs a key: --key <file> or --key-env <VAR>".into(),
-                HELP_FEATURE,
+                format!("{cmd} needs a key: --key <file> or --key-env <VAR>"),
+                help,
             ));
         }
         Some(Ok(s)) => s,
@@ -801,27 +919,43 @@ fn feature_sign(args: &[String]) -> Result<ExitCode, Usage> {
         }
     };
     let path = PathBuf::from(path);
-    // Only a valid bundle is signed.
-    let bundle = match oss_pack::feature_dir::check_file(&path) {
-        Ok(b) => b,
-        Err(p) => return Ok(fail(&p)),
-    };
     let out = flags
         .iter()
         .rev()
         .find(|(f, _)| f == "-o" || f == "--output")
-        .map(|(_, v)| PathBuf::from(v))
-        .unwrap_or_else(|| oss_pack::feature_dir::sig_path(&path));
-    let sig = oss_pack::sign::sign(&bundle.archive_sha256, &secret);
-    if let Err(c) = write_or_fail(&out, sig.as_bytes(), "the signature") {
-        return Ok(c);
+        .map(|(_, v)| PathBuf::from(v));
+    let keep: Vec<PathBuf> = [key_file(&flags), Some(path.clone())]
+        .into_iter()
+        .flatten()
+        .collect();
+    if pack {
+        let (sha, default) = match oss_pack::feature_dir::pack_identity(&path) {
+            Ok(p) => p,
+            Err(p) => return Ok(fail(&p)),
+        };
+        let out = out.unwrap_or(default);
+        if let Err(c) = refuse_clobber(&out, &keep) {
+            return Ok(c);
+        }
+        let sig = oss_pack::sign::sign_pack(&sha, &secret);
+        if let Err(c) = write_or_fail(&out, sig.as_bytes(), "the pack signature") {
+            return Ok(c);
+        }
+        println!(
+            "Signed: {} (key {}).",
+            out.display(),
+            oss_session::pack::hex(&oss_pack::sign::public_key(&secret))
+        );
+    } else {
+        let bundle = match oss_pack::feature_dir::check_file(&path) {
+            Ok(b) => b,
+            Err(p) => return Ok(fail(&p)),
+        };
+        let out = out.unwrap_or_else(|| oss_pack::feature_dir::sig_path(&path));
+        if let Err(c) = sign_to(&secret, &bundle, &out, &keep) {
+            return Ok(c);
+        }
     }
-    println!(
-        "Signed {}: {} (key {}).",
-        path.display(),
-        out.display(),
-        oss_session::pack::hex(&oss_pack::sign::public_key(&secret))
-    );
     Ok(ExitCode::SUCCESS)
 }
 
