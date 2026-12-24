@@ -1,97 +1,211 @@
 -- foundation.compact-hud: a HUD style, and a starting point for one.
 --
--- A style says where every piece of the HUD goes (the [[hud_slot]] tables of
--- manifest.toml) and draws the places it draws itself. This one fills every
--- place the layout offers (draft H3) and draws one of them: the energy bar, as
--- a row of segments with its number under it, in the slot's own rect.
+-- A style says where the pieces of the HUD go and draws the ones it draws
+-- itself, with the HUD slots API (lua-client-api 0.18.0). This one gathers
+-- the HUD into the corners and along the bottom:
 --
--- The layout is not in this client yet, so nothing calls on_hud_slot: every
--- slot is held until it does, and the tests call the hook directly to check the
--- fall-back. See examples/README.md, "How to make a HUD style".
+--   * the radar at the bottom left, with the chat above it;
+--   * the items and the weapons as two rows along the bottom, weapons on top;
+--   * the player list at the top right, the energy number beside it, and
+--     the status lines and timed effects under the list;
+--   * the energy bar at the top centre, drawn by the style itself: a row of
+--     segments with the number under it, inside the slot's rect.
+--
+-- Where a slot goes can depend on another slot's size (the chat sits on the
+-- radar, which the player can resize), so those places are worked out from
+-- `ui.slot` as the HUD is drawn, and asked for again only when one changes.
+--
+-- The player always comes first: a slot they pin is theirs, and
+-- `on_hud_slot` says when the style loses one or gets it back. See
+-- examples/README.md, "How to make a HUD style".
 
--- The energy a stock ship holds, in the points `oss.me()` counts. A ship that
--- has bought energy upgrades holds more, up to the zone's maximum; `oss.me()`
--- does not carry the ship's own maximum yet, so the bar reads full above it.
-local MAX_ENERGY = 1000
+-- The request last made, as text, per slot, so a slot is asked for again
+-- only when its request changes.
+local asked = {}
 
--- The bar: how many segments it is made of, and the height of the bar and of
--- the number's row under it. The slot's rect is the band the client's gauge
--- occupies, and the number sits under the bar inside it. `GAP` is the space
--- between two segments, half of it at each end of the row.
-local SEGMENTS = 24
-local BAR_H = 6
-local NUM_H = 12
+-- Losing the radar is said once a run.
+local said_radar = false
+
+-- The most energy seen since the ship last changed: a fresh ship starts
+-- full, so this is its maximum.
+local peak = 0
+local ship = nil
+
+-- The bar: segments and the gap between two of them, the bar's height, and
+-- the space kept between the style's slots and the screen's edges.
+local SEGMENTS = 20
 local GAP = 2
+local BAR_H = 8
+local MARGIN = 4
 
--- Every slot this style holds, until the layout gives one to another pack.
-local held = {
-  radar = true,
-  chat = true,
-  items = true,
-  weapons = true,
-  stat_box = true,
-  energy = true,
-  energy_bar = true,
+-- Why a slot is not the style's, in words, for the log.
+local WHO = {
+  player = 'you pinned it',
+  player_off = '"Let packs change my HUD" is off',
+  zone_pack = 'a pack the zone requires has it',
+  style = 'your HUD style has it',
+  earlier = 'a pack that loads earlier has it',
+  zone_rule = 'the zone keeps packs off it',
 }
 
--- Said once, so a pack that takes the radar back and loses it again does not
--- say it a second time.
-local SAID = false
-
--- The layout gives a slot to this style or to another pack: `ev.slot` names
--- it, `ev.held` says whether this style holds it now, and `ev.by` names the
--- pack that holds it when this one does not.
-function on_hud_slot(ev)
-  held[ev.slot] = ev.held
-  if ev.slot == 'radar' and not ev.held and not SAID then
-    SAID = true
-    -- A pack cannot post to chat from here (`oss.chat_input` only works while
-    -- it handles the player's own key or click), so this goes to the pack's
-    -- log: the Packs menu's Console page, or `--pack-watch`.
-    print('Compact HUD: ' .. (ev.by or 'another pack') .. ' holds the radar; this style draws none.')
+-- What the style does when a slot goes: only the radar is said, since the
+-- player may look for it in this style's corner. Losing the energy bar
+-- needs nothing more: `bar` draws only while `ui.slot` says the bar is the
+-- style's. With no
+-- `why`, there are no slots to have (`oss-pack run`, or a client without
+-- the HUD slots API), and there is nothing to say.
+---@param name string
+---@param why string?
+local function lost(name, why)
+  if name == 'radar' and why and not said_radar then
+    said_radar = true
+    -- A style cannot write in chat (it has no `oss.chat_input`), so this
+    -- goes to the pack's log: the Packs menu's Console page.
+    print('Compact HUD: the radar is not in this style\'s corner: '
+      .. (WHO[why] or why) .. '.')
   end
 end
 
--- The energy bar's slot: its centre x, the y under it, and half its width.
--- `ui.ref` is newer than the editor stubs, so it is read by name, and without
--- it the place this client draws the bar is used.
-local function bar_rect(ui)
-  local cx, y, half
-  local ref = ui.ref
-  if type(ref) == 'function' then
-    local ok, rx, ry, rh = pcall(ref, 'energy_below')
-    if ok and type(rx) == 'number' and type(ry) == 'number' then
-      cx, y = rx, ry
-      if type(rh) == 'number' and rh > 0 then half = rh end
+-- Asks for a slot; when the answer is no, says why as for a loss.
+---@param name string
+---@param how oss.HudTake
+local function take(name, how)
+  local ok, why = oss.hud_take(name, how)
+  if not ok then lost(name, why) end
+end
+
+-- Asks for `name` with `how`, unless that is already the request.
+---@param name string
+---@param how oss.HudTake
+local function ask(name, how)
+  local p, size = how.place, how.size
+  local key = string.format('%s %s %d %d %s %s', how.draw or 'classic',
+    p and p.anchor or '-', p and p.dx or 0, p and p.dy or 0,
+    size and size.half or '-', tostring(how.row))
+  if asked[name] == key then return end
+  asked[name] = key
+  take(name, how)
+end
+
+-- A look anchor at the top right, `dx` in from the right and `dy` down.
+local function top_right(dx, dy)
+  return { anchor = 'tr', dx = -dx, dy = dy }
+end
+
+function on_load()
+  -- The bar is the style's to draw; the client draws nothing there while
+  -- the style has it. The other slots the client draws, where the style
+  -- puts them.
+  ask('energy_bar', { draw = 'own' })
+  ask('radar', { place = { anchor = 'bl', dx = MARGIN, dy = -MARGIN } })
+  ask('items', { place = { anchor = 'bc', dy = -MARGIN }, row = true })
+  ask('stat_box', { place = top_right(MARGIN, MARGIN) })
+end
+
+---@param name string
+---@param ev oss.HudSlotEvent
+function on_hud_slot(name, ev)
+  if ev.kind == 'lost' then lost(name, ev.why) end
+end
+
+-- The energy bar's least half width: the slot's own least.
+local BAR_HALF_MIN = 80
+
+-- The places that hang off another slot: the chat on the radar, the weapons
+-- on the items, the energy number beside the player list, and the status
+-- lines and the effects under the list. A slot that is not shown takes no
+-- room.
+---@param ui oss.Draw
+local function follow(ui)
+  local items = ui.slot('items')
+  local over = MARGIN
+  if items and items.shown then over = ui.height - items.y + MARGIN end
+  ask('weapons', { place = { anchor = 'bc', dy = -over }, row = true })
+
+  -- The chat sits on the radar while the radar is in this style's corner,
+  -- above the line of text over it too (the clock and the map square, at
+  -- `ui.ref('radar_text')`). It also stays above the two rows, since a
+  -- long chat line runs past the chat's own width: so when another owner
+  -- has moved the radar away, the chat moves down only that far.
+  local top = ui.height
+  local radar = ui.slot('radar')
+  if radar and radar.shown and radar.by == 'you' then
+    top = radar.y
+    local _, text_y = ui.ref('radar_text')
+    if text_y and text_y < top then top = text_y end
+  end
+  for _, row in ipairs({ ui.slot('items'), ui.slot('weapons') }) do
+    if row.shown and row.y < top then top = row.y end
+  end
+  ask('chat', { place = { anchor = 'bl', dx = MARGIN, dy = -(ui.height - top + MARGIN) } })
+
+  -- Beside the list, the number leaves the bar, which stays centred, the
+  -- room up to it: the bar's half width is that room, at most the slot's
+  -- 240. Where that is less than the bar's least, as on a narrow screen,
+  -- the number goes under the list and the bar keeps its own width.
+  local list = ui.slot('stat_box')
+  local number = ui.slot('energy_number')
+  local left, below = MARGIN, MARGIN
+  if list and list.shown then
+    left = ui.width - list.x + MARGIN
+    below = list.y + list.h + MARGIN
+  end
+  local half = nil
+  if number then
+    local room = (ui.width - left - number.w) - MARGIN - math.floor(ui.width / 2)
+    if room >= BAR_HALF_MIN then
+      half = math.min(240, room)
+    else
+      left = MARGIN
     end
   end
-  if not cx then cx, y = math.floor(ui.width / 2), 28 end
-  if not half then
-    half = math.max(120, math.min(240, math.floor(ui.width / 2) - 170))
+  if half then
+    ask('energy_number', { place = top_right(left, MARGIN) })
+  else
+    ask('energy_number', { place = top_right(MARGIN, below) })
+    if number and number.shown then below = below + number.h + MARGIN end
   end
-  return cx, y, half
+  ask('energy_bar', { draw = 'own', size = half and { half = half } or nil })
+  ask('status', { place = top_right(MARGIN, below) })
+  local status = ui.slot('status')
+  if status and status.shown then below = status.y + status.h + MARGIN end
+  ask('effects', { place = top_right(MARGIN, below) })
 end
 
-function on_draw_hud(ui)
-  if not held.energy_bar then return end
+-- The energy bar, inside the slot's rect: `SEGMENTS` segments lit up to
+-- the energy, green over half, yellow over a quarter and red under, and
+-- the number under them when the rect has room for it.
+---@param ui oss.Draw
+local function bar(ui)
+  local s = ui.slot('energy_bar')
+  if not (s and s.shown and s.by == 'you') then return end
   local me = oss.me()
-  local energy = me and me.energy or 0
-  local frac = math.max(0, math.min(1, energy / MAX_ENERGY))
-  local cx, y, half = bar_rect(ui)
-  local w = half * 2
-  local seg = w / SEGMENTS
-  local x0 = cx - w / 2
-  local top = y - BAR_H - NUM_H
-  local lit = math.floor(frac * SEGMENTS)
-  local level = frac > 0.5 and 'green' or frac > 0.25 and 'yellow' or 'red'
+  if not (me and me.energy) then return end
+  if me.ship ~= ship then ship, peak = me.ship, 0 end
+  peak = math.max(peak, me.energy)
+  local frac = peak > 0 and math.min(1, me.energy / peak) or 0
+
+  local seg = math.floor(s.w / SEGMENTS)
+  if seg <= GAP then return end
+  local x0 = s.x + math.floor((s.w - seg * SEGMENTS) / 2)
+  local lit = math.floor(frac * SEGMENTS + 0.5)
+  local color = frac > 0.5 and 'green' or frac > 0.25 and 'yellow' or 'red'
   for i = 0, SEGMENTS - 1 do
-    ui.rect(x0 + i * seg + GAP / 2, top, seg - GAP, BAR_H, {
-      color = i < lit and level or '#2A2A32',
+    ui.rect(x0 + i * seg + GAP / 2, s.y + 2, seg - GAP, BAR_H, {
+      color = i < lit and color or '#2A2F38',
       fill = true,
     })
   end
-  ui.text(cx, top + BAR_H + 2, tostring(math.floor(energy)), {
-    color = 'white',
-    align = 'center',
-  })
+  if s.h >= 2 + BAR_H + 2 + 12 then
+    ui.text(s.x + math.floor(s.w / 2), s.y + 2 + BAR_H + 2, tostring(me.energy), {
+      color = color,
+      align = 'center',
+    })
+  end
+end
+
+---@param ui oss.Draw
+function on_draw_hud(ui)
+  follow(ui)
+  bar(ui)
 end
