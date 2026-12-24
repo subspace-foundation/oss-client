@@ -3009,6 +3009,9 @@ impl Sandbox {
                         grant.ext_protocol,
                         packs.len()
                     );
+                    // A new zone: "Zone scripts" may say once here that it
+                    // holds back this zone's scripts.
+                    self.pack_list.new_zone();
                     self.pack_list.listed(&packs);
                     self.pack_batch.since.get_or_insert(self.clock);
                     // A list saved from the last visit, for packs that start.
@@ -3812,6 +3815,10 @@ impl Sandbox {
             format!("Packs loaded ({loaded}, {off} off).")
         };
         self.message(text, color::GREEN);
+        // Once per zone: where to turn the zone's held-back scripts on.
+        if let Some(line) = self.pack_list.scripts_notice() {
+            self.message(line, color::YELLOW);
+        }
     }
 
     /// A pack was started: it counts towards "Packs loaded" only if its
@@ -3827,13 +3834,17 @@ impl Sandbox {
     /// A pack that is here but not started: the player turned it off, or
     /// "Show cosmetics" is holding it back.
     fn count_off(&mut self, pack_id: &str) {
-        let held = self
+        use crate::game::pack_list::State;
+        let state = self
             .pack_list
             .rows
             .iter()
-            .any(|r| r.pack_id == pack_id && r.state == crate::game::pack_list::State::Held);
-        if held {
+            .find(|r| r.pack_id == pack_id)
+            .map(|r| r.state.clone());
+        if state == Some(State::Held) {
             log::info!("pack {pack_id} is held back: Show cosmetics is off");
+        } else if state == Some(State::ScriptsHeld) {
+            log::info!("pack {pack_id}: its script is held back by Zone scripts");
         } else {
             log::info!("pack {pack_id} is off, as the player left it");
         }

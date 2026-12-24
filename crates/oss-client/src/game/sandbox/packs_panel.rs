@@ -1025,6 +1025,78 @@ mod tests {
         assert_eq!(s.pack_list.rows[0].state, State::On);
     }
 
+    /// "Zone scripts" holding back a zone's scripts says where to turn them
+    /// on, once per zone, after the "Packs loaded" line: not again for packs
+    /// the zone adds later, but again in the next zone.
+    #[test]
+    fn the_held_scripts_notice_comes_once_per_zone() {
+        use crate::config::ZoneScripts;
+        use crate::game::input::InputState;
+        use oss_proto::ext::{Capabilities, Grant};
+        use oss_session::SessionEvent;
+        const NOTICE: &str = "This zone's own scripts are off: settings";
+        let grant = || Grant {
+            ext_protocol: 1,
+            caps: Capabilities::default(),
+            max_frame: 1200,
+        };
+        let notices = |s: &super::Sandbox| shown(s).iter().filter(|l| *l == NOTICE).count();
+        let mut s = super::Sandbox::for_test();
+        let mut c = s.cosmetics;
+        c.zone_scripts = ZoneScripts::Off;
+        s.set_cosmetics(c);
+        let mut input = InputState::default();
+        let mut sim = Vec::new();
+        let mut arrive = |s: &mut super::Sandbox, zone: bool, dir: &str, id: &str, idx: u16| {
+            let (listing, pack) = zone_pack(dir, id, idx);
+            let first = if zone {
+                SessionEvent::ExtGranted {
+                    grant: grant(),
+                    packs: vec![listing.clone()],
+                }
+            } else {
+                SessionEvent::PacksAdded {
+                    packs: vec![listing.clone()],
+                }
+            };
+            s.session_events(
+                vec![
+                    first,
+                    SessionEvent::PackReady {
+                        listing,
+                        pack,
+                        cached: true,
+                    },
+                ],
+                0,
+                0,
+                &mut sim,
+            );
+            s.update(&mut input);
+        };
+
+        arrive(&mut s, true, "arena-clock", "example.arena-clock", 1);
+        let lines = shown(&s);
+        let loaded = lines.iter().position(|l| l == "Packs loaded (0, 1 off).");
+        let notice = lines.iter().position(|l| l == NOTICE);
+        assert!(
+            loaded.is_some() && notice > loaded,
+            "the notice follows the Packs loaded line: {lines:?}"
+        );
+        assert_eq!(notices(&s), 1);
+
+        arrive(&mut s, false, "voice-menu", "example.voice-menu", 2);
+        assert_eq!(
+            notices(&s),
+            1,
+            "not again in the same zone: {:?}",
+            shown(&s)
+        );
+
+        arrive(&mut s, true, "arena-clock", "example.arena-clock", 1);
+        assert_eq!(notices(&s), 2, "again in the next zone: {:?}", shown(&s));
+    }
+
     /// #409 review: a pack the zone never sends doesn't hold the line back
     /// for good. After the wait the line is written for what came, and the
     /// straggler gets its own red line, once.
