@@ -2470,6 +2470,7 @@ dependencies = [
  "oss-sandbox",
  "oss-session",
  "rustix 1.1.6",
+ "same-file",
  "serde_json",
  "tempfile",
  "toml",
