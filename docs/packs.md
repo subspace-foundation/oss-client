@@ -794,6 +794,35 @@ away while Show cosmetics is off. Nothing is sent to the zone, and other players
 seeing the standard images. The HUD sheets `led`, `radarh` and `radarv` are accepted but
 not drawn yet: this client draws its radar and LEDs itself.
 
+## Zone scripts and signatures
+
+Settings, Video, **Zone scripts** (`[effects] zone_scripts` in the settings file) decides
+which of the zone's packs may run their scripts:
+
+- **All** (the default): every pack the zone sends runs its script.
+- **Signed only**: only packs signed by a publisher this client trusts. The SubSpace
+  Foundation's key is the one it trusts.
+- **Off**: no pack the zone sends runs its script.
+
+A pack whose script is held back still loads. Its stock sheets, lighting and banners
+still show, and the Packs menu marks it "art only". Its sounds play only through its
+script, so they are quiet too. Packs you load yourself with `--pack` are yours, not the
+zone's, and always run. The zone is told nothing. The first time a zone's script is held
+back, the chat says "This zone's own scripts are off: settings", once per zone.
+Changing the setting stops or starts the scripts at once.
+
+A pack counts as signed only if all of these hold (pack-format, "Where a signature
+travels"):
+
+- the zone sent a signature with the pack's entry;
+- the signature verifies against a key the client trusts, never one the zone sent;
+- the archive is one the client hashed itself and found equal to the entry's hash;
+- the archive passed every check, and its manifest names the entry's pack id and version.
+
+To sign a pack, write `<pack_id>-<version>.pack.sig` beside the archive (pack-format,
+"Signature file"). A zone that holds the file may send it with the pack
+(extension-packet, "Signed pack entries").
+
 ## Limits
 
 The checks enforce the spec's limits. A pack is at most 4 MiB zipped and 16 MiB unpacked,

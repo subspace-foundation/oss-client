@@ -44,7 +44,9 @@ impl Sandbox {
     /// The player's client-only effects, from the settings. Turning "Show
     /// cosmetics" off stops every cosmetic pack (they stay held back, and
     /// cosmetic packs that arrive later don't start); turning it on starts
-    /// them again, except those the player turned off one by one.
+    /// them again, except those the player turned off one by one. "Zone
+    /// scripts" stops or starts the zone packs' scripts the same way; their
+    /// art stays.
     pub fn set_cosmetics(&mut self, cosmetics: crate::config::Cosmetics) {
         let was_hidden = self.cosmetics.hidden;
         self.cosmetics = cosmetics;
@@ -52,10 +54,41 @@ impl Sandbox {
             // Pack banners (form 2) show only with cosmetics on.
             self.refresh_banners();
         }
-        if cosmetics.hidden == self.pack_list.cosmetics_hidden {
-            return;
+        if cosmetics.hidden != self.pack_list.cosmetics_hidden {
+            let choices = self.pack_list.set_cosmetics_hidden(cosmetics.hidden);
+            if self.apply_switches(choices) {
+                let text = if cosmetics.hidden {
+                    "Show cosmetics is off: cosmetic packs are stopped."
+                } else {
+                    "Show cosmetics is on: cosmetic packs are running again."
+                };
+                self.message(text, color::YELLOW);
+            }
         }
-        let choices = self.pack_list.set_cosmetics_hidden(cosmetics.hidden);
+        let zone_scripts = cosmetics.zone_scripts;
+        if zone_scripts != self.pack_list.zone_scripts {
+            let choices = self.pack_list.set_zone_scripts(zone_scripts);
+            let started = choices.iter().any(|c| matches!(c, Choice::TurnOn { .. }));
+            if self.apply_switches(choices) {
+                let text = if started {
+                    format!(
+                        "Zone scripts: {}. Packs it allows are running again.",
+                        zone_scripts.label()
+                    )
+                } else {
+                    format!(
+                        "Zone scripts: {}. The zone's packs it does not allow are stopped; their art stays.",
+                        zone_scripts.label()
+                    )
+                };
+                self.message(&text, color::YELLOW);
+            }
+        }
+    }
+
+    /// Stops and starts the packs a settings change asks for. Returns whether
+    /// it asked for any.
+    fn apply_switches(&mut self, choices: Vec<Choice>) -> bool {
         let changed = !choices.is_empty();
         for choice in choices {
             match choice {
@@ -76,14 +109,7 @@ impl Sandbox {
                 _ => {}
             }
         }
-        if changed {
-            let text = if cosmetics.hidden {
-                "Show cosmetics is off: cosmetic packs are stopped."
-            } else {
-                "Show cosmetics is on: cosmetic packs are running again."
-            };
-            self.message(text, color::YELLOW);
-        }
+        changed
     }
 
     /// Starts a pack's script, muted from its first call if the player
@@ -643,7 +669,7 @@ fn detail_line(row: &Row, saved: u64) -> String {
 fn state_colour(state: &State) -> u32 {
     match state {
         State::On => color::GREEN,
-        State::Fetching | State::Off | State::Held => color::WHITE,
+        State::Fetching | State::Off | State::Held | State::ScriptsHeld => color::WHITE,
         State::Stopped(_) | State::Failed(_) => color::RED,
     }
 }
@@ -674,6 +700,8 @@ mod tests {
             muted: false,
             letter_off: false,
             cosmetic: false,
+            has_script: true,
+            signed: false,
         }
     }
 
@@ -948,6 +976,53 @@ mod tests {
             },
         };
         (listing, Box::new(pack))
+    }
+
+    /// "Zone scripts" set in the settings while a zone pack runs: Off stops
+    /// its script and says so, leaving the pack loaded; All starts it again.
+    #[test]
+    fn the_zone_scripts_setting_stops_and_restarts_zone_scripts() {
+        use crate::config::ZoneScripts;
+        use crate::game::pack_list::State;
+        use oss_session::SessionEvent;
+        let id = "example.arena-clock";
+        let (clock, clock_pack) = zone_pack("arena-clock", id, 1);
+        let mut s = super::Sandbox::for_test();
+        s.pack_list.listed(std::slice::from_ref(&clock));
+        let mut sim = Vec::new();
+        s.session_events(
+            vec![SessionEvent::PackReady {
+                listing: clock,
+                pack: clock_pack,
+                cached: false,
+            }],
+            0,
+            0,
+            &mut sim,
+        );
+        assert!(s.pack_host.is_running(id));
+
+        let mut c = s.cosmetics;
+        c.zone_scripts = ZoneScripts::Off;
+        s.set_cosmetics(c);
+        assert!(!s.pack_host.is_running(id));
+        assert_eq!(s.pack_list.rows[0].state, State::ScriptsHeld);
+        assert!(
+            s.packs.iter().any(|p| p.manifest.pack_id == id),
+            "still loaded"
+        );
+        assert!(
+            shown(&s)
+                .iter()
+                .any(|l| l.starts_with("Zone scripts: Off.")),
+            "{:?}",
+            shown(&s)
+        );
+
+        c.zone_scripts = ZoneScripts::All;
+        s.set_cosmetics(c);
+        assert!(s.pack_host.is_running(id));
+        assert_eq!(s.pack_list.rows[0].state, State::On);
     }
 
     /// #409 review: a pack the zone never sends doesn't hold the line back

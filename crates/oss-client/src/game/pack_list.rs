@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 
 use oss_proto::ext::AckPack;
 use oss_session::pack::Pack;
+use oss_session::pack_signature;
+
+use crate::config::ZoneScripts;
 
 pub const BRACKET_PAGING: bool = cfg!(any(target_os = "macos", target_arch = "wasm32"));
 
@@ -49,6 +52,9 @@ pub enum State {
     Off,
     /// A cosmetic pack held back: the player turned "Show cosmetics" off.
     Held,
+    /// A zone pack whose script "Zone scripts" holds back: its art is drawn,
+    /// its script does not run.
+    ScriptsHeld,
     /// Its script stopped by itself; the sentence says why.
     Stopped(String),
     /// Inactive: it never loaded, and the sentence says why (the spec's
@@ -81,6 +87,11 @@ pub struct Row {
     /// The manifest says `cosmetic = true`: "Show cosmetics" off holds it
     /// back, and the zone can't require it.
     pub cosmetic: bool,
+    /// The pack has a script to run (an entry).
+    pub has_script: bool,
+    /// Signed by a key this client trusts, with every condition the spec
+    /// sets (`pack_signature::signed`). Never for a `--pack` pack.
+    pub signed: bool,
 }
 
 impl Row {
@@ -96,6 +107,7 @@ impl Row {
     pub fn state_text(&self) -> String {
         match &self.state {
             State::Held => "off: Show cosmetics is off (Settings)".into(),
+            State::ScriptsHeld => "art only: Zone scripts (Settings)".into(),
             State::Stopped(why) => format!("stopped: {why}"),
             State::Failed(why) => format!("failed: {why}"),
             _ => self.state_word().into(),
@@ -109,6 +121,7 @@ impl Row {
             State::On => "on",
             State::Off => "off",
             State::Held => "held",
+            State::ScriptsHeld => "art only",
             State::Stopped(_) => "stopped",
             State::Failed(_) => "failed",
         }
@@ -119,6 +132,12 @@ impl Row {
     pub fn reason(&self) -> Option<String> {
         match &self.state {
             State::Held => Some("held back: Show cosmetics is off (Settings)".into()),
+            State::ScriptsHeld => Some(if self.signed {
+                "script held back: Zone scripts is Off (Settings)".into()
+            } else {
+                "script held back: not signed by a trusted publisher (Zone scripts, Settings)"
+                    .into()
+            }),
             State::Stopped(why) => Some(format!("stopped: {why}")),
             State::Failed(why) => Some(format!("failed: {why}")),
             _ => None,
@@ -247,6 +266,17 @@ pub enum Choice {
     ClearData { pack_id: String },
 }
 
+/// The keys this client trusts to sign packs: its own, never the zone's
+/// (pack-format, "Where a signature travels"). The Foundation's by default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedKeys(pub Vec<[u8; 32]>);
+
+impl Default for TrustedKeys {
+    fn default() -> Self {
+        Self(vec![pack_signature::FOUNDATION_KEY])
+    }
+}
+
 /// The Packs menu: its rows, the selected one, the saved choices.
 #[derive(Debug, Default)]
 pub struct PackList {
@@ -267,6 +297,12 @@ pub struct PackList {
     pub open: bool,
     /// "Show cosmetics" is off: cosmetic packs are held back.
     pub cosmetics_hidden: bool,
+    /// "Zone scripts": which zone packs may run their scripts.
+    pub zone_scripts: ZoneScripts,
+    /// The keys a pack signature must verify against for "Signed only".
+    pub trusted: TrustedKeys,
+    /// The player was told this zone's scripts are held back.
+    scripts_noticed: bool,
     /// The picked pack's Look page, shown in place of the list (L).
     pub look: Option<crate::game::look_page::LookPage>,
     /// The Console page (O), when it is open.
@@ -311,6 +347,8 @@ impl PackList {
                 muted: self.prefs.muted.contains(&p.pack.id),
                 letter_off: self.prefs.letters_off.contains(&p.pack.id),
                 cosmetic: false,
+                has_script: false,
+                signed: false,
             };
             match self.row_mut(&p.pack.id) {
                 // The same version listed again after it failed: the session
@@ -332,22 +370,37 @@ impl PackList {
         } else {
             Source::Downloaded
         };
-        self.arrived(pack, listing.required, listing.pack_idx, source)
+        let signed = pack_signature::signed(listing, pack, &self.trusted.0);
+        self.arrived(pack, listing.required, listing.pack_idx, source, signed)
     }
 
     /// A `--pack` loaded for development. Returns whether to start it.
     pub fn local(&mut self, pack: &Pack, pack_idx: u16) -> bool {
-        self.arrived(pack, false, pack_idx, Source::Local)
+        self.arrived(pack, false, pack_idx, Source::Local, false)
     }
 
-    fn arrived(&mut self, pack: &Pack, required: bool, pack_idx: u16, source: Source) -> bool {
+    /// Whether "Zone scripts" lets `row`'s script run. A `--pack` pack is
+    /// the player's own, not the zone's, and a pack with no script has
+    /// nothing to hold back.
+    fn scripts_allowed(zone_scripts: ZoneScripts, row: &Row) -> bool {
+        row.source == Source::Local || !row.has_script || zone_scripts.allows(row.signed)
+    }
+
+    fn arrived(
+        &mut self,
+        pack: &Pack,
+        required: bool,
+        pack_idx: u16,
+        source: Source,
+        signed: bool,
+    ) -> bool {
         let id = &pack.manifest.pack_id;
         let cosmetic = pack.manifest.cosmetic;
         // A cosmetic pack is always optional (pack-format, "Cosmetic packs").
         let required = required && !cosmetic;
         let off = !required && self.prefs.off.contains(id);
         let held = cosmetic && self.cosmetics_hidden;
-        let row = Row {
+        let mut row = Row {
             pack_id: id.clone(),
             version: pack.manifest.version.clone(),
             name: pack.manifest.name.clone(),
@@ -356,22 +409,75 @@ impl PackList {
             required,
             pack_idx,
             source,
-            state: if off {
-                State::Off
-            } else if held {
-                State::Held
-            } else {
-                State::On
-            },
+            state: State::On,
             muted: self.prefs.muted.contains(id),
             letter_off: self.prefs.letters_off.contains(id),
             cosmetic,
+            has_script: pack.entry.is_some(),
+            signed,
+        };
+        let scripts_held = !Self::scripts_allowed(self.zone_scripts, &row);
+        row.state = if off {
+            State::Off
+        } else if held {
+            State::Held
+        } else if scripts_held {
+            State::ScriptsHeld
+        } else {
+            State::On
         };
         match self.row_mut(id) {
             Some(old) => *old = row,
             None => self.rows.push(row),
         }
-        !off && !held
+        !off && !held && !scripts_held
+    }
+
+    /// "Zone scripts" changed. Holds back the script of every zone pack
+    /// running (or stopped) that it no longer allows, and starts again each
+    /// one it held back that it now allows. Returns the packs to stop or
+    /// start; a pack the player turned off, or a cosmetic one "Show
+    /// cosmetics" holds back, stays as it is.
+    pub fn set_zone_scripts(&mut self, zone_scripts: ZoneScripts) -> Vec<Choice> {
+        self.zone_scripts = zone_scripts;
+        let mut out = Vec::new();
+        for row in &mut self.rows {
+            let allowed = Self::scripts_allowed(zone_scripts, row);
+            match (&row.state, allowed) {
+                (State::On | State::Stopped(_), false) => {
+                    row.state = State::ScriptsHeld;
+                    out.push(Choice::TurnOff {
+                        pack_id: row.pack_id.clone(),
+                    });
+                }
+                (State::ScriptsHeld, true) => {
+                    row.state = State::On;
+                    out.push(Choice::TurnOn {
+                        pack_id: row.pack_id.clone(),
+                        pack_idx: row.pack_idx,
+                    });
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// A new connection to a zone: its scripts may be held back afresh, and
+    /// the player is told again.
+    pub fn new_zone(&mut self) {
+        self.scripts_noticed = false;
+    }
+
+    /// The line to show the player, once per zone, when "Zone scripts" holds
+    /// back at least one of the zone's packs; `None` otherwise, or when it was
+    /// shown already.
+    pub fn scripts_notice(&mut self) -> Option<&'static str> {
+        if self.scripts_noticed || !self.rows.iter().any(|r| r.state == State::ScriptsHeld) {
+            return None;
+        }
+        self.scripts_noticed = true;
+        Some("This zone's own scripts are off: settings")
     }
 
     /// "Show cosmetics" turned off (`hidden`) or on. Off holds back every
@@ -380,9 +486,14 @@ impl PackList {
     /// packs to stop or start.
     pub fn set_cosmetics_hidden(&mut self, hidden: bool) -> Vec<Choice> {
         self.cosmetics_hidden = hidden;
+        let zone_scripts = self.zone_scripts;
         let mut out = Vec::new();
         for row in self.rows.iter_mut().filter(|r| r.cosmetic) {
             match (&row.state, hidden) {
+                (State::ScriptsHeld, true) => row.state = State::Held,
+                (State::Held, false) if !Self::scripts_allowed(zone_scripts, row) => {
+                    row.state = State::ScriptsHeld;
+                }
                 (State::On | State::Stopped(_), true) => {
                     row.state = State::Held;
                     out.push(Choice::TurnOff {
@@ -418,7 +529,7 @@ impl PackList {
     pub fn lighting_pack<'a>(&self, packs: &'a [Pack]) -> Option<&'a Pack> {
         self.rows
             .iter()
-            .filter(|r| matches!(r.state, State::On | State::Stopped(_)))
+            .filter(|r| matches!(r.state, State::On | State::Stopped(_) | State::ScriptsHeld))
             .filter_map(|r| {
                 let pack = packs
                     .iter()
@@ -437,7 +548,7 @@ impl PackList {
         let mut found: Vec<(u16, &'a Pack)> = self
             .rows
             .iter()
-            .filter(|r| matches!(r.state, State::On | State::Stopped(_)))
+            .filter(|r| matches!(r.state, State::On | State::Stopped(_) | State::ScriptsHeld))
             .filter_map(|r| {
                 let pack = packs.iter().find(|p| {
                     p.manifest.pack_id == r.pack_id && p.manifest.stock_sheets.is_present()
@@ -467,12 +578,12 @@ impl PackList {
         }
     }
 
-    /// Whether the player turned this pack off, or "Show cosmetics" off
-    /// holds it back.
+    /// Whether the player turned this pack off, or "Show cosmetics" or
+    /// "Zone scripts" holds it (its script) back.
     pub fn is_off(&self, pack_id: &str) -> bool {
-        self.rows
-            .iter()
-            .any(|r| r.pack_id == pack_id && matches!(r.state, State::Off | State::Held))
+        self.rows.iter().any(|r| {
+            r.pack_id == pack_id && matches!(r.state, State::Off | State::Held | State::ScriptsHeld)
+        })
     }
 
     /// Up or down the list, staying on it.
@@ -517,6 +628,12 @@ impl PackList {
             if row.cosmetic && self.cosmetics_hidden {
                 // On, but held back until "Show cosmetics" is on again.
                 row.state = State::Held;
+                self.save();
+                return None;
+            }
+            if !Self::scripts_allowed(self.zone_scripts, row) {
+                // On, but its script held back by "Zone scripts".
+                row.state = State::ScriptsHeld;
                 self.save();
                 return None;
             }
@@ -654,6 +771,223 @@ mod tests {
                 sha256: [7; 32],
             },
         }
+    }
+
+    /// The spec's signed pack: the `explicit-entry.zip` fixture (a script
+    /// and three sounds), its listing, and the signature file of the spec's
+    /// `valid` case, made with a key for the vectors only.
+    fn signed_pack() -> (Pack, AckPack, [u8; 32]) {
+        use oss_proto::ext::PackSignature;
+        use oss_session::{pack, pack_signature};
+        let zip: &[u8] = include_bytes!(
+            "../../../oss-session/tests/vectors/pack-format/fixtures/explicit-entry.zip"
+        );
+        let pack = pack::validate_archive(zip, pack::API_VERSION, oss_proto::ext::PROTO).unwrap();
+        let file = "pack-signature 1\n\
+            key 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\n\
+            sig 7b9c09d415f729c35ce1ec04d6796b5fde297f3ed29daa4f623aa9f81d3ff9d8\
+            dd08d34f9353172f0fa9ed74683cd3c0fe12bf419be318d3fde143e320cb8a0b\n";
+        let (key, sig) = pack_signature::parse_file(file.as_bytes()).unwrap();
+        let listing = AckPack {
+            pack: PackEntry {
+                id: "example.voice-menu".into(),
+                version: [1, 0, 0],
+                sha256: pack::sha256(zip),
+            },
+            required: false,
+            pack_idx: 3,
+            signature: Some(PackSignature { key, sig }),
+        };
+        (pack, listing, key)
+    }
+
+    /// "Zone scripts" for each mode, on the spec's signed pack and on the
+    /// same pack unsigned, with its signature tampered with, and signed by a
+    /// key this client does not trust. Only All runs them all; Signed only
+    /// runs just the verified one; Off runs none. A pack held back keeps
+    /// its row, as art only.
+    #[test]
+    fn zone_scripts_run_per_mode() {
+        use crate::config::ZoneScripts;
+        let (pack, signed, key) = signed_pack();
+        let mut unsigned = signed.clone();
+        unsigned.signature = None;
+        let mut tampered = signed.clone();
+        tampered.signature.as_mut().unwrap().sig[10] ^= 0x40;
+        let cases = [
+            ("signed", &signed, vec![key], [true, true, false]),
+            ("unsigned", &unsigned, vec![key], [true, false, false]),
+            ("tampered", &tampered, vec![key], [true, false, false]),
+            ("unknown key", &signed, Vec::new(), [true, false, false]),
+            // The default trusts only the Foundation's key.
+            (
+                "default keys",
+                &signed,
+                super::TrustedKeys::default().0,
+                [true, false, false],
+            ),
+        ];
+        for (name, listing, trusted, runs) in cases {
+            for (mode, want) in [ZoneScripts::All, ZoneScripts::Signed, ZoneScripts::Off]
+                .into_iter()
+                .zip(runs)
+            {
+                let mut list = PackList {
+                    zone_scripts: mode,
+                    trusted: super::TrustedKeys(trusted.clone()),
+                    ..PackList::default()
+                };
+                list.listed(std::slice::from_ref(listing));
+                assert_eq!(
+                    list.ready(listing, &pack, false),
+                    want,
+                    "{name} under {mode:?}"
+                );
+                let state = if want { State::On } else { State::ScriptsHeld };
+                assert_eq!(list.rows[0].state, state, "{name} under {mode:?}");
+                assert_eq!(
+                    list.is_off(&listing.pack.id),
+                    !want,
+                    "{name} under {mode:?}"
+                );
+            }
+        }
+    }
+
+    /// A pack under another pack's name, or another version, is not signed,
+    /// whatever its signature says: the signature covers the bytes, not the
+    /// zone's label.
+    #[test]
+    fn a_signed_pack_under_another_label_is_not_signed() {
+        use crate::config::ZoneScripts;
+        let (pack, signed, key) = signed_pack();
+        let mut renamed = signed.clone();
+        renamed.pack.id = "example.other".into();
+        let mut bumped = signed.clone();
+        bumped.pack.version = [1, 0, 1];
+        for listing in [renamed, bumped] {
+            let mut list = PackList {
+                zone_scripts: ZoneScripts::Signed,
+                trusted: super::TrustedKeys(vec![key]),
+                ..PackList::default()
+            };
+            assert!(!list.ready(&listing, &pack, false), "{:?}", listing.pack);
+        }
+    }
+
+    /// Off holds back the zone's scripts only: a `--pack` pack is the
+    /// player's own and runs, and a zone pack with no script has nothing to
+    /// hold back. A held pack's art is still drawn.
+    #[test]
+    fn off_spares_local_packs_and_packs_without_scripts() {
+        use crate::config::ZoneScripts;
+        let mut list = PackList {
+            zone_scripts: ZoneScripts::Off,
+            ..PackList::default()
+        };
+        assert!(list.local(&pack("example.mine"), 1));
+        let mut art = lit("example.art");
+        art.entry = None;
+        let l = listing("example.art", false, 2);
+        assert!(list.ready(&l, &art, false), "no script to hold");
+        let scripted = lit("example.lit");
+        let l = listing("example.lit", false, 0);
+        assert!(!list.ready(&l, &scripted, false));
+        assert_eq!(list.rows[2].state, State::ScriptsHeld);
+        let packs = [scripted.clone()];
+        assert_eq!(
+            list.lighting_pack(&packs).map(|p| &p.manifest.pack_id),
+            Some(&scripted.manifest.pack_id),
+            "its lighting still applies"
+        );
+    }
+
+    /// Changing "Zone scripts" stops the scripts it no longer allows and
+    /// starts those it held back, leaving packs the player turned off, and
+    /// cosmetic packs "Show cosmetics" holds back, as they are.
+    #[test]
+    fn changing_zone_scripts_stops_and_starts_scripts() {
+        use crate::config::ZoneScripts;
+        let (signed_p, signed_l, key) = signed_pack();
+        let mut list = PackList {
+            trusted: super::TrustedKeys(vec![key]),
+            ..PackList::default()
+        };
+        assert!(list.ready(&signed_l, &signed_p, false));
+        assert!(list.ready(
+            &listing("example.plain", false, 1),
+            &pack("example.plain"),
+            false
+        ));
+        let mut glow = pack("example.glow");
+        glow.manifest.cosmetic = true;
+        assert!(list.ready(&listing("example.glow", false, 2), &glow, false));
+        list.prefs.off.insert("example.off".into());
+        assert!(!list.ready(
+            &listing("example.off", false, 4),
+            &pack("example.off"),
+            false
+        ));
+
+        let off = |id: &str| Choice::TurnOff { pack_id: id.into() };
+        let on = |id: &str, pack_idx| Choice::TurnOn {
+            pack_id: id.into(),
+            pack_idx,
+        };
+        assert_eq!(
+            list.set_zone_scripts(ZoneScripts::Signed),
+            [off("example.plain"), off("example.glow")]
+        );
+        assert_eq!(list.rows[0].state, State::On, "the signed pack runs on");
+        assert_eq!(list.rows[3].state, State::Off, "the player's choice stands");
+        assert_eq!(
+            list.set_zone_scripts(ZoneScripts::Off),
+            [off("example.voice-menu")]
+        );
+
+        // Show cosmetics off then on: the cosmetic pack's script stays held.
+        assert!(list.set_cosmetics_hidden(true).is_empty());
+        assert_eq!(list.rows[2].state, State::Held);
+        assert!(list.set_cosmetics_hidden(false).is_empty());
+        assert_eq!(list.rows[2].state, State::ScriptsHeld);
+
+        assert_eq!(
+            list.set_zone_scripts(ZoneScripts::All),
+            [
+                on("example.voice-menu", 3),
+                on("example.plain", 1),
+                on("example.glow", 2)
+            ]
+        );
+        assert_eq!(list.rows[3].state, State::Off);
+        // Turning a pack back on while its script is held keeps it held.
+        list.set_zone_scripts(ZoneScripts::Off);
+        list.selected = 3;
+        assert_eq!(list.toggle_selected(), None);
+        assert_eq!(list.rows[3].state, State::ScriptsHeld);
+    }
+
+    /// The HUD is told once per zone that its scripts are held back, and
+    /// only when one is.
+    #[test]
+    fn the_held_scripts_notice_comes_once_per_zone() {
+        use crate::config::ZoneScripts;
+        let mut list = PackList::default();
+        list.ready(&listing("example.a", false, 1), &pack("example.a"), false);
+        assert_eq!(list.scripts_notice(), None, "nothing held");
+        list.set_zone_scripts(ZoneScripts::Off);
+        assert_eq!(
+            list.scripts_notice(),
+            Some("This zone's own scripts are off: settings")
+        );
+        list.ready(&listing("example.b", false, 2), &pack("example.b"), false);
+        assert_eq!(list.scripts_notice(), None, "once");
+        list.new_zone();
+        assert!(list.scripts_notice().is_some(), "again in the next zone");
+        assert_eq!(
+            list.rows[0].reason().unwrap(),
+            "script held back: not signed by a trusted publisher (Zone scripts, Settings)"
+        );
     }
 
     /// #409 review: the same version listed again after it failed stays
