@@ -105,7 +105,9 @@ holds all its part draws (the item counts beside their icons, the clock and map 
 radar) with 4 pixels to spare, and the boxes are placed at least 4 apart: a part that would meet
 another moves to the nearest clear place, and the message log wraps narrower rather than run
 into the radar. The log keeps its rows and the help ticker's row in its box; with the menu up,
-the rows of the whole log above them show as they always have, with no box. A part with nothing
+more of the log shows above its box, with no box, clear of its border and stopping under the
+first box above it or the player list. A screen object a zone puts over the ships is drawn over
+the boxes, so none hides it; one put under the ships stays under them. A part with nothing
 to show (no timed effects, no status line) has no box but keeps its place, so nothing jumps when
 it fills. The kill notice in the middle of the screen is not boxed. A part you pin from the HUD
 menu, or a pack places, stays where it is put, and the boxes keep clear of it; pack panels the
