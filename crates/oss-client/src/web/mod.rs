@@ -112,11 +112,14 @@ pub fn start(name: &str, password: &str, arena: &str) -> Result<(), JsValue> {
 /// pack; `scene` is `"solo"` (the built-in map, the player's ship alone).
 /// The game draws on a canvas it adds to the page and returns at once.
 ///
-/// While it runs, [`reload_pack`] swaps in a new version of the pack,
-/// [`fire`] sends its hooks preview events, and about once a second the
-/// page's `globalThis.ossPreviewStats(json)`, if there is one, gets what each
-/// pack cost: a JSON array of `{pack_id, draws, keyed, particles, area,
-/// sounds, errors, overruns, disabled}`.
+/// While it runs, [`reload_pack`] (or [`reload_pack_quiet`]) swaps in a new
+/// version of the pack, [`fire`] sends its hooks preview events, and about
+/// once a second the page's `globalThis.ossPreviewStats(json)`, if there is
+/// one, gets what each pack cost: a JSON array of `{pack_id, draws, keyed,
+/// particles, area, sounds, errors, overruns, disabled, music, last_sound}`.
+/// `music` counts the times it started or stopped music in that second;
+/// `last_sound` is the pack path of the last sound it started (kept across
+/// seconds and reloads), or `null`.
 #[wasm_bindgen]
 pub fn start_preview(pack: &[u8], scene: &str) -> Result<(), JsValue> {
     log::install();
@@ -143,6 +146,15 @@ pub fn start_preview(pack: &[u8], scene: &str) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub fn reload_pack(pack: &[u8]) {
     crate::preview::push(crate::preview::Command::Pack(pack.to_vec()));
+}
+
+/// [`reload_pack`], but a reload that succeeds puts nothing in the packs'
+/// console, which the game shows over the top of the screen: for a page
+/// that reloads on every edit. A failed reload still says why. A page can
+/// test for it with `typeof reload_pack_quiet === "function"`.
+#[wasm_bindgen]
+pub fn reload_pack_quiet(pack: &[u8]) {
+    crate::preview::push(crate::preview::Command::QuietPack(pack.to_vec()));
 }
 
 /// A preview event for the running packs' hooks: `kind` is `kill`,
