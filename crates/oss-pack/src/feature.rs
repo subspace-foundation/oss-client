@@ -235,6 +235,14 @@ impl Feature {
             .as_ref()
             .map(|p| format!("pack/{}-{}.zip", p.id, p.version))
     }
+
+    /// Where the bundle carries its pack's signature, if it carries one
+    /// (feature-bundle 0.13.0): `pack/<pack_id>-<version>.pack.sig`.
+    pub fn pack_sig_path(&self) -> Option<String> {
+        self.pack
+            .as_ref()
+            .map(|p| format!("pack/{}-{}.pack.sig", p.id, p.version))
+    }
 }
 
 // ---- values ---------------------------------------------------------------
@@ -1257,6 +1265,42 @@ pub struct Bundle {
     pub files: BTreeMap<String, Vec<u8>>,
 }
 
+/// The pack signature a valid bundle carries, as a zone that installs it
+/// keeps it (feature-bundle 0.13.0, the `pack_signature` operation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackSignature {
+    /// The bundle carries none: the pack is unsigned.
+    None,
+    /// It verifies against the pack's archive, with the key it names: the
+    /// file's text and that key.
+    Verified { text: String, key: [u8; 32] },
+    /// It fails (`bad_signature_file` or `bad_signature`): a zone keeps none
+    /// and installs the pack as unsigned.
+    Fails(Bad),
+}
+
+impl Bundle {
+    /// The pack signature this bundle carries, checked as a zone checks it:
+    /// against the pack archive's SHA-256, with the key the file names as the
+    /// one trusted key. Never part of [`check`]: a missing, malformed or
+    /// failing pack signature never makes a bundle invalid.
+    pub fn pack_signature(&self) -> PackSignature {
+        let (Some(path), Some(pack)) = (self.feature.pack_sig_path(), &self.pack) else {
+            return PackSignature::None;
+        };
+        let Some(text) = self.files.get(&path) else {
+            return PackSignature::None;
+        };
+        match crate::sign::verify_pack_signature_own(&pack.archive_sha256, text) {
+            Ok(key) => PackSignature::Verified {
+                text: String::from_utf8(text.clone()).expect("a parsed signature file is UTF-8"),
+                key,
+            },
+            Err(b) => PackSignature::Fails(b),
+        }
+    }
+}
+
 /// What a valid NPC pack's files hold, as `check_npc_pack` gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NpcPackInfo {
@@ -1325,7 +1369,8 @@ fn file_type_ok(p: &str, at: Place) -> bool {
     match at {
         Place::Root => true,
         Place::Server => p == "server/module.toml" || ext == "lua",
-        Place::Pack => ext == "zip" && depth == 1,
+        // since 0.13.0 also a pack signature file; any other .sig is file_type
+        Place::Pack => depth == 1 && (ext == "zip" || is_pack_sig(p)),
         Place::Media => (ext == "png" || ext == "jpg") && depth == 1,
         // a .npc.toml directly in npcs/, a .toml in loot/, a .quest.toml in
         // quests/, or one of the three named files
@@ -1339,12 +1384,20 @@ fn file_type_ok(p: &str, at: Place) -> bool {
     }
 }
 
+/// Whether `p` is named as a pack signature file (feature-bundle 0.13.0).
+/// Such a file never counts for `pack_missing` or `pack_undeclared`.
+fn is_pack_sig(p: &str) -> bool {
+    p.ends_with(".pack.sig")
+}
+
 /// The one-file limit for `p`: `(code, bytes)`.
 fn limit_for(p: &str, at: Place) -> Option<(&'static str, u64)> {
     if at == Place::Server && p.ends_with(".lua") {
         return Some(("script_too_large", 262_144));
     }
-    if at == Place::Pack {
+    // the pack's archive; a pack signature file is never read by checking
+    // (feature-bundle 0.13.0), so no limit of its own
+    if at == Place::Pack && !is_pack_sig(p) {
         return Some(("file_too_large", 4 * MIB));
     }
     if [
@@ -1551,7 +1604,10 @@ pub fn check(data: &[u8]) -> R<Bundle> {
             ),
         ));
     }
-    for p in content.keys().filter(|n| n.starts_with("pack/")) {
+    for p in content
+        .keys()
+        .filter(|n| n.starts_with("pack/") && !is_pack_sig(n))
+    {
         if Some(p) != want.as_ref() {
             return Err(Bad::new(
                 "pack_undeclared",
@@ -1588,6 +1644,18 @@ pub fn check(data: &[u8]) -> R<Bundle> {
             "arena_in_npc_pack",
             Some(p),
             format!("{p} is an arena file, which a bundle of kind \"npcs\" may not have."),
+        ));
+    }
+    // since 0.13.0, in zip order: a pack signature file other than the pack's
+    // own (any at all without a pack). The file itself is never read here.
+    let own_sig = f.pack_sig_path();
+    if let Some(p) = order.iter().find(|p| {
+        place(p) == Some(Place::Pack) && is_pack_sig(p) && Some(**p) != own_sig.as_deref()
+    }) {
+        return Err(Bad::new(
+            "pack_signature_undeclared",
+            Some(p),
+            format!("{p} is in pack/, but it is not the signature of the bundle's pack."),
         ));
     }
     let (module, settings) = match f.module {

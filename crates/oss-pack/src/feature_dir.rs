@@ -15,7 +15,9 @@
 //! ```
 //!
 //! The pack comes from its own folder or zip (`--pack`), and `build` writes
-//! its identity into `feature.toml`'s `pack` table.
+//! its identity into `feature.toml`'s `pack` table. The pack's own signature
+//! (`--pack-sig`, feature-bundle 0.13.0) goes in beside it, unchanged, once it
+//! verifies against that pack.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -227,7 +229,28 @@ fn fill_pack(text: &str, at: &str, zip_bytes: &[u8]) -> Result<String, Problem> 
 /// checks it. Nothing is written; the caller writes `zip` and, if it
 /// changed, `feature_toml`.
 pub fn build(dir: &Path, pack_from: Option<&Path>) -> Result<Built, Problem> {
+    build_with(dir, pack_from, None)
+}
+
+/// [`build`], with the pack's signature file at `pack_sig` put into the bundle
+/// as `pack/<pack_id>-<version>.pack.sig`, byte for byte (feature-bundle
+/// 0.13.0, "The pack's signature"). It must verify against the pack's archive
+/// as a zone checks it, with the key it names, or nothing is built
+/// (`bad_signature_file` or `bad_signature`). Without one the bundle is what
+/// [`build`] makes.
+pub fn build_with(
+    dir: &Path,
+    pack_from: Option<&Path>,
+    pack_sig: Option<&Path>,
+) -> Result<Built, Problem> {
     let shown = dir.display().to_string();
+    if let (Some(sig), None) = (pack_sig, pack_from) {
+        return Err(Problem {
+            file: sig.display().to_string(),
+            message: "A pack signature goes into a bundle only with its pack.".into(),
+            hint: Some("Give the pack with --pack.".into()),
+        });
+    }
     if !dir.is_dir() {
         return Err(Problem::new(shown, "There is no such folder."));
     }
@@ -285,6 +308,10 @@ pub fn build(dir: &Path, pack_from: Option<&Path>) -> Result<Built, Problem> {
             .expect("checked when read")
             .manifest;
         files.insert(format!("pack/{}-{}.zip", p.pack_id, p.version), z.clone());
+        if let Some(sig) = pack_sig {
+            let text = pack_signature_for(sig, z)?;
+            files.insert(format!("pack/{}-{}.pack.sig", p.pack_id, p.version), text);
+        }
     }
     let entries: Vec<(String, Vec<u8>)> = files.into_iter().collect();
     let zip = zip::write(&entries);
@@ -304,6 +331,24 @@ pub fn build(dir: &Path, pack_from: Option<&Path>) -> Result<Built, Problem> {
         feature_toml,
         skipped,
     })
+}
+
+/// The pack signature file at `sig`, read and checked against the pack
+/// archive `zip` with the key it names: what `--pack-sig` puts in a bundle.
+fn pack_signature_for(sig: &Path, zip: &[u8]) -> Result<Vec<u8>, Problem> {
+    let shown = sig.display().to_string();
+    let text =
+        std::fs::read(sig).map_err(|e| Problem::new(&shown, format!("Could not read it: {e}.")))?;
+    crate::sign::verify_pack_signature_own(&pack::sha256(zip), &text).map_err(|b| Problem {
+        file: shown,
+        message: format!("{} [{}]", b.message, b.code),
+        hint: Some(
+            "--pack-sig takes the pack's own signature, as `oss-pack pack sign` writes it for \
+             this pack's zip."
+                .into(),
+        ),
+    })?;
+    Ok(text)
 }
 
 /// Where `build` writes by default, or inside `out` when it is a folder.

@@ -1333,3 +1333,372 @@ fn feature_build_with_a_key_writes_the_pack_signature_too() {
         Ok(public)
     );
 }
+
+/// feature-bundle 0.13.0: `feature build --pack-sig` puts the pack's own
+/// signature into the bundle unchanged, `feature check` shows it, and `pack
+/// verify` checks it against trusted keys; without it the bundle is as before.
+#[test]
+fn a_bundle_carries_its_packs_signature() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (public, zip) = signed_setup(dir);
+    let name = "example.round-hud-0.1.0.pack.sig";
+    assert!(
+        oss_pack(dir, &["pack", "sign", "renamed.zip", "--key", "test.key"])
+            .status
+            .success()
+    );
+    let sig = std::fs::read(dir.join(name)).unwrap();
+
+    // without --pack-sig: byte for byte what build makes, with nothing in pack/ but the zip
+    let plain = feature_dir::build(&dir.join("skin"), Some(&dir.join("renamed.zip"))).unwrap();
+    let none =
+        feature_dir::build_with(&dir.join("skin"), Some(&dir.join("renamed.zip")), None).unwrap();
+    assert_eq!(none.zip, plain.zip);
+    assert!(
+        oss_pack(
+            dir,
+            &[
+                "feature",
+                "build",
+                "skin",
+                "--pack",
+                "renamed.zip",
+                "-o",
+                "plain.feature.zip"
+            ]
+        )
+        .status
+        .success()
+    );
+    assert_eq!(
+        std::fs::read(dir.join("plain.feature.zip")).unwrap(),
+        plain.zip
+    );
+    assert_eq!(
+        plain.bundle.pack_signature(),
+        oss_pack::feature::PackSignature::None
+    );
+
+    // with it: the file, unchanged, beside the pack; the same files make the same bundle
+    let o = oss_pack(
+        dir,
+        &[
+            "feature",
+            "build",
+            "skin",
+            "--pack",
+            "renamed.zip",
+            "--pack-sig",
+            name,
+            "-o",
+            "signed.feature.zip",
+        ],
+    );
+    assert!(o.status.success(), "{o:?}");
+    let out = String::from_utf8_lossy(&o.stdout);
+    let shown = format!("pack signature pack/{name}, by key {}", pack::hex(&public));
+    assert!(out.contains(&shown), "{out}");
+    let bytes = std::fs::read(dir.join("signed.feature.zip")).unwrap();
+    let b = oss_pack::feature::check(&bytes).unwrap();
+    assert_eq!(b.files[&format!("pack/{name}")], sig);
+    assert_eq!(b.files[&b.pack.as_ref().unwrap().path], zip);
+    match b.pack_signature() {
+        oss_pack::feature::PackSignature::Verified { text, key } => {
+            assert_eq!(text.as_bytes(), sig.as_slice());
+            assert_eq!(key, public);
+        }
+        other => panic!("{other:?}"),
+    }
+    let again = feature_dir::build_with(
+        &dir.join("skin"),
+        Some(&dir.join("renamed.zip")),
+        Some(&dir.join(name)),
+    )
+    .unwrap();
+    assert_eq!(again.zip, bytes);
+    assert_ne!(again.zip, plain.zip);
+
+    // feature check shows it; pack verify checks it against the keys you trust
+    let o = oss_pack(dir, &["feature", "check", "signed.feature.zip"]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stdout).contains(&shown));
+    let o = oss_pack(
+        dir,
+        &[
+            "pack",
+            "verify",
+            "signed.feature.zip",
+            "--trust",
+            &pack::hex(&public),
+        ],
+    );
+    assert!(o.status.success(), "{o:?}");
+    assert!(String::from_utf8_lossy(&o.stdout).contains("a trusted key"));
+    let other = pack::hex(&sign::public_key(&sign::new_secret().unwrap()));
+    refused(
+        &oss_pack(
+            dir,
+            &["pack", "verify", "signed.feature.zip", "--trust", &other],
+        ),
+        "[untrusted_key]",
+    );
+    refused(
+        &oss_pack(
+            dir,
+            &["pack", "verify", "plain.feature.zip", "--trust", &other],
+        ),
+        "carries no pack signature",
+    );
+    refused(
+        &oss_pack(
+            dir,
+            &[
+                "pack",
+                "verify",
+                "signed.feature.zip",
+                "--sig",
+                name,
+                "--trust",
+                &other,
+            ],
+        ),
+        "--sig is for a pack zip",
+    );
+}
+
+/// A pack signature `build` refuses: nothing is written, with the pack
+/// format's code. One by a key other than the publisher's is the pack's own
+/// all the same, and goes in.
+#[test]
+fn build_refuses_a_pack_signature_that_does_not_verify() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (_, zip) = signed_setup(dir);
+    let skin = dir.join("skin");
+    let pack_zip = dir.join("renamed.zip");
+    let other_secret = sign::new_secret().unwrap();
+    let mut changed = zip.clone();
+    changed.extend_from_slice(b"\0");
+    let cases: [(&str, Vec<u8>, &str); 4] = [
+        (
+            "another-zip.pack.sig",
+            sign::sign_pack(&pack::sha256(&changed), &other_secret).into_bytes(),
+            "[bad_signature]",
+        ),
+        (
+            "bundle-sig.pack.sig",
+            sign::sign(&pack::sha256(&zip), &other_secret).into_bytes(),
+            "[bad_signature_file]",
+        ),
+        (
+            "junk.pack.sig",
+            b"not a signature\n".to_vec(),
+            "[bad_signature_file]",
+        ),
+        ("empty.pack.sig", Vec::new(), "[bad_signature_file]"),
+    ];
+    for (file, text, code) in cases {
+        std::fs::write(dir.join(file), &text).unwrap();
+        let e = feature_dir::build_with(&skin, Some(&pack_zip), Some(&dir.join(file))).unwrap_err();
+        assert!(e.message.ends_with(code), "{file}: {e:?}");
+        assert_eq!(e.file, dir.join(file).display().to_string());
+        let o = oss_pack(
+            dir,
+            &[
+                "feature",
+                "build",
+                "skin",
+                "--pack",
+                "renamed.zip",
+                "--pack-sig",
+                file,
+                "-o",
+                "out.feature.zip",
+            ],
+        );
+        refused(&o, code);
+        assert!(
+            !dir.join("out.feature.zip").exists(),
+            "{file}: nothing written"
+        );
+    }
+    // signed by someone else: verifies with the key it names, so it goes in
+    std::fs::write(
+        dir.join("theirs.pack.sig"),
+        sign::sign_pack(&pack::sha256(&zip), &other_secret),
+    )
+    .unwrap();
+    let b = feature_dir::build_with(&skin, Some(&pack_zip), Some(&dir.join("theirs.pack.sig")))
+        .unwrap();
+    assert!(
+        matches!(b.bundle.pack_signature(), oss_pack::feature::PackSignature::Verified { key, .. } if key == sign::public_key(&other_secret))
+    );
+    // without its pack
+    assert!(feature_dir::build_with(&skin, None, Some(&dir.join("theirs.pack.sig"))).is_err());
+    refused(
+        &oss_pack(
+            dir,
+            &["feature", "build", "skin", "--pack-sig", "theirs.pack.sig"],
+        ),
+        "--pack-sig needs --pack",
+    );
+}
+
+/// A carried pack signature that fails never makes a bundle invalid: `feature
+/// check` says so and passes, as a zone installs the pack as unsigned.
+#[test]
+fn check_passes_a_bundle_whose_pack_signature_fails() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/feature-bundle/fixtures");
+    for (fixture, code) in [
+        ("ps-tampered", "[bad_signature]"),
+        ("ps-malformed", "[bad_signature_file]"),
+    ] {
+        let at = tmp.path().join(format!("{fixture}.feature.zip"));
+        std::fs::copy(fixtures.join(format!("{fixture}.feature.zip")), &at).unwrap();
+        let o = oss_pack(tmp.path(), &["feature", "check", at.to_str().unwrap()]);
+        assert!(o.status.success(), "{o:?}");
+        let out = String::from_utf8_lossy(&o.stdout);
+        assert!(
+            out.contains("does not verify")
+                && out.contains(code)
+                && out.contains("installs the pack as unsigned"),
+            "{out}"
+        );
+    }
+}
+
+/// Signing a bundle that carries its pack's signature, with any key, writes
+/// that carried file beside it, byte for byte: never a pack signature by the
+/// bundle's key, and never over the signer's `.pack.sig` given to --pack-sig.
+#[test]
+fn signing_a_carrying_bundle_keeps_the_pack_signers_file() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (signer, _) = signed_setup(dir);
+    let name = "example.round-hud-0.1.0.pack.sig";
+    assert!(
+        oss_pack(dir, &["pack", "sign", "renamed.zip", "--key", "test.key"])
+            .status
+            .success()
+    );
+    let theirs = std::fs::read(dir.join(name)).unwrap();
+    let publisher =
+        sign::write_secret(&dir.join("publisher.key"), &sign::new_secret().unwrap()).unwrap();
+    assert_ne!(publisher, signer);
+
+    // build --pack-sig with the publisher's key: the bundle is signed by the
+    // publisher, and the pack signature beside it (the input, at its default
+    // name) is still the signer's, unchanged
+    let o = oss_pack(
+        dir,
+        &[
+            "feature",
+            "build",
+            "skin",
+            "--pack",
+            "renamed.zip",
+            "--pack-sig",
+            name,
+            "--key",
+            "publisher.key",
+            "-o",
+            "skin.feature.zip",
+        ],
+    );
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("the pack signature the bundle carries"),
+        "{o:?}"
+    );
+    assert_eq!(
+        std::fs::read(dir.join(name)).unwrap(),
+        theirs,
+        "the signer's file is untouched"
+    );
+    let bundle = std::fs::read(dir.join("skin.feature.zip")).unwrap();
+    let bundle_sig = std::fs::read(dir.join("skin.feature.sig")).unwrap();
+    assert_eq!(
+        sign::verify(&pack::sha256(&bundle), &bundle_sig, &[publisher]),
+        Ok(publisher)
+    );
+
+    // feature sign of the carrying bundle, elsewhere: the carried bytes again
+    std::fs::create_dir(dir.join("out")).unwrap();
+    let o = oss_pack(
+        dir,
+        &[
+            "feature",
+            "sign",
+            "skin.feature.zip",
+            "--key",
+            "publisher.key",
+            "-o",
+            "out/skin.feature.sig",
+        ],
+    );
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(std::fs::read(dir.join("out").join(name)).unwrap(), theirs);
+
+    // a bundle carrying none: the pack is signed with the bundle's key, as before
+    let o = oss_pack(
+        dir,
+        &[
+            "feature",
+            "build",
+            "skin",
+            "--pack",
+            "renamed.zip",
+            "--key",
+            "publisher.key",
+            "-o",
+            "out/plain.feature.zip",
+        ],
+    );
+    assert!(o.status.success(), "{o:?}");
+    let beside = std::fs::read(dir.join("out").join(name)).unwrap();
+    assert_eq!(
+        sign::verify_pack_signature(
+            &pack::sha256(&std::fs::read(dir.join("renamed.zip")).unwrap()),
+            &beside,
+            &[publisher]
+        ),
+        Ok(publisher)
+    );
+}
+
+/// The pack archive's 4 MiB limit is the archive's: a pack signature file is
+/// never read by checking, so a large one leaves the bundle valid.
+#[test]
+fn the_pack_size_limit_is_the_archives() {
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/feature-bundle/fixtures");
+    let valid =
+        oss_pack::feature::check(&std::fs::read(fixtures.join("ps-valid.feature.zip")).unwrap())
+            .unwrap();
+    let sig = valid.feature.pack_sig_path().unwrap();
+    let mut files: Vec<(String, Vec<u8>)> = valid.files.clone().into_iter().collect();
+    for (p, data) in files.iter_mut() {
+        if *p == sig {
+            *data = vec![b'x'; 5 * 1024 * 1024];
+        }
+    }
+    let b = oss_pack::feature::check(&oss_pack::zip::write(&files)).unwrap();
+    assert!(
+        matches!(b.pack_signature(), oss_pack::feature::PackSignature::Fails(ref bad) if bad.code == "bad_signature_file")
+    );
+    // the archive itself still has its limit
+    let zip = valid.pack.as_ref().unwrap().path.clone();
+    for (p, data) in files.iter_mut() {
+        if *p == zip {
+            data.resize(5 * 1024 * 1024, 0);
+        }
+    }
+    let e = oss_pack::feature::check(&oss_pack::zip::write(&files)).unwrap_err();
+    assert_eq!(
+        (e.code, e.at.as_deref()),
+        ("file_too_large", Some(zip.as_str()))
+    );
+}
