@@ -4869,28 +4869,13 @@ const MAX_SHEET_NOTICE_CHARS: usize = 120;
 fn sheet_notice(i: &oss_session::stock_sheets::Ignored) -> String {
     let line: String = format!("Pack {}: {}", i.source, i.message.replace('×', "x"))
         .chars()
-        .map(|c| if unshowable(c) { '?' } else { c })
+        .map(|c| if super::chat::unshowable(c) { '?' } else { c })
         .collect();
     if line.chars().count() <= MAX_SHEET_NOTICE_CHARS {
         return line;
     }
     let cut: String = line.chars().take(MAX_SHEET_NOTICE_CHARS - 3).collect();
     format!("{cut}...")
-}
-
-/// A character a chat line must not show as it is: a control character
-/// (`\n` and escape among them), a line or paragraph separator, or one
-/// that changes the text's direction or has no width.
-fn unshowable(c: char) -> bool {
-    c.is_control()
-        || matches!(
-            c,
-            '\u{61c}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{2028}'..='\u{202e}'
-                | '\u{2060}'..='\u{2069}'
-                | '\u{feff}'
-        )
 }
 
 /// How many characters wide the chat area is: the view minus the radar beside it,

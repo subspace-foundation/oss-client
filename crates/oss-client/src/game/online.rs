@@ -1152,17 +1152,14 @@ const ERROR_LINE_CHARS: usize = 200;
 
 /// A zone's chat line made fit to show in an error, or `None` when nothing is
 /// left. It comes off the wire, so it may hold anything up to a full packet:
-/// control, direction-formatting and zero-width characters are dropped, runs of whitespace
-/// become one space, and a line over [`ERROR_LINE_CHARS`] is cut on a
+/// the characters [`super::chat::unshowable`] names (control,
+/// direction-formatting, zero-width and the like) are dropped, runs of
+/// whitespace (newlines and the line separators included) become one space, and a line over [`ERROR_LINE_CHARS`] is cut on a
 /// character boundary and ends in an ellipsis.
 fn error_line(text: &str) -> Option<String> {
     let kept: String = text
         .chars()
-        .filter(|&c| {
-            c.is_whitespace()
-                || !(c.is_control()
-                    || matches!(c, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}'))
-        })
+        .filter(|&c| c.is_whitespace() || !super::chat::unshowable(c))
         .collect();
     let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.is_empty() {
