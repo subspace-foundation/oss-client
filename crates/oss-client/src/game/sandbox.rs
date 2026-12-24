@@ -5132,20 +5132,21 @@ mod tests {
     /// recorded frame has its boxes' fills and its text.
     fn recording_art() -> crate::game::art::Art {
         use crate::gfx::Region;
-        let mut art = crate::game::art::Art::default();
-        art.white = Region {
-            x: 0,
-            y: 0,
-            w: 1,
-            h: 1,
-        };
-        art.tallfont = Region {
-            x: 0,
-            y: 16,
-            w: 96 * 8,
-            h: 8 * 12,
-        };
-        art
+        crate::game::art::Art {
+            white: Region {
+                x: 0,
+                y: 0,
+                w: 1,
+                h: 1,
+            },
+            tallfont: Region {
+                x: 0,
+                y: 16,
+                w: 96 * 8,
+                h: 8 * 12,
+            },
+            ..Default::default()
+        }
     }
 
     /// The interface of one frame of `s` at `size`, laid out and drawn as
