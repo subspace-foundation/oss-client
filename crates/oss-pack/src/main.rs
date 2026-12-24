@@ -645,6 +645,16 @@ fn refuse_clobber(out: &Path, keep: &[PathBuf]) -> Result<(), ExitCode> {
     Ok(())
 }
 
+/// Whether two output paths are one file: the same file now (a link
+/// included), or the same path once made absolute, for files not there yet.
+fn same_path(a: &Path, b: &Path) -> bool {
+    same_file::is_same_file(a, b).unwrap_or(false)
+        || matches!(
+            (std::path::absolute(a), std::path::absolute(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
 /// Where a bundle's embedded pack, at `pack_path` in the bundle
 /// (`pack/<pack_id>-<version>.zip`), gets its signature beside the bundle's
 /// signature `out`: `<pack_id>-<version>.pack.sig`.
@@ -722,9 +732,14 @@ fn feature_build(args: &[String]) -> Result<ExitCode, Usage> {
     let out =
         oss_pack::feature_dir::output_path(flag(&["-o", "--output"]).as_deref(), &built.bundle);
     // Signing: neither the bundle nor its signatures may land on the key
-    // file. Checked before anything is written, the bundle included.
+    // file or on a pack zip given with --pack, nor on each other. Checked
+    // before anything is written, the bundle included. Writing over an
+    // earlier build of the same bundle is a rebuild, and allowed.
     if secret.is_some() {
-        let keep: Vec<PathBuf> = key_file(&flags).into_iter().collect();
+        let mut keep: Vec<PathBuf> = key_file(&flags).into_iter().collect();
+        if let Some(p) = pack.as_ref().filter(|p| p.is_file()) {
+            keep.push(p.clone());
+        }
         let sig = oss_pack::feature_dir::sig_path(&out);
         let mut outs = vec![out.clone(), sig.clone()];
         if let Some(pack) = &built.bundle.pack {
@@ -739,6 +754,18 @@ fn feature_build(args: &[String]) -> Result<ExitCode, Usage> {
         for o in &outs {
             if let Err(c) = refuse_clobber(o, &keep) {
                 return Ok(c);
+            }
+        }
+        for (i, a) in outs.iter().enumerate() {
+            if let Some(b) = outs[i + 1..].iter().find(|b| same_path(a, b)) {
+                return Ok(fail(&Problem {
+                    file: a.display().to_string(),
+                    message: format!(
+                        "Not written: {} goes there too, and one would replace the other.",
+                        b.display()
+                    ),
+                    hint: Some("Give -o a different file.".into()),
+                }));
             }
         }
     }

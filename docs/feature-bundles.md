@@ -100,13 +100,16 @@ A bundle that holds a pack signs that pack as well. `feature sign`, and `feature
 given `--key`, also write `<pack_id>-<version>.pack.sig` beside the bundle's signature
 (here `example.round-hud-0.1.0.pack.sig`): the signature of the exact pack zip inside the
 bundle, for a client whose "Zone scripts" setting runs only signed packs. Publish it with
-the bundle and its `.feature.sig`, so a zone that installs the bundle can send it with the
-pack.
+the bundle and its `.feature.sig`. A zone does not read it from beside the bundle: it reads
+a pack's signature from beside the pack's archive, `pack/<pack_id>-<version>.pack.sig`, so
+the zone's operator puts the file there, next to the pack archive the bundle installs.
 `oss-pack pack sign` signs a pack's zip on its own ([Making a pack](packs.md#sign-it)).
 
 Neither command writes over the key file or the archive it signs, nor a link to either:
-`-o` naming one of them is refused, and `feature build --key` refuses it before it
-writes anything, the bundle included.
+`-o` naming one of them is refused. `feature build --key` checks before it writes
+anything, the bundle included: the bundle and its two signatures may not land on the key
+file, on a pack zip given with `--pack`, or on each other. Building over an earlier build
+of the same bundle is allowed.
 
 The secret key never goes on the command line. `--key` reads a key file that only its
 owner can read (`keygen` makes it that way and never replaces a file). On Unix it refuses

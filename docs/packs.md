@@ -313,6 +313,7 @@ else. It never writes over the key file or the zip it signs, nor a link to eithe
 
 ```
 error: keys/my-pack.key: Not written: that is keys/my-pack.key, and writing here would replace it.
+  Give -o a different file.
 ```
 
 `pack verify` checks a signature the way the client does, against the public keys you

@@ -1180,11 +1180,12 @@ fn no_signing_command_writes_over_the_key_or_the_archive() {
     ] {
         refused(&sign("feature", "skin.feature.zip", out), "Not written");
     }
-    for out in ["test.key", "key-link"] {
+    // feature build --key: refused before anything is written.
+    let build = |pack: &str, out: &str| {
         let o = oss_pack(
             dir,
             &[
-                "feature", "build", "skin", "--pack", "hud", "--key", "test.key", "-o", out,
+                "feature", "build", "skin", "--pack", pack, "--key", "test.key", "-o", out,
             ],
         );
         refused(&o, "Not written");
@@ -1192,7 +1193,35 @@ fn no_signing_command_writes_over_the_key_or_the_archive() {
             !String::from_utf8_lossy(&o.stdout).contains("Wrote"),
             "refused before the bundle is written: {o:?}"
         );
+    };
+    // -o at the key, or a link to it
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("test.key", dir.join("key-symlink")).unwrap();
+    let mut outs = vec!["test.key", "key-link"];
+    if cfg!(unix) {
+        outs.push("key-symlink");
     }
+    for out in outs {
+        build("hud", out);
+    }
+    // -o at the pack zip given with --pack, or a link to it
+    for out in ["renamed.zip", "pack-link.zip"] {
+        build("renamed.zip", out);
+    }
+    // -o where the pack's signature goes: the bundle and its .pack.sig
+    // would be one file
+    let pack_sig = "example.round-hud-0.1.0.pack.sig";
+    build("hud", pack_sig);
+    assert!(!dir.join(pack_sig).exists());
+    // a .feature.sig, or a .pack.sig, that is a link to the key
+    std::fs::hard_link(dir.join("test.key"), dir.join("linked.feature.sig")).unwrap();
+    build("hud", "linked.feature.zip");
+    assert!(!dir.join("linked.feature.zip").exists());
+    std::fs::hard_link(dir.join("test.key"), dir.join(pack_sig)).unwrap();
+    build("hud", "other.feature.zip");
+    assert!(!dir.join("other.feature.zip").exists());
+    std::fs::remove_file(dir.join(pack_sig)).unwrap();
+
     assert_eq!(std::fs::read(dir.join("test.key")).unwrap(), key);
     assert_eq!(std::fs::read(dir.join("renamed.zip")).unwrap(), zip);
     assert_eq!(std::fs::read(dir.join("skin.feature.zip")).unwrap(), bundle);
@@ -1200,6 +1229,28 @@ fn no_signing_command_writes_over_the_key_or_the_archive() {
         !feature_dir::sig_path(&dir.join("skin.feature.zip")).exists(),
         "no signature beside a refused bundle"
     );
+
+    // Building over an earlier build of the same bundle is a rebuild, and
+    // allowed, signing included.
+    let again = oss_pack(
+        dir,
+        &[
+            "feature",
+            "build",
+            "skin",
+            "--pack",
+            "renamed.zip",
+            "--key",
+            "test.key",
+            "-o",
+            "skin.feature.zip",
+        ],
+    );
+    assert!(again.status.success(), "{again:?}");
+    assert!(feature_dir::sig_path(&dir.join("skin.feature.zip")).exists());
+    assert!(dir.join(pack_sig).exists());
+    assert_eq!(std::fs::read(dir.join("test.key")).unwrap(), key);
+    assert_eq!(std::fs::read(dir.join("renamed.zip")).unwrap(), zip);
 }
 
 #[test]
