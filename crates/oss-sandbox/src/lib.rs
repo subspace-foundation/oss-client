@@ -99,13 +99,23 @@ pub struct Limits {
     /// Memory cap for the whole script state, in bytes.
     pub memory: usize,
     /// The backstop: wall-clock time a script's calls may take per second of
-    /// host time; more is an overrun. `None` turns it off (the conformance
-    /// vectors run on host time only, so they leave it off).
+    /// host time; more is an overrun. A load's calls don't count toward it:
+    /// `load_time` bounds them. `None` turns it off (the conformance vectors
+    /// run on host time only, so they leave it off).
     pub wall_per_second: Option<Duration>,
     /// The backstop: wall-clock time one call may take before it ends as
     /// `budget`, checked inside the call. `None` turns it off (the vectors
     /// run on host time only).
     pub call_time: Option<Duration>,
+    /// The backstop for a load's calls in place of `call_time`: the main
+    /// chunk, the load hook and the after-load call, when the script is
+    /// loaded or reloaded. Each of the three has it separately. A load does
+    /// more one-off work than a call, so a host may give it longer; its
+    /// calls' time doesn't count toward `wall_per_second` either. A call
+    /// past it ends as `budget`, as one past `call_time` does: a main chunk
+    /// that does fails the load, and a hook that does is an overrun.
+    /// `None`: the same as `call_time`.
+    pub load_time: Option<Duration>,
 }
 
 impl Default for Limits {
@@ -116,6 +126,7 @@ impl Default for Limits {
             memory: 8 << 20,
             wall_per_second: Some(Duration::from_millis(200)),
             call_time: Some(Duration::from_millis(50)),
+            load_time: None,
         }
     }
 }
@@ -537,6 +548,11 @@ struct Meter {
     abort: Cell<Option<Abort>>,
     started: Cell<Option<Instant>>,
     call_time: Option<Duration>,
+    /// [`Limits::load_time`], or `call_time` where that is `None`.
+    load_time: Option<Duration>,
+    /// Whether the calls are a load's (main chunk, load hook, after-load),
+    /// which have `load_time` in place of `call_time`.
+    loading: Cell<bool>,
 }
 
 #[cfg(feature = "lua")]
@@ -553,7 +569,12 @@ impl Meter {
         if !used.is_multiple_of(256) {
             return None;
         }
-        match (self.call_time, self.started.get()) {
+        let max = if self.loading.get() {
+            self.load_time
+        } else {
+            self.call_time
+        };
+        match (max, self.started.get()) {
             (Some(max), Some(t)) if t.elapsed() > max => {
                 Some(u64::try_from(max.as_millis()).unwrap_or(u64::MAX))
             }
@@ -717,6 +738,8 @@ impl State {
                 abort: Cell::new(None),
                 started: Cell::new(None),
                 call_time: limits.call_time,
+                load_time: limits.load_time.or(limits.call_time),
+                loading: Cell::new(false),
             },
             timers: RefCell::new(Timers {
                 next_id: 1,
@@ -1157,6 +1180,7 @@ impl<A: Api> Script<A> {
                 script.state = Some(state);
                 let load = script.run_hook(script.api.load_hook(), now_ms);
                 let after = script.run_after_load(now_ms);
+                script.loaded();
                 merge(merge(outcome, load), after)
             }
             Err(outcome) => {
@@ -1180,6 +1204,9 @@ impl<A: Api> Script<A> {
         let main = state
             .compile(source, "main")
             .map_err(|e| Outcome::failed(classify(&e), e.to_string()))?;
+        // the load's calls (this, then the load hook and the after-load call,
+        // until `loaded`) have the load's backstop
+        state.shared.meter.loading.set(true);
         let (outcome, _) = state.run(|_| main.call::<MultiValue>(()));
         match outcome.result {
             Ok(_) => Ok((state, outcome)),
@@ -1311,6 +1338,13 @@ impl<A: Api> Script<A> {
         Outcome::failed(ErrorClass::Disabled, why)
     }
 
+    /// Ends the load: the state's later calls have `call_time` again.
+    fn loaded(&self) {
+        if let Some(state) = &self.state {
+            state.shared.meter.loading.set(false);
+        }
+    }
+
     fn run_after_load(&mut self, now: u64) -> Outcome {
         match self.api.after_load() {
             Some((name, args)) if self.is_running() => self.call(name, &args, now),
@@ -1328,6 +1362,11 @@ impl<A: Api> Script<A> {
     /// Records an overrun or CPU time, and disables the script on the third
     /// overrun in the window.
     fn account(&mut self, outcome: &Outcome, cost: Cost, now: u64) {
+        // a load's calls have `load_time` in place of the per-second backstop
+        let loading = self
+            .state
+            .as_ref()
+            .is_some_and(|s| s.shared.meter.loading.get());
         self.cpu_total += cost.wall;
         self.instructions_total += cost.instructions;
         if let Some(class) = outcome.error()
@@ -1357,7 +1396,9 @@ impl<A: Api> Script<A> {
                 ..Second::default()
             };
         }
-        self.second.wall += cost.wall;
+        if !loading {
+            self.second.wall += cost.wall;
+        }
         self.second.instructions += cost.instructions;
         if self.second.over {
             return;
@@ -1515,6 +1556,7 @@ impl<A: Api> Script<A> {
         self.api.reloaded();
         let load = self.run_hook(self.api.load_hook(), now_ms);
         let after = self.run_after_load(now_ms);
+        self.loaded();
         Ok(merge(merge(merge(outcome, unload), load), after))
     }
 
@@ -1602,6 +1644,190 @@ mod tests {
         }
         assert_eq!(s.call("f", &[], 4000).error(), Some(ErrorClass::Disabled));
         assert_eq!(s.disabled().map(|f| f.class), Some(ErrorClass::Budget));
+    }
+
+    /// A main chunk that runs well past 256 interrupts, where the wall-clock
+    /// backstop is first checked, and defines `f(n)`, a loop of `n`.
+    const HEAVY_LOAD: &[u8] = b"local s = 0 for i = 1, 5000 do s = s + i end\n\
+        function f(n) local t = 0 for i = 1, n do t = t + 1 end return t end";
+
+    /// A backstop no call can stay under (passed at the first check) and
+    /// one no call in a test reaches, so these tests don't depend on how
+    /// fast the machine is.
+    const NONE_STAYS_UNDER: Duration = Duration::ZERO;
+    const NONE_REACHES: Duration = Duration::from_secs(60);
+
+    #[test]
+    fn a_load_has_its_own_backstop_and_later_calls_have_call_time() {
+        let (mut s, load) = Script::load(
+            Common,
+            HEAVY_LOAD,
+            BTreeMap::new(),
+            Limits {
+                wall_per_second: None,
+                call_time: Some(NONE_STAYS_UNDER),
+                load_time: Some(NONE_REACHES),
+                ..Limits::default()
+            },
+            0,
+        );
+        assert!(load.result.is_ok(), "{load:?}");
+        assert!(s.is_running());
+        // a short call stays under 256 interrupts, so it is never checked
+        assert!(s.call("f", &n(10.0), 1).result.is_ok());
+        // a long one is, against call_time
+        assert_eq!(s.call("f", &n(5000.0), 2).error(), Some(ErrorClass::Budget));
+    }
+
+    #[test]
+    fn a_load_past_its_backstop_fails_and_disables_the_script() {
+        let (s, load) = Script::load(
+            Common,
+            HEAVY_LOAD,
+            BTreeMap::new(),
+            Limits {
+                wall_per_second: None,
+                call_time: Some(NONE_REACHES),
+                load_time: Some(NONE_STAYS_UNDER),
+                ..Limits::default()
+            },
+            0,
+        );
+        assert_eq!(load.error(), Some(ErrorClass::Budget));
+        assert!(!s.is_running());
+        assert_eq!(s.disabled().map(|f| f.class), Some(ErrorClass::Budget));
+    }
+
+    /// Unset, a load's backstop is `call_time`, as before `load_time`.
+    #[test]
+    fn without_load_time_a_load_has_call_time() {
+        let limits = |call_time| Limits {
+            wall_per_second: None,
+            call_time,
+            ..Limits::default()
+        };
+        let (_, load) = Script::load(
+            Common,
+            HEAVY_LOAD,
+            BTreeMap::new(),
+            limits(Some(NONE_STAYS_UNDER)),
+            0,
+        );
+        assert_eq!(load.error(), Some(ErrorClass::Budget));
+        // and with no call_time, no backstop at all
+        let (_, load) = Script::load(Common, HEAVY_LOAD, BTreeMap::new(), limits(None), 0);
+        assert!(load.result.is_ok(), "{load:?}");
+        assert_eq!(Limits::default().load_time, None);
+    }
+
+    /// The instruction budget is the real limit, for a load as for a call.
+    #[test]
+    fn a_load_is_held_to_the_instruction_budget() {
+        let (_, load) = Script::load(
+            Common,
+            HEAVY_LOAD,
+            BTreeMap::new(),
+            Limits {
+                instructions: 1000,
+                wall_per_second: None,
+                call_time: None,
+                load_time: Some(NONE_REACHES),
+                ..Limits::default()
+            },
+            0,
+        );
+        assert_eq!(load.error(), Some(ErrorClass::Budget));
+    }
+
+    #[test]
+    fn a_reload_has_the_load_backstop_too() {
+        let (mut s, load) = Script::load(
+            Common,
+            b"function f(n) return n end",
+            BTreeMap::new(),
+            Limits {
+                wall_per_second: None,
+                call_time: Some(NONE_STAYS_UNDER),
+                load_time: Some(NONE_REACHES),
+                ..Limits::default()
+            },
+            0,
+        );
+        assert!(load.result.is_ok(), "{load:?}");
+        let reload = s.try_reload(HEAVY_LOAD, None, 1);
+        assert!(reload.is_ok_and(|o| o.result.is_ok()));
+        assert!(s.is_running());
+        // after the reload, calls have call_time again
+        assert_eq!(s.call("f", &n(5000.0), 2).error(), Some(ErrorClass::Budget));
+    }
+
+    /// A profile with a load hook and an after-load call, as a server's.
+    struct Hooked;
+
+    impl Api for Hooked {
+        fn install(&self, _: &Lua, _: &Table, _: &Host) -> mlua::Result<()> {
+            Ok(())
+        }
+
+        fn load_hook(&self) -> Option<&'static str> {
+            Some("on_load")
+        }
+
+        fn after_load(&self) -> Option<(&'static str, Vec<Value>)> {
+            Some(("on_after", Vec::new()))
+        }
+    }
+
+    /// A light main chunk whose load hook and after-load call each run well
+    /// past 256 interrupts, and `f(n)`, a loop of `n`.
+    const HEAVY_HOOKS: &[u8] =
+        b"function on_load() local s = 0 for i = 1, 5000 do s = s + i end end\n\
+        function on_after() local s = 0 for i = 1, 5000 do s = s + i end end\n\
+        function f(n) local t = 0 for i = 1, n do t = t + 1 end return t end";
+
+    #[test]
+    fn a_loads_hooks_have_the_load_backstop() {
+        let limits = Limits {
+            wall_per_second: None,
+            call_time: Some(NONE_STAYS_UNDER),
+            load_time: Some(NONE_REACHES),
+            ..Limits::default()
+        };
+        let (mut s, load) = Script::load(Hooked, HEAVY_HOOKS, BTreeMap::new(), limits, 0);
+        assert!(load.result.is_ok(), "{load:?}");
+        assert!(s.overruns.is_empty(), "neither hook overran");
+        let reload = s.try_reload(HEAVY_HOOKS, None, 1);
+        assert!(
+            reload.as_ref().is_ok_and(|o| o.result.is_ok()),
+            "{reload:?}"
+        );
+        assert!(s.overruns.is_empty(), "neither hook overran on the reload");
+        // later calls have call_time
+        assert_eq!(s.call("f", &n(5000.0), 2).error(), Some(ErrorClass::Budget));
+    }
+
+    #[test]
+    fn a_loads_calls_dont_count_toward_the_per_second_backstop() {
+        let limits = Limits {
+            wall_per_second: Some(NONE_STAYS_UNDER),
+            call_time: None,
+            load_time: Some(NONE_REACHES),
+            ..Limits::default()
+        };
+        let (mut s, load) = Script::load(Hooked, HEAVY_HOOKS, BTreeMap::new(), limits, 0);
+        assert!(load.result.is_ok(), "{load:?}");
+        assert!(
+            s.overruns.is_empty(),
+            "the load's hooks counted toward second 0"
+        );
+        assert!(s.try_reload(HEAVY_HOOKS, None, 1).is_ok());
+        assert!(
+            s.overruns.is_empty(),
+            "the reload's hooks counted toward second 0"
+        );
+        // a call after the load counts, in the same second
+        assert!(s.call("f", &n(10.0), 2).result.is_ok());
+        assert_eq!(s.overruns.len(), 1, "the call's time counted");
     }
 
     /// A script that loops `n` times a call.
@@ -1827,10 +2053,17 @@ mod tests {
     /// and the load on it, so it is never assumed. The first call does one
     /// round, and every call after it is sized from how long the one before
     /// it took, for about 10 ms: a machine that is slow, or slows down as
-    /// the test runs, still makes several calls in each second before the
-    /// second passes 250 ms. Calls stay under 256 interrupts, so the per-call
-    /// backstop is never consulted. `slow[s]` does each round's native work
-    /// that many times over in second `s`.
+    /// the test runs, still makes several calls in each second. Calls stay
+    /// under 256 interrupts, so the per-call backstop is never consulted.
+    /// `slow[s]` does each round's native work that many times over in
+    /// second `s`.
+    ///
+    /// A second's first call is sized from the second before, so where the
+    /// work slows down it takes `slow` times the target, which on a slow
+    /// runner can be over 250 ms by itself (#585). So a second's calls go
+    /// on until 250 ms after its first call ends, not after the second
+    /// starts: every second has calls sized for it, however long the
+    /// first one took.
     fn native_heavy_work(slow: [u32; 3]) {
         const TARGET: Duration = Duration::from_millis(10);
         let source = b"function f(rounds, slow)\n\
@@ -1878,12 +2111,15 @@ mod tests {
         assert!(load.result.is_ok(), "{load:?}");
         let mut rounds = 1;
         for second in 0..3u64 {
-            let wall = s.cpu_time();
             let instructions = s.instructions();
             let mut k = 0;
-            // call within this second until its calls took over 250 ms
-            // (the third second's overrun disables it on the way)
-            while s.is_running() && s.cpu_time() - wall <= Duration::from_millis(250) {
+            // the wall-clock time this second's first call ended at
+            let mut wall = None;
+            // call within this second until its calls after the first took
+            // over 250 ms (the third second's overrun disables it on the way)
+            while s.is_running()
+                && wall.is_none_or(|w| s.cpu_time() - w <= Duration::from_millis(250))
+            {
                 let before = s.cpu_time();
                 let r = s.call(
                     "f",
@@ -1896,8 +2132,14 @@ mod tests {
                     .unwrap_or(u32::MAX)
                     .clamp(1, most);
                 k += 1;
+                wall.get_or_insert(s.cpu_time());
             }
-            assert!(k > 1, "second {second}: more than one call");
+            // only the backstop ends a second after one call: its first call
+            // alone took the second over 200 ms and was its third overrun
+            assert!(
+                k > 1 || s.disabled().is_some_and(|f| f.class == ErrorClass::Budget),
+                "second {second}: more than one call"
+            );
             assert!(
                 s.instructions() - instructions < 1_000_000 / 10,
                 "far under the instruction budget: {}",
