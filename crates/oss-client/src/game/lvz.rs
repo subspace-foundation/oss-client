@@ -15,7 +15,7 @@ use oss_formats::{Clv1Reference, Lvz as LvzFile, ObjectLayout, ObjectSection};
 use oss_proto::objects::{layer, mode};
 use oss_session::{ObjectChange, object_change};
 
-use super::view::Canvas;
+use super::view::{Canvas, Quads};
 use crate::gfx::{Region, Renderer, TextureId};
 
 /// Largest image side we upload (GPU texture limits are at least this).
@@ -548,11 +548,32 @@ impl Lvz {
         layer: u8,
         c: &Canvas,
         ui: &Canvas,
-        r: &mut Renderer,
+        r: &mut dyn Quads,
         clock: f32,
         refs: &ScreenRefs,
     ) {
-        for o in self.shown().filter(|o| o.layer == layer) {
+        self.draw_only(layer, Objects::All, c, ui, r, clock, refs, None);
+    }
+
+    /// [`Lvz::draw`], of only the objects `which` names. With `within`
+    /// (physical pixels, x, y, w, h), screen objects show only inside it, in
+    /// whole texels: what a view cap's bars, drawn over them, would leave.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_only(
+        &self,
+        layer: u8,
+        which: Objects,
+        c: &Canvas,
+        ui: &Canvas,
+        r: &mut dyn Quads,
+        clock: f32,
+        refs: &ScreenRefs,
+        within: Option<[f32; 4]>,
+    ) {
+        for o in self
+            .shown()
+            .filter(|o| o.layer == layer && which.takes(o.map))
+        {
             let Some(img) = self.images.get(o.image) else {
                 continue;
             };
@@ -574,16 +595,69 @@ impl Lvz {
             } else {
                 let rx = o.x_ref.axis(refs, ui.view_w, |p| p.0);
                 let ry = o.y_ref.axis(refs, ui.view_h, |p| p.1);
-                ui.ui_tex(
-                    r,
-                    texture,
-                    region,
-                    rx + o.x as f32,
-                    ry + o.y as f32,
-                    None,
-                    [1.0; 4],
-                );
+                let (x, y) = (rx + o.x as f32, ry + o.y as f32);
+                let Some((region, x, y)) = clip_to(region, x, y, ui.scale, within) else {
+                    continue;
+                };
+                ui.ui_tex(r, texture, region, x, y, None, [1.0; 4]);
             }
+        }
+    }
+}
+
+/// The part of `region`, drawn unstretched at UI position (`x`, `y`) on a
+/// canvas of `scale`, that lies inside `within` (physical pixels): the
+/// whole texels inside, and where they go. `None` when none is; the whole
+/// of it without `within`.
+fn clip_to(
+    region: Region,
+    x: f32,
+    y: f32,
+    scale: f32,
+    within: Option<[f32; 4]>,
+) -> Option<(Region, f32, f32)> {
+    let Some([cx, cy, cw, ch]) = within else {
+        return Some((region, x, y));
+    };
+    // Where `Canvas::ui_tex` puts its top left.
+    let (px, py) = ((x * scale).round(), (y * scale).round());
+    // The texels cut from each end of an axis: those not wholly inside.
+    let cut = |from: f32, to: f32, start: f32, len: u32| -> Option<(u32, u32)> {
+        let head = ((from - start) / scale).ceil().max(0.0) as u32;
+        let end = ((to - start) / scale).floor().clamp(0.0, len as f32) as u32;
+        let tail = len - end;
+        (head + tail < len).then_some((head, tail))
+    };
+    let (left, right) = cut(cx, cx + cw, px, region.w)?;
+    let (top, bottom) = cut(cy, cy + ch, py, region.h)?;
+    Some((
+        Region {
+            x: region.x + left,
+            y: region.y + top,
+            w: region.w - left - right,
+            h: region.h - top - bottom,
+        },
+        x + left as f32,
+        y + top as f32,
+    ))
+}
+
+/// Which of a layer's objects to draw: all of them, or only those placed
+/// on the map or only those placed on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Objects {
+    All,
+    Map,
+    Screen,
+}
+
+impl Objects {
+    /// Whether an object on the map (`map`) or on the screen is drawn.
+    pub fn takes(self, map: bool) -> bool {
+        match self {
+            Objects::All => true,
+            Objects::Map => map,
+            Objects::Screen => !map,
         }
     }
 }
@@ -919,5 +993,52 @@ mod tests {
         });
         let o = &lvz.objects[0];
         assert_eq!((o.x, o.y, o.layer), (100, 200, layer::TOP_MOST));
+    }
+
+    /// A screen object drawn after a view cap's bars keeps only its whole
+    /// texels inside the world, where it lands as it would unclipped.
+    #[test]
+    fn a_clipped_screen_object_keeps_its_texels_inside() {
+        let region = Region {
+            x: 10,
+            y: 20,
+            w: 8,
+            h: 4,
+        };
+        assert_eq!(
+            clip_to(region, 5.0, 6.0, 2.0, None),
+            Some((region, 5.0, 6.0))
+        );
+        // At scale 2 the object covers physical 10..26 across, 12..20 down.
+        let inside = Some([10.0, 12.0, 16.0, 8.0]);
+        assert_eq!(
+            clip_to(region, 5.0, 6.0, 2.0, inside),
+            Some((region, 5.0, 6.0))
+        );
+        // Three physical pixels off the left: two texels go (one partly
+        // outside counts as outside); one off the bottom: one texel row.
+        let cut = clip_to(region, 5.0, 6.0, 2.0, Some([13.0, 0.0, 100.0, 19.0]));
+        assert_eq!(
+            cut,
+            Some((
+                Region {
+                    x: 12,
+                    y: 20,
+                    w: 6,
+                    h: 3,
+                },
+                7.0,
+                6.0
+            ))
+        );
+        // Wholly outside, or inside by less than a texel: nothing.
+        assert_eq!(
+            clip_to(region, 5.0, 6.0, 2.0, Some([30.0, 0.0, 9.0, 99.0])),
+            None
+        );
+        assert_eq!(
+            clip_to(region, 5.0, 6.0, 2.0, Some([25.0, 0.0, 9.0, 99.0])),
+            None
+        );
     }
 }

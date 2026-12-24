@@ -9,9 +9,9 @@ use oss_sandbox::hud_slots::{Anchor, By, Classic, Placed, Rect, Resolved, Slot, 
 use oss_sim::{Ship, TileMap, cap, ship::active, tile, toggle};
 
 use super::art::{Art, anim_frame};
-use super::lvz::ScreenRefs;
+use super::lvz::{Objects, ScreenRefs};
 use super::sandbox::Sandbox;
-use super::view::{Canvas, color};
+use super::view::{Canvas, Quads, color};
 use crate::gfx::{Region, Renderer, TextureId};
 
 /// Continuum's default `Radar:MapZoomFactor`.
@@ -28,7 +28,7 @@ pub struct RadarCache {
     revision: u64,
 }
 
-pub fn draw(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
+pub fn draw(s: &mut Sandbox, c: &Canvas, r: &mut dyn Quads) {
     let mut half_width = 0.0;
     if !s.spectating {
         half_width = draw_energy(s, c, r);
@@ -466,9 +466,24 @@ pub(super) fn boxes(s: &Sandbox) -> Vec<(Slot, Rect)> {
     out
 }
 
+/// Which of the after-ships layer's LVZ objects the world draws. With Boxed
+/// HUD on, only those on the map: the screen objects a zone put over the
+/// ships are drawn over the boxes instead, straight after them
+/// (`Sandbox::draw_interface`), so an opaque box hides none of them. Screen
+/// objects a zone put under the ships, on the earlier layers, stay under
+/// the boxes as they stay under the ships; those over the gauges and the
+/// chat are drawn after the boxes already.
+pub fn lvz_in_world(s: &Sandbox) -> Objects {
+    if s.hud.boxed {
+        Objects::Map
+    } else {
+        Objects::All
+    }
+}
+
 /// Draws [`boxes`], before any part of the HUD, so every part's text,
 /// the line being typed included, is drawn over its box.
-pub fn draw_boxes(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
+pub fn draw_boxes(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
     for (_, b) in boxes(s) {
         draw_box(c, r, b);
     }
@@ -476,7 +491,7 @@ pub fn draw_boxes(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
 
 /// A box of the game's own panel style with its outermost border on `b`'s
 /// edge.
-pub fn draw_box(c: &Canvas, r: &mut Renderer, b: Rect) {
+pub fn draw_box(c: &Canvas, r: &mut dyn Quads, b: Rect) {
     // `panel` draws its border plies 1 to 3 outside the rect it is given:
     // inset by 3, the outermost is on the box's edge.
     c.panel(
@@ -980,7 +995,7 @@ fn gauge(view_w: f32, list_right: f32) -> Gauge {
     }
 }
 
-fn draw_energy(s: &Sandbox, c: &Canvas, r: &mut Renderer) -> f32 {
+fn draw_energy(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) -> f32 {
     let me = s.me();
     let a = &s.art;
     let settings = &s.world.settings.ships[me.kind as usize];
@@ -1105,7 +1120,7 @@ fn bomb_icon(me: &Ship) -> Option<u32> {
     Some(start + me.bombs as u32 - 1)
 }
 
-fn draw_items(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
+fn draw_items(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
     let a: &Art = &s.art;
     let me = s.me();
     let white = [1.0; 4];
@@ -1195,7 +1210,7 @@ fn draw_items(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
 }
 
 /// Timed effects with time left, under the energy digits.
-fn draw_effects(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
+fn draw_effects(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
     let a: &Art = &s.art;
     let me = s.me();
     let white = [1.0; 4];
@@ -1306,11 +1321,15 @@ pub(super) fn radar_shown(s: &Sandbox) -> bool {
     (s.display.radar && s.hud_layout.shown(Slot::Radar)) || s.big_radar
 }
 
-fn draw_radar(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
+fn draw_radar(s: &mut Sandbox, c: &Canvas, r: &mut dyn Quads) {
     if !radar_shown(s) || !(s.big_radar || s.hud_layout.drawn(Slot::Radar)) {
         return;
     }
-    ensure_radar(s, r, c.view_w as u32);
+    // The radar's picture is a texture of its own: built on the renderer,
+    // and left out where there is none (a test's recorder).
+    if let Some(gpu) = r.renderer() {
+        ensure_radar(s, gpu, c.view_w as u32);
+    }
     let Some(radar) = s.radar.as_ref() else {
         return;
     };
@@ -1454,7 +1473,7 @@ fn draw_radar(s: &mut Sandbox, c: &Canvas, r: &mut Renderer) {
 
 /// The status lines at the top right: flags carried, team flags, the crown,
 /// recording or playing back.
-fn draw_status(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
+fn draw_status(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
     let me = s.me();
     let (dx, dy) = s.hud_layout.offset(Slot::Status);
     let right = c.view_w - 4.0 + dx;
@@ -1485,7 +1504,7 @@ fn draw_status(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
     }
 }
 
-fn draw_messages(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
+fn draw_messages(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
     let me = s.me();
     if s.hud_layout.drawn(Slot::Status) {
         draw_status(s, c, r);
@@ -1500,7 +1519,10 @@ fn draw_messages(s: &Sandbox, c: &Canvas, r: &mut Renderer) {
             msg,
         );
     }
-    let present = format!("{:?}", r.present_mode);
+    // The present mode is the renderer's; a recorder has none.
+    let present = r
+        .renderer()
+        .map_or_else(String::new, |gpu| format!("{:?}", gpu.present_mode));
     if let Some(line) = fps_line(
         s.fps_view,
         s.fps(),
@@ -1536,7 +1558,7 @@ const STRIP: f32 = 20.0;
 
 /// The net graph under the frame-rate line, from `top`: its figures, then the
 /// last minute as bars (see [`super::netgraph`]).
-fn draw_net_graph(c: &Canvas, r: &mut Renderer, s: &Sandbox, top: f32) {
+fn draw_net_graph(c: &Canvas, r: &mut dyn Quads, s: &Sandbox, top: f32) {
     let Some(graph) = s.net_graph() else {
         c.text(r, 4.0, top, color::WHITE, "net: offline");
         return;
@@ -2278,14 +2300,23 @@ mod tests {
             "stat_box".into(),
             crate::config::parse_pin("at=br,0,0").unwrap(),
         );
-        // Closed: laid out from nothing.
-        s.statbox_rect = None;
-        let (classic, _) = s.classic_hud(&c);
-        s.hud_layout = Layout::new(classic, &s.hud_state());
-        // Opened: the box it is drawn at this frame.
-        s.statbox_rect = Some((0.0, 0.0, 200.0, 60.0));
-        s.place_statbox_slot(whole(0.0, 0.0, 200.0, 60.0));
-        assert_eq!(s.hud_layout.offset(Slot::StatBox), (1080.0, 660.0));
+        // Closed (its views go round to closed): laid out from nothing.
+        for _ in 0..8 {
+            s.lay_out_frame(&c);
+            if s.statbox_rect.is_none() {
+                break;
+            }
+            s.statbox.cycle();
+        }
+        assert_eq!(s.statbox_rect, None);
+        // Opened: laid out from the box it is drawn at this frame.
+        s.statbox.cycle();
+        s.lay_out_frame(&c);
+        let (x0, y0, w, h) = s.statbox_rect.expect("open");
+        assert_eq!(
+            s.hud_layout.offset(Slot::StatBox),
+            (1280.0 - w - x0, 720.0 - h - y0)
+        );
         let (x, y, w, h) = statbox_drawn(&s).expect("drawn");
         assert_eq!((x + w, y + h), (1280.0, 720.0), "flush in the corner");
     }
