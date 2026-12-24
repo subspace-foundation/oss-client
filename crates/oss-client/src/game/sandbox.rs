@@ -305,6 +305,11 @@ pub struct Sandbox {
     /// The world's view in game pixels as last drawn, after the view cap: what
     /// the radar's view box outlines.
     pub(super) world_view: (f32, f32),
+    /// The world between a view cap's bars as last drawn, in physical
+    /// pixels: what the screen objects Boxed HUD draws after the bars are
+    /// kept inside, as the bars would keep them. `None` before the first
+    /// frame, and in a test's recorded frame, which has no bars.
+    world_inside: Option<[f32; 4]>,
     /// The ship you're attached to as a turret.
     attached_to: Option<u16>,
     /// Every turret in the arena: rider → host.
@@ -769,6 +774,7 @@ impl Sandbox {
             sheets_wanted: Vec::new(),
             sheets_reported: std::collections::HashSet::new(),
             world_view: (0.0, 0.0),
+            world_inside: None,
             crowned: Default::default(),
             crown_deadline: None,
             ball_rules: net
@@ -4180,6 +4186,7 @@ impl Sandbox {
         }
         let world = view::world_rect(r.size(), self.scale, self.view_cap());
         self.world_view = world.view;
+        self.world_inside = Some(world.inside);
         let mut c = Canvas::new(&self.art, self.atlas, r.size(), self.scale, cam);
         c.limit_to(&world);
         c.tints = tints;
@@ -4275,10 +4282,20 @@ impl Sandbox {
         // The world drew the map objects of this layer; the screen objects,
         // which a zone put over the ships, go over the boxes as they would
         // over the world, so no box hides one (`hud::lvz_in_world`). Those
-        // put under the ships stay under the boxes too.
+        // put under the ships stay under the boxes too. Drawn after a view
+        // cap's bars, they are kept inside the world, as the bars keep them
+        // with Boxed HUD off.
         if self.hud.boxed {
-            self.lvz
-                .draw_only(layer::AFTER_SHIPS, Objects::Screen, c, ui, r, clock, &refs);
+            self.lvz.draw_only(
+                layer::AFTER_SHIPS,
+                Objects::Screen,
+                c,
+                ui,
+                r,
+                clock,
+                &refs,
+                self.world_inside,
+            );
         }
         hud::draw(self, ui, r);
         self.draw_panel_frames(ui, r);
@@ -4519,10 +4536,11 @@ impl Sandbox {
 
     /// Boxed HUD: the most rows the log, its last row's top at `y` in the
     /// slot `m`, can show while the menu shows more of it than the slot
-    /// holds. The rows above the log's box are not boxed, so they stop under
-    /// the first box above the log, or the player list, with the gap boxes
-    /// keep between them, and never run over one; the ticker's row above
-    /// them, and the two pixels the line being typed adds, included.
+    /// holds: the rows in the slot, and those above its box. Those are not
+    /// boxed: they start clear of the log's box ([`lift_above_box`]) and
+    /// stop under the first box above the log, or the player list, with the
+    /// gap boxes keep between them, the ticker's row above them included,
+    /// so they never run over one.
     fn history_rows(&self, m: slots::Rect, y: f32) -> usize {
         let log = hud::box_of(m, hud::BOX_PAD);
         let list = hud::statbox_drawn(self)
@@ -4536,13 +4554,18 @@ impl Sandbox {
             .filter(|b| b.x < log.x + log.w && log.x < b.x + b.w && b.y + b.h <= log.y)
             .map(|b| (b.y + b.h + hud::BOX_GAP) as f32)
             .fold(0.0, f32::max);
-        ((y - 2.0 - HISTORY_LIFT - limit) / hud::CHAT_LINE).max(0.0) as usize
+        // The line being typed puts the rows above it two pixels higher
+        // (`draw_log`), which can leave one fewer in the slot.
+        let typed = if self.chat.input.is_empty() { 0.0 } else { 2.0 };
+        let in_slot = ((y - typed - m.y as f32) / hud::CHAT_LINE).floor() + 1.0;
+        let above = ((history_top(m.y as f32) - limit) / hud::CHAT_LINE).floor();
+        (in_slot.max(0.0) + above.max(0.0)) as usize
     }
 
     /// Boxed HUD with the menu up, while the box is only Boxed HUD's: the
-    /// top of the log's slot, above which the log's rows are lifted by
-    /// [`HISTORY_LIFT`] so they clear its box's border (see
-    /// [`lift_above_box`]). `None` draws the rows on, line after line.
+    /// top of the log's slot, above which the log's rows are lifted so they
+    /// clear its box's border (see [`lift_above_box`]). `None` draws the
+    /// rows on, line after line.
     fn history_lift(&self) -> Option<f32> {
         if !self.menu || !self.hud.boxed {
             return None;
@@ -4835,19 +4858,27 @@ fn sheet_notice(i: &oss_session::stock_sheets::Ignored) -> String {
 /// as Continuum lays it out (nullspace keeps `surface_dim.x - radar_size` clear).
 /// The log's width in characters: it stops short of the radar, as in
 /// Continuum, and takes the whole width while Esc+F4 has the radar off.
-/// How far the log's rows above its box are lifted with Boxed HUD on and
-/// the menu up: past the box's padding and the gap boxes keep between them,
-/// so none of them runs into the box's border.
+/// How far clear of the log's box its rows above it stay with Boxed HUD on
+/// and the menu up: past the box's padding and the gap boxes keep between
+/// them.
 const HISTORY_LIFT: f32 = (hud::BOX_PAD + hud::BOX_GAP) as f32;
 
+/// The top of the first log row above a boxed slot whose top is at `top`:
+/// a whole row, [`HISTORY_LIFT`] clear of the slot's box.
+fn history_top(top: f32) -> f32 {
+    top - HISTORY_LIFT - hud::CHAT_LINE
+}
+
 /// A log row whose top is at `y`: where it is drawn. The first row above
-/// the slot's top in `lift` (see `Sandbox::history_lift`), and every row
-/// after it, goes [`HISTORY_LIFT`] higher; `lift` is spent on the first.
+/// the slot's top in `lift` (see `Sandbox::history_lift`) goes to
+/// [`history_top`] or higher, wherever the rows under it left it (the line
+/// being typed moves them by two pixels), and every row after it follows
+/// from there; `lift` is spent on the first.
 fn lift_above_box(y: f32, lift: &mut Option<f32>) -> f32 {
     match *lift {
         Some(top) if y < top => {
             *lift = None;
-            y - HISTORY_LIFT
+            y.min(history_top(top))
         }
         _ => y,
     }
@@ -5344,6 +5375,21 @@ mod tests {
         assert_eq!(at(8), None, "one under the ships stays with the world");
         assert_eq!(lvz_in_world(&s), Objects::Map);
 
+        // Under a view cap the world stops short of the object (at 700, 8
+        // high): with Boxed HUD off the bars would cover it, so here it is
+        // kept inside the world too, whole texels only.
+        s.world_inside = Some([0.0, 0.0, 1024.0, 700.0]);
+        let rec = record_frame(&mut s, &art, (1024, 768));
+        assert!(rec.quads.iter().all(|q| q.texture != texture(7)), "hidden");
+        s.world_inside = Some([0.0, 0.0, 1024.0, 704.0]);
+        let rec = record_frame(&mut s, &art, (1024, 768));
+        let q = rec.quads.iter().find(|q| q.texture == texture(7));
+        assert_eq!(
+            q.map(|q| q.rect),
+            Some([20.0, 700.0, 8.0, 4.0]),
+            "its top half"
+        );
+
         s.hud.boxed = false;
         let rec = record_frame(&mut s, &art, (1024, 768));
         assert!(rec.quads.iter().all(|q| q.texture != texture(7)));
@@ -5353,50 +5399,55 @@ mod tests {
     /// With Boxed HUD on and the menu up, the rows of the log above its box
     /// clear its border, and stop under the first box above it, or the
     /// player list, rather than run over them; still more rows than with
-    /// the menu down.
+    /// the menu down. So with nothing typed, with a line being typed (which
+    /// moves the rows above it by two pixels), and with one long enough to
+    /// wrap.
     #[test]
     fn the_menu_s_history_stops_under_the_boxes() {
-        use crate::game::hud::{BOX_GAP, boxes, statbox_drawn};
+        use crate::game::hud::{BOX_GAP, BOX_PAD, box_of, boxes, statbox_drawn};
         let art = recording_art();
-        let mut s = boxed_with_a_full_log();
-        record_frame(&mut s, &art, (1024, 768));
-        let down = s.log_spot.expect("the log is drawn");
-        s.menu = true;
-        let rec = record_frame(&mut s, &art, (1024, 768));
-        let up = s.log_spot.expect("the log is drawn");
-        // No row runs into the log's own box: each is in the slot, or clear
-        // of the box's top by the gap boxes keep.
-        let m = s.hud_layout.moved(Slot::Chat).expect("boxed");
-        let log_box = crate::game::hud::box_of(m, crate::game::hud::BOX_PAD);
-        let mut above = 0;
-        for i in glyphs_at(&rec, &art) {
-            let [x, y, _, h] = rec.quads[i].rect;
-            if x >= (log_box.x + log_box.w) as f32 || y >= m.y as f32 {
-                continue;
+        for typed in ["", "a line being typed", &"a long line ".repeat(20)] {
+            let mut s = boxed_with_a_full_log();
+            s.chat.input = typed.to_string();
+            record_frame(&mut s, &art, (1024, 768));
+            let down = s.log_spot.expect("the log is drawn");
+            s.menu = true;
+            let rec = record_frame(&mut s, &art, (1024, 768));
+            let up = s.log_spot.expect("the log is drawn");
+            // No row runs into the log's own box: each is in the slot, or
+            // clear of the box's top by the gap boxes keep.
+            let m = s.hud_layout.moved(Slot::Chat).expect("boxed");
+            let log_box = box_of(m, BOX_PAD);
+            let mut above = 0;
+            for i in glyphs_at(&rec, &art) {
+                let [x, y, _, h] = rec.quads[i].rect;
+                if x >= (log_box.x + log_box.w) as f32 || y >= m.y as f32 {
+                    continue;
+                }
+                above += 1;
+                assert!(
+                    y + h <= (log_box.y - BOX_GAP) as f32,
+                    "typed {typed:?}: a row at {y} runs into the log's box {log_box:?}"
+                );
             }
-            above += 1;
-            assert!(
-                y + h <= (log_box.y - BOX_GAP) as f32,
-                "a row at {y} runs into the log's box {log_box:?}"
-            );
-        }
-        assert!(above > 0, "rows above the box");
-        assert!(up.h > down.h, "the menu shows more of the log");
-        let list = statbox_drawn(&s).expect("the list is drawn");
-        let mut others: Vec<(f32, f32, f32, f32)> = boxes(&s)
-            .into_iter()
-            .filter(|(slot, _)| *slot != Slot::Chat)
-            .map(|(_, b)| (b.x as f32, b.y as f32, b.w as f32, b.h as f32))
-            .collect();
-        others.push(list);
-        // The ticker's row above the log's rows.
-        let ticker = 12.0;
-        for o in others {
-            let meets = up.x < o.0 + o.2
-                && o.0 < up.x + up.w
-                && up.y - ticker < o.1 + o.3 + BOX_GAP as f32
-                && o.1 < up.y + up.h;
-            assert!(!meets, "{up:?} meets {o:?}");
+            assert!(above > 0, "typed {typed:?}: rows above the box");
+            assert!(up.h > down.h, "typed {typed:?}: the menu shows more");
+            let list = statbox_drawn(&s).expect("the list is drawn");
+            let mut others: Vec<(f32, f32, f32, f32)> = boxes(&s)
+                .into_iter()
+                .filter(|(slot, _)| *slot != Slot::Chat)
+                .map(|(_, b)| (b.x as f32, b.y as f32, b.w as f32, b.h as f32))
+                .collect();
+            others.push(list);
+            // The ticker's row above the log's rows.
+            let ticker = 12.0;
+            for o in others {
+                let meets = up.x < o.0 + o.2
+                    && o.0 < up.x + up.w
+                    && up.y - ticker < o.1 + o.3 + BOX_GAP as f32
+                    && o.1 < up.y + up.h;
+                assert!(!meets, "typed {typed:?}: {up:?} meets {o:?}");
+            }
         }
     }
 

@@ -63,6 +63,8 @@ pub struct WorldRect {
     pub view: (f32, f32),
     /// The bars around the world, in physical pixels (x, y, w, h).
     pub bars: Vec<[f32; 4]>,
+    /// The world itself, between the bars, in physical pixels (x, y, w, h).
+    pub inside: [f32; 4],
 }
 
 impl WorldRect {
@@ -110,7 +112,11 @@ pub fn world_rect(screen: (u32, u32), scale: u32, cap: (u16, u16)) -> WorldRect 
     if x0 + w < sw {
         bars.push([x0 + w, y0, sw - x0 - w, h]);
     }
-    WorldRect { view, bars }
+    WorldRect {
+        view,
+        bars,
+        inside: [x0, y0, w, h],
+    }
 }
 
 /// Where a [`Canvas`] puts its quads: the renderer, or in a test build a
@@ -899,7 +905,7 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
 
     let which = super::hud::lvz_in_world(s);
     s.lvz
-        .draw_only(layer::AFTER_SHIPS, which, c, ui, r, t, &s.screen_refs);
+        .draw_only(layer::AFTER_SHIPS, which, c, ui, r, t, &s.screen_refs, None);
 }
 
 /// Where a ship's name and bounty start, in world pixels: Continuum puts them
