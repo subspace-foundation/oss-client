@@ -647,6 +647,7 @@ mod tests {
         AckPack {
             pack_idx,
             required,
+            signature: None,
             pack: PackEntry {
                 id: id.into(),
                 version: [1, 2, 0],

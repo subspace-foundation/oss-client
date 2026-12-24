@@ -869,6 +869,7 @@ mod tests {
         let listing = |id: &str, idx: u16| AckPack {
             pack_idx: idx,
             required: false,
+            signature: None,
             pack: PackEntry {
                 id: id.into(),
                 version: [1, 0, 0],
@@ -939,6 +940,7 @@ mod tests {
         let listing = oss_proto::ext::AckPack {
             pack_idx: idx,
             required: false,
+            signature: None,
             pack: oss_proto::ext::PackEntry {
                 id: id.into(),
                 version: [1, 0, 0],

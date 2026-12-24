@@ -1340,6 +1340,7 @@ fn ack_listing(sha256: [u8; 32]) -> Vec<u8> {
                 sha256,
             },
             required: true,
+            signature: None,
             pack_idx: 0,
         }],
     }))
@@ -1511,6 +1512,7 @@ fn ack_listing_as(sha256: [u8; 32], required: bool) -> Vec<u8> {
                 sha256,
             },
             required,
+            signature: None,
             pack_idx: 0,
         }],
     }))
@@ -1930,6 +1932,7 @@ fn pack_list_add(sha256: [u8; 32]) -> Vec<u8> {
                 sha256,
             },
             required: true,
+            signature: None,
             pack_idx: 0,
         }],
     }))

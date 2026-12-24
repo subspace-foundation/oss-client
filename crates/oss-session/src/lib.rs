@@ -5890,6 +5890,7 @@ mod tests {
                     sha256: [0x11; 32],
                 },
                 required: true,
+                signature: None,
                 pack_idx: 0,
             }],
         };
@@ -6091,6 +6092,7 @@ mod tests {
                     sha256: [i as u8 + 1; 32],
                 },
                 required: i < 2,
+                signature: None,
                 pack_idx: i as u16,
             })
             .collect()
