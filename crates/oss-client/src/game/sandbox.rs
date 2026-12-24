@@ -293,6 +293,12 @@ pub struct Sandbox {
     /// The lighting pack the last atlas rebuild was asked for, whether or not
     /// the rebuild worked: a failed rebuild is not retried every frame.
     lit_wanted: Option<(String, [u8; 32])>,
+    /// The packs the last atlas rebuild was asked to take stock sheets from
+    /// (see [`PackList::sheet_packs`]): ids and content hashes, in order.
+    sheets_wanted: Vec<(String, [u8; 32])>,
+    /// The ignored stock sheet entries already named to the player: pack,
+    /// content hash, sheet and code. Each is named once.
+    sheets_reported: std::collections::HashSet<(String, [u8; 32], Option<String>, &'static str)>,
     /// The world's view in game pixels as last drawn, after the view cap: what
     /// the radar's view box outlines.
     pub(super) world_view: (f32, f32),
@@ -756,6 +762,8 @@ impl Sandbox {
             tips: Vec::new(),
             lit_by: None,
             lit_wanted: None,
+            sheets_wanted: Vec::new(),
+            sheets_reported: std::collections::HashSet::new(),
             world_view: (0.0, 0.0),
             crowned: Default::default(),
             crown_deadline: None,
@@ -3124,15 +3132,37 @@ impl Sandbox {
         }
     }
 
-    /// Rebuilds the atlas with the LVZ replacement sheets. On failure (say the atlas
-    /// is full) the current art stays.
+    /// Rebuilds the atlas with the replacement sheets: the LVZ's, and over them
+    /// the running zone packs' stock sheets (pack-format "Stock sheets"). If
+    /// the packs' sheets don't fit the atlas, it is built without them; on
+    /// any other failure the current art stays.
     fn rebuild_art(&mut self, r: &mut Renderer) {
-        let built = art::load_full(
+        let (overrides, ignored) = self.sheet_overrides();
+        for line in self.sheet_notices(&ignored) {
+            self.message(line, color::YELLOW);
+        }
+        let mut built = art::load_full(
             &self.asset_dirs,
             self.tileset.as_deref(),
-            &self.lvz.art_overrides,
+            &overrides,
             &self.pack_sheets,
         );
+        if let Err(e) = &built
+            && overrides != self.lvz.art_overrides
+        {
+            // The packs' sheets are what didn't fit: draw without them.
+            log::warn!("couldn't apply the packs' stock sheets: {e}");
+            self.message(
+                "The packs' replacement graphics don't fit; showing the standard ones.",
+                color::YELLOW,
+            );
+            built = art::load_full(
+                &self.asset_dirs,
+                self.tileset.as_deref(),
+                &self.lvz.art_overrides,
+                &self.pack_sheets,
+            );
+        }
         match built {
             Ok((art, size, pixels)) => {
                 // The old atlas is nobody's now: this frame's canvases are built from
@@ -3145,6 +3175,78 @@ impl Sandbox {
             }
             Err(e) => log::warn!("couldn't apply LVZ graphics: {e}"),
         }
+    }
+
+    /// The sheets to draw in place of the stock ones: the LVZ's, with the
+    /// running zone packs' stock sheets over them (see
+    /// [`art::stock_overrides`]), and the pack entries that are ignored.
+    fn sheet_overrides(
+        &self,
+    ) -> (
+        std::collections::HashMap<String, oss_assets::Image>,
+        Vec<oss_session::stock_sheets::Ignored>,
+    ) {
+        let packs: Vec<art::SheetPack<'_>> = self
+            .pack_list
+            .sheet_packs(&self.packs)
+            .into_iter()
+            .map(|p| art::SheetPack {
+                pack_id: &p.manifest.pack_id,
+                decl: &p.manifest.stock_sheets,
+                files: &p.files,
+            })
+            .collect();
+        art::stock_overrides(&self.lvz.art_overrides, &packs)
+    }
+
+    /// The chat lines for the ignored entries not named to the player yet:
+    /// one each, up to [`MAX_SHEET_NOTICES`], then one that counts the rest.
+    /// Every new one is logged.
+    fn sheet_notices(&mut self, ignored: &[oss_session::stock_sheets::Ignored]) -> Vec<String> {
+        let mut fresh = Vec::new();
+        for i in ignored {
+            let hash = self
+                .packs
+                .iter()
+                .find(|p| p.manifest.pack_id == i.source)
+                .map_or([0; 32], |p| p.content_hash);
+            if self
+                .sheets_reported
+                .insert((i.source.clone(), hash, i.sheet.clone(), i.code))
+            {
+                log::warn!("pack {}: {} ({})", i.source, i.message, i.code);
+                fresh.push(i);
+            }
+        }
+        let mut lines: Vec<String> = fresh
+            .iter()
+            .take(MAX_SHEET_NOTICES)
+            .map(|i| sheet_notice(i))
+            .collect();
+        if fresh.len() > MAX_SHEET_NOTICES {
+            lines.push(format!(
+                "...and {} more ignored stock_sheets entries (the log has them all).",
+                fresh.len() - MAX_SHEET_NOTICES
+            ));
+        }
+        lines
+    }
+
+    /// Notes which packs stock sheets come from now (packs starting or
+    /// stopping, "Show cosmetics" included). True when that changed since
+    /// the last call: the atlas needs rebuilding.
+    fn note_sheet_packs(&mut self) -> bool {
+        let now: Vec<(String, [u8; 32])> = self
+            .pack_list
+            .sheet_packs(&self.packs)
+            .iter()
+            .map(|p| (p.manifest.pack_id.clone(), p.content_hash))
+            .collect();
+        if now == self.sheets_wanted {
+            return false;
+        }
+        self.sheets_wanted = now;
+        true
     }
 
     /// The pack that lights this zone; see [`super::pack_list::PackList::lighting_pack`].
@@ -4063,6 +4165,10 @@ impl Sandbox {
             self.lit_wanted = lit_by;
             self.pack_sheets_changed = true;
         }
+        // So do packs with stock sheets starting or stopping.
+        if self.note_sheet_packs() {
+            self.pack_sheets_changed = true;
+        }
         if self.lvz.art_changed || self.pack_sheets_changed {
             self.lvz.art_changed = false;
             self.pack_sheets_changed = false;
@@ -4622,6 +4728,26 @@ fn draw_link_prompt(c: &Canvas, r: &mut Renderer, url: &str) {
     );
 }
 
+/// Most chat lines one rebuild spends on ignored stock sheet entries; the
+/// rest are counted in one more line, and the log has them all.
+const MAX_SHEET_NOTICES: usize = 4;
+
+/// Longest chat line about an ignored entry, in characters: a key or path in
+/// a pack's manifest can be any length.
+const MAX_SHEET_NOTICE_CHARS: usize = 120;
+
+/// The chat line that tells the player a pack's stock sheet entry is
+/// ignored: the pack, and the spec's message, with its `×` written `x`,
+/// which the chat font has, cut to [`MAX_SHEET_NOTICE_CHARS`].
+fn sheet_notice(i: &oss_session::stock_sheets::Ignored) -> String {
+    let line = format!("Pack {}: {}", i.source, i.message.replace('×', "x"));
+    if line.chars().count() <= MAX_SHEET_NOTICE_CHARS {
+        return line;
+    }
+    let cut: String = line.chars().take(MAX_SHEET_NOTICE_CHARS - 3).collect();
+    format!("{cut}...")
+}
+
 /// How many characters wide the chat area is: the view minus the radar beside it,
 /// as Continuum lays it out (nullspace keeps `surface_dim.x - radar_size` clear).
 /// The log's width in characters: it stops short of the radar, as in
@@ -5012,6 +5138,116 @@ mod tests {
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
         s.cosmetics.hidden = true;
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
+    }
+
+    /// A zone pack's stock sheets (here a `--pack`, which runs like one)
+    /// replace the stock ones, and the LVZ's; a cosmetic pack's go away while
+    /// "Show cosmetics" is off and come back when it is on; a wrong-size
+    /// entry is ignored, and named to the player once, however often the
+    /// packs change.
+    #[test]
+    fn zone_pack_stock_sheets_follow_show_cosmetics() {
+        use oss_session::stock_sheets::StockSheetsDecl;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let mut s = super::Sandbox::for_test();
+        s.load_local_pack(&examples.join("name-fx"));
+        assert!(!s.note_sheet_packs(), "no pack has stock sheets yet");
+        let bombs = oss_assets::Image::filled(160, 208, [200, 0, 0, 255]).unwrap();
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 160, 208);
+            enc.set_color(png::ColorType::Rgba);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&bombs.rgba)
+                .unwrap();
+        }
+        let pack = s
+            .packs
+            .iter_mut()
+            .find(|p| p.manifest.pack_id == "foundation.name-fx")
+            .expect("the example is cosmetic");
+        assert!(pack.manifest.cosmetic);
+        pack.files.insert("assets/sheets/bombs.png".into(), png);
+        pack.manifest.stock_sheets = StockSheetsDecl::Table(
+            [
+                (
+                    "bombs".to_string(),
+                    Some("assets/sheets/bombs.png".to_string()),
+                ),
+                (
+                    "wall".to_string(),
+                    Some("assets/sheets/bombs.png".to_string()),
+                ),
+            ]
+            .into(),
+        );
+        s.lvz.art_overrides.insert(
+            "bombs".into(),
+            oss_assets::Image::filled(160, 208, [0, 0, 200, 255]).unwrap(),
+        );
+        assert!(s.note_sheet_packs(), "a pack with stock sheets now runs");
+        let (sheets, ignored) = s.sheet_overrides();
+        assert_eq!(sheets["bombs"].pixel(0, 0).unwrap(), [200, 0, 0, 255]);
+        let named: Vec<_> = ignored
+            .iter()
+            .map(|i| (i.sheet.as_deref(), i.code))
+            .collect();
+        assert_eq!(named, [(Some("wall"), "sheet_size")]);
+        assert_eq!(
+            s.sheet_notices(&ignored),
+            ["Pack foundation.name-fx: stock_sheets.wall must be a 160x32 image."]
+        );
+        assert!(s.sheet_notices(&ignored).is_empty(), "named once");
+
+        let mut c = s.cosmetics;
+        c.hidden = true;
+        s.set_cosmetics(c);
+        assert!(s.note_sheet_packs(), "held back");
+        let (sheets, _) = s.sheet_overrides();
+        assert_eq!(
+            sheets["bombs"].pixel(0, 0).unwrap(),
+            [0, 0, 200, 255],
+            "the LVZ's"
+        );
+        c.hidden = false;
+        s.set_cosmetics(c);
+        assert!(s.note_sheet_packs(), "running again");
+        let (sheets, ignored) = s.sheet_overrides();
+        assert_eq!(sheets["bombs"].pixel(0, 0).unwrap(), [200, 0, 0, 255]);
+        assert!(
+            s.sheet_notices(&ignored).is_empty(),
+            "not named again after the toggle"
+        );
+    }
+
+    /// A manifest full of broken entries names a few in chat and counts the
+    /// rest, and a long key is cut short.
+    #[test]
+    fn ignored_entries_cannot_flood_chat() {
+        use oss_session::stock_sheets::Ignored;
+        let mut s = super::Sandbox::for_test();
+        let long = "k".repeat(300);
+        let ignored: Vec<Ignored> = (0..10)
+            .map(|n| Ignored {
+                source: "zone.junk".into(),
+                sheet: Some(format!("{long}{n}")),
+                code: "sheet_unknown",
+                message: format!("stock_sheets.{long}{n} is not a stock sheet."),
+            })
+            .collect();
+        let lines = s.sheet_notices(&ignored);
+        assert_eq!(lines.len(), super::MAX_SHEET_NOTICES + 1);
+        assert!(
+            lines[..super::MAX_SHEET_NOTICES]
+                .iter()
+                .all(|l| l.chars().count() == super::MAX_SHEET_NOTICE_CHARS && l.ends_with("..."))
+        );
+        assert_eq!(
+            lines[super::MAX_SHEET_NOTICES],
+            "...and 6 more ignored stock_sheets entries (the log has them all)."
+        );
+        assert!(s.sheet_notices(&ignored).is_empty());
     }
 
     /// Changing "Show cosmetics" re-reads every player's banner from what the

@@ -429,6 +429,26 @@ impl PackList {
             .map(|(_, pack)| pack)
     }
 
+    /// The packs whose `[stock_sheets]` replace stock sheets (pack-format
+    /// "Stock sheets"): of the packs loaded and enabled, those with the
+    /// table, in the zone's order. A cosmetic pack held back by "Show
+    /// cosmetics" is not enabled, so its replacements aren't drawn.
+    pub fn sheet_packs<'a>(&self, packs: &'a [Pack]) -> Vec<&'a Pack> {
+        let mut found: Vec<(u16, &'a Pack)> = self
+            .rows
+            .iter()
+            .filter(|r| matches!(r.state, State::On | State::Stopped(_)))
+            .filter_map(|r| {
+                let pack = packs.iter().find(|p| {
+                    p.manifest.pack_id == r.pack_id && p.manifest.stock_sheets.is_present()
+                })?;
+                Some((r.pack_idx, pack))
+            })
+            .collect();
+        found.sort_by_key(|(idx, _)| *idx);
+        found.into_iter().map(|(_, pack)| pack).collect()
+    }
+
     /// A running pack's script stopped by itself (it overran, or failed).
     pub fn stopped(&mut self, pack_id: &str, why: String) {
         if let Some(row) = self.row_mut(pack_id)
@@ -680,6 +700,7 @@ mod tests {
                 layout_problem: None,
                 banners: Vec::new(),
                 look: Default::default(),
+                stock_sheets: Default::default(),
             },
             entry: Some("scripts/main.lua".into()),
             files,
@@ -963,6 +984,47 @@ mod tests {
         assert_eq!(size_text(2048), "2.0 KB");
         assert_eq!(size_text(40 * 1024), "40 KB");
         assert_eq!(size_text(3 * 1024 * 1024 / 2), "1.5 MB");
+    }
+
+    fn with_sheets(mut p: Pack) -> Pack {
+        p.manifest.stock_sheets = oss_session::stock_sheets::StockSheetsDecl::Table(
+            [("bombs".to_string(), Some("assets/b.png".to_string()))].into(),
+        );
+        p
+    }
+
+    /// Stock sheets come from the packs that run, in the zone's order; a
+    /// pack turned off, or a cosmetic one "Show cosmetics" holds back,
+    /// replaces nothing until it runs again.
+    #[test]
+    fn sheet_packs_are_the_running_ones_in_zone_order() {
+        let mut list = PackList::default();
+        let late = listing("example.late", false, 3);
+        let fx = listing("example.fx", false, 1);
+        let plain = listing("example.plain", false, 2);
+        let early = listing("example.early", false, 0);
+        list.listed(&[late.clone(), fx.clone(), plain.clone(), early.clone()]);
+        let packs = [
+            with_sheets(pack("example.late")),
+            with_sheets(cosmetic("example.fx")),
+            pack("example.plain"),
+            with_sheets(pack("example.early")),
+        ];
+        assert!(list.ready(&late, &packs[0], false));
+        assert!(list.ready(&fx, &packs[1], false));
+        assert!(list.ready(&plain, &packs[2], false));
+        assert!(list.ready(&early, &packs[3], false));
+        let ids = |list: &PackList| -> Vec<String> {
+            list.sheet_packs(&packs)
+                .iter()
+                .map(|p| p.manifest.pack_id.clone())
+                .collect()
+        };
+        assert_eq!(ids(&list), ["example.early", "example.fx", "example.late"]);
+        list.set_cosmetics_hidden(true);
+        assert_eq!(ids(&list), ["example.early", "example.late"]);
+        list.set_cosmetics_hidden(false);
+        assert_eq!(ids(&list), ["example.early", "example.fx", "example.late"]);
     }
 
     fn cosmetic(id: &str) -> Pack {

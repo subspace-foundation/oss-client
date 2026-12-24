@@ -24,6 +24,7 @@ pub mod quickfix;
 pub mod replay;
 pub mod security;
 pub mod sim;
+pub mod stock_sheets;
 pub mod store;
 pub mod test_zone;
 pub mod transport;

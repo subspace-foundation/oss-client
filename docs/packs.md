@@ -765,6 +765,35 @@ emissive = { tiles = "assets/tiles.glow.png" }
 The [Lighting](../examples/lighting) example writes out the client's own look.
 [lighting.md](lighting.md) has the look file's keys, the mask rules and the player's caps.
 
+## Stock sheets
+
+A pack can replace the game's standard images (the ships, bombs, explosions, flag and so
+on) on the screen of each player whose client runs it, the way a zone's level files
+replace them for everyone in an arena (pack-format "Stock sheets"). It needs no script.
+The manifest names each replacement:
+
+```toml
+[stock_sheets]
+ship3 = "assets/graphics/ship3.png"
+bombs = "assets/graphics/heavy-bombs.bmp"
+```
+
+Each key is a stock sheet's name, and each value is a PNG, BMP or BM2 under `assets/` of
+exactly that sheet's size: 360×144 for `ship1` to `ship8`, 360×1152 for `ships` (all eight,
+one 144-pixel band each), 160×208 for `bombs`. The pack-format page has every sheet's
+size. Black is drawn see-through, as in the stock images. An entry that breaks a rule is
+left out, and the player is told which pack, which sheet and why. The pack and its other
+entries still work.
+
+For each sheet the client draws the first of these that replaces it: a running pack the
+zone offered, the first in the zone's order, then the zone's level files, then the stock
+image. A ship comes from the first of these that replaces its own sheet or `ships`, and is
+drawn level, with no roll frames, since the stock roll images match only the stock art.
+A pack whose only job is new graphics should say `cosmetic = true`: its graphics then go
+away while Show cosmetics is off. Nothing is sent to the zone, and other players keep
+seeing the standard images. The HUD sheets `led`, `radarh` and `radarv` are accepted but
+not drawn yet: this client draws its radar and LEDs itself.
+
 ## Limits
 
 The checks enforce the spec's limits. A pack is at most 4 MiB zipped and 16 MiB unpacked,

@@ -102,6 +102,115 @@ pub struct PackSheet {
     pub skin: Option<Vec<u8>>,
 }
 
+/// A running pack the zone offered, as a source of stock sheets
+/// (pack-format "Stock sheets").
+pub struct SheetPack<'a> {
+    pub pack_id: &'a str,
+    pub decl: &'a oss_session::stock_sheets::StockSheetsDecl,
+    pub files: &'a std::collections::BTreeMap<String, Vec<u8>>,
+}
+
+/// The sheets to draw in place of the stock ones: the LVZ's `lvz`, with the
+/// replacements of `zone_packs` (running, in `CAPS_ACK` order) over them, as
+/// pack-format "Which replacement is drawn" orders them. Keyed like
+/// [`load_with`]'s overrides. Also gives the entries that broke a rule.
+///
+/// Personal packs and the HUD style come before zone packs; neither is a
+/// source here yet, and [`oss_session::stock_sheets::resolve`] takes them
+/// when they are. An image the client refuses under the image limits
+/// replaces nothing, and the next source is drawn. One whose pixels don't
+/// decode is `sheet_size`, reported like any broken entry, and falls through
+/// too.
+/// A ship drawn from a replacement has no roll image: [`load_full`] draws
+/// it level.
+pub fn stock_overrides(
+    lvz: &HashMap<String, Image>,
+    zone_packs: &[SheetPack<'_>],
+) -> (
+    HashMap<String, Image>,
+    Vec<oss_session::stock_sheets::Ignored>,
+) {
+    use oss_session::stock_sheets::{self, Origin, Source, StockSheetsDecl};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let mut decoded: HashMap<(String, String), Image> = HashMap::new();
+    let mut images: Vec<BTreeMap<String, Option<(u32, u32)>>> = Vec::new();
+    for pack in zone_packs {
+        let mut sizes: BTreeMap<String, Option<(u32, u32)>> = pack
+            .files
+            .iter()
+            .map(|(path, data)| (path.clone(), oss_session::pack::image_size(data)))
+            .collect();
+        // The images the entries name, in key order, checked and decoded
+        // against the pack's budget. One whose pixels don't decode is not an
+        // image that decodes (`sheet_size`, reported); one over the limits
+        // is refused (falls through, not reported).
+        let mut held = 0;
+        if let StockSheetsDecl::Table(t) = pack.decl {
+            for (sheet, path) in t.iter().filter_map(|(k, v)| Some((k, v.as_ref()?))) {
+                let (Some(want), Some(data)) =
+                    (stock_sheets::sheet_size(sheet), pack.files.get(path))
+                else {
+                    continue;
+                };
+                let key = (pack.pack_id.to_string(), path.clone());
+                if sizes[path] != Some(want) || decoded.contains_key(&key) {
+                    continue;
+                }
+                match oss_session::pack::check_image(data, held) {
+                    Ok(bytes) => match decode_image(data) {
+                        Ok(mut img) => {
+                            held += bytes;
+                            img.key_black_transparent();
+                            decoded.insert(key, img);
+                        }
+                        Err(e) => {
+                            log::warn!("pack {}: {path}: {e}", pack.pack_id);
+                            sizes.insert(path.clone(), None);
+                        }
+                    },
+                    Err(why) => log::warn!("pack {}: {path} not loaded: {why}", pack.pack_id),
+                }
+            }
+        }
+        images.push(sizes);
+    }
+    let sources: Vec<Source<'_>> = zone_packs
+        .iter()
+        .zip(&images)
+        .map(|(pack, images)| Source {
+            source: pack.pack_id,
+            decl: pack.decl,
+            images,
+        })
+        .collect();
+    let zone_files: BTreeSet<String> = lvz.keys().cloned().collect();
+    let refused =
+        |source: &str, path: &str| !decoded.contains_key(&(source.to_string(), path.to_string()));
+    let chosen = stock_sheets::resolve(&zone_files, &sources, &[], None, refused);
+
+    let mut out = lvz.clone();
+    for (sheet, choice) in &chosen.sheets {
+        if choice.from == Origin::ZoneFiles {
+            continue;
+        }
+        let (Some(source), Some(path)) = (&choice.source, &choice.path) else {
+            continue;
+        };
+        if let Some(img) = decoded.get(&(source.clone(), path.clone())) {
+            out.insert(sheet.clone(), img.clone());
+        }
+    }
+    // A ship whose first source replaces `ships` but not its own sheet is
+    // drawn from `ships`, whatever a later source replaces.
+    for (n, art) in &chosen.ship_art {
+        if art.sheet == "ships" {
+            out.remove(&format!("ship{n}"));
+        }
+    }
+    (out, chosen.ignored)
+}
+
 /// Sheets an LVZ file can replace, by file name without extension (lowercase),
 /// besides `ship1`..`ship8`. Mirrors the graphics nullspace lets zones override.
 pub const OVERRIDABLE: &[&str] = &[
@@ -680,5 +789,178 @@ mod tests {
         // No roll image: level.
         assert_eq!(art.pack_ship_rolled(1, 5, 3, 5), art.pack_ship(1, 5, 3));
         assert_eq!(art.pack_ship_rolled(1, 6, 3, 5), None, "no such sheet");
+    }
+
+    /// A PNG of `w` × `h` pixels, every one opaque `rgb`.
+    fn png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+        let mut out = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut out, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            let mut wr = enc.write_header().unwrap();
+            let px: Vec<u8> = (0..w * h)
+                .flat_map(|_| [rgb[0], rgb[1], rgb[2], 255])
+                .collect();
+            wr.write_image_data(&px).unwrap();
+        }
+        out
+    }
+
+    fn sheet_pack(
+        entries: &[(&str, &str)],
+        files: &[(&str, Vec<u8>)],
+    ) -> (
+        oss_session::stock_sheets::StockSheetsDecl,
+        std::collections::BTreeMap<String, Vec<u8>>,
+    ) {
+        (
+            oss_session::stock_sheets::StockSheetsDecl::Table(
+                entries
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), Some(v.to_string())))
+                    .collect(),
+            ),
+            files
+                .iter()
+                .map(|(p, d)| (p.to_string(), d.clone()))
+                .collect(),
+        )
+    }
+
+    fn red_at_origin(img: &Image) -> bool {
+        img.pixel(0, 0).unwrap()[..3] == [255, 0, 0]
+    }
+
+    #[test]
+    fn a_zone_pack_beats_the_lvz_and_the_first_pack_wins() {
+        let lvz = HashMap::from([
+            (
+                "bombs".to_string(),
+                Image::filled(160, 208, [0, 0, 255, 255]).unwrap(),
+            ),
+            (
+                "wall".to_string(),
+                Image::filled(160, 32, [0, 0, 255, 255]).unwrap(),
+            ),
+        ]);
+        let (d1, f1) = sheet_pack(
+            &[("bombs", "assets/b.png")],
+            &[("assets/b.png", png(160, 208, [255, 0, 0]))],
+        );
+        let (d2, f2) = sheet_pack(
+            &[("bombs", "assets/b.png"), ("mines", "assets/m.png")],
+            &[
+                ("assets/b.png", png(160, 208, [0, 255, 0])),
+                ("assets/m.png", png(160, 128, [0, 255, 0])),
+            ],
+        );
+        let packs = [
+            SheetPack {
+                pack_id: "zone.first",
+                decl: &d1,
+                files: &f1,
+            },
+            SheetPack {
+                pack_id: "zone.second",
+                decl: &d2,
+                files: &f2,
+            },
+        ];
+        let (out, ignored) = stock_overrides(&lvz, &packs);
+        assert!(ignored.is_empty());
+        assert!(
+            red_at_origin(&out["bombs"]),
+            "the first zone pack, over the LVZ"
+        );
+        assert_eq!(out["mines"].pixel(0, 0).unwrap()[..3], [0, 255, 0]);
+        assert_eq!(
+            out["wall"].pixel(0, 0).unwrap()[..3],
+            [0, 0, 255],
+            "the LVZ's own"
+        );
+    }
+
+    #[test]
+    fn broken_and_undecodable_entries_fall_through() {
+        let lvz = HashMap::from([(
+            "bombs".to_string(),
+            Image::filled(160, 208, [0, 0, 255, 255]).unwrap(),
+        )]);
+        let mut bad = png(160, 208, [255, 0, 0]);
+        bad.truncate(60); // the header says 160x208; the pixels are gone
+        let (d1, f1) = sheet_pack(
+            &[("bombs", "assets/b.png"), ("flag", "assets/f.png")],
+            &[
+                ("assets/b.png", bad),
+                ("assets/f.png", png(16, 16, [255, 0, 0])),
+            ],
+        );
+        let packs = [SheetPack {
+            pack_id: "zone.broken",
+            decl: &d1,
+            files: &f1,
+        }];
+        let (out, ignored) = stock_overrides(&lvz, &packs);
+        assert_eq!(
+            out["bombs"].pixel(0, 0).unwrap()[..3],
+            [0, 0, 255],
+            "the LVZ's"
+        );
+        assert!(!out.contains_key("flag"));
+        let codes: Vec<_> = ignored
+            .iter()
+            .map(|i| (i.sheet.as_deref(), i.code))
+            .collect();
+        assert_eq!(
+            codes,
+            [(Some("bombs"), "sheet_size"), (Some("flag"), "sheet_size")],
+            "an image whose pixels don't decode is sheet_size, like a wrong size"
+        );
+    }
+
+    #[test]
+    fn ships_follow_the_first_source_that_replaces_them() {
+        // The LVZ replaces ship5; a zone pack replaces `ships` and ship2.
+        let lvz = HashMap::from([(
+            "ship5".to_string(),
+            Image::filled(360, 144, [0, 0, 255, 255]).unwrap(),
+        )]);
+        let (d, f) = sheet_pack(
+            &[("ships", "assets/all.png"), ("ship2", "assets/s2.png")],
+            &[
+                ("assets/all.png", png(360, 1152, [255, 0, 0])),
+                ("assets/s2.png", png(360, 144, [0, 255, 0])),
+            ],
+        );
+        let packs = [SheetPack {
+            pack_id: "zone.hull",
+            decl: &d,
+            files: &f,
+        }];
+        let (out, _) = stock_overrides(&lvz, &packs);
+        assert!(red_at_origin(&out["ships"]));
+        assert!(out.contains_key("ship2"));
+        assert!(
+            !out.contains_key("ship5"),
+            "ship5 is drawn from the pack's ships"
+        );
+        let (art, _, _) = load_with(&bundled(), None, &out).expect("atlas");
+        assert!(art.ship_sheets[1].is_some(), "ship2 from its own sheet");
+        assert!(art.ship_sheets[4].is_none());
+        assert!(
+            art.ship_rolls.iter().all(Option::is_none),
+            "replaced ships are drawn level"
+        );
+    }
+
+    #[test]
+    fn no_zone_packs_leaves_the_lvz_as_it_is() {
+        let lvz = HashMap::from([(
+            "ship3".to_string(),
+            Image::filled(360, 144, [0, 0, 255, 255]).unwrap(),
+        )]);
+        let (out, ignored) = stock_overrides(&lvz, &[]);
+        assert_eq!(out.keys().collect::<Vec<_>>(), ["ship3"]);
+        assert!(ignored.is_empty());
     }
 }
