@@ -1360,6 +1360,13 @@ mod tests {
         assert_eq!(ids(&list), ["example.early", "example.late"]);
         list.set_cosmetics_hidden(false);
         assert_eq!(ids(&list), ["example.early", "example.fx", "example.late"]);
+        // "Zone scripts" holds back their scripts, not their art.
+        assert!(
+            !list
+                .set_zone_scripts(crate::config::ZoneScripts::Off)
+                .is_empty()
+        );
+        assert_eq!(ids(&list), ["example.early", "example.fx", "example.late"]);
     }
 
     fn cosmetic(id: &str) -> Pack {
