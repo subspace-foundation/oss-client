@@ -97,7 +97,11 @@ pub struct Row {
 impl Row {
     /// Whether the player may turn this pack off (or back on).
     pub fn switchable(&self) -> bool {
-        !self.required && matches!(self.state, State::On | State::Off | State::Stopped(_))
+        !self.required
+            && matches!(
+                self.state,
+                State::On | State::Off | State::Stopped(_) | State::ScriptsHeld
+            )
     }
 
     /// The state in a few words: the state word, then the reason when there
@@ -437,27 +441,50 @@ impl PackList {
     /// running (or stopped) that it no longer allows, and starts again each
     /// one it held back that it now allows. Returns the packs to stop or
     /// start; a pack the player turned off, or a cosmetic one "Show
-    /// cosmetics" holds back, stays as it is.
+    /// cosmetics" holds back, stays as it is. Tests only: the game sets
+    /// both settings at once ([`Self::set_switches`]).
+    #[cfg(test)]
     pub fn set_zone_scripts(&mut self, zone_scripts: ZoneScripts) -> Vec<Choice> {
+        self.set_switches(self.cosmetics_hidden, zone_scripts)
+    }
+
+    /// "Show cosmetics" (`hidden` when off) and "Zone scripts" together, as
+    /// one settings save sets them: both are taken first, then each pack is
+    /// settled once, so no script starts that either setting holds back.
+    /// Returns the packs to stop or start. A pack the player turned off, and
+    /// one that failed or is still coming, stays as it is.
+    pub fn set_switches(&mut self, hidden: bool, zone_scripts: ZoneScripts) -> Vec<Choice> {
+        self.cosmetics_hidden = hidden;
         self.zone_scripts = zone_scripts;
         let mut out = Vec::new();
         for row in &mut self.rows {
-            let allowed = Self::scripts_allowed(zone_scripts, row);
-            match (&row.state, allowed) {
-                (State::On | State::Stopped(_), false) => {
-                    row.state = State::ScriptsHeld;
+            let running = matches!(row.state, State::On | State::Stopped(_));
+            if !running && !matches!(row.state, State::Held | State::ScriptsHeld) {
+                continue;
+            }
+            let held = if row.cosmetic && hidden {
+                Some(State::Held)
+            } else if !Self::scripts_allowed(zone_scripts, row) {
+                Some(State::ScriptsHeld)
+            } else {
+                None
+            };
+            match (held, running) {
+                (Some(state), true) => {
+                    row.state = state;
                     out.push(Choice::TurnOff {
                         pack_id: row.pack_id.clone(),
                     });
                 }
-                (State::ScriptsHeld, true) => {
+                (Some(state), false) => row.state = state,
+                (None, false) => {
                     row.state = State::On;
                     out.push(Choice::TurnOn {
                         pack_id: row.pack_id.clone(),
                         pack_idx: row.pack_idx,
                     });
                 }
-                _ => {}
+                (None, true) => {}
             }
         }
         out
@@ -483,34 +510,11 @@ impl PackList {
     /// "Show cosmetics" turned off (`hidden`) or on. Off holds back every
     /// cosmetic pack that is running (or stopped); on starts again each one
     /// it held back, unless the player turned that pack off. Returns the
-    /// packs to stop or start.
+    /// packs to stop or start. Tests only: the game sets both settings at
+    /// once ([`Self::set_switches`]).
+    #[cfg(test)]
     pub fn set_cosmetics_hidden(&mut self, hidden: bool) -> Vec<Choice> {
-        self.cosmetics_hidden = hidden;
-        let zone_scripts = self.zone_scripts;
-        let mut out = Vec::new();
-        for row in self.rows.iter_mut().filter(|r| r.cosmetic) {
-            match (&row.state, hidden) {
-                (State::ScriptsHeld, true) => row.state = State::Held,
-                (State::Held, false) if !Self::scripts_allowed(zone_scripts, row) => {
-                    row.state = State::ScriptsHeld;
-                }
-                (State::On | State::Stopped(_), true) => {
-                    row.state = State::Held;
-                    out.push(Choice::TurnOff {
-                        pack_id: row.pack_id.clone(),
-                    });
-                }
-                (State::Held, false) => {
-                    row.state = State::On;
-                    out.push(Choice::TurnOn {
-                        pack_id: row.pack_id.clone(),
-                        pack_idx: row.pack_idx,
-                    });
-                }
-                _ => {}
-            }
-        }
-        out
+        self.set_switches(hidden, self.zone_scripts)
     }
 
     /// A pack the zone listed is inactive, with the reason to show.

@@ -160,6 +160,10 @@ pub struct Sandbox {
     /// the drawing decisions can be tested without a connection.
     #[cfg(test)]
     test_visuals: std::collections::HashMap<u16, oss_proto::ext::ShipVisual>,
+    /// Tests only: every pack whose script was started, in order, so a test
+    /// can tell a script that never ran from one started and stopped again.
+    #[cfg(test)]
+    test_starts: Vec<String>,
     /// Every ship's drawn roll (spec page `ship-visual`): drawing only.
     rolls: super::roll::Rolls,
     /// Other players' ships a "dead" position report hid while they were
@@ -709,6 +713,8 @@ impl Sandbox {
             pack_sheets_changed: false,
             #[cfg(test)]
             test_visuals: std::collections::HashMap::new(),
+            #[cfg(test)]
+            test_starts: Vec::new(),
             rolls: super::roll::Rolls::default(),
             hidden_alive: std::collections::HashMap::new(),
             pack_host: Packs::default(),

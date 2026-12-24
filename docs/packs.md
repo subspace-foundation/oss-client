@@ -809,7 +809,8 @@ still show, and the Packs menu marks it "art only". Its sounds play only through
 script, so they are quiet too. Packs you load yourself with `--pack` are yours, not the
 zone's, and always run. The zone is told nothing. The first time a zone's script is held
 back, the chat says "This zone's own scripts are off: settings", once per zone.
-Changing the setting stops or starts the scripts at once.
+Changing the setting stops or starts the scripts at once. An optional pack whose script
+is held back can still be turned off in the Packs menu, which drops its art as well.
 
 A pack counts as signed only if all of these hold (pack-format, "Where a signature
 travels"):
@@ -821,7 +822,8 @@ travels"):
 
 To sign a pack, write `<pack_id>-<version>.pack.sig` beside the archive (pack-format,
 "Signature file"). A zone that holds the file may send it with the pack
-(extension-packet, "Signed pack entries").
+(extension-packet, "Signed pack entries"). A zone that sends no signatures gets "Signed
+only" treated as "Off" for its packs.
 
 ## Limits
 

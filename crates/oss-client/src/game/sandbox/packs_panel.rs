@@ -54,35 +54,50 @@ impl Sandbox {
             // Pack banners (form 2) show only with cosmetics on.
             self.refresh_banners();
         }
-        if cosmetics.hidden != self.pack_list.cosmetics_hidden {
-            let choices = self.pack_list.set_cosmetics_hidden(cosmetics.hidden);
-            if self.apply_switches(choices) {
-                let text = if cosmetics.hidden {
-                    "Show cosmetics is off: cosmetic packs are stopped."
-                } else {
-                    "Show cosmetics is on: cosmetic packs are running again."
-                };
-                self.message(text, color::YELLOW);
-            }
-        }
+        let hidden_changed = cosmetics.hidden != self.pack_list.cosmetics_hidden;
         let zone_scripts = cosmetics.zone_scripts;
-        if zone_scripts != self.pack_list.zone_scripts {
-            let choices = self.pack_list.set_zone_scripts(zone_scripts);
-            let started = choices.iter().any(|c| matches!(c, Choice::TurnOn { .. }));
-            if self.apply_switches(choices) {
-                let text = if started {
-                    format!(
-                        "Zone scripts: {}. Packs it allows are running again.",
-                        zone_scripts.label()
-                    )
-                } else {
-                    format!(
-                        "Zone scripts: {}. The zone's packs it does not allow are stopped; their art stays.",
-                        zone_scripts.label()
-                    )
-                };
-                self.message(&text, color::YELLOW);
-            }
+        let scripts_changed = zone_scripts != self.pack_list.zone_scripts;
+        if !hidden_changed && !scripts_changed {
+            return;
+        }
+        // Both settings first, then one pass: applying them one at a time
+        // could start a script the other setting holds back.
+        let choices = self.pack_list.set_switches(cosmetics.hidden, zone_scripts);
+        // A cosmetic pack started or stopped while "Show cosmetics" changed is
+        // told under that setting; the rest under "Zone scripts".
+        let (shown, scripts): (Vec<Choice>, Vec<Choice>) = if hidden_changed {
+            let rows = &self.pack_list.rows;
+            choices.into_iter().partition(|c| match c {
+                Choice::TurnOff { pack_id } | Choice::TurnOn { pack_id, .. } => {
+                    rows.iter().any(|r| &r.pack_id == pack_id && r.cosmetic)
+                }
+                _ => false,
+            })
+        } else {
+            (Vec::new(), choices)
+        };
+        if self.apply_switches(shown) {
+            let text = if cosmetics.hidden {
+                "Show cosmetics is off: cosmetic packs are stopped."
+            } else {
+                "Show cosmetics is on: cosmetic packs are running again."
+            };
+            self.message(text, color::YELLOW);
+        }
+        let started = scripts.iter().any(|c| matches!(c, Choice::TurnOn { .. }));
+        if self.apply_switches(scripts) && scripts_changed {
+            let text = if started {
+                format!(
+                    "Zone scripts: {}. Packs it allows are running again.",
+                    zone_scripts.label()
+                )
+            } else {
+                format!(
+                    "Zone scripts: {}. The zone's packs it does not allow are stopped; their art stays.",
+                    zone_scripts.label()
+                )
+            };
+            self.message(&text, color::YELLOW);
         }
     }
 
@@ -116,6 +131,8 @@ impl Sandbox {
     /// muted it.
     pub(super) fn start_pack(&mut self, pack: &Pack, pack_idx: u16) {
         let id = &pack.manifest.pack_id;
+        #[cfg(test)]
+        self.test_starts.push(id.clone());
         self.pack_host
             .set_muted(id, self.pack_list.prefs.muted.contains(id));
         self.sync_pack_zone();
@@ -1023,6 +1040,107 @@ mod tests {
         s.set_cosmetics(c);
         assert!(s.pack_host.is_running(id));
         assert_eq!(s.pack_list.rows[0].state, State::On);
+    }
+
+    /// One settings save that changes "Show cosmetics" and "Zone scripts"
+    /// together never starts a script either of them holds back: turning
+    /// cosmetics on while picking Off leaves a cosmetic zone pack's script
+    /// held, and turning them off while picking All leaves it held too.
+    #[test]
+    fn one_save_of_both_settings_never_starts_a_held_script() {
+        use crate::config::ZoneScripts;
+        use crate::game::pack_list::State;
+        use oss_session::SessionEvent;
+        let id = "foundation.name-fx";
+        for (from, to) in [
+            ((true, ZoneScripts::All), (false, ZoneScripts::Off)),
+            ((true, ZoneScripts::All), (false, ZoneScripts::Signed)),
+            ((false, ZoneScripts::Off), (true, ZoneScripts::All)),
+        ] {
+            let (fx, fx_pack) = zone_pack("name-fx", id, 1);
+            assert!(fx_pack.manifest.cosmetic && fx_pack.entry.is_some());
+            let mut s = super::Sandbox::for_test();
+            let mut c = s.cosmetics;
+            (c.hidden, c.zone_scripts) = from;
+            s.set_cosmetics(c);
+            s.pack_list.listed(std::slice::from_ref(&fx));
+            let mut sim = Vec::new();
+            s.session_events(
+                vec![SessionEvent::PackReady {
+                    listing: fx,
+                    pack: fx_pack,
+                    cached: true,
+                }],
+                0,
+                0,
+                &mut sim,
+            );
+            assert!(s.test_starts.is_empty(), "{from:?}: held from the start");
+
+            (c.hidden, c.zone_scripts) = to;
+            s.set_cosmetics(c);
+            assert!(
+                s.test_starts.is_empty(),
+                "{from:?} -> {to:?}: the script never started"
+            );
+            assert!(!s.pack_host.is_running(id));
+            let want = if to.0 {
+                State::Held
+            } else {
+                State::ScriptsHeld
+            };
+            assert_eq!(s.pack_list.rows[0].state, want, "{from:?} -> {to:?}");
+
+            // And both allowing it again starts it, once.
+            (c.hidden, c.zone_scripts) = (false, ZoneScripts::All);
+            s.set_cosmetics(c);
+            assert_eq!(s.test_starts, vec![id.to_string()]);
+            assert!(s.pack_host.is_running(id));
+        }
+    }
+
+    /// A pack whose script "Zone scripts" holds back can still be turned
+    /// off in the Packs menu, which drops its art too, and turned on again,
+    /// back to art only; its script does not start.
+    #[test]
+    fn a_pack_with_its_script_held_can_be_switched_off_and_on() {
+        use crate::config::ZoneScripts;
+        use crate::game::pack_list::State;
+        use oss_session::SessionEvent;
+        let id = "example.arena-clock";
+        let (clock, clock_pack) = zone_pack("arena-clock", id, 1);
+        let mut s = super::Sandbox::for_test();
+        let mut c = s.cosmetics;
+        c.zone_scripts = ZoneScripts::Off;
+        s.set_cosmetics(c);
+        s.pack_list.listed(std::slice::from_ref(&clock));
+        let mut sim = Vec::new();
+        s.session_events(
+            vec![SessionEvent::PackReady {
+                listing: clock,
+                pack: clock_pack,
+                cached: true,
+            }],
+            0,
+            0,
+            &mut sim,
+        );
+        assert_eq!(s.pack_list.rows[0].state, State::ScriptsHeld);
+        s.pack_list.selected = 0;
+
+        let off = s
+            .pack_list
+            .toggle_selected()
+            .expect("a held pack switches off");
+        s.pack_choice(off);
+        assert_eq!(s.pack_list.rows[0].state, State::Off);
+        assert!(s.pack_list.is_off(id));
+        assert!(s.pack_list.prefs.off.contains(id), "saved");
+
+        assert_eq!(s.pack_list.toggle_selected(), None, "nothing to start");
+        assert_eq!(s.pack_list.rows[0].state, State::ScriptsHeld);
+        assert!(!s.pack_list.prefs.off.contains(id));
+        assert!(s.test_starts.is_empty());
     }
 
     /// "Zone scripts" holding back a zone's scripts says where to turn them
