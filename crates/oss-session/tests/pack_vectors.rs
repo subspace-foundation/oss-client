@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use oss_session::look::{self, Kind, Look, Setting, Value as LookValue};
 use oss_session::pack::{self, Manifest, PackError};
+use oss_session::pack_signature;
 use oss_session::stock_sheets::{self, Choice, StockSheetsDecl};
 use serde_json::{Value, json};
 
@@ -437,6 +438,109 @@ fn choice_json(c: &Choice) -> serde_json::Map<String, Value> {
     m.insert("source".into(), opt(&c.source));
     m.insert("path".into(), opt(&c.path));
     m
+}
+
+fn fixture(archive_file: &Value) -> Vec<u8> {
+    let name = archive_file.as_str().unwrap().rsplit('/').next().unwrap();
+    std::fs::read(dir().join("fixtures").join(name)).unwrap()
+}
+
+fn keys(v: &Value) -> Vec<[u8; 32]> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|k| pack_signature::parse_key(k.as_str().unwrap()).unwrap())
+        .collect()
+}
+
+#[test]
+fn signature_vectors() {
+    let all = cases("signature.json");
+    assert_eq!(all.len(), 17);
+    for c in all {
+        assert_eq!(c["op"], "verify_pack_signature", "{}", c["id"]);
+        let input = &c["input"];
+        let sha = pack::sha256(&fixture(&input["archive_file"]));
+        let text = input["signature"].as_str().unwrap();
+        let got = match pack_signature::verify_file(&sha, text.as_bytes(), &keys(&input["keys"])) {
+            Ok(key) => json!({ "valid": true, "key": pack::hex(&key) }),
+            Err(p) => json!({
+                "valid": false,
+                "code": p.code,
+                "where": null,
+                "message": p.message,
+            }),
+        };
+        assert_eq!(got, c["expect"]["ok"], "{}", c["id"]);
+    }
+}
+
+/// `signed` holds only with every condition the spec sets: a signature that
+/// verifies against the client's keys, for bytes the client hashed, whose
+/// manifest names the entry's pack and version.
+#[test]
+fn signed_needs_every_condition() {
+    let valid = cases("signature.json")
+        .into_iter()
+        .find(|c| c["id"] == "valid")
+        .unwrap();
+    let input = &valid["input"];
+    let bytes = fixture(&input["archive_file"]);
+    let pack = pack::validate_archive(&bytes, pack::API_VERSION, oss_proto::ext::PROTO).unwrap();
+    let (key, sig) =
+        pack_signature::parse_file(input["signature"].as_str().unwrap().as_bytes()).unwrap();
+    let trusted = keys(&input["keys"]);
+    let version: Vec<u16> = pack
+        .manifest
+        .version
+        .split('.')
+        .map(|n| n.parse().unwrap())
+        .collect();
+    let listing = oss_proto::ext::AckPack {
+        pack: oss_proto::ext::PackEntry {
+            id: pack.manifest.pack_id.clone(),
+            version: version.try_into().unwrap(),
+            sha256: pack::sha256(&bytes),
+        },
+        required: false,
+        pack_idx: 0,
+        signature: Some(oss_proto::ext::PackSignature { key, sig }),
+    };
+    assert!(pack_signature::signed(&listing, &pack, &trusted));
+
+    let with = |f: &dyn Fn(&mut oss_proto::ext::AckPack)| {
+        let mut l = listing.clone();
+        f(&mut l);
+        pack_signature::signed(&l, &pack, &trusted)
+    };
+    assert!(!with(&|l| l.signature = None), "unsigned");
+    assert!(
+        !with(&|l| l.pack.id = "example.other".into()),
+        "another pack's name"
+    );
+    assert!(!with(&|l| l.pack.version[2] += 1), "another version");
+    assert!(
+        !with(&|l| l.signature.as_mut().unwrap().sig[0] ^= 1),
+        "tampered signature"
+    );
+    assert!(
+        !with(&|l| l.pack.sha256[0] ^= 1),
+        "a hash the client did not compute"
+    );
+    assert!(
+        !pack_signature::signed(&listing, &pack, &[pack_signature::FOUNDATION_KEY]),
+        "a key the client does not trust"
+    );
+    assert!(
+        !pack_signature::signed(&listing, &pack, &[]),
+        "no trusted keys"
+    );
+    let mut loose = pack.clone();
+    loose.archive_sha256 = None;
+    assert!(
+        !pack_signature::signed(&listing, &loose, &trusted),
+        "no archive the client hashed"
+    );
 }
 
 #[test]
