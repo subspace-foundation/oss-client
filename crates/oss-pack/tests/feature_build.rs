@@ -1138,6 +1138,70 @@ fn signing_never_overwrites_the_key_or_the_archive() {
     assert_eq!(std::fs::read(dir.join("renamed.zip")).unwrap(), zip);
 }
 
+/// #584: every signing command refuses an `-o` that is the key file or the
+/// archive it signs, by the file and not its name, so a hard link to either
+/// is refused too. `feature build --key` refuses before it writes anything,
+/// the bundle included. Nothing refused is changed.
+#[test]
+fn no_signing_command_writes_over_the_key_or_the_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (_, zip) = signed_setup(dir);
+    let key = std::fs::read(dir.join("test.key")).unwrap();
+    let built = oss_pack(
+        dir,
+        &[
+            "feature",
+            "build",
+            "skin",
+            "--pack",
+            "hud",
+            "-o",
+            "skin.feature.zip",
+        ],
+    );
+    assert!(built.status.success(), "{built:?}");
+    let bundle = std::fs::read(dir.join("skin.feature.zip")).unwrap();
+    std::fs::hard_link(dir.join("test.key"), dir.join("key-link")).unwrap();
+    std::fs::hard_link(dir.join("renamed.zip"), dir.join("pack-link.zip")).unwrap();
+    std::fs::hard_link(dir.join("skin.feature.zip"), dir.join("bundle-link.zip")).unwrap();
+
+    let sign = |cmd: &str, archive: &str, out: &str| {
+        oss_pack(dir, &[cmd, "sign", archive, "--key", "test.key", "-o", out])
+    };
+    for out in ["test.key", "key-link", "renamed.zip", "pack-link.zip"] {
+        refused(&sign("pack", "renamed.zip", out), "Not written");
+    }
+    for out in [
+        "test.key",
+        "key-link",
+        "skin.feature.zip",
+        "bundle-link.zip",
+    ] {
+        refused(&sign("feature", "skin.feature.zip", out), "Not written");
+    }
+    for out in ["test.key", "key-link"] {
+        let o = oss_pack(
+            dir,
+            &[
+                "feature", "build", "skin", "--pack", "hud", "--key", "test.key", "-o", out,
+            ],
+        );
+        refused(&o, "Not written");
+        assert!(
+            !String::from_utf8_lossy(&o.stdout).contains("Wrote"),
+            "refused before the bundle is written: {o:?}"
+        );
+    }
+    assert_eq!(std::fs::read(dir.join("test.key")).unwrap(), key);
+    assert_eq!(std::fs::read(dir.join("renamed.zip")).unwrap(), zip);
+    assert_eq!(std::fs::read(dir.join("skin.feature.zip")).unwrap(), bundle);
+    assert!(
+        !feature_dir::sig_path(&dir.join("skin.feature.zip")).exists(),
+        "no signature beside a refused bundle"
+    );
+}
+
 #[test]
 fn feature_build_with_a_key_writes_the_pack_signature_too() {
     let tmp = tempfile::tempdir().unwrap();

@@ -12,6 +12,7 @@ in its cache, and a classic client never sees any of it.
 | `oss-pack new <template> <dir>` | Makes a new pack folder from a template |
 | `oss-pack validate <dir\|zip>` | Checks a pack exactly as the client checks it |
 | `oss-pack pack <dir>` | Fills in `[files]` in `manifest.toml` and writes the zip |
+| `oss-pack pack sign <zip>` / `pack verify <zip>` | Signs a pack's zip, or checks its signature |
 | `oss-pack run <dir\|zip>` | Runs the pack's script, offline or in a bot in a zone |
 | `oss-pack stubs <dir>` | Writes the API stubs an editor completes from (`new` does it too) |
 
@@ -285,6 +286,59 @@ error: my-pack/scripts/main.lua: scripts/main.lua does not match its hash in [fi
 
 A folder does not need `[files]` at all, so you can delete the table while you work, and
 `pack` puts it back. A new pack from `oss-pack new` starts without one.
+
+### Sign it
+
+A player can set the client's **Zone scripts** to "Signed only", so that only packs signed
+by a publisher they trust run their scripts ([Zone scripts and
+signatures](#zone-scripts-and-signatures)). A pack's signature is a small file beside its
+zip, `<pack_id>-<version>.pack.sig`. It signs the zip's SHA-256, so signing never changes
+the zip. A zone that holds the file can send it with the pack.
+
+Packs are signed with the same kind of key as feature bundles, made once with `oss-pack
+feature keygen` ([Making a feature bundle](feature-bundles.md#sign-it) says how to keep it
+safe):
+
+```bash
+oss-pack feature keygen ~/keys/my-pack.key       # once: prints the public key
+oss-pack pack sign my-pack-0.1.0.zip --key ~/keys/my-pack.key
+```
+
+```
+Signed: my-pack-0.1.0.pack.sig (key 060309c7a132027f37f003fd4d2874fbf4f0874ddf9d9f474cf452522d0d0ec7).
+```
+
+`pack sign` writes the signature beside the zip; `-o <file.pack.sig>` writes it somewhere
+else. It never writes over the key file or the zip it signs, nor a link to either:
+
+```
+error: keys/my-pack.key: Not written: that is keys/my-pack.key, and writing here would replace it.
+```
+
+`pack verify` checks a signature the way the client does, against the public keys you
+give it with `--trust` (64 hex digits each, as many as you like). It needs at least one:
+a signature is only worth the keys you chose to trust, never a key that came with the
+pack.
+
+```bash
+oss-pack pack verify my-pack-0.1.0.zip --trust 060309c7a132027f37f003fd4d2874fbf4f0874ddf9d9f474cf452522d0d0ec7
+```
+
+```
+  signed by 060309c7a132027f37f003fd4d2874fbf4f0874ddf9d9f474cf452522d0d0ec7, a trusted key
+```
+
+It reads `<pack_id>-<version>.pack.sig` beside the zip, or the file given with `--sig`.
+A signature that does not check is refused with the spec's code: `[untrusted_key]` for a
+key you did not trust, `[bad_signature]` for a signature that is not this zip's, and
+`[bad_signature_file]` for a file that is not a pack signature.
+
+`sign` and `verify` follow `pack`, so to pack a folder that is itself named `sign` or
+`verify`, write it as `./sign` or `./verify`: `oss-pack pack ./sign`.
+
+A feature bundle that holds a pack signs that pack too: `feature sign`, and `feature build
+--key`, write its `.pack.sig` beside the bundle's signature ([Making a feature
+bundle](feature-bundles.md#sign-it)).
 
 ## Kills and chat
 
@@ -820,8 +874,9 @@ travels"):
 - the archive is one the client hashed itself and found equal to the entry's hash;
 - the archive passed every check, and its manifest names the entry's pack id and version.
 
-To sign a pack, write `<pack_id>-<version>.pack.sig` beside the archive (pack-format,
-"Signature file"). A zone that holds the file may send it with the pack
+To sign a pack, write `<pack_id>-<version>.pack.sig` beside the archive with `oss-pack
+pack sign` ([Sign it](#sign-it); pack-format, "Signature file"). A zone that holds the
+file may send it with the pack
 (extension-packet, "Signed pack entries"). A zone that sends no signatures gets "Signed
 only" treated as "Off" for its packs.
 
