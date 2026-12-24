@@ -117,8 +117,10 @@ pub struct SheetPack<'a> {
 ///
 /// Personal packs and the HUD style come before zone packs; neither is a
 /// source here yet, and [`oss_session::stock_sheets::resolve`] takes them
-/// when they are. An image the client refuses under the image limits, or
-/// one that doesn't decode, replaces nothing, and the next source is drawn.
+/// when they are. An image the client refuses under the image limits
+/// replaces nothing, and the next source is drawn. One whose pixels don't
+/// decode is `sheet_size`, reported like any broken entry, and falls through
+/// too.
 /// A ship drawn from a replacement has no roll image: [`load_full`] draws
 /// it level.
 pub fn stock_overrides(
@@ -134,13 +136,15 @@ pub fn stock_overrides(
     let mut decoded: HashMap<(String, String), Image> = HashMap::new();
     let mut images: Vec<BTreeMap<String, Option<(u32, u32)>>> = Vec::new();
     for pack in zone_packs {
-        let sizes: BTreeMap<String, Option<(u32, u32)>> = pack
+        let mut sizes: BTreeMap<String, Option<(u32, u32)>> = pack
             .files
             .iter()
             .map(|(path, data)| (path.clone(), oss_session::pack::image_size(data)))
             .collect();
         // The images the entries name, in key order, checked and decoded
-        // against the pack's budget; the ones that fail aren't decoded.
+        // against the pack's budget. One whose pixels don't decode is not an
+        // image that decodes (`sheet_size`, reported); one over the limits
+        // is refused (falls through, not reported).
         let mut held = 0;
         if let StockSheetsDecl::Table(t) = pack.decl {
             for (sheet, path) in t.iter().filter_map(|(k, v)| Some((k, v.as_ref()?))) {
@@ -160,7 +164,10 @@ pub fn stock_overrides(
                             img.key_black_transparent();
                             decoded.insert(key, img);
                         }
-                        Err(e) => log::warn!("pack {}: {path}: {e}", pack.pack_id),
+                        Err(e) => {
+                            log::warn!("pack {}: {path}: {e}", pack.pack_id);
+                            sizes.insert(path.clone(), None);
+                        }
                     },
                     Err(why) => log::warn!("pack {}: {path} not loaded: {why}", pack.pack_id),
                 }
@@ -904,7 +911,11 @@ mod tests {
             .iter()
             .map(|i| (i.sheet.as_deref(), i.code))
             .collect();
-        assert_eq!(codes, [(Some("flag"), "sheet_size")]);
+        assert_eq!(
+            codes,
+            [(Some("bombs"), "sheet_size"), (Some("flag"), "sheet_size")],
+            "an image whose pixels don't decode is sheet_size, like a wrong size"
+        );
     }
 
     #[test]

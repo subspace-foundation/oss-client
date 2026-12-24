@@ -296,9 +296,9 @@ pub struct Sandbox {
     /// The packs the last atlas rebuild was asked to take stock sheets from
     /// (see [`PackList::sheet_packs`]): ids and content hashes, in order.
     sheets_wanted: Vec<(String, [u8; 32])>,
-    /// Set when `sheets_wanted` changed: the next rebuild tells the player
-    /// which entries are ignored, once.
-    sheets_report: bool,
+    /// The ignored stock sheet entries already named to the player: pack,
+    /// content hash, sheet and code. Each is named once.
+    sheets_reported: std::collections::HashSet<(String, [u8; 32], Option<String>, &'static str)>,
     /// The world's view in game pixels as last drawn, after the view cap: what
     /// the radar's view box outlines.
     pub(super) world_view: (f32, f32),
@@ -763,7 +763,7 @@ impl Sandbox {
             lit_by: None,
             lit_wanted: None,
             sheets_wanted: Vec::new(),
-            sheets_report: false,
+            sheets_reported: std::collections::HashSet::new(),
             world_view: (0.0, 0.0),
             crowned: Default::default(),
             crown_deadline: None,
@@ -3138,11 +3138,8 @@ impl Sandbox {
     /// any other failure the current art stays.
     fn rebuild_art(&mut self, r: &mut Renderer) {
         let (overrides, ignored) = self.sheet_overrides();
-        if std::mem::take(&mut self.sheets_report) {
-            for i in ignored {
-                log::warn!("pack {}: {} ({})", i.source, i.message, i.code);
-                self.message(sheet_notice(&i), color::YELLOW);
-            }
+        for line in self.sheet_notices(&ignored) {
+            self.message(line, color::YELLOW);
         }
         let mut built = art::load_full(
             &self.asset_dirs,
@@ -3202,10 +3199,42 @@ impl Sandbox {
         art::stock_overrides(&self.lvz.art_overrides, &packs)
     }
 
+    /// The chat lines for the ignored entries not named to the player yet:
+    /// one each, up to [`MAX_SHEET_NOTICES`], then one that counts the rest.
+    /// Every new one is logged.
+    fn sheet_notices(&mut self, ignored: &[oss_session::stock_sheets::Ignored]) -> Vec<String> {
+        let mut fresh = Vec::new();
+        for i in ignored {
+            let hash = self
+                .packs
+                .iter()
+                .find(|p| p.manifest.pack_id == i.source)
+                .map_or([0; 32], |p| p.content_hash);
+            if self
+                .sheets_reported
+                .insert((i.source.clone(), hash, i.sheet.clone(), i.code))
+            {
+                log::warn!("pack {}: {} ({})", i.source, i.message, i.code);
+                fresh.push(i);
+            }
+        }
+        let mut lines: Vec<String> = fresh
+            .iter()
+            .take(MAX_SHEET_NOTICES)
+            .map(|i| sheet_notice(i))
+            .collect();
+        if fresh.len() > MAX_SHEET_NOTICES {
+            lines.push(format!(
+                "...and {} more ignored stock_sheets entries (the log has them all).",
+                fresh.len() - MAX_SHEET_NOTICES
+            ));
+        }
+        lines
+    }
+
     /// Notes which packs stock sheets come from now (packs starting or
     /// stopping, "Show cosmetics" included). True when that changed since
-    /// the last call: the atlas needs rebuilding, and the next rebuild tells
-    /// the player which entries are ignored.
+    /// the last call: the atlas needs rebuilding.
     fn note_sheet_packs(&mut self) -> bool {
         let now: Vec<(String, [u8; 32])> = self
             .pack_list
@@ -3217,7 +3246,6 @@ impl Sandbox {
             return false;
         }
         self.sheets_wanted = now;
-        self.sheets_report = true;
         true
     }
 
@@ -4700,15 +4728,28 @@ fn draw_link_prompt(c: &Canvas, r: &mut Renderer, url: &str) {
     );
 }
 
-/// How many characters wide the chat area is: the view minus the radar beside it,
-/// as Continuum lays it out (nullspace keeps `surface_dim.x - radar_size` clear).
+/// Most chat lines one rebuild spends on ignored stock sheet entries; the
+/// rest are counted in one more line, and the log has them all.
+const MAX_SHEET_NOTICES: usize = 4;
+
+/// Longest chat line about an ignored entry, in characters: a key or path in
+/// a pack's manifest can be any length.
+const MAX_SHEET_NOTICE_CHARS: usize = 120;
+
 /// The chat line that tells the player a pack's stock sheet entry is
 /// ignored: the pack, and the spec's message, with its `×` written `x`,
-/// which the chat font has.
+/// which the chat font has, cut to [`MAX_SHEET_NOTICE_CHARS`].
 fn sheet_notice(i: &oss_session::stock_sheets::Ignored) -> String {
-    format!("Pack {}: {}", i.source, i.message.replace('×', "x"))
+    let line = format!("Pack {}: {}", i.source, i.message.replace('×', "x"));
+    if line.chars().count() <= MAX_SHEET_NOTICE_CHARS {
+        return line;
+    }
+    let cut: String = line.chars().take(MAX_SHEET_NOTICE_CHARS - 3).collect();
+    format!("{cut}...")
 }
 
+/// How many characters wide the chat area is: the view minus the radar beside it,
+/// as Continuum lays it out (nullspace keeps `surface_dim.x - radar_size` clear).
 /// The log's width in characters: it stops short of the radar, as in
 /// Continuum, and takes the whole width while Esc+F4 has the radar off.
 fn chat_width(c: &Canvas, radar: bool) -> usize {
@@ -5099,13 +5140,11 @@ mod tests {
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
     }
 
-    /// Changing "Show cosmetics" re-reads every player's banner from what the
-    /// zone sent, so a pack banner shows or hides at once; setting the same
-    /// value again changes nothing.
     /// A zone pack's stock sheets (here a `--pack`, which runs like one)
     /// replace the stock ones, and the LVZ's; a cosmetic pack's go away while
     /// "Show cosmetics" is off and come back when it is on; a wrong-size
-    /// entry is ignored, and named to the player once.
+    /// entry is ignored, and named to the player once, however often the
+    /// packs change.
     #[test]
     fn zone_pack_stock_sheets_follow_show_cosmetics() {
         use oss_session::stock_sheets::StockSheetsDecl;
@@ -5156,10 +5195,10 @@ mod tests {
             .collect();
         assert_eq!(named, [(Some("wall"), "sheet_size")]);
         assert_eq!(
-            super::sheet_notice(&ignored[0]),
-            "Pack foundation.name-fx: stock_sheets.wall must be a 160x32 image."
+            s.sheet_notices(&ignored),
+            ["Pack foundation.name-fx: stock_sheets.wall must be a 160x32 image."]
         );
-        assert!(s.sheets_report, "the next rebuild names it");
+        assert!(s.sheet_notices(&ignored).is_empty(), "named once");
 
         let mut c = s.cosmetics;
         c.hidden = true;
@@ -5174,12 +5213,46 @@ mod tests {
         c.hidden = false;
         s.set_cosmetics(c);
         assert!(s.note_sheet_packs(), "running again");
-        assert_eq!(
-            s.sheet_overrides().0["bombs"].pixel(0, 0).unwrap(),
-            [200, 0, 0, 255]
+        let (sheets, ignored) = s.sheet_overrides();
+        assert_eq!(sheets["bombs"].pixel(0, 0).unwrap(), [200, 0, 0, 255]);
+        assert!(
+            s.sheet_notices(&ignored).is_empty(),
+            "not named again after the toggle"
         );
     }
 
+    /// A manifest full of broken entries names a few in chat and counts the
+    /// rest, and a long key is cut short.
+    #[test]
+    fn ignored_entries_cannot_flood_chat() {
+        use oss_session::stock_sheets::Ignored;
+        let mut s = super::Sandbox::for_test();
+        let long = "k".repeat(300);
+        let ignored: Vec<Ignored> = (0..10)
+            .map(|n| Ignored {
+                source: "zone.junk".into(),
+                sheet: Some(format!("{long}{n}")),
+                code: "sheet_unknown",
+                message: format!("stock_sheets.{long}{n} is not a stock sheet."),
+            })
+            .collect();
+        let lines = s.sheet_notices(&ignored);
+        assert_eq!(lines.len(), super::MAX_SHEET_NOTICES + 1);
+        assert!(
+            lines[..super::MAX_SHEET_NOTICES]
+                .iter()
+                .all(|l| l.chars().count() == super::MAX_SHEET_NOTICE_CHARS && l.ends_with("..."))
+        );
+        assert_eq!(
+            lines[super::MAX_SHEET_NOTICES],
+            "...and 6 more ignored stock_sheets entries (the log has them all)."
+        );
+        assert!(s.sheet_notices(&ignored).is_empty());
+    }
+
+    /// Changing "Show cosmetics" re-reads every player's banner from what the
+    /// zone sent, so a pack banner shows or hides at once; setting the same
+    /// value again changes nothing.
     #[test]
     fn show_cosmetics_refreshes_every_banner() {
         let mut s = super::Sandbox::for_test();
