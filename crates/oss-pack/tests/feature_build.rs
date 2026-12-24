@@ -1253,6 +1253,52 @@ fn no_signing_command_writes_over_the_key_or_the_archive() {
     assert_eq!(std::fs::read(dir.join("renamed.zip")).unwrap(), zip);
 }
 
+/// #594: without a key too, `feature build` never writes the bundle over
+/// the pack zip given with --pack, nor a hard link to it, and writes
+/// nothing when it refuses; building over an earlier bundle still works.
+#[test]
+fn an_unsigned_build_never_writes_over_the_pack_zip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (_, zip) = signed_setup(dir);
+    std::fs::hard_link(dir.join("renamed.zip"), dir.join("pack-link.zip")).unwrap();
+    let toml = std::fs::read(dir.join("skin/feature.toml")).unwrap();
+    let build = |out: &str| {
+        oss_pack(
+            dir,
+            &[
+                "feature",
+                "build",
+                "skin",
+                "--pack",
+                "renamed.zip",
+                "-o",
+                out,
+            ],
+        )
+    };
+    for out in ["renamed.zip", "./renamed.zip", "pack-link.zip"] {
+        let o = build(out);
+        refused(&o, "Not written");
+        assert!(
+            !String::from_utf8_lossy(&o.stdout).contains("Wrote"),
+            "refused before the bundle is written: {o:?}"
+        );
+    }
+    assert_eq!(std::fs::read(dir.join("renamed.zip")).unwrap(), zip);
+    assert_eq!(
+        std::fs::read(dir.join("skin/feature.toml")).unwrap(),
+        toml,
+        "feature.toml is not filled in by a refused build"
+    );
+
+    for _ in 0..2 {
+        let o = build("skin.feature.zip");
+        assert!(o.status.success(), "a build, then a rebuild over it: {o:?}");
+    }
+    assert_eq!(std::fs::read(dir.join("renamed.zip")).unwrap(), zip);
+}
+
 #[test]
 fn feature_build_with_a_key_writes_the_pack_signature_too() {
     let tmp = tempfile::tempdir().unwrap();

@@ -731,17 +731,16 @@ fn feature_build(args: &[String]) -> Result<ExitCode, Usage> {
     };
     let out =
         oss_pack::feature_dir::output_path(flag(&["-o", "--output"]).as_deref(), &built.bundle);
-    // Signing: neither the bundle nor its signatures may land on the key
-    // file or on a pack zip given with --pack, nor on each other. Checked
-    // before anything is written, the bundle included. Writing over an
-    // earlier build of the same bundle is a rebuild, and allowed.
+    // The bundle may not land on a pack zip given with --pack; signing, it
+    // and its signatures may not land on the key file either, nor on each
+    // other. Checked before anything is written, the bundle included.
+    // Writing over an earlier build of the same bundle is a rebuild, and
+    // allowed.
+    let mut keep: Vec<PathBuf> = pack.iter().filter(|p| p.is_file()).cloned().collect();
+    let mut outs = vec![out.clone()];
     if secret.is_some() {
-        let mut keep: Vec<PathBuf> = key_file(&flags).into_iter().collect();
-        if let Some(p) = pack.as_ref().filter(|p| p.is_file()) {
-            keep.push(p.clone());
-        }
+        keep.extend(key_file(&flags));
         let sig = oss_pack::feature_dir::sig_path(&out);
-        let mut outs = vec![out.clone(), sig.clone()];
         if let Some(pack) = &built.bundle.pack {
             match pack_sig_path(&pack.path, &sig) {
                 Ok(path) => outs.push(path),
@@ -751,22 +750,23 @@ fn feature_build(args: &[String]) -> Result<ExitCode, Usage> {
                 }
             }
         }
-        for o in &outs {
-            if let Err(c) = refuse_clobber(o, &keep) {
-                return Ok(c);
-            }
+        outs.insert(1, sig);
+    }
+    for o in &outs {
+        if let Err(c) = refuse_clobber(o, &keep) {
+            return Ok(c);
         }
-        for (i, a) in outs.iter().enumerate() {
-            if let Some(b) = outs[i + 1..].iter().find(|b| same_path(a, b)) {
-                return Ok(fail(&Problem {
-                    file: a.display().to_string(),
-                    message: format!(
-                        "Not written: {} goes there too, and one would replace the other.",
-                        b.display()
-                    ),
-                    hint: Some("Give -o a different file.".into()),
-                }));
-            }
+    }
+    for (i, a) in outs.iter().enumerate() {
+        if let Some(b) = outs[i + 1..].iter().find(|b| same_path(a, b)) {
+            return Ok(fail(&Problem {
+                file: a.display().to_string(),
+                message: format!(
+                    "Not written: {} goes there too, and one would replace the other.",
+                    b.display()
+                ),
+                hint: Some("Give -o a different file.".into()),
+            }));
         }
     }
     if built.feature_toml_changed {
