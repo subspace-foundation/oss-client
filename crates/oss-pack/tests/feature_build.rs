@@ -946,3 +946,58 @@ fn a_settings_problem_comes_before_not_text() {
         "{b}"
     );
 }
+
+#[test]
+fn signing_a_bundle_also_signs_the_exact_pack_archive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let (_, hud) = folders(dir);
+    let feat = dir.join("skin");
+    write(&feat, "feature.toml", PACK_ONLY);
+    let built = feature_dir::build(&feat, Some(&hud)).unwrap();
+    let embedded = built.bundle.pack.as_ref().unwrap();
+    std::fs::write(dir.join("skin.feature.zip"), &built.zip).unwrap();
+    std::fs::write(dir.join("renamed.zip"), &built.bundle.files[&embedded.path]).unwrap();
+    let secret = sign::new_secret().unwrap();
+    let public = sign::write_secret(&dir.join("test.key"), &secret).unwrap();
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_oss-pack"))
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let name = "example.round-hud-0.1.0.pack.sig";
+    let stdout = run(&["feature", "sign", "skin.feature.zip", "--key", "test.key"]);
+    assert!(stdout.lines().any(|line| line.starts_with("Signed:")
+        && line.contains("skin.feature.sig")
+        && line.contains(name)));
+    let bundle_sig = std::fs::read(dir.join("skin.feature.sig")).unwrap();
+    assert_eq!(
+        sign::verify(&pack::sha256(&built.zip), &bundle_sig, &[public]),
+        Ok(public)
+    );
+    let sig = std::fs::read(dir.join(name)).unwrap();
+    std::fs::remove_file(dir.join(name)).unwrap();
+    run(&["pack", "sign", "renamed.zip", "--key", "test.key"]);
+    assert_eq!(std::fs::read(dir.join(name)).unwrap(), sig);
+    run(&[
+        "pack",
+        "verify",
+        "renamed.zip",
+        "--trust",
+        &pack::hex(&public),
+    ]);
+    run(&[
+        "pack",
+        "sign",
+        "renamed.zip",
+        "--key",
+        "test.key",
+        "-o",
+        "custom.pack.sig",
+    ]);
+    assert_eq!(std::fs::read(dir.join("custom.pack.sig")).unwrap(), sig);
+}
