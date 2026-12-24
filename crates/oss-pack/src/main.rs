@@ -257,7 +257,9 @@ sign    Writes the detached signature <id>-<version>.feature.sig beside the
         signing never changes the bundle. Zones install only bundles signed
         by a key in their [Features] Keys. A bundle with a pack also gets
         the pack's own signature, <pack_id>-<version>.pack.sig, beside the
-        bundle's (the same key, over the pack archive's SHA-256).
+        bundle's (the same key, over the pack archive's SHA-256). A bundle
+        that carries its pack's signature gets that file beside it instead,
+        byte for byte, never one by this key (none if it does not verify).
 
 keygen  Makes a new secret key in <file>, readable only by you (it never
         replaces a file), and prints its public key: the one zones trust.
@@ -688,6 +690,7 @@ fn sign_to(
     refuse_clobber(out, keep)?;
     let sig = oss_pack::sign::sign(&bundle.archive_sha256, secret);
     let mut names = out.display().to_string();
+    let mut carried = None;
     if let Some(pack) = &bundle.pack {
         let path = pack_sig_path(&pack.path, out).map_err(|e| {
             eprintln!("error: {e}");
@@ -697,16 +700,44 @@ fn sign_to(
             eprintln!("error: the bundle and pack signatures need different paths");
             return Err(ExitCode::FAILURE);
         }
-        refuse_clobber(&path, keep)?;
-        let pack_sig = oss_pack::sign::sign_pack(&pack.archive_sha256, secret);
-        write_or_fail(&path, pack_sig.as_bytes(), "the pack signature")?;
-        names.push_str(&format!(" and {}", path.display()));
+        // A bundle that carries its pack's signature (feature-bundle 0.13.0)
+        // keeps that signer's file: beside it goes the same file, byte for
+        // byte, never one signed with this key, so a signer's .pack.sig given
+        // to --pack-sig is never written over with another.
+        match bundle.pack_signature() {
+            oss_pack::feature::PackSignature::None => {
+                refuse_clobber(&path, keep)?;
+                let pack_sig = oss_pack::sign::sign_pack(&pack.archive_sha256, secret);
+                write_or_fail(&path, pack_sig.as_bytes(), "the pack signature")?;
+                names.push_str(&format!(" and {}", path.display()));
+            }
+            oss_pack::feature::PackSignature::Verified { text, key } => {
+                if std::fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+                    refuse_clobber(&path, keep)?;
+                    write_or_fail(&path, text.as_bytes(), "the pack signature")?;
+                }
+                carried = Some(format!(
+                    "Beside it: {}, the pack signature the bundle carries (key {}).",
+                    path.display(),
+                    oss_session::pack::hex(&key)
+                ));
+            }
+            oss_pack::feature::PackSignature::Fails(bad) => {
+                carried = Some(format!(
+                    "No pack signature written: the one the bundle carries does not verify ({} [{}]).",
+                    bad.message, bad.code
+                ));
+            }
+        }
     }
     write_or_fail(out, sig.as_bytes(), "the signature")?;
     println!(
         "Signed: {names} (key {}).",
         oss_session::pack::hex(&oss_pack::sign::public_key(secret))
     );
+    if let Some(c) = carried {
+        println!("{c}");
+    }
     Ok(())
 }
 

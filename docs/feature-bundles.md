@@ -152,7 +152,11 @@ someone other than the bundle's: the signature is the pack's, whoever signs the 
 Without `--pack-sig` the bundle is exactly what it was before.
 
 Since the bundle's signature covers the whole bundle, sign it after building, or build
-with `--key`. `feature check` shows a carried signature and whether it verifies; one that
+with `--key`. Signing a bundle that carries its pack's signature writes beside it the
+bundle's `.feature.sig` and, as its `.pack.sig`, the carried file again, byte for byte:
+never a pack signature made with your key. So the pack signer's file you gave to
+`--pack-sig` is never written over, even with `-o` beside it. If the carried signature does
+not verify, no `.pack.sig` is written beside the bundle, and the command says why. `feature check` shows a carried signature and whether it verifies; one that
 fails never makes the bundle invalid (a zone installs the pack as unsigned). To check it
 against the keys you trust, as a client does:
 

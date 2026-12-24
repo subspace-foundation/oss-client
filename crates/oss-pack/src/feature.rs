@@ -1395,7 +1395,9 @@ fn limit_for(p: &str, at: Place) -> Option<(&'static str, u64)> {
     if at == Place::Server && p.ends_with(".lua") {
         return Some(("script_too_large", 262_144));
     }
-    if at == Place::Pack {
+    // the pack's archive; a pack signature file is never read by checking
+    // (feature-bundle 0.13.0), so no limit of its own
+    if at == Place::Pack && !is_pack_sig(p) {
         return Some(("file_too_large", 4 * MIB));
     }
     if [

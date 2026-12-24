@@ -57,11 +57,6 @@ pub fn parse_file(text: &[u8]) -> Result<([u8; 32], [u8; 64]), Bad> {
     BUNDLE.parse(text)
 }
 
-/// The key and signature a pack signature file holds.
-pub fn parse_pack_file(text: &[u8]) -> Result<([u8; 32], [u8; 64]), Bad> {
-    PACK.parse(text)
-}
-
 /// A pack signature checked as a zone checks the one a feature bundle carries
 /// (feature-bundle 0.13.0, "The pack's signature"): against the pack archive's
 /// SHA-256, with the key the file names as the one trusted key. It shows the
