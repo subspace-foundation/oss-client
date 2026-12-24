@@ -99,10 +99,9 @@ given `--key`.
 A bundle that holds a pack signs that pack as well. `feature sign`, and `feature build`
 given `--key`, also write `<pack_id>-<version>.pack.sig` beside the bundle's signature
 (here `example.round-hud-0.1.0.pack.sig`): the signature of the exact pack zip inside the
-bundle, for a client whose "Zone scripts" setting runs only signed packs. Publish it with
-the bundle and its `.feature.sig`. A zone does not read it from beside the bundle: it reads
-a pack's signature from beside the pack's archive, `pack/<pack_id>-<version>.pack.sig`, so
-the zone's operator puts the file there, next to the pack archive the bundle installs.
+bundle, for a client whose "Zone scripts" setting runs only signed packs. A zone does not
+read it from beside the bundle, so to have zones send it to clients, build the bundle again
+with the file inside it ([Carry the pack's signature](#carry-the-packs-signature)).
 `oss-pack pack sign` signs a pack's zip on its own ([Making a pack](packs.md#sign-it)).
 
 Neither command writes over the key file or the archive it signs, nor a link to either:
@@ -126,3 +125,40 @@ oss-pack feature build round-mode --pack round-hud --key-env FEATURE_SIGNING_KEY
 **Never commit a secret key.** A key in a repository is a key anyone can sign with, and the
 only way to stop trusting it is for every zone to remove it, which also refuses everything
 it ever signed.
+
+### Carry the pack's signature
+
+A bundle can carry its pack's signature: the pack's own `.pack.sig` file, unchanged, at
+`pack/<pack_id>-<version>.pack.sig` beside the pack's zip (feature-bundle 0.13.0). The
+signature then goes wherever the bundle goes, and a zone that installs the bundle checks it
+and keeps it beside the pack, to send to clients with the pack. Sign the pack's zip first,
+then build with `--pack-sig`:
+
+```bash
+oss-pack pack sign example.round-hud-0.1.0.zip --key ~/keys/round-hud.key
+oss-pack feature build round-mode --pack example.round-hud-0.1.0.zip \
+    --pack-sig example.round-hud-0.1.0.pack.sig
+```
+
+```
+  pack signature pack/example.round-hud-0.1.0.pack.sig, by key 060309c7…0ec7 (it verifies; trusting that key is the client's choice)
+```
+
+`--pack-sig` needs `--pack`, and the zip must be the one the signature signs: `build`
+checks it against that zip with the key it names, as a zone does, and writes nothing if it
+fails (`[bad_signature]` for another zip's signature, `[bad_signature_file]` for a file that
+is not a pack signature, a bundle's `.feature.sig` included). The pack's signer may be
+someone other than the bundle's: the signature is the pack's, whoever signs the bundle.
+Without `--pack-sig` the bundle is exactly what it was before.
+
+Since the bundle's signature covers the whole bundle, sign it after building, or build
+with `--key`. `feature check` shows a carried signature and whether it verifies; one that
+fails never makes the bundle invalid (a zone installs the pack as unsigned). To check it
+against the keys you trust, as a client does:
+
+```bash
+oss-pack pack verify example.round-mode-0.1.0.feature.zip --trust <public key>
+```
+
+A `.pack.sig` in `pack/` with any other name, or in a bundle with no pack, is refused
+(`[pack_signature_undeclared]`), and any other `.sig` file there is `[file_type]`.

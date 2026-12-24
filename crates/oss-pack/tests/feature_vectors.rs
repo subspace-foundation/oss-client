@@ -305,6 +305,50 @@ fn signature_vectors() {
     }
 }
 
+/// The cases oss-pack can't run yet, with why: each names the issue that
+/// adds what it needs.
+const NOT_YET: &[(&str, &str)] = &[(
+    "order-graphics",
+    "needs feature-bundle 0.12.0's graphics/ folder (oss-client#598)",
+)];
+
+/// feature-bundle 0.13.0: the pack's signature carried in the bundle,
+/// `pack/<pack_id>-<version>.pack.sig`. `check_feature` accepts it without
+/// reading it and refuses any other; `pack_signature` is what a zone that
+/// installs the bundle keeps.
+#[test]
+fn pack_signature_vectors() {
+    let all = cases("pack-signature.json");
+    assert!(all.len() >= 25, "pack-signature.json: {} cases", all.len());
+    let mut ran = 0;
+    for c in all {
+        let id = c["id"].as_str().unwrap();
+        if NOT_YET.iter().any(|(n, _)| *n == id) {
+            continue;
+        }
+        let got = match c["op"].as_str().unwrap() {
+            "check_feature" => check_json(&c),
+            "pack_signature" => {
+                let b =
+                    feature::check(&fixture(&c["input"])).expect("a bundle that passes checking");
+                match b.pack_signature() {
+                    feature::PackSignature::None => json!({ "signature": null, "problem": null }),
+                    feature::PackSignature::Verified { text, .. } => {
+                        json!({ "signature": text, "problem": null })
+                    }
+                    feature::PackSignature::Fails(bad) => {
+                        json!({ "signature": null, "problem": bad.code })
+                    }
+                }
+            }
+            op => panic!("{id}: unknown op {op}"),
+        };
+        assert_eq!(got, expected(&c), "{id}");
+        ran += 1;
+    }
+    assert_eq!(ran, 24, "every case but the ones NOT_YET names");
+}
+
 /// feature-bundle 0.9.0: NPC packs (`kind = "npcs"`, `[uses] banners`, the
 /// NPC files and `check_npc_pack`), mode bundles that require them, and their
 /// `arena/` files.
