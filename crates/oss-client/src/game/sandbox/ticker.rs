@@ -9,8 +9,7 @@
 
 use super::Sandbox;
 use crate::game::input::Bindings;
-use crate::game::view::{Canvas, color};
-use crate::gfx::Renderer;
+use crate::game::view::{Canvas, Quads, color};
 
 /// The tips, one a line; `#` lines are notes.
 const TIPS: &str = include_str!("help/tips.txt");
@@ -105,7 +104,7 @@ impl Sandbox {
     pub(super) fn draw_ticker(
         &mut self,
         c: &Canvas,
-        r: &mut Renderer,
+        r: &mut dyn Quads,
         left: f32,
         y: f32,
         cols: usize,

@@ -15,7 +15,7 @@ use oss_formats::{Clv1Reference, Lvz as LvzFile, ObjectLayout, ObjectSection};
 use oss_proto::objects::{layer, mode};
 use oss_session::{ObjectChange, object_change};
 
-use super::view::Canvas;
+use super::view::{Canvas, Quads};
 use crate::gfx::{Region, Renderer, TextureId};
 
 /// Largest image side we upload (GPU texture limits are at least this).
@@ -548,11 +548,29 @@ impl Lvz {
         layer: u8,
         c: &Canvas,
         ui: &Canvas,
-        r: &mut Renderer,
+        r: &mut dyn Quads,
         clock: f32,
         refs: &ScreenRefs,
     ) {
-        for o in self.shown().filter(|o| o.layer == layer) {
+        self.draw_only(layer, Objects::All, c, ui, r, clock, refs);
+    }
+
+    /// [`Lvz::draw`], of only the objects `which` names.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_only(
+        &self,
+        layer: u8,
+        which: Objects,
+        c: &Canvas,
+        ui: &Canvas,
+        r: &mut dyn Quads,
+        clock: f32,
+        refs: &ScreenRefs,
+    ) {
+        for o in self
+            .shown()
+            .filter(|o| o.layer == layer && which.takes(o.map))
+        {
             let Some(img) = self.images.get(o.image) else {
                 continue;
             };
@@ -584,6 +602,26 @@ impl Lvz {
                     [1.0; 4],
                 );
             }
+        }
+    }
+}
+
+/// Which of a layer's objects to draw: all of them, or only those placed
+/// on the map or only those placed on the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Objects {
+    All,
+    Map,
+    Screen,
+}
+
+impl Objects {
+    /// Whether an object on the map (`map`) or on the screen is drawn.
+    pub fn takes(self, map: bool) -> bool {
+        match self {
+            Objects::All => true,
+            Objects::Map => map,
+            Objects::Screen => !map,
         }
     }
 }

@@ -30,13 +30,13 @@ use super::chat::{self, ChatContext, ChatLog, ChatPlayer, Line, Message};
 use super::flags::{Flags, Toucher};
 use super::hud::{self, RadarCache};
 use super::input::{Action, InputState, PadButton, Stroke};
-use super::lvz::{Lvz, ScreenRefs};
+use super::lvz::{Lvz, Objects, ScreenRefs};
 use super::online::Online;
 use super::pack_list::PackList;
 use super::packs::{self, Packs};
 use super::start_spots::Rect;
 use super::statbox::{self, StatBox};
-use super::view::{self, Canvas, color};
+use super::view::{self, Canvas, Quads, color};
 use crate::audio::Audio;
 use crate::gfx::{Renderer, StarParams, TextureId};
 use scripts::LOCAL_PACK_IDX;
@@ -128,7 +128,7 @@ pub struct Sandbox {
     pub(super) map_revision: u64,
     /// Online: the server moved us to another arena and its map hasn't arrived yet.
     arena_change: bool,
-    statbox: StatBox,
+    pub(super) statbox: StatBox,
     /// The player moved the statbox's selection; the next layout gives it
     /// to the packs as theirs.
     statbox_moved: bool,
@@ -142,6 +142,9 @@ pub struct Sandbox {
     /// The stat box's own rect as last drawn, `(x, y, w, h)`, before any
     /// move: its classic HUD slot. `None` while it is closed.
     pub(super) statbox_rect: Option<(f32, f32, f32, f32)>,
+    /// The player list as this frame lays it out, before anything is drawn
+    /// (see [`Sandbox::lay_out_frame`]); `None` while it is closed.
+    statbox_layout: Option<statbox::Layout>,
     /// Where each HUD part is this frame (see [`hud::Layout`]).
     pub(super) hud_layout: hud::Layout,
     pub(super) lvz: Lvz,
@@ -693,6 +696,7 @@ impl Sandbox {
             statbox_pick: None,
             statbox_corner: (0.0, 0.0),
             statbox_rect: None,
+            statbox_layout: None,
             hud_layout: hud::Layout::default(),
             lvz: Lvz::default(),
             packs: Vec::new(),
@@ -1445,7 +1449,7 @@ impl Sandbox {
     /// The client's box under each shown pack panel with `frame = "box"`,
     /// beneath what the pack draws there: the background and border of its
     /// other boxes, the border 2 inside the panel's rect.
-    fn draw_panel_frames(&self, c: &Canvas, r: &mut Renderer) {
+    fn draw_panel_frames(&self, c: &Canvas, r: &mut dyn Quads) {
         let Some(resolved) = &self.hud_layout.resolved else {
             return;
         };
@@ -1463,7 +1467,7 @@ impl Sandbox {
 
     /// The kill notice in the middle of the screen, while it lasts: above
     /// the ship, clear of it.
-    fn draw_centre_note(&mut self, c: &Canvas, r: &mut Renderer) {
+    fn draw_centre_note(&mut self, c: &Canvas, r: &mut dyn Quads) {
         match &self.centre_note {
             Some((text, colour, until)) if self.clock < *until => {
                 if self.hud_layout.drawn(Slot::CentreNote) {
@@ -4193,8 +4197,7 @@ impl Sandbox {
         );
         ui.tints = tints;
         self.radar_line = hud::radar_text(ui.cam.0, ui.cam.1);
-        let (classic, chat_top) = self.classic_hud(&ui);
-        self.lay_out_hud(classic);
+        let chat_top = self.lay_out_frame(&ui);
         self.screen_refs = hud::screen_refs(
             &ui,
             self.statbox_corner,
@@ -4220,17 +4223,7 @@ impl Sandbox {
         }
         c.draw_bars(r, &world);
         self.draw_packs(oss_sandbox::Layer::World, &c, &ui, r);
-        hud::draw_boxes(self, &ui, r);
-        hud::draw(self, &ui, r);
-        self.draw_panel_frames(&ui, r);
-        self.draw_packs(oss_sandbox::Layer::Hud, &c, &ui, r);
-        let (clock, refs) = (self.clock, self.screen_refs);
-        self.lvz.draw(layer::AFTER_GAUGES, &c, &ui, r, clock, &refs);
-        self.draw_statbox(&ui, r);
-        self.draw_log(&ui, r);
-        self.draw_centre_note(&ui, r);
-        self.lvz.draw(layer::AFTER_CHAT, &c, &ui, r, clock, &refs);
-        self.lvz.draw(layer::TOP_MOST, &c, &ui, r, clock, &refs);
+        self.draw_interface(&c, &ui, r);
         self.draw_arena_list(&ui, r);
         if self.menu {
             self.draw_menu(&ui, r);
@@ -4255,6 +4248,49 @@ impl Sandbox {
             camera: [cam.0, cam.1],
             scale: c.scale,
         }
+    }
+
+    /// Lays out what the interface is drawn from this frame, before anything
+    /// is drawn: the player list first, then the HUD's slots from the list's
+    /// box as it is now, so a list that has just opened, or changed view,
+    /// is laid out with the rest, and the boxes are drawn round the parts
+    /// where they are this frame. Returns the top of the chat log.
+    pub(super) fn lay_out_frame(&mut self, ui: &Canvas) -> f32 {
+        self.lay_out_statbox(ui);
+        let (classic, chat_top) = self.classic_hud(ui);
+        self.lay_out_hud(classic);
+        chat_top
+    }
+
+    /// Draws the interface over the world, from the layout of
+    /// [`Sandbox::lay_out_frame`]: with Boxed HUD on, every box first, then
+    /// the screen objects a zone put over the ships, then the HUD's parts,
+    /// the packs' HUD layer, the player list and the log, and the LVZ layers
+    /// over the gauges and the chat in Continuum's places among them. The
+    /// packs' layer needs the renderer itself, so a test's recorder leaves
+    /// it out.
+    pub(super) fn draw_interface(&mut self, c: &Canvas, ui: &Canvas, r: &mut dyn Quads) {
+        let (clock, refs) = (self.clock, self.screen_refs);
+        hud::draw_boxes(self, ui, r);
+        // The world drew the map objects of this layer; the screen objects,
+        // which a zone put over the ships, go over the boxes as they would
+        // over the world, so no box hides one (`hud::lvz_in_world`). Those
+        // put under the ships stay under the boxes too.
+        if self.hud.boxed {
+            self.lvz
+                .draw_only(layer::AFTER_SHIPS, Objects::Screen, c, ui, r, clock, &refs);
+        }
+        hud::draw(self, ui, r);
+        self.draw_panel_frames(ui, r);
+        if let Some(gpu) = r.renderer() {
+            self.draw_packs(oss_sandbox::Layer::Hud, c, ui, gpu);
+        }
+        self.lvz.draw(layer::AFTER_GAUGES, c, ui, r, clock, &refs);
+        self.draw_statbox(ui, r);
+        self.draw_log(ui, r);
+        self.draw_centre_note(ui, r);
+        self.lvz.draw(layer::AFTER_CHAT, c, ui, r, clock, &refs);
+        self.lvz.draw(layer::TOP_MOST, c, ui, r, clock, &refs);
     }
 
     /// The view cap in force: the zone's when it sets one, else the player's own.
@@ -4318,7 +4354,9 @@ impl Sandbox {
             .collect()
     }
 
-    fn draw_statbox(&mut self, c: &Canvas, r: &mut Renderer) {
+    /// Lays the player list out for this frame, before the HUD is laid out
+    /// from its box (see [`Sandbox::lay_out_frame`]).
+    fn lay_out_statbox(&mut self, c: &Canvas) {
         let entries = self.statbox_entries();
         self.statbox.set_rows(self.display.statbox_rows as usize);
         // The log's own rows and the typing line under them.
@@ -4334,19 +4372,29 @@ impl Sandbox {
             // box last was.
             self.statbox_corner = (0.0, 0.0);
             self.statbox_rect = None;
+            self.statbox_layout = None;
             return;
         };
         let (x, y, w, h) = l.rect;
         self.statbox_corner = (x + w + 3.0, y + h);
         self.statbox_rect = Some((x, y, w + 3.0, h));
-        // The slots were laid out from the box as it was last drawn. When it
-        // has just opened, or changed view, lay them out again from this one,
-        // so a list pinned to the right or the bottom is placed by its own
-        // size now, not one frame late (off the screen as it opens).
-        self.place_statbox_slot(hud::whole(x, y, w + 3.0, h));
-        if !self.hud_layout.drawn(Slot::StatBox) {
+        self.statbox_layout = Some(l);
+    }
+
+    /// Draws the player list where [`Sandbox::lay_out_statbox`] put it this
+    /// frame, moved as its slot is.
+    fn draw_statbox(&mut self, c: &Canvas, r: &mut dyn Quads) {
+        let Some(l) = self.statbox_layout.take() else {
             return;
+        };
+        if self.hud_layout.drawn(Slot::StatBox) {
+            self.draw_statbox_from(&l, c, r);
         }
+        self.statbox_layout = Some(l);
+    }
+
+    fn draw_statbox_from(&self, l: &statbox::Layout, c: &Canvas, r: &mut dyn Quads) {
+        let (x, y, w, h) = l.rect;
         // Moved as a whole while the player or a pack has its slot.
         let (dx, dy) = self.hud_layout.offset(Slot::StatBox);
         let (x, y) = (x + dx, y + dy);
@@ -4385,19 +4433,6 @@ impl Sandbox {
         }
     }
 
-    /// Lays the HUD's slots out again when the player list's box, `now`, is
-    /// not the one they were laid out from (see `draw_statbox`). Nothing
-    /// before the first frame is laid out.
-    pub(super) fn place_statbox_slot(&mut self, now: slots::Rect) {
-        if self.hud_layout.resolved.is_some()
-            && self.hud_layout.classic.rects[Slot::StatBox as usize] != now
-        {
-            let mut classic = self.hud_layout.classic;
-            classic.rects[Slot::StatBox as usize] = now;
-            self.lay_out_hud(classic);
-        }
-    }
-
     /// Draws `pid`'s banner at `place` with its top left at (`x`, `y`), each
     /// banner pixel `scale` units: the frame of their sequence this moment,
     /// or their classic banner. `dist` is how far a name tag is from the
@@ -4407,7 +4442,7 @@ impl Sandbox {
     pub(super) fn draw_banner(
         &self,
         c: &Canvas,
-        r: &mut Renderer,
+        r: &mut dyn Quads,
         place: Place,
         pid: i16,
         x: f32,
@@ -4460,18 +4495,62 @@ impl Sandbox {
                 rows,
                 true,
             ),
-            Some(m) if self.hud_layout.boxed_only(Slot::Chat) => (
-                m.x as f32,
-                (m.y + m.h) as f32 - hud::CHAT_LINE,
-                ((m.w - 4) / 8).max(1) as usize,
-                rows,
-                true,
-            ),
+            Some(m) if self.hud_layout.boxed_only(Slot::Chat) => {
+                let y = (m.y + m.h) as f32 - hud::CHAT_LINE;
+                let slot_rows = self.chat.visible_rows(c.view_h, false);
+                (
+                    m.x as f32,
+                    y,
+                    ((m.w - 4) / 8).max(1) as usize,
+                    if self.menu {
+                        rows.min(self.history_rows(m, y).max(slot_rows))
+                    } else {
+                        rows
+                    },
+                    true,
+                )
+            }
             Some(m) => {
                 let (x, y, cols, rows) = hud::chat_in_slot(m);
                 (x, y, cols, rows, false)
             }
         }
+    }
+
+    /// Boxed HUD: the most rows the log, its last row's top at `y` in the
+    /// slot `m`, can show while the menu shows more of it than the slot
+    /// holds. The rows above the log's box are not boxed, so they stop under
+    /// the first box above the log, or the player list, with the gap boxes
+    /// keep between them, and never run over one; the ticker's row above
+    /// them, and the two pixels the line being typed adds, included.
+    fn history_rows(&self, m: slots::Rect, y: f32) -> usize {
+        let log = hud::box_of(m, hud::BOX_PAD);
+        let list = hud::statbox_drawn(self)
+            .map(|(x, y, w, h)| slots::Rect::new(x as i32, y as i32, w as i32, h as i32));
+        let others = hud::boxes(self)
+            .into_iter()
+            .filter(|(slot, _)| *slot != Slot::Chat)
+            .map(|(_, b)| b)
+            .chain(list);
+        let limit = others
+            .filter(|b| b.x < log.x + log.w && log.x < b.x + b.w && b.y + b.h <= log.y)
+            .map(|b| (b.y + b.h + hud::BOX_GAP) as f32)
+            .fold(0.0, f32::max);
+        ((y - 2.0 - HISTORY_LIFT - limit) / hud::CHAT_LINE).max(0.0) as usize
+    }
+
+    /// Boxed HUD with the menu up, while the box is only Boxed HUD's: the
+    /// top of the log's slot, above which the log's rows are lifted by
+    /// [`HISTORY_LIFT`] so they clear its box's border (see
+    /// [`lift_above_box`]). `None` draws the rows on, line after line.
+    fn history_lift(&self) -> Option<f32> {
+        if !self.menu || !self.hud.boxed {
+            return None;
+        }
+        self.hud_layout
+            .moved(Slot::Chat)
+            .filter(|_| self.hud_layout.boxed_only(Slot::Chat))
+            .map(|m| m.y as f32)
     }
 
     /// Whether the message log is drawn: Esc+F5 hides it, except while the
@@ -4480,7 +4559,7 @@ impl Sandbox {
         self.menu || self.display.messages
     }
 
-    fn draw_log(&mut self, c: &Canvas, r: &mut Renderer) {
+    fn draw_log(&mut self, c: &Canvas, r: &mut dyn Quads) {
         self.link_spots.clear();
         // The log stops short of the radar, as in Continuum, and wraps there,
         // while its slot is the client's. In a slot someone moved or resized
@@ -4545,7 +4624,10 @@ impl Sandbox {
         let log_drawn = self.log_shown() && self.hud_layout.drawn(Slot::Chat);
         let strip = strip && log_drawn;
         let log_bottom = y + 12.0;
+        // Boxed HUD, menu up: the rows above the log's box clear its border.
+        let mut lift = self.history_lift();
         for line in shown.iter().rev() {
+            y = lift_above_box(y, &mut lift);
             if !line.prefix.is_empty() {
                 c.text(r, x0 + 4.0, y, line.prefix_color, &line.prefix);
                 // The banner sits 2 pixels before the name, in the slot the
@@ -4567,6 +4649,7 @@ impl Sandbox {
             y -= 12.0;
         }
         if strip {
+            y = lift_above_box(y, &mut lift);
             let mut x = x0 + 4.0;
             for tab in chat::Tab::ALL {
                 let label = if self.chat.unread(tab) {
@@ -4595,7 +4678,7 @@ impl Sandbox {
         }
         // The help ticker takes the row above the log (and above the tab
         // strip when that shows), the log's width.
-        let ticker_y = if strip { y - 12.0 } else { y };
+        let ticker_y = lift_above_box(if strip { y - 12.0 } else { y }, &mut lift);
         // In a slot someone placed or sized, only while its line is inside
         // the slot; it keeps its row while only Boxed HUD moved the log.
         let ticker_fits = keep_ticker
@@ -4752,6 +4835,24 @@ fn sheet_notice(i: &oss_session::stock_sheets::Ignored) -> String {
 /// as Continuum lays it out (nullspace keeps `surface_dim.x - radar_size` clear).
 /// The log's width in characters: it stops short of the radar, as in
 /// Continuum, and takes the whole width while Esc+F4 has the radar off.
+/// How far the log's rows above its box are lifted with Boxed HUD on and
+/// the menu up: past the box's padding and the gap boxes keep between them,
+/// so none of them runs into the box's border.
+const HISTORY_LIFT: f32 = (hud::BOX_PAD + hud::BOX_GAP) as f32;
+
+/// A log row whose top is at `y`: where it is drawn. The first row above
+/// the slot's top in `lift` (see `Sandbox::history_lift`), and every row
+/// after it, goes [`HISTORY_LIFT`] higher; `lift` is spent on the first.
+fn lift_above_box(y: f32, lift: &mut Option<f32>) -> f32 {
+    match *lift {
+        Some(top) if y < top => {
+            *lift = None;
+            y - HISTORY_LIFT
+        }
+        _ => y,
+    }
+}
+
 fn chat_width(c: &Canvas, radar: bool) -> usize {
     chat_columns(c.view_w, radar)
 }
@@ -4929,8 +5030,8 @@ mod tests {
 
     /// Boxed HUD (#523) moves the log in from the screen's edges and keeps
     /// Continuum's rows: as many as the screen gives, with the help
-    /// ticker's row above them inside the slot with a full log, and the
-    /// whole log while the menu is up. The log's box is its slot, menu up
+    /// ticker's row above them inside the slot with a full log, and more of
+    /// the log while the menu is up. The log's box is its slot, menu up
     /// or down, typing or not: on screen and clear of every other box, at
     /// 1024x768 with a full log and the player list open.
     #[test]
@@ -4988,7 +5089,9 @@ mod tests {
             };
             let (_, _, _, rows, _) = s.log_frame(&c);
             if menu {
-                assert_eq!(rows, s.chat.visible_rows(c.view_h, true), "the whole log");
+                // More of the log, as far as the list over it allows
+                // (`the_menu_s_history_stops_under_the_boxes`).
+                assert!(rows <= s.chat.visible_rows(c.view_h, true));
                 assert!(rows > rows0);
             }
             let all = boxes(&s);
@@ -5023,25 +5126,279 @@ mod tests {
         }
     }
 
+    use super::{Slot, layer};
+
+    /// An [`Art`] with the one white texel and the font placed, so a
+    /// recorded frame has its boxes' fills and its text.
+    fn recording_art() -> crate::game::art::Art {
+        use crate::gfx::Region;
+        let mut art = crate::game::art::Art::default();
+        art.white = Region {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+        };
+        art.tallfont = Region {
+            x: 0,
+            y: 16,
+            w: 96 * 8,
+            h: 8 * 12,
+        };
+        art
+    }
+
+    /// The interface of one frame of `s` at `size`, laid out and drawn as
+    /// the client draws it, to a recorder.
+    fn record_frame(
+        s: &mut super::Sandbox,
+        art: &crate::game::art::Art,
+        size: (u32, u32),
+    ) -> crate::game::view::Recorder {
+        let c = super::Canvas::new(art, crate::gfx::TextureId::for_test(0), size, 1, (0.0, 0.0));
+        s.lay_out_frame(&c);
+        let mut rec = crate::game::view::Recorder::default();
+        s.draw_interface(&c, &c, &mut rec);
+        rec
+    }
+
+    /// Where in `rec` the fill of a box on `b` is: `panel` fills the box
+    /// inset by its three plies of border.
+    fn box_fill_at(
+        rec: &crate::game::view::Recorder,
+        art: &crate::game::art::Art,
+        b: super::slots::Rect,
+    ) -> Option<usize> {
+        let fill = [
+            (b.x + 3) as f32,
+            (b.y + 3) as f32,
+            (b.w - 6).max(0) as f32,
+            (b.h - 6).max(0) as f32,
+        ];
+        rec.quads
+            .iter()
+            .position(|q| q.region == art.white && q.rect == fill)
+    }
+
+    /// Where in `rec` each character of text is.
+    fn glyphs_at(rec: &crate::game::view::Recorder, art: &crate::game::art::Art) -> Vec<usize> {
+        (0..rec.quads.len())
+            .filter(|&i| rec.quads[i].region.y >= art.tallfont.y && rec.quads[i].region.h == 12)
+            .collect()
+    }
+
+    /// A sandbox with Boxed HUD on, a full log and the player list open.
+    fn boxed_with_a_full_log() -> super::Sandbox {
+        let mut s = super::Sandbox::for_test();
+        for i in 0..200 {
+            s.message(format!("line {i}"), super::color::WHITE);
+        }
+        s.statbox.cycle();
+        s.hud.boxed = true;
+        s
+    }
+
     /// Boxed HUD draws every box before any of the HUD's text, so the log's
-    /// box, which the line being typed and the command hint are drawn over,
-    /// never hides them: the frame draws the boxes before the parts and the
-    /// log, and the log draws no box of its own.
+    /// box never hides the line being typed: in a frame drawn to a recorder,
+    /// the fill of every box comes before the first character of text, and
+    /// the log's box before the line being typed.
     #[test]
     fn boxes_are_drawn_before_the_hud_s_text() {
-        let src = include_str!("sandbox.rs");
-        let frame = &src[src
-            .find("    pub fn draw(&mut self, r: &mut Renderer)")
-            .expect("draw")..];
-        let at = |needle: &str| frame.find(needle).unwrap_or_else(|| panic!("{needle}"));
-        let boxes = at("hud::draw_boxes(self, &ui, r);");
-        assert!(boxes < at("hud::draw(self, &ui, r);"));
-        assert!(boxes < at("self.draw_statbox(&ui, r);"));
-        assert!(boxes < at("self.draw_log(&ui, r);"));
-        let log = &src[src.find("    fn draw_log(").expect("draw_log")..];
-        let log = &log[..log.find("\n    }\n").expect("its end")];
-        assert!(!log.contains("draw_box"), "the log draws no box");
+        use crate::game::hud::boxes;
+        let art = recording_art();
+        let mut s = boxed_with_a_full_log();
+        s.chat.input = "a line being typed".into();
+        let rec = record_frame(&mut s, &art, (1024, 768));
+        let all = boxes(&s);
+        assert!(all.iter().any(|(slot, _)| *slot == Slot::Chat), "{all:?}");
+        let fills: Vec<(Slot, usize)> = all
+            .iter()
+            .map(|(slot, b)| {
+                let at = box_fill_at(&rec, &art, *b);
+                (
+                    *slot,
+                    at.unwrap_or_else(|| panic!("{slot:?}'s box is drawn")),
+                )
+            })
+            .collect();
+        let glyphs = glyphs_at(&rec, &art);
+        let first_text = *glyphs.first().expect("text is drawn");
+        for (slot, at) in &fills {
+            assert!(at < &first_text, "{slot:?}'s box before any text");
+        }
+        // The line being typed: the log's first column on its last row.
+        let c = super::Canvas::new(
+            &art,
+            crate::gfx::TextureId::for_test(0),
+            (1024, 768),
+            1,
+            (0.0, 0.0),
+        );
+        let (x0, y, ..) = s.log_frame(&c);
+        let typed = glyphs
+            .iter()
+            .copied()
+            .find(|&i| rec.quads[i].rect[..2] == [x0 + 4.0, y])
+            .expect("the line being typed is drawn");
+        let log_box = fills.iter().find(|(slot, _)| *slot == Slot::Chat).unwrap();
+        assert!(
+            log_box.1 < typed,
+            "the log's box before the line being typed"
+        );
     }
+
+    /// A list that opens, pinned to the bottom right where the radar's box
+    /// was, is laid out before the boxes are drawn: the frame it opens draws
+    /// every box where this frame's layout has it, round the list as it is
+    /// now, and none where the list was closed; and the list flush in its
+    /// corner, not off the screen.
+    #[test]
+    fn a_list_that_opens_is_boxed_round_in_the_frame_it_opens() {
+        use crate::game::hud::{boxes, statbox_drawn};
+        let art = recording_art();
+        let mut s = boxed_with_a_full_log();
+        s.hud.pins.insert(
+            "stat_box".into(),
+            crate::config::parse_pin("at=br,0,0").unwrap(),
+        );
+        // Closed: its views go round to closed.
+        for _ in 0..8 {
+            record_frame(&mut s, &art, (1280, 720));
+            if s.statbox_rect.is_none() {
+                break;
+            }
+            s.statbox.cycle();
+        }
+        assert_eq!(s.statbox_rect, None, "closed");
+        let closed = boxes(&s);
+
+        s.statbox.cycle();
+        let rec = record_frame(&mut s, &art, (1280, 720));
+        let open = boxes(&s);
+        assert_ne!(closed, open, "the list's opening moves a box");
+        for (slot, b) in &open {
+            assert!(
+                box_fill_at(&rec, &art, *b).is_some(),
+                "{slot:?}'s box where this frame lays it out"
+            );
+        }
+        for (slot, b) in closed.iter().filter(|c| !open.contains(c)) {
+            assert!(
+                box_fill_at(&rec, &art, *b).is_none(),
+                "{slot:?}'s box not where it was with the list closed"
+            );
+        }
+        let (x, y, w, h) = statbox_drawn(&s).expect("drawn");
+        assert_eq!((x + w, y + h), (1280.0, 720.0), "flush in the corner");
+    }
+
+    /// With Boxed HUD on, the screen objects a zone put over the ships are
+    /// drawn after the boxes, so no box hides them; those put under the
+    /// ships stay with the world, under the boxes. With it off the world
+    /// draws them as before.
+    #[test]
+    fn screen_objects_over_the_ships_are_drawn_over_the_boxes() {
+        use crate::game::hud::{boxes, lvz_in_world};
+        use crate::game::lvz::{LvzImage, LvzObject, Objects, ScreenAnchor};
+        let art = recording_art();
+        let mut s = boxed_with_a_full_log();
+        let texture = |n| crate::gfx::TextureId::for_test(n);
+        for n in [7, 8] {
+            s.lvz.images.push(LvzImage {
+                texture: Some(texture(n)),
+                width: 8,
+                height: 8,
+                frame_w: 8,
+                frame_h: 8,
+                frames: 1,
+                cols: 1,
+                anim: 0,
+            });
+        }
+        let object = |image: usize, layer: u8, map: bool| LvzObject {
+            id: image as u16,
+            map,
+            x: 20,
+            y: 700,
+            x_ref: ScreenAnchor::Hud(0),
+            y_ref: ScreenAnchor::Hud(0),
+            image,
+            image_base: 0,
+            layer,
+            time: 0,
+            mode: 0,
+            shown_at: Some(0.0),
+        };
+        s.lvz.objects = vec![
+            object(0, layer::AFTER_SHIPS, false),
+            object(1, layer::AFTER_WEAPONS, false),
+        ];
+        let rec = record_frame(&mut s, &art, (1024, 768));
+        let at = |n| rec.quads.iter().position(|q| q.texture == texture(n));
+        let over = at(7).expect("the screen object over the ships is drawn");
+        for (slot, b) in boxes(&s) {
+            let fill = box_fill_at(&rec, &art, b).expect("drawn");
+            assert!(fill < over, "over {slot:?}'s box");
+        }
+        assert_eq!(at(8), None, "one under the ships stays with the world");
+        assert_eq!(lvz_in_world(&s), Objects::Map);
+
+        s.hud.boxed = false;
+        let rec = record_frame(&mut s, &art, (1024, 768));
+        assert!(rec.quads.iter().all(|q| q.texture != texture(7)));
+        assert_eq!(lvz_in_world(&s), Objects::All, "the world draws them all");
+    }
+
+    /// With Boxed HUD on and the menu up, the rows of the log above its box
+    /// clear its border, and stop under the first box above it, or the
+    /// player list, rather than run over them; still more rows than with
+    /// the menu down.
+    #[test]
+    fn the_menu_s_history_stops_under_the_boxes() {
+        use crate::game::hud::{BOX_GAP, boxes, statbox_drawn};
+        let art = recording_art();
+        let mut s = boxed_with_a_full_log();
+        record_frame(&mut s, &art, (1024, 768));
+        let down = s.log_spot.expect("the log is drawn");
+        s.menu = true;
+        let rec = record_frame(&mut s, &art, (1024, 768));
+        let up = s.log_spot.expect("the log is drawn");
+        // No row runs into the log's own box: each is in the slot, or clear
+        // of the box's top by the gap boxes keep.
+        let m = s.hud_layout.moved(Slot::Chat).expect("boxed");
+        let log_box = crate::game::hud::box_of(m, crate::game::hud::BOX_PAD);
+        let mut above = 0;
+        for i in glyphs_at(&rec, &art) {
+            let [x, y, _, h] = rec.quads[i].rect;
+            if x >= (log_box.x + log_box.w) as f32 || y >= m.y as f32 {
+                continue;
+            }
+            above += 1;
+            assert!(
+                y + h <= (log_box.y - BOX_GAP) as f32,
+                "a row at {y} runs into the log's box {log_box:?}"
+            );
+        }
+        assert!(above > 0, "rows above the box");
+        assert!(up.h > down.h, "the menu shows more of the log");
+        let list = statbox_drawn(&s).expect("the list is drawn");
+        let mut others: Vec<(f32, f32, f32, f32)> = boxes(&s)
+            .into_iter()
+            .filter(|(slot, _)| *slot != Slot::Chat)
+            .map(|(_, b)| (b.x as f32, b.y as f32, b.w as f32, b.h as f32))
+            .collect();
+        others.push(list);
+        // The ticker's row above the log's rows.
+        let ticker = 12.0;
+        for o in others {
+            let meets = up.x < o.0 + o.2
+                && o.0 < up.x + up.w
+                && up.y - ticker < o.1 + o.3 + BOX_GAP as f32
+                && o.1 < up.y + up.h;
+            assert!(!meets, "{up:?} meets {o:?}");
+        }
+    }
+
     /// With Esc+F4's radar off the log runs the full width; with it on it
     /// stops short of the radar.
     #[test]

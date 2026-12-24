@@ -113,6 +113,91 @@ pub fn world_rect(screen: (u32, u32), scale: u32, cap: (u16, u16)) -> WorldRect 
     WorldRect { view, bars }
 }
 
+/// Where a [`Canvas`] puts its quads: the renderer, or in a test build a
+/// [`Recorder`] that keeps them in order, so a test can check what a frame
+/// draws, and in what order, with no GPU.
+pub trait Quads {
+    /// Queues one textured quad, as [`Renderer::quad`].
+    #[allow(clippy::too_many_arguments)]
+    fn quad(
+        &mut self,
+        texture: TextureId,
+        region: Region,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: [f32; 4],
+    );
+
+    /// The renderer behind these quads, for what takes more than quads (a
+    /// texture to build, a pack's look); `None` for a [`Recorder`], which
+    /// leaves those out.
+    fn renderer(&mut self) -> Option<&mut Renderer>;
+}
+
+impl Quads for Renderer {
+    fn quad(
+        &mut self,
+        texture: TextureId,
+        region: Region,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: [f32; 4],
+    ) {
+        Renderer::quad(self, texture, region, x, y, w, h, color);
+    }
+
+    fn renderer(&mut self) -> Option<&mut Renderer> {
+        Some(self)
+    }
+}
+
+/// One quad a [`Recorder`] kept: its texture, the region of it, where it
+/// went in physical pixels, and its colour.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Recorded {
+    pub texture: TextureId,
+    pub region: Region,
+    pub rect: [f32; 4],
+    pub color: [f32; 4],
+}
+
+/// Keeps the quads drawn to it, in order, in place of a renderer.
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub struct Recorder {
+    pub quads: Vec<Recorded>,
+}
+
+#[cfg(test)]
+impl Quads for Recorder {
+    fn quad(
+        &mut self,
+        texture: TextureId,
+        region: Region,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: [f32; 4],
+    ) {
+        self.quads.push(Recorded {
+            texture,
+            region,
+            rect: [x, y, w, h],
+            color,
+        });
+    }
+
+    fn renderer(&mut self) -> Option<&mut Renderer> {
+        None
+    }
+}
+
 /// Maps game pixels to physical pixels for one frame.
 pub struct Canvas {
     pub atlas: TextureId,
@@ -167,7 +252,7 @@ impl Canvas {
     }
 
     /// Paints `rect`'s bars black, over whatever the world drew there.
-    pub fn draw_bars(&self, r: &mut Renderer, rect: &WorldRect) {
+    pub fn draw_bars<Q: Quads + ?Sized>(&self, r: &mut Q, rect: &WorldRect) {
         for [x, y, w, h] in &rect.bars {
             r.quad(self.atlas, self.white, *x, *y, *w, *h, [0.0, 0.0, 0.0, 1.0]);
         }
@@ -213,17 +298,31 @@ impl Canvas {
     }
 
     /// Draws `region` with its top-left at world pixel (x, y).
-    pub fn world(&self, r: &mut Renderer, region: Region, x: f32, y: f32) {
+    pub fn world<Q: Quads + ?Sized>(&self, r: &mut Q, region: Region, x: f32, y: f32) {
         self.world_tint(r, region, x, y, [1.0; 4]);
     }
 
-    pub fn world_tint(&self, r: &mut Renderer, region: Region, x: f32, y: f32, color: [f32; 4]) {
+    pub fn world_tint<Q: Quads + ?Sized>(
+        &self,
+        r: &mut Q,
+        region: Region,
+        x: f32,
+        y: f32,
+        color: [f32; 4],
+    ) {
         let (px, py) = self.to_screen(x, y);
         self.quad_at(r, region, px, py, color);
     }
 
     /// Draws `region` at screen position (px, py), in physical pixels.
-    fn quad_at(&self, r: &mut Renderer, region: Region, px: f32, py: f32, color: [f32; 4]) {
+    fn quad_at<Q: Quads + ?Sized>(
+        &self,
+        r: &mut Q,
+        region: Region,
+        px: f32,
+        py: f32,
+        color: [f32; 4],
+    ) {
         if region.w == 0 {
             return;
         }
@@ -239,7 +338,14 @@ impl Canvas {
     }
 
     /// Draws `region` of `texture` with its top-left at world pixel (x, y).
-    pub fn world_tex(&self, r: &mut Renderer, texture: TextureId, region: Region, x: f32, y: f32) {
+    pub fn world_tex<Q: Quads + ?Sized>(
+        &self,
+        r: &mut Q,
+        texture: TextureId,
+        region: Region,
+        x: f32,
+        y: f32,
+    ) {
         if region.w == 0 {
             return;
         }
@@ -256,16 +362,16 @@ impl Canvas {
     }
 
     /// Draws `region` centred on world pixel (x, y).
-    pub fn world_centered(&self, r: &mut Renderer, region: Region, x: f32, y: f32) {
+    pub fn world_centered<Q: Quads + ?Sized>(&self, r: &mut Q, region: Region, x: f32, y: f32) {
         self.world_centered_tint(r, region, x, y, [1.0; 4]);
     }
 
     /// Draws `region` centred on world pixel (x, y), tinted: a ship frame of any
     /// size (the stock 36×36, an LVZ replacement sheet's, or a non-square one),
     /// a shot or an explosion.
-    pub fn world_centered_tint(
+    pub fn world_centered_tint<Q: Quads + ?Sized>(
         &self,
-        r: &mut Renderer,
+        r: &mut Q,
         region: Region,
         x: f32,
         y: f32,
@@ -277,9 +383,9 @@ impl Canvas {
 
     /// Draws `region` at UI position (game pixels from the top-left), optionally
     /// stretched to `size` game pixels and tinted.
-    pub fn ui(
+    pub fn ui<Q: Quads + ?Sized>(
         &self,
-        r: &mut Renderer,
+        r: &mut Q,
         region: Region,
         x: f32,
         y: f32,
@@ -290,9 +396,9 @@ impl Canvas {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn ui_tex(
+    pub fn ui_tex<Q: Quads + ?Sized>(
         &self,
-        r: &mut Renderer,
+        r: &mut Q,
         texture: TextureId,
         region: Region,
         x: f32,
@@ -316,12 +422,28 @@ impl Canvas {
         );
     }
 
-    pub fn rect(&self, r: &mut Renderer, x: f32, y: f32, w: f32, h: f32, color: [f32; 4]) {
+    pub fn rect<Q: Quads + ?Sized>(
+        &self,
+        r: &mut Q,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: [f32; 4],
+    ) {
         self.ui(r, self.white, x, y, Some((w, h)), color);
     }
 
     /// Fills a rectangle with one row of `colors.bm2`.
-    pub fn color_rect(&self, r: &mut Renderer, row: u32, x: f32, y: f32, w: f32, h: f32) {
+    pub fn color_rect<Q: Quads + ?Sized>(
+        &self,
+        r: &mut Q,
+        row: u32,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    ) {
         if self.colors.w == 0 {
             let fallback = match row {
                 ui_color::BORDER1 => FALLBACK[0],
@@ -344,7 +466,7 @@ impl Canvas {
     /// inside of the panel; the border is drawn in the three pixels around it, so
     /// leave room. Ported from nullspace's `Graphics::DrawBorder`, which is where
     /// the ply order and the one-pixel steps come from.
-    pub fn panel(&self, r: &mut Renderer, x: f32, y: f32, w: f32, h: f32) {
+    pub fn panel<Q: Quads + ?Sized>(&self, r: &mut Q, x: f32, y: f32, w: f32, h: f32) {
         self.color_rect(r, ui_color::BACKGROUND, x, y, w, h);
         // The first two plies are whole rectangles, one pixel apart. The third is
         // the same again but stops short of the corners, which is what rounds them.
@@ -362,18 +484,18 @@ impl Canvas {
     }
 
     /// A one-pixel rule across a panel, as Continuum draws under a title.
-    pub fn separator(&self, r: &mut Renderer, x: f32, y: f32, w: f32) {
+    pub fn separator<Q: Quads + ?Sized>(&self, r: &mut Q, x: f32, y: f32, w: f32) {
         self.color_rect(r, ui_color::BORDER1, x, y, w, 1.0);
     }
 
     /// Text centred on `cx`.
-    pub fn text_center(&self, r: &mut Renderer, cx: f32, y: f32, color: u32, s: &str) {
+    pub fn text_center<Q: Quads + ?Sized>(&self, r: &mut Q, cx: f32, y: f32, color: u32, s: &str) {
         let w = s.chars().count() as f32 * 8.0;
         self.text(r, (cx - w / 2.0).floor(), y, color, s);
     }
 
     /// Draws text with Continuum's 8×12 font in one of the [`color`] rows.
-    pub fn text(&self, r: &mut Renderer, x: f32, y: f32, color: u32, s: &str) {
+    pub fn text<Q: Quads + ?Sized>(&self, r: &mut Q, x: f32, y: f32, color: u32, s: &str) {
         if self.font.w == 0 {
             return;
         }
@@ -392,7 +514,14 @@ impl Canvas {
     }
 
     /// Text right-aligned so it ends at `right`.
-    pub fn text_right(&self, r: &mut Renderer, right: f32, y: f32, color: u32, s: &str) {
+    pub fn text_right<Q: Quads + ?Sized>(
+        &self,
+        r: &mut Q,
+        right: f32,
+        y: f32,
+        color: u32,
+        s: &str,
+    ) {
         self.text(r, right - s.chars().count() as f32 * 8.0, y, color, s);
     }
 }
@@ -768,7 +897,9 @@ pub fn draw_world(s: &Sandbox, c: &Canvas, ui: &Canvas, r: &mut Renderer, alpha:
         }
     }
 
-    s.lvz.draw(layer::AFTER_SHIPS, c, ui, r, t, &s.screen_refs);
+    let which = super::hud::lvz_in_world(s);
+    s.lvz
+        .draw_only(layer::AFTER_SHIPS, which, c, ui, r, t, &s.screen_refs);
 }
 
 /// Where a ship's name and bounty start, in world pixels: Continuum puts them
