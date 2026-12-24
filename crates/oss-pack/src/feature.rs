@@ -166,6 +166,40 @@ pub struct Feature {
     pub pack_settings: BTreeMap<String, PackChoice>,
     /// `kind` (feature-bundle 0.9.0): `Some("npcs")` for an NPC pack.
     pub kind: Option<String>,
+    /// `[[graphics_slot]]` (feature-bundle 0.12.0): the pictures an arena may
+    /// pick for the mode, in the manifest's order. Empty when absent.
+    pub graphics_slots: Vec<GraphicsSlot>,
+}
+
+/// One `[[graphics_slot]]` (feature-bundle 0.12.0, "Graphics slots"): a stock
+/// sheet the arena wears in place of the game's own (`sheet`), or a picture a
+/// level-file object shows (`object`, with its largest size).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphicsSlot {
+    pub id: String,
+    pub label: String,
+    pub hint: Option<String>,
+    pub sheet: Option<String>,
+    pub object: Option<u16>,
+    pub max_width: Option<u32>,
+    pub max_height: Option<u32>,
+    /// The slot's own picture: a bundle path directly in `graphics/`.
+    pub stock: Option<String>,
+}
+
+impl GraphicsSlot {
+    /// The size a picture must be, `(width, height, exactly)`: a sheet's own
+    /// size exactly, or at most an object's `max_width` by `max_height`.
+    pub fn fits(&self) -> (u32, u32, bool) {
+        match (&self.sheet, self.max_width, self.max_height) {
+            (Some(s), _, _) => {
+                let (w, h) = oss_session::stock_sheets::sheet_size(s).expect("checked when parsed");
+                (w, h, true)
+            }
+            (None, Some(w), Some(h)) => (w, h, false),
+            _ => unreachable!("a slot has a sheet, or an object with both maxima"),
+        }
+    }
 }
 
 impl Feature {
@@ -584,6 +618,8 @@ pub fn parse_feature(text_in: &str) -> R<Feature> {
     let migrate = migrate_table(d.get("migrate"), &top["version"])?;
     let owner = owner_table(d.get("owner"))?;
     let pack_settings = pack_settings_table(d.get("pack_settings"), pack.is_some())?;
+    // since 0.12.0, after [pack_settings]
+    let graphics_slots = graphics_slots(d.get("graphics_slot"), module.is_some())?;
     let mut take = |k: &str| top.remove(k).expect("read above");
     Ok(Feature {
         id: take("id"),
@@ -601,7 +637,152 @@ pub fn parse_feature(text_in: &str) -> R<Feature> {
         owner,
         pack_settings,
         kind,
+        graphics_slots,
     })
+}
+
+fn bad_graphics_slot(f: &str, v: impl fmt::Display) -> Bad {
+    Bad::new(
+        "bad_graphics_slot",
+        Some("graphics_slot"),
+        format!("{f} \"{v}\" is not allowed in [[graphics_slot]]."),
+    )
+}
+
+/// The members a `[[graphics_slot]]` may have, in the order the page checks
+/// them; any other is checked last.
+const SLOT_MEMBERS: [&str; 8] = [
+    "id",
+    "label",
+    "hint",
+    "sheet",
+    "object",
+    "max_width",
+    "max_height",
+    "stock",
+];
+
+/// `[[graphics_slot]]` (feature-bundle 0.12.0), as the page's messages order
+/// it: an array of at most 16 tables, then each slot in order, its members
+/// `id`, `label`, `hint`, `sheet`, `object`, `max_width`, `max_height`,
+/// `stock`, and an unknown member last. A missing, not allowed or wrongly
+/// typed member names itself; a value that breaks its rule, or repeats an
+/// earlier slot's `id`, `sheet` or `object`, is quoted. A valid `object`
+/// without a module is `bad_requires`, before the slot's next member.
+fn graphics_slots(v: Option<&Value>, module: bool) -> R<Vec<GraphicsSlot>> {
+    let Some(v) = v else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(all) = v else {
+        return Err(bad_graphics_slot("graphics_slot", "graphics_slot"));
+    };
+    if all.len() > 16 {
+        return Err(bad_graphics_slot("graphics_slot", all.len()));
+    }
+    let mut out: Vec<GraphicsSlot> = Vec::new();
+    for (i, e) in all.iter().enumerate() {
+        let n = i + 1;
+        let Value::Table(t) = e else {
+            return Err(bad_graphics_slot("graphics_slot", n));
+        };
+        let f = format!("graphics_slot[{n}]");
+        let bad = |v: &dyn fmt::Display| bad_graphics_slot(&f, v);
+        let text_of = |m: &str| -> R<Option<&str>> {
+            match t.get(m) {
+                None => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.as_str())),
+                Some(_) => Err(bad(&m)),
+            }
+        };
+        let whole = |m: &str| -> R<Option<i64>> {
+            match t.get(m) {
+                None => Ok(None),
+                Some(Value::Integer(x)) => Ok(Some(*x)),
+                Some(_) => Err(bad(&m)),
+            }
+        };
+        let id = text_of("id")?.ok_or_else(|| bad(&"id"))?;
+        let id_ok = (1..=24).contains(&id.len())
+            && id.starts_with(|c: char| c.is_ascii_lowercase())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+        if !id_ok || out.iter().any(|s| s.id == id) {
+            return Err(bad(&id));
+        }
+        let label = text_of("label")?.ok_or_else(|| bad(&"label"))?;
+        if !(1..=48).contains(&label.chars().count()) {
+            return Err(bad(&label));
+        }
+        let hint = text_of("hint")?;
+        if let Some(h) = hint
+            && !(1..=200).contains(&h.chars().count())
+        {
+            return Err(bad(&h));
+        }
+        let sheet = text_of("sheet")?;
+        if sheet.is_none() && !t.contains_key("object") {
+            return Err(bad(&"sheet"));
+        }
+        if let Some(s) = sheet
+            && (oss_session::stock_sheets::sheet_size(s).is_none()
+                || out.iter().any(|o| o.sheet.as_deref() == Some(s)))
+        {
+            return Err(bad(&s));
+        }
+        if sheet.is_some() && t.contains_key("object") {
+            return Err(bad(&"object"));
+        }
+        let object = whole("object")?;
+        if let Some(o) = object {
+            if !(0..=32767).contains(&o) || out.iter().any(|s| s.object == Some(o as u16)) {
+                return Err(bad(&o));
+            }
+            if !module {
+                return Err(Bad::new(
+                    "bad_requires",
+                    Some("graphics_slot"),
+                    format!("{f}.object is only for a bundle with a module."),
+                ));
+            }
+        }
+        let mut max = [None, None];
+        for (k, m) in ["max_width", "max_height"].into_iter().enumerate() {
+            match (object, whole(m)?) {
+                (None, Some(_)) | (Some(_), None) => return Err(bad(&m)),
+                (Some(_), Some(x)) if !(1..=2048).contains(&x) => return Err(bad(&x)),
+                (Some(_), Some(x)) => max[k] = Some(x as u32),
+                (None, None) => {}
+            }
+        }
+        let stock = text_of("stock")?;
+        if let Some(s) = stock {
+            let ok = bundle_path_ok(s)
+                && s.matches('/').count() == 1
+                && s.strip_prefix("graphics/")
+                    .is_some_and(|n| n.ends_with(".png") || n.ends_with(".bmp"));
+            if !ok {
+                return Err(bad(&s));
+            }
+        }
+        if let Some(k) = sorted_keys(t)
+            .into_iter()
+            .find(|k| !SLOT_MEMBERS.contains(&k.as_str()))
+        {
+            return Err(bad(k));
+        }
+        out.push(GraphicsSlot {
+            id: id.to_string(),
+            label: label.to_string(),
+            hint: hint.map(str::to_string),
+            sheet: sheet.map(str::to_string),
+            object: object.map(|o| o as u16),
+            max_width: max[0],
+            max_height: max[1],
+            stock: stock.map(str::to_string),
+        });
+    }
+    Ok(out)
 }
 
 /// Whether `[requires] server` names the capability `name`.
@@ -1338,6 +1519,8 @@ enum Place {
     Media,
     /// Since 0.9.0: a mode's map and level files.
     Arena,
+    /// Since 0.12.0: graphics slots' stock pictures.
+    Graphics,
 }
 
 /// The folders of `server/` that hold NPC files.
@@ -1358,6 +1541,7 @@ fn place(p: &str) -> Option<Place> {
         ["pack", ..] => Some(Place::Pack),
         ["media", ..] => Some(Place::Media),
         ["arena", ..] => Some(Place::Arena),
+        ["graphics", ..] => Some(Place::Graphics),
         _ => None,
     }
 }
@@ -1381,6 +1565,7 @@ fn file_type_ok(p: &str, at: Place) -> bool {
             _ => true,
         },
         Place::Arena => (ext == "lvl" || ext == "lvz") && depth == 1,
+        Place::Graphics => (ext == "png" || ext == "bmp") && depth == 1,
     }
 }
 
@@ -1415,6 +1600,7 @@ fn limit_for(p: &str, at: Place) -> Option<(&'static str, u64)> {
         Place::Npc => Some(("file_too_large", 65_536)),
         Place::Arena if p.ends_with(".lvl") => Some(("file_too_large", 2 * MIB)),
         Place::Arena => Some(("file_too_large", 4 * MIB)),
+        Place::Graphics => Some(("file_too_large", MIB)),
         _ => None,
     }
 }
@@ -1495,7 +1681,7 @@ pub fn check(data: &[u8]) -> R<Bundle> {
                 ["server", rest @ ..] => rest
                     .first()
                     .is_none_or(|s| *s == "scripts" || NPC_DIRS.contains(s)),
-                [top, ..] => ["pack", "media", "arena"].contains(top),
+                [top, ..] => ["pack", "media", "arena", "graphics"].contains(top),
                 [] => false,
             };
             if !ok {
@@ -1523,8 +1709,9 @@ pub fn check(data: &[u8]) -> R<Bundle> {
             return Err(Bad::new(code, Some(p), message));
         }
     }
-    // media/, and since 0.9.0 arena/, hold at most 16 files each
-    for dir in ["media/", "arena/"] {
+    // media/, since 0.9.0 arena/ and since 0.12.0 graphics/ hold at most 16
+    // files each
+    for dir in ["media/", "arena/", "graphics/"] {
         let n = files.iter().filter(|e| e.name.starts_with(dir)).count();
         if n > 16 {
             return Err(Bad::new(
@@ -1646,6 +1833,35 @@ pub fn check(data: &[u8]) -> R<Bundle> {
             format!("{p} is an arena file, which a bundle of kind \"npcs\" may not have."),
         ));
     }
+    // since 0.12.0: each slot's stock is in the bundle (in slot order), and
+    // each graphics/ file is some slot's stock (in zip order)
+    for s in &f.graphics_slots {
+        if let Some(p) = &s.stock
+            && !content.contains_key(p)
+        {
+            return Err(Bad::new(
+                "graphics_missing",
+                Some(p),
+                format!(
+                    "graphics_slot \"{}\" names {p}, but the bundle has no such file.",
+                    s.id
+                ),
+            ));
+        }
+    }
+    if let Some(p) = order.iter().find(|p| {
+        place(p) == Some(Place::Graphics)
+            && !f
+                .graphics_slots
+                .iter()
+                .any(|s| s.stock.as_deref() == Some(**p))
+    }) {
+        return Err(Bad::new(
+            "graphics_undeclared",
+            Some(p),
+            format!("{p} is in graphics/, but no graphics slot names it."),
+        ));
+    }
     // since 0.13.0, in zip order: a pack signature file other than the pack's
     // own (any at all without a pack). The file itself is never read here.
     let own_sig = f.pack_sig_path();
@@ -1686,6 +1902,7 @@ pub fn check(data: &[u8]) -> R<Bundle> {
         None
     };
     check_arena_files(&order, &content)?;
+    check_stock_pictures(&f, &content)?;
     Ok(Bundle {
         archive_sha256: pack::sha256(data),
         feature: f,
@@ -1694,6 +1911,67 @@ pub fn check(data: &[u8]) -> R<Bundle> {
         npc_pack,
         files: content,
     })
+}
+
+/// A picture's width and height from its header (feature-bundle 0.12.0,
+/// "Graphics slots"), by its ending: only these bytes are read, nothing is
+/// decoded. `None` when the header isn't there or a side is less than 1.
+pub fn picture_size(path: &str, b: &[u8]) -> Option<(u32, u32)> {
+    let u32_be = |i: usize| u32::from_be_bytes(b[i..i + 4].try_into().expect("4 bytes"));
+    let u32_le = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().expect("4 bytes"));
+    let i32_le = |i: usize| i32::from_le_bytes(b[i..i + 4].try_into().expect("4 bytes"));
+    let (w, h) = if path.ends_with(".png") {
+        if b.len() < 24 || b[..8] != *b"\x89PNG\r\n\x1a\n" || &b[12..16] != b"IHDR" {
+            return None;
+        }
+        (u32_be(16), u32_be(20))
+    } else {
+        if b.len() < 26 || &b[..2] != b"BM" || u32_le(14) < 40 {
+            return None;
+        }
+        // a negative height is a picture stored top row first; i32::MIN has no
+        // absolute value in 32 bits
+        let (w, h) = (i32_le(18), i32_le(22));
+        (
+            u32::try_from(w).ok()?,
+            h.checked_abs().and_then(|h| u32::try_from(h).ok())?,
+        )
+    };
+    (w >= 1 && h >= 1).then_some((w, h))
+}
+
+/// Step 16 (feature-bundle 0.12.0), each slot's stock in slot order: its
+/// header (`graphics_image`), then whether it fits the slot (`graphics_size`).
+fn check_stock_pictures(f: &Feature, content: &BTreeMap<String, Vec<u8>>) -> R<()> {
+    for s in &f.graphics_slots {
+        let Some(p) = &s.stock else { continue };
+        let Some((w, h)) = picture_size(p, &content[p]) else {
+            let t = if p.ends_with(".png") { "PNG" } else { "BMP" };
+            return Err(Bad::new(
+                "graphics_image",
+                Some(p),
+                format!("{p} is not a {t} image whose size can be read."),
+            ));
+        };
+        let (mw, mh, exactly) = s.fits();
+        let ok = if exactly {
+            (w, h) == (mw, mh)
+        } else {
+            w <= mw && h <= mh
+        };
+        if !ok {
+            let d = if exactly { "exactly" } else { "at most" };
+            return Err(Bad::new(
+                "graphics_size",
+                Some(p),
+                format!(
+                    "{p} is {w}×{h}; graphics_slot \"{}\" takes {d} {mw}×{mh}.",
+                    s.id
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Step 14 (feature-bundle 0.9.0), in an NPC pack: a data-only pack's pack

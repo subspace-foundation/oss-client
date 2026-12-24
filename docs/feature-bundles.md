@@ -44,6 +44,37 @@ scope = ["arena"]         # installed in chosen arenas, not the whole zone
 gets none, and one that declares a cap cannot pay out past it. The spec page lists every
 field.
 
+### Graphics slots
+
+A mode can let each arena pick some of its pictures (feature-bundle 0.12.0). Each
+`[[graphics_slot]]` is one picture: a stock sheet the arena wears in place of the game's
+own (`sheet`, such as `flag`), or a picture a level-file object shows, which the module
+moves (`object`, its number, with the largest size it takes). A slot's own picture, worn
+while nothing else is picked, goes in the folder's `graphics/`:
+
+```toml
+[[graphics_slot]]
+id = "flag"
+label = "Flag"
+sheet = "flag"
+stock = "graphics/flag.png"
+
+[[graphics_slot]]
+id = "beacon"
+label = "Beacon"
+object = 7000
+max_width = 96
+max_height = 96
+stock = "graphics/beacon.bmp"
+```
+
+A bundle has at most 16 slots, and an `object` slot needs a module. `graphics/` holds only
+the slots' `stock` pictures, `.png` or `.bmp`, at most 1 MiB each. Each must fit its slot:
+exactly the sheet's size, or at most the object's. `check` reads only each picture's
+header for its size, and reports the spec's codes: `[graphics_missing]`,
+`[graphics_undeclared]`, `[graphics_image]` (a header it can't read) and
+`[graphics_size]`.
+
 ## Build it
 
 ```bash
@@ -85,7 +116,10 @@ as `[syntax]`.
 
 Zones install only bundles signed by a publisher they trust. A signature is a small file,
 `<id>-<version>.feature.sig`, published beside the bundle; it signs the bundle's SHA-256,
-so signing never changes the bundle.
+so signing never changes the bundle. A bundle with a pack also gets the pack's signature
+beside it, made with the same key, except for a bundle that carries its pack's signature:
+that one gets the carried file instead ([Carry the pack's
+signature](#carry-the-packs-signature)).
 
 ```bash
 oss-pack feature keygen ~/keys/round-mode.key     # once: prints the public key
