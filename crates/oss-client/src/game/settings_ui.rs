@@ -27,7 +27,7 @@
 use winit::keyboard::KeyCode;
 
 use crate::audio::Category;
-use crate::config::Config;
+use crate::config::{Config, ZoneScripts};
 use crate::game::chat::{MAX_CHAT, wrap};
 use crate::game::input::{Action, Binding, Mods, PadButton, Stroke, key_name};
 use crate::game::palette::PaletteKind;
@@ -140,6 +140,8 @@ enum Row {
     RadarView,
     /// "Show cosmetics" (pack-format, "Cosmetic packs").
     ShowCosmetics,
+    /// "Zone scripts": All, Signed only or Off ([`ZoneScripts`]).
+    ZoneScripts,
     EnginePitch,
     Mute,
     Volume,
@@ -217,7 +219,7 @@ impl Row {
             | Row::ChatBanners
             | Row::ShipBanners
             | Row::Mute => Kind::Toggle,
-            Row::Palette => Kind::Choice,
+            Row::Palette | Row::ZoneScripts => Kind::Choice,
             Row::Key(_) | Row::Pad(_) | Row::Macro(_) => Kind::Parts,
             Row::RestoreKeys | Row::RestorePad | Row::AddMacro => Kind::Button,
         }
@@ -423,6 +425,7 @@ impl SettingsUi {
                 Row::Trails,
                 Row::RadarView,
                 Row::ShowCosmetics,
+                Row::ZoneScripts,
             ],
             Section::Audio => [Row::Mute, Row::Volume]
                 .into_iter()
@@ -647,6 +650,17 @@ impl SettingsUi {
                 };
                 self.cfg.palette = all[next as usize];
             }
+            Row::ZoneScripts => {
+                let z = self.cfg.cosmetics.zone_scripts;
+                let (first, last) = (ZoneScripts::All, ZoneScripts::Off);
+                self.cfg.cosmetics.zone_scripts = match (dir > 0, wrap) {
+                    (true, true) => z.next(),
+                    (false, true) => z.prev(),
+                    (true, false) if z != last => z.next(),
+                    (false, false) if z != first => z.prev(),
+                    _ => z,
+                };
+            }
             _ => {}
         }
     }
@@ -789,6 +803,7 @@ impl SettingsUi {
             Row::Trails => "Bomb trails".into(),
             Row::RadarView => "Radar view box".into(),
             Row::ShowCosmetics => "Show cosmetics".into(),
+            Row::ZoneScripts => "Zone scripts".into(),
             Row::EnginePitch => "Engine pitch".into(),
             Row::Mute => "Mute".into(),
             Row::Volume => "Volume".into(),
@@ -832,6 +847,7 @@ impl SettingsUi {
             Row::Trails => on(self.cfg.cosmetics.trails),
             Row::RadarView => on(self.cfg.cosmetics.radar_view),
             Row::ShowCosmetics => on(!self.cfg.cosmetics.hidden),
+            Row::ZoneScripts => self.cfg.cosmetics.zone_scripts.label().into(),
             Row::AnimateBanners => on(animate_banners(&self.cfg)),
             Row::ChatBanners => on(self.cfg.display.chat_banners),
             Row::ShipBanners => on(self.cfg.display.ship_banners),
@@ -898,6 +914,16 @@ impl SettingsUi {
                 "Off: every ship skin, yours included, is drawn as the stock ship, and no cosmetic pack (name effects, auras) runs. Only you see it. Applies when saved."
                     .into()
             }
+            Row::ZoneScripts => match self.cfg.cosmetics.zone_scripts {
+                ZoneScripts::All => "Every pack the zone sends may run its scripts.",
+                ZoneScripts::Signed => {
+                    "Only packs signed by a publisher this client trusts (the SubSpace Foundation) run their scripts. Other packs still show their art."
+                }
+                ZoneScripts::Off => {
+                    "No pack the zone sends runs its scripts. Their art still shows. The zone is not told."
+                }
+            }
+            .into(),
             Row::EnginePitch => {
                 "The engine sound rises with your speed. Applies when saved.".into()
             }
@@ -1343,7 +1369,7 @@ mod tests {
         press(&mut ui, &[KeyCode::ArrowUp]);
         assert_eq!(
             ui.current(),
-            Some(Row::ShowCosmetics),
+            Some(Row::ZoneScripts),
             "Up from the top goes round"
         );
         press(&mut ui, &[KeyCode::ArrowDown]);
@@ -1369,7 +1395,7 @@ mod tests {
     #[test]
     fn the_effects_toggle() {
         let mut ui = SettingsUi::new(Config::default());
-        press(&mut ui, &[KeyCode::ArrowUp]);
+        press(&mut ui, &[KeyCode::ArrowUp, KeyCode::ArrowUp]);
         assert_eq!(ui.current(), Some(Row::ShowCosmetics));
         assert_eq!(ui.value(Row::ShowCosmetics), "On");
         press(&mut ui, &[KeyCode::Enter]);
@@ -1388,6 +1414,34 @@ mod tests {
         press(&mut ui, &[KeyCode::Enter]);
         assert!(ui.cfg.cosmetics.engine_pitch);
         assert_eq!(ui.value(Row::EnginePitch), "On");
+    }
+
+    /// "Zone scripts" is the last line of Video: Enter goes All, Signed only,
+    /// Off and round; the arrows stop at the ends; its hint follows the
+    /// choice.
+    #[test]
+    fn zone_scripts_choose_all_signed_or_off() {
+        let mut ui = SettingsUi::new(Config::default());
+        press(&mut ui, &[KeyCode::ArrowUp]);
+        assert_eq!(ui.current(), Some(Row::ZoneScripts));
+        assert_eq!(ui.value(Row::ZoneScripts), "All");
+        let mut seen = vec![];
+        for _ in 0..3 {
+            press(&mut ui, &[KeyCode::Enter]);
+            seen.push(ui.cfg.cosmetics.zone_scripts);
+        }
+        assert_eq!(
+            seen,
+            [ZoneScripts::Signed, ZoneScripts::Off, ZoneScripts::All]
+        );
+        press(&mut ui, &[KeyCode::ArrowLeft]);
+        assert_eq!(ui.cfg.cosmetics.zone_scripts, ZoneScripts::All, "stops");
+        press(&mut ui, &[KeyCode::ArrowRight]);
+        assert_eq!(ui.value(Row::ZoneScripts), "Signed only");
+        assert!(ui.hint(Row::ZoneScripts).contains("signed"));
+        press(&mut ui, &[KeyCode::ArrowRight; 3]);
+        assert_eq!(ui.cfg.cosmetics.zone_scripts, ZoneScripts::Off, "stops");
+        assert!(ui.hint(Row::ZoneScripts).contains("not told"));
     }
 
     /// Each kind of sound has its own line under the volume, and moving one

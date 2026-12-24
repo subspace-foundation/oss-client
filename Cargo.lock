@@ -2498,6 +2498,7 @@ name = "oss-session"
 version = "0.1.0-dev11"
 dependencies = [
  "crc32fast",
+ "ed25519-dalek",
  "flate2",
  "libc",
  "log",

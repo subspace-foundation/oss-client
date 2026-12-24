@@ -20,6 +20,7 @@ pub mod map;
 pub mod netstats;
 pub mod pack;
 pub mod pack_settings;
+pub mod pack_signature;
 pub mod quickfix;
 pub mod replay;
 pub mod security;
@@ -323,6 +324,7 @@ impl Default for SessionConfig {
                 pack_list: true,
                 pack_settings: true,
                 animated_banners: true,
+                pack_signatures: true,
                 ..ext::Capabilities::default()
             }),
         }
@@ -5890,6 +5892,7 @@ mod tests {
                     sha256: [0x11; 32],
                 },
                 required: true,
+                signature: None,
                 pack_idx: 0,
             }],
         };
@@ -6091,6 +6094,7 @@ mod tests {
                     sha256: [i as u8 + 1; 32],
                 },
                 required: i < 2,
+                signature: None,
                 pack_idx: i as u16,
             })
             .collect()
@@ -6917,6 +6921,7 @@ mod tests {
                 pack_list: true,
                 pack_settings: true,
                 animated_banners: true,
+                pack_signatures: true,
                 ..Default::default()
             },
             "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands, pack_list and pack_settings, which the session implements"

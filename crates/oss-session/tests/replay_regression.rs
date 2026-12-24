@@ -105,7 +105,9 @@ fn line(session: &Session, ev: &SessionEvent) -> String {
         SessionEvent::Settings(_) => "Settings".into(),
         other => {
             let s = format!("{other:?}");
-            if s.len() > 400 {
+            // Long enough for a full `ExtGranted` grant; maps and other
+            // bulk stay a length.
+            if s.len() > 600 {
                 let kind = s.split(['(', ' ', '{']).next().unwrap_or("");
                 format!("{kind} ({} characters of detail)", s.len())
             } else {

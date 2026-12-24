@@ -22,6 +22,8 @@ flate2 = "1"
 log = "0.4"
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 sha2 = "0.11.1"
+# Verifying pack signatures (the same version oss-pack signs with).
+ed25519-dalek = "3"
 crc32fast = "1"
 
 # The machine id and timezone bias a login carries (`src/machine.rs`).

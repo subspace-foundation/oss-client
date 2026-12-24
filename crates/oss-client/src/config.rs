@@ -84,6 +84,78 @@ pub struct Cosmetics {
     /// and no `cosmetic = true` pack runs. Saved as `show_cosmetics`, the
     /// other way round; the old `stock_ships = true` still reads as hidden.
     pub hidden: bool,
+    /// "Zone scripts": which of the zone's packs may run their scripts.
+    /// Saved as `zone_scripts`. The zone is told nothing.
+    pub zone_scripts: ZoneScripts,
+}
+
+/// "Zone scripts": whether the packs a zone sends may run their scripts
+/// (pack-format, "Where a signature travels"). A pack whose scripts are held
+/// back still loads its art; only its code does not run. The player's own
+/// `--pack` packs are not the zone's and always run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ZoneScripts {
+    /// Every zone pack's scripts run.
+    #[default]
+    All,
+    /// Only the scripts of packs signed by a key this client trusts (the
+    /// Foundation's by default): see `oss_session::pack_signature::signed`.
+    Signed,
+    /// No zone pack's scripts run.
+    Off,
+}
+
+impl ZoneScripts {
+    /// The next choice in the settings menu.
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Signed,
+            Self::Signed => Self::Off,
+            Self::Off => Self::All,
+        }
+    }
+
+    /// The previous choice in the settings menu.
+    pub fn prev(self) -> Self {
+        self.next().next()
+    }
+
+    /// Its word in the settings file.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Signed => "signed",
+            Self::Off => "off",
+        }
+    }
+
+    /// How the settings menu shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Signed => "Signed only",
+            Self::Off => "Off",
+        }
+    }
+
+    fn from_word(w: &str) -> Result<Self, String> {
+        match w.to_ascii_lowercase().as_str() {
+            "all" => Ok(Self::All),
+            "signed" | "signed_only" => Ok(Self::Signed),
+            "off" => Ok(Self::Off),
+            _ => Err(format!("expected all, signed or off, got `{w}`")),
+        }
+    }
+
+    /// Whether a zone pack may run its scripts, `signed` saying whether it is
+    /// signed by a trusted key.
+    pub fn allows(self, signed: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Signed => signed,
+            Self::Off => false,
+        }
+    }
 }
 
 /// `[hud]`: the player's own HUD layout (lua-client-api, "The player's
@@ -595,6 +667,9 @@ impl Config {
                 ("effects", "radar_view") => flag(value).map(|b| c.cosmetics.radar_view = b),
                 ("effects", "show_cosmetics") => flag(value).map(|b| show_cosmetics = Some(b)),
                 ("effects", "stock_ships") => flag(value).map(|b| stock_ships = Some(b)),
+                ("effects", "zone_scripts") => {
+                    ZoneScripts::from_word(value).map(|z| c.cosmetics.zone_scripts = z)
+                }
                 ("display", "name_tags") => flag(value).map(|b| c.display.name_tags = b),
                 ("display", "radar") => flag(value).map(|b| c.display.radar = b),
                 ("display", "messages") => flag(value).map(|b| c.display.messages = b),
@@ -797,11 +872,13 @@ impl Config {
              trails = {}        ; bombs, mines and thors leave a trail\n\
              engine_pitch = {}  ; the engine sound rises with speed\n\
              radar_view = {}    ; outline the part of the map on screen on the radar\n\
-             show_cosmetics = {} ; off: ships drawn stock, and no cosmetic pack runs\n\n",
+             show_cosmetics = {} ; off: ships drawn stock, and no cosmetic pack runs\n\
+             zone_scripts = {}   ; all, signed or off: which zone packs may run scripts\n\n",
             self.cosmetics.trails,
             self.cosmetics.engine_pitch,
             self.cosmetics.radar_view,
-            !self.cosmetics.hidden
+            !self.cosmetics.hidden,
+            self.cosmetics.zone_scripts.word()
         );
         s += &format!(
             "[display]\n\
@@ -1237,6 +1314,7 @@ mod tests {
                 engine_pitch: false,
                 radar_view: true,
                 hidden: true,
+                zone_scripts: ZoneScripts::Signed,
             },
             display: Display {
                 name_tags: false,
@@ -1405,6 +1483,38 @@ mod tests {
                 .cosmetics
                 .hidden
         );
+    }
+
+    /// "Zone scripts" is All by default, saved as `zone_scripts`, and reads
+    /// back each of its words; a word it does not know is a warning and leaves
+    /// the default.
+    #[test]
+    fn zone_scripts_round_trips() {
+        let reg = MechanismRegistry::builtin();
+        assert_eq!(Config::default().cosmetics.zone_scripts, ZoneScripts::All);
+        let text = Config::default().to_text(&reg);
+        assert!(text.contains("zone_scripts = all"), "{text}");
+        for (word, want) in [
+            ("all", ZoneScripts::All),
+            ("signed", ZoneScripts::Signed),
+            ("Signed_Only", ZoneScripts::Signed),
+            ("off", ZoneScripts::Off),
+        ] {
+            let (c, warnings) = Config::parse(&format!("[effects]\nzone_scripts = {word}\n"));
+            assert!(warnings.is_empty(), "{word}: {warnings:?}");
+            assert_eq!(c.cosmetics.zone_scripts, want, "{word}");
+            let again = Config::parse(&c.to_text(&reg)).0;
+            assert_eq!(again.cosmetics.zone_scripts, want, "{word} saved");
+        }
+        let (c, warnings) = Config::parse("[effects]\nzone_scripts = some\n");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(c.cosmetics.zone_scripts, ZoneScripts::All);
+        let mut z = ZoneScripts::All;
+        for _ in 0..3 {
+            assert_eq!(z.next().prev(), z);
+            z = z.next();
+        }
+        assert_eq!(z, ZoneScripts::All);
     }
 
     /// A player who has just installed the client must have somewhere to play
