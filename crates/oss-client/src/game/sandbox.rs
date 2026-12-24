@@ -4861,14 +4861,36 @@ const MAX_SHEET_NOTICE_CHARS: usize = 120;
 
 /// The chat line that tells the player a pack's stock sheet entry is
 /// ignored: the pack, and the spec's message, with its `×` written `x`,
-/// which the chat font has, cut to [`MAX_SHEET_NOTICE_CHARS`].
+/// which the chat font has, cut to [`MAX_SHEET_NOTICE_CHARS`]. The message
+/// quotes the pack's own key, which may hold any character, so a control,
+/// line-breaking, direction-formatting or zero-width character is shown as
+/// `?`: the key stays recognisable, and the cut still counts it. The log
+/// keeps the key as written.
 fn sheet_notice(i: &oss_session::stock_sheets::Ignored) -> String {
-    let line = format!("Pack {}: {}", i.source, i.message.replace('×', "x"));
+    let line: String = format!("Pack {}: {}", i.source, i.message.replace('×', "x"))
+        .chars()
+        .map(|c| if unshowable(c) { '?' } else { c })
+        .collect();
     if line.chars().count() <= MAX_SHEET_NOTICE_CHARS {
         return line;
     }
     let cut: String = line.chars().take(MAX_SHEET_NOTICE_CHARS - 3).collect();
     format!("{cut}...")
+}
+
+/// A character a chat line must not show as it is: a control character
+/// (`\n` and escape among them), a line or paragraph separator, or one
+/// that changes the text's direction or has no width.
+fn unshowable(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{61c}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{feff}'
+        )
 }
 
 /// How many characters wide the chat area is: the view minus the radar beside it,
@@ -5674,6 +5696,37 @@ mod tests {
             "...and 6 more ignored stock_sheets entries (the log has them all)."
         );
         assert!(s.sheet_notices(&ignored).is_empty());
+    }
+
+    /// #581: a key holding a line break, an escape or a direction override
+    /// shows each as `?` in chat, so the line stays one line and reads left
+    /// to right; the cut counts them like any character.
+    #[test]
+    fn a_key_cannot_break_or_garble_its_chat_line() {
+        use oss_session::stock_sheets::Ignored;
+        let mut s = super::Sandbox::for_test();
+        let ignored = [Ignored {
+            source: "zone.odd".into(),
+            sheet: Some("a\nb\u{1b}[31mc\u{202e}d\u{200b}e\u{2028}f".into()),
+            code: "sheet_unknown",
+            message:
+                "stock_sheets.a\nb\u{1b}[31mc\u{202e}d\u{200b}e\u{2028}f is not a stock sheet."
+                    .into(),
+        }];
+        assert_eq!(
+            s.sheet_notices(&ignored),
+            ["Pack zone.odd: stock_sheets.a?b?[31mc?d?e?f is not a stock sheet."]
+        );
+
+        let long = Ignored {
+            source: "zone.odd".into(),
+            sheet: None,
+            code: "sheet_unknown",
+            message: format!("stock_sheets.{} is not a stock sheet.", "\n".repeat(300)),
+        };
+        let line = super::sheet_notice(&long);
+        assert_eq!(line.chars().count(), super::MAX_SHEET_NOTICE_CHARS);
+        assert!(line.ends_with("??...") && !line.contains('\n'));
     }
 
     /// Changing "Show cosmetics" re-reads every player's banner from what the
