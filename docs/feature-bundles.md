@@ -106,10 +106,11 @@ the zone's operator puts the file there, next to the pack archive the bundle ins
 `oss-pack pack sign` signs a pack's zip on its own ([Making a pack](packs.md#sign-it)).
 
 Neither command writes over the key file or the archive it signs, nor a link to either:
-`-o` naming one of them is refused. `feature build --key` checks before it writes
-anything, the bundle included: the bundle and its two signatures may not land on the key
-file, on a pack zip given with `--pack`, or on each other. Building over an earlier build
-of the same bundle is allowed.
+`-o` naming one of them is refused. `feature build` checks before it writes anything,
+the bundle included. With or without `--key`, it never writes the bundle over a pack zip
+given with `--pack`, nor a link to it. With `--key`, the bundle and its two signatures
+also may not land on the key file, on that pack zip, or on each other. Building over an
+earlier build of the same bundle is allowed.
 
 The secret key never goes on the command line. `--key` reads a key file that only its
 owner can read (`keygen` makes it that way and never replaces a file). On Unix it refuses

@@ -1262,6 +1262,7 @@ fn an_unsigned_build_never_writes_over_the_pack_zip() {
     let dir = tmp.path();
     let (_, zip) = signed_setup(dir);
     std::fs::hard_link(dir.join("renamed.zip"), dir.join("pack-link.zip")).unwrap();
+    let toml = std::fs::read(dir.join("skin/feature.toml")).unwrap();
     let build = |out: &str| {
         oss_pack(
             dir,
@@ -1285,6 +1286,11 @@ fn an_unsigned_build_never_writes_over_the_pack_zip() {
         );
     }
     assert_eq!(std::fs::read(dir.join("renamed.zip")).unwrap(), zip);
+    assert_eq!(
+        std::fs::read(dir.join("skin/feature.toml")).unwrap(),
+        toml,
+        "feature.toml is not filled in by a refused build"
+    );
 
     for _ in 0..2 {
         let o = build("skin.feature.zip");
