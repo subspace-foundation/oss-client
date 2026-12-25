@@ -1992,6 +1992,8 @@ impl Session {
                 }
                 self.events
                     .push_back(SessionEvent::MapNeeded { name, checksum });
+                self.level_files
+                    .listed(self.files.iter().map(|f| f.name.clone()));
                 if !self.files.is_empty() {
                     self.events
                         .push_back(SessionEvent::FilesListed(self.files.clone()));

@@ -23,6 +23,23 @@ use flate2::{Decompress, FlushDecompress, Status};
 use oss_proto::ext::{LevelFile, LevelFileAction};
 use sha2::{Digest, Sha256};
 
+/// The most files, kept `seq`s or decided names an arena stay keeps: far
+/// more than any arena lists. A file past it is refused, with a log line.
+pub const MAX_PER_STAY: usize = 256;
+
+/// Whether `held`, a level file's name as the arena's entry listing or a
+/// swap gave it, names the graphics file `name` of a `LEVEL_FILE`. The
+/// entry listing (core `0x29`) has 16 bytes for a name, so a graphics file's
+/// 26-byte `zlgfx-` name arrives there cut short (15 bytes where the zone
+/// keeps a NUL).
+pub fn names_file(held: &str, name: &str) -> bool {
+    held == name
+        || (held.starts_with("zlgfx-")
+            && (15..=16).contains(&held.len())
+            && held.len() < name.len()
+            && name.starts_with(held))
+}
+
 /// One of the arena's level files.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeldFile {
@@ -61,8 +78,14 @@ pub struct LevelFiles {
     in_stay: bool,
     /// The greatest `seq` applied for each file in this stay.
     seqs: BTreeMap<String, u32>,
-    /// The arena's level files, in the order they came.
+    /// The arena's level files: the listed ones in the zone's order, then
+    /// the ones swaps added, in the order they came.
     files: Vec<HeldFile>,
+    /// The level files the arena listed on entry, in the zone's order,
+    /// whether or not they have arrived yet.
+    listed: Vec<String>,
+    /// Files swaps added that the arena did not list, in the order added.
+    added: Vec<String>,
     /// Files a swap or removal has decided in this arena: a copy of one
     /// that the entry download brings afterwards is not used.
     decided: BTreeSet<String>,
@@ -81,8 +104,40 @@ impl LevelFiles {
     pub fn leave(&mut self) {
         self.in_stay = false;
         self.files.clear();
+        self.listed.clear();
+        self.added.clear();
         self.decided.clear();
         self.seqs.clear();
+    }
+
+    /// The arena's list of level files, in the zone's order, as it came
+    /// with the map: the arena's files are kept in this order whatever order
+    /// they arrive in, and a file a swap adds comes after all of them, ones
+    /// still downloading included.
+    pub fn listed(&mut self, names: impl IntoIterator<Item = String>) {
+        self.listed = names.into_iter().take(MAX_PER_STAY).collect();
+        self.sort();
+    }
+
+    /// Where a file goes in [`LevelFiles::files`].
+    fn rank(&self, name: &str) -> usize {
+        match self.listed.iter().position(|n| names_file(n, name)) {
+            Some(i) => i,
+            None => {
+                self.listed.len()
+                    + self
+                        .added
+                        .iter()
+                        .position(|n| n == name)
+                        .unwrap_or(self.added.len())
+            }
+        }
+    }
+
+    fn sort(&mut self) {
+        let mut files = std::mem::take(&mut self.files);
+        files.sort_by_key(|f| self.rank(&f.name));
+        self.files = files;
     }
 
     /// The core `0x02` (entering arena) packet: the next stay begins, with
@@ -102,7 +157,7 @@ impl LevelFiles {
 
     /// As [`LevelFiles::entry_file`], with the file's SHA-256 given.
     pub fn entry_file_hashed(&mut self, name: &str, sha256: [u8; 32], data: Vec<u8>) -> bool {
-        if self.decided.contains(name) {
+        if self.decided(name) {
             return false;
         }
         let file = HeldFile {
@@ -110,16 +165,27 @@ impl LevelFiles {
             sha256,
             data,
         };
-        match self.files.iter_mut().find(|f| f.name == name) {
-            Some(f) => *f = file,
-            None => self.files.push(file),
+        match self.files.iter().position(|f| f.name == name) {
+            Some(i) => self.files[i] = file,
+            None if self.files.len() >= MAX_PER_STAY => {
+                log::warn!("{name}: the arena already has {MAX_PER_STAY} level files; left out");
+                return false;
+            }
+            None => {
+                if !self.listed.iter().any(|n| names_file(n, name)) {
+                    self.added.push(name.to_owned());
+                }
+                self.files.push(file);
+                self.sort();
+            }
         }
         true
     }
 
-    /// Whether a swap or removal in this arena decided the file `name`.
+    /// Whether a swap or removal in this arena decided the file `name`, which
+    /// may be the shortened name the entry listing gave it ([`names_file`]).
     pub fn decided(&self, name: &str) -> bool {
-        self.decided.contains(name)
+        self.decided.iter().any(|d| names_file(name, d))
     }
 
     /// Applies a decoded `LEVEL_FILE`. Only call it when the zone granted
@@ -131,7 +197,17 @@ impl LevelFiles {
         if self.seqs.get(&m.name).is_some_and(|&kept| m.seq <= kept) {
             return Applied::Unchanged;
         }
-        let held = self.files.iter().position(|f| f.name == m.name);
+        if !self.seqs.contains_key(&m.name)
+            && !self.decided.contains(&m.name)
+            && (self.seqs.len() >= MAX_PER_STAY || self.decided.len() >= MAX_PER_STAY)
+        {
+            log::warn!(
+                "live swap of {} dropped: {MAX_PER_STAY} files were swapped in this arena already",
+                m.name
+            );
+            return Applied::Unchanged;
+        }
+        let held = self.files.iter().position(|f| names_file(&f.name, &m.name));
         match &m.action {
             LevelFileAction::Swap { sha256: want, file } => {
                 if held.is_some_and(|i| self.files[i].sha256 == *want) {
@@ -161,13 +237,27 @@ impl LevelFiles {
                 };
                 match held {
                     Some(i) => self.files[i] = new,
-                    None => self.files.push(new),
+                    None if self.files.len() >= MAX_PER_STAY => {
+                        log::warn!(
+                            "{}: the arena already has {MAX_PER_STAY} level files; swap left out",
+                            m.name
+                        );
+                        return Applied::Unchanged;
+                    }
+                    None => {
+                        if !self.listed.iter().any(|n| names_file(n, &m.name)) {
+                            self.added.push(m.name.clone());
+                        }
+                        self.files.push(new);
+                        self.sort();
+                    }
                 }
                 Applied::Changed
             }
             LevelFileAction::Remove => {
                 self.seqs.insert(m.name.clone(), m.seq);
                 self.decided.insert(m.name.clone());
+                self.added.retain(|n| *n != m.name);
                 match held {
                     Some(i) => {
                         self.files.remove(i);
@@ -424,5 +514,82 @@ mod tests {
         ));
         assert_eq!(lf.refused(), 2);
         assert_eq!(lf.files()[0].data, level(b"rebuilt"));
+    }
+
+    fn names(lf: &LevelFiles) -> Vec<&str> {
+        lf.files().iter().map(|f| f.name.as_str()).collect()
+    }
+
+    /// A file a swap adds goes after every file the arena listed, ones still
+    /// downloading included; listed files keep the zone's order whatever
+    /// order they arrive in.
+    #[test]
+    fn an_added_file_goes_after_the_listed_ones_even_still_downloading() {
+        let mut lf = LevelFiles::new();
+        lf.leave();
+        lf.listed(["one.lvz".to_owned(), "two.lvz".to_owned()]);
+        lf.entered();
+        lf.entry_file("two.lvz", &level(b"two"));
+        assert_eq!(lf.apply(&swap(1, 1, &level(b"added"))), Applied::Changed);
+        lf.entry_file("one.lvz", &level(b"one"));
+        assert_eq!(names(&lf), ["one.lvz", "two.lvz", NAME]);
+    }
+
+    /// The entry listing gives a graphics file's name cut to 16 bytes: a swap
+    /// of the full name replaces that entry copy in place, and a late entry
+    /// copy under the short name loses to it.
+    #[test]
+    fn the_listings_short_name_is_the_same_file() {
+        let short = &NAME[..16];
+        assert!(names_file(short, NAME));
+        assert!(names_file(&NAME[..15], NAME));
+        assert!(!names_file(&NAME[..14], NAME));
+        assert!(!names_file(
+            "other-0123456789",
+            "other-0123456789abcdef.lvz"
+        ));
+        let mut lf = LevelFiles::new();
+        lf.leave();
+        lf.listed([short.to_owned(), "after.lvz".to_owned()]);
+        lf.entry_file(short, &level(b"first"));
+        lf.entry_file("after.lvz", &level(b"after"));
+        lf.entered();
+        assert_eq!(lf.apply(&swap(1, 1, &level(b"rebuilt"))), Applied::Changed);
+        assert_eq!(names(&lf), [NAME, "after.lvz"], "replaced in place");
+        assert!(lf.decided(short));
+        assert!(!lf.entry_file(short, &level(b"late")));
+        let mut lf = LevelFiles::new();
+        lf.leave();
+        lf.listed([short.to_owned()]);
+        lf.entered();
+        assert_eq!(lf.apply(&remove(1, 1)), Applied::Unchanged);
+        assert!(!lf.entry_file(short, &level(b"late")), "the removal wins");
+        assert!(lf.files().is_empty());
+    }
+
+    /// Files, kept seqs and decided names are bounded per stay: past the cap
+    /// a new file is left out, and the files held stay as they were.
+    #[test]
+    fn a_stay_keeps_at_most_the_cap_of_files() {
+        let mut lf = LevelFiles::new();
+        lf.leave();
+        lf.entered();
+        for i in 0..MAX_PER_STAY {
+            assert!(lf.entry_file(&format!("f{i}.lvz"), &level(b"x")));
+        }
+        assert!(!lf.entry_file("one-more.lvz", &level(b"x")));
+        assert_eq!(lf.apply(&swap(1, 1, &level(b"added"))), Applied::Unchanged);
+        assert_eq!(lf.files().len(), MAX_PER_STAY);
+        let mut lf = LevelFiles::new();
+        lf.leave();
+        lf.entered();
+        for i in 0..MAX_PER_STAY {
+            let mut m = remove(1, 1);
+            m.name = format!("r{i}.lvz");
+            lf.apply(&m);
+        }
+        assert_eq!(lf.apply(&swap(1, 1, &level(b"added"))), Applied::Unchanged);
+        assert!(lf.files().is_empty());
+        assert!(!lf.decided(NAME));
     }
 }

@@ -151,6 +151,13 @@ pub struct Sandbox {
     /// What the server did to map objects in this arena stay, put back after
     /// a live swap rebuilds them ([`Sandbox::wear_level_files`]).
     object_log: ObjectLog,
+    /// The arena's level files worn now, by name, with their SHA-256: an
+    /// entry copy that is already worn, or that a live swap decided, is not
+    /// loaded again ([`Sandbox::wear_entry_files`]).
+    worn: std::collections::BTreeMap<String, [u8; 32]>,
+    /// Files loaded by hand ([`Sandbox::load_lvz`], `--lvz`) in this arena,
+    /// worn again after a live swap rebuilds the arena's own.
+    extra_lvz: Vec<(String, Vec<u8>)>,
     /// Packs ready to use: downloaded from the zone or loaded with `--pack`.
     /// Their scripts run in `pack_host`.
     pub(super) packs: Vec<oss_session::pack::Pack>,
@@ -579,9 +586,7 @@ impl Sandbox {
             audio,
             Some(net),
         )?;
-        for (name, data) in files {
-            s.load_lvz(&name, &data);
-        }
+        s.wear_first_arena(files);
         // The first arena of the connection: packs hear `on_arena_enter`
         // here, and ones started later (the zone's, on the first pump) hear
         // it right after `on_load`. Later arenas go through `enter_arena`.
@@ -712,6 +717,8 @@ impl Sandbox {
             hud_layout: hud::Layout::default(),
             lvz: Lvz::default(),
             object_log: ObjectLog::default(),
+            worn: std::collections::BTreeMap::new(),
+            extra_lvz: Vec::new(),
             packs: Vec::new(),
             pack_sheets: std::collections::HashMap::new(),
             pack_sheets_changed: false,
@@ -2596,19 +2603,7 @@ impl Sandbox {
             .as_mut()
             .map(|n| std::mem::take(&mut n.files))
             .unwrap_or_default();
-        for (name, data) in files {
-            // A live swap in this arena decided this file before its entry
-            // copy arrived: the swap is worn already.
-            if self
-                .net
-                .as_ref()
-                .is_some_and(|n| n.session.level_files().decided(&name))
-            {
-                log::info!("{name}: entry copy dropped, a live swap is worn");
-                continue;
-            }
-            self.load_lvz(&name, &data);
-        }
+        self.wear_entry_files(files);
         if self.catching_up() {
             // Released tick by tick as the frame catches up (`update_at`).
             self.catch_up_ms = Some(now_ms);
@@ -3651,6 +3646,8 @@ impl Sandbox {
         self.brick_count = 0;
         self.lvz.clear();
         self.object_log.clear();
+        self.worn.clear();
+        self.extra_lvz.clear();
         self.flags = Flags::new(Vec::new());
         self.flag_deadline = None;
         self.balls = Balls::default();
@@ -3885,24 +3882,68 @@ impl Sandbox {
     /// only through this list, and the next entry takes the arena's files
     /// from the zone again.
     fn wear_level_files(&mut self) {
-        let Some(net) = self.net.as_mut() else { return };
-        net.files.clear();
-        let files: Vec<(String, Vec<u8>)> = net
+        let Some(net) = self.net.as_ref() else { return };
+        let files: Vec<(String, [u8; 32], Vec<u8>)> = net
             .session
             .level_files()
             .files()
             .iter()
-            .map(|f| (f.name.clone(), f.data.clone()))
+            .map(|f| (f.name.clone(), f.sha256, f.data.clone()))
             .collect();
-        log::info!("live swap: wearing {} level file(s) again", files.len());
+        log::info!("level files: wearing {} file(s)", files.len());
         self.lvz.clear();
-        for (name, data) in &files {
-            self.load_lvz(name, data);
+        self.worn.clear();
+        for (name, sha, data) in &files {
+            self.add_lvz(name, data);
+            self.worn.insert(name.clone(), *sha);
+        }
+        for (name, data) in std::mem::take(&mut self.extra_lvz) {
+            self.add_lvz(&name, &data);
+            self.extra_lvz.push((name, data));
         }
         self.lvz.replay(&self.object_log, self.clock);
     }
 
+    /// The first arena of the connection: its level files as the session
+    /// holds them, with any live swap or removal that came while the
+    /// connecting screen was up already applied, then whatever entry copies
+    /// are still waiting.
+    fn wear_first_arena(&mut self, waiting: Vec<(String, Vec<u8>)>) {
+        self.wear_level_files();
+        self.wear_entry_files(waiting);
+    }
+
+    /// Entry copies of the arena's level files, as they arrive. One already
+    /// worn (loaded from the session's list by a rebuild) is not loaded
+    /// again, and one a live swap or removal in this arena decided is left
+    /// out: the swap wins.
+    fn wear_entry_files(&mut self, files: Vec<(String, Vec<u8>)>) {
+        for (name, data) in files {
+            if self
+                .net
+                .as_ref()
+                .is_some_and(|n| n.session.level_files().decided(&name))
+            {
+                log::info!("{name}: entry copy dropped, a live swap decided it");
+                continue;
+            }
+            let sha = oss_session::level_files::sha256(&data);
+            if self.worn.get(&name) == Some(&sha) {
+                continue;
+            }
+            self.add_lvz(&name, &data);
+            self.worn.insert(name, sha);
+        }
+    }
+
+    /// Loads a level file by hand (`--lvz`): kept for this arena, and worn
+    /// again after a live swap rebuilds the arena's own files.
     pub fn load_lvz(&mut self, name: &str, data: &[u8]) {
+        self.extra_lvz.push((name.to_owned(), data.to_vec()));
+        self.add_lvz(name, data);
+    }
+
+    fn add_lvz(&mut self, name: &str, data: &[u8]) {
         match self.lvz.add_file(name, data, self.clock) {
             // The shown count is the useful half: an object whose mode is
             // SHOW_ALWAYS or an arena/zone entry is drawn as soon as the file
@@ -6698,9 +6739,8 @@ mod level_file_swap_tests {
         }
     }
 
-    /// Logged in to `zone` and entered its arena, the server having shown
-    /// object 42 before any file holds it.
-    fn entered(zone: &mut Zone, now: &mut u64) -> (Sandbox, InputState) {
+    /// Logged in to `zone`, with the connecting screen up: no game yet.
+    fn connecting(zone: &mut Zone, now: &mut u64) -> Sandbox {
         let mut s = Sandbox::for_test();
         let cfg = oss_session::SessionConfig {
             name: "tester".into(),
@@ -6710,6 +6750,27 @@ mod level_file_swap_tests {
             oss_session::Session::new(cfg, 0, 1),
         ));
         pump(&mut s, zone, now, 2_000);
+        s
+    }
+
+    /// The connecting screen pumps and drops what it gets, as the app does.
+    fn connecting_screen_pumps(s: &mut Sandbox) {
+        let _ = s.net.as_mut().unwrap().pump();
+    }
+
+    /// The game screen takes over, as [`Sandbox::new_online`] does it.
+    fn game_starts(s: &mut Sandbox) {
+        let net = s.net.as_mut().unwrap();
+        let files = std::mem::take(&mut net.files);
+        net.game_started();
+        s.wear_first_arena(files);
+    }
+
+    /// Logged in to `zone` and entered its arena, the server having shown
+    /// object 42 before any file holds it.
+    fn entered(zone: &mut Zone, now: &mut u64) -> (Sandbox, InputState) {
+        let mut s = connecting(zone, now);
+        game_starts(&mut s);
         zone.send(&PlayerId {
             pid: 3,
             arena: None,
@@ -6746,13 +6807,24 @@ mod level_file_swap_tests {
             [42],
             "the object the server showed before any file held it is shown"
         );
-        // the zone's entry copy of the same file reaches the game afterwards,
-        // as a download that ends late does: the swap stays worn
+        // the zone's older entry copy of the same file, under the 16 bytes
+        // of its name the map listing holds, reaches the game afterwards, as
+        // a download that ends late does: the swap stays worn
+        let mut older = ObjectData::screen(42, 5, 5, 0, 0);
+        older.set_mode(mode::SERVER_CONTROLLED);
+        let older = LvzFile {
+            sections: vec![Section::objects(&ObjectSection {
+                version: *b"CLV2",
+                objects: vec![older],
+                images: vec![],
+            })],
+        }
+        .to_bytes();
         s.net
             .as_mut()
             .unwrap()
             .files
-            .push((NAME.into(), graphics_file()));
+            .push((NAME[..16].into(), older));
         s.update(&mut input);
         assert_eq!(s.lvz.objects.len(), 1, "the entry copy is not added");
 
@@ -6810,6 +6882,101 @@ mod level_file_swap_tests {
         let mut ids: Vec<u16> = s.lvz.objects.iter().map(|o| o.id).collect();
         ids.sort_unstable();
         assert_eq!(ids, [7, 42], "each file loaded once");
+    }
+
+    /// A swap that lands while the connecting screen is up, after the
+    /// server showed object 42, is worn when the game starts, with 42 shown.
+    #[test]
+    fn a_swap_before_the_game_starts_is_worn_when_it_does() {
+        let mut zone = Zone::new(true);
+        let mut now = 0;
+        let mut s = connecting(&mut zone, &mut now);
+        zone.send(&PlayerId {
+            pid: 3,
+            arena: None,
+        });
+        zone.send(&EnteringArena {});
+        zone.send(&ToggleObjects {
+            toggles: vec![ObjectToggle::new(42, true)],
+        });
+        zone.send_frame(swap(1, graphics_file()));
+        pump(&mut s, &mut zone, &mut now, 500);
+        connecting_screen_pumps(&mut s);
+        game_starts(&mut s);
+        let mut input = InputState::default();
+        s.update(&mut input);
+        assert_eq!(shown(&s), [42]);
+    }
+
+    /// A removal of a listed file still downloading while the connecting
+    /// screen is up: its entry copy, arriving afterwards, is not worn.
+    #[test]
+    fn a_removal_before_the_game_starts_wins_over_the_entry_copy() {
+        let mut zone = Zone::new(true);
+        let mut now = 0;
+        let mut s = connecting(&mut zone, &mut now);
+        let file = graphics_file();
+        // the map listing holds 16 bytes of the graphics file's name
+        let listed = &NAME[..16];
+        zone.send(&PlayerId {
+            pid: 3,
+            arena: None,
+        });
+        zone.send(&EnteringArena {});
+        zone.send(&MapFilename::Files(vec![
+            MapFile {
+                name: FixedStr::new(b"arena.lvl"),
+                checksum: 1,
+                size: 1,
+            },
+            MapFile {
+                name: FixedStr::new(NAME.as_bytes()),
+                checksum: checksum::crc32(&file),
+                size: 1,
+            },
+        ]));
+        zone.send_frame(remove(1));
+        pump(&mut s, &mut zone, &mut now, 500);
+        connecting_screen_pumps(&mut s);
+        let net = s.net.as_mut().unwrap();
+        assert!(
+            net.session.level_files().decided(listed),
+            "the removal decided it"
+        );
+        assert!(
+            net.session.use_cached_file(listed, &file),
+            "the entry copy arrives"
+        );
+        connecting_screen_pumps(&mut s);
+        assert_eq!(s.net.as_ref().unwrap().files.len(), 1, "and waits to load");
+        game_starts(&mut s);
+        let mut input = InputState::default();
+        s.update(&mut input);
+        assert!(s.lvz.objects.is_empty(), "the removal wins");
+    }
+
+    /// A file loaded by hand (`--lvz`) stays worn when a swap rebuilds the
+    /// arena's own files.
+    #[test]
+    fn a_hand_loaded_file_stays_across_a_swap() {
+        let mut zone = Zone::new(true);
+        let mut now = 0;
+        let (mut s, mut input) = entered(&mut zone, &mut now);
+        let other = LvzFile {
+            sections: vec![Section::objects(&ObjectSection {
+                version: *b"CLV2",
+                objects: vec![ObjectData::map(7, 100, 100)],
+                images: vec![],
+            })],
+        }
+        .to_bytes();
+        s.load_lvz("by-hand.lvz", &other);
+        zone.send_frame(swap(1, graphics_file()));
+        pump(&mut s, &mut zone, &mut now, 500);
+        s.update(&mut input);
+        let mut ids: Vec<u16> = s.lvz.objects.iter().map(|o| o.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [7, 42]);
     }
 
     #[test]
