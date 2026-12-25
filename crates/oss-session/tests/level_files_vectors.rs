@@ -3,7 +3,8 @@
 //! their source) against `oss_session::level_files::LevelFiles`, fed as the
 //! session feeds it: each frame decoded as it came (a datagram within the
 //! default frame limit, or a sized transfer), and only a `LEVEL_FILE`, and
-//! only with the grant, applied.
+//! only with the grant, applied. Entry files go by their entry-listing
+//! names; an `entry_done` step is an entry download that ends late.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -28,9 +29,9 @@ fn level_files_vectors() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/vectors/extension-packet/level-files.json");
     let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-    assert_eq!(v["spec_version"], "0.19.0");
+    assert_eq!(v["spec_version"], "0.19.2");
     let cases = v["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 17);
+    assert_eq!(cases.len(), 30);
     for c in cases {
         let id = c["id"].as_str().unwrap();
         let input = &c["input"];
@@ -40,11 +41,21 @@ fn level_files_vectors() {
             if let Some(files) = step.get("enter") {
                 // A new arena's player id, its listed files, then its 0x02.
                 lf.leave();
+                lf.listed(files.as_object().unwrap().keys().cloned());
                 for (name, sha) in files.as_object().unwrap() {
                     let sha: [u8; 32] = unhex(sha.as_str().unwrap()).try_into().unwrap();
                     assert!(lf.entry_file_hashed(name, sha, Vec::new()), "{id}");
                 }
                 lf.entered();
+                continue;
+            }
+            if let Some(files) = step.get("entry_done") {
+                // Entry downloads that end now; one a swap or removal
+                // decided is not kept.
+                for (name, sha) in files.as_object().unwrap() {
+                    let sha: [u8; 32] = unhex(sha.as_str().unwrap()).try_into().unwrap();
+                    lf.entry_file_hashed(name, sha, Vec::new());
+                }
                 continue;
             }
             let bytes = unhex(step["frame"].as_str().unwrap());
@@ -71,7 +82,7 @@ fn level_files_vectors() {
             .iter()
             .map(|f| (f.name.clone(), hex(&f.sha256)))
             .collect();
-        let got = json!({ "ok": { "files": files, "log": lf.refused() } });
+        let got = json!({ "ok": { "files": files, "log": lf.logged() } });
         assert_eq!(got, c["expect"], "{id}");
     }
 }

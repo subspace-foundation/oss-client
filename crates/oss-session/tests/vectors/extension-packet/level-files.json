@@ -1,8 +1,8 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "extension-packet",
-  "spec_version": "0.19.0",
-  "description": "LEVEL_FILE (0.19.0): the graphics files a client wears after arena entries and live swaps, with and without level_file_swap.",
+  "spec_version": "0.19.2",
+  "description": "LEVEL_FILE (0.19.0, entry-listing names 0.19.1 and 0.19.2): the graphics files a client wears after arena entries and live swaps, with and without level_file_swap.",
   "cases": [
     {
       "id": "level-files-swap",
@@ -494,6 +494,401 @@
           "log": 0
         }
       }
+    },
+    {
+      "id": "level-files-entry-name",
+      "description": "The client knows the file it got on entry by the entry listing's 16 bytes of its name: a swap of the full name replaces it, and it goes by the full name after.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "d28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac4"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-entry-name-nul",
+      "description": "An entry-listing name of 15 bytes (the zone kept a NUL) is matched the same way.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "d28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac4"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-entry-name-remove",
+      "description": "A removal of the full name takes away the file got on entry under its 16 bytes.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff2500000100000001000000021a7a6c6766782d376530623835613433653634356365622e6c767a",
+            "via": "datagram"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {},
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-entry-name-same-file",
+      "description": "A swap of the file the client already holds under its entry name changes nothing: it keeps that name, and the swap's seq.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff9000000100000002000000011a7a6c6766782d376530623835613433653634356365622e6c767ab6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b4473847000000434f4e5401000000434f4e54210000000000000026000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad55148cb2c2a2e0171b301d63f0c6f",
+            "via": "sized"
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-entry-name-late",
+      "description": "A swap applied while the entry copy was still downloading wins: the entry copy under the 16-byte name that ends afterwards is not worn.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {}
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          },
+          {
+            "entry_done": {
+              "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "d28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac4"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-entry-late-no-swap",
+      "description": "A download from entry that ends late, with no swap of that file, is worn when it ends.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {}
+          },
+          {
+            "entry_done": {
+              "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-entry-late-other-file",
+      "description": "A swap of one file does not stop the late entry copy of another.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {}
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          },
+          {
+            "entry_done": {
+              "zlgfx-996020291b": "5241ca0f42089492bf71a1160bd325e0bea797d35577f93f2f89ac19c22e4dee"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "d28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac4",
+            "zlgfx-996020291b": "5241ca0f42089492bf71a1160bd325e0bea797d35577f93f2f89ac19c22e4dee"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-entry-name-14",
+      "description": "An entry-listing name of 14 bytes is not matched, though the full name starts with it: the swap is added beside it.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a4": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a4": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738",
+            "zlgfx-7e0b85a43e645ceb.lvz": "d28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac4"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-entry-name-other",
+      "description": "Another file's 16-byte entry name is not matched: the swap is added beside it.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-996020291b": "5241ca0f42089492bf71a1160bd325e0bea797d35577f93f2f89ac19c22e4dee"
+            }
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "d28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac4",
+            "zlgfx-996020291b": "5241ca0f42089492bf71a1160bd325e0bea797d35577f93f2f89ac19c22e4dee"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-entry-name-two",
+      "description": "Two files got on entry both match the name (a zone that broke zone-link's rule): neither is replaced, the swap is added after them, and the client logs it.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738",
+              "zlgfx-7e0b85a43": "5241ca0f42089492bf71a1160bd325e0bea797d35577f93f2f89ac19c22e4dee"
+            }
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43": "5241ca0f42089492bf71a1160bd325e0bea797d35577f93f2f89ac19c22e4dee",
+            "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738",
+            "zlgfx-7e0b85a43e645ceb.lvz": "d28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac4"
+          },
+          "log": 1
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "level-files-entry-name-two-full",
+      "description": "Two files got on entry match the name: the swap is added after them, under the full name, and logged; a removal of that name then takes away the file of the full name, which it means before any entry-listing name, and is not logged.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738",
+              "zlgfx-7e0b85a43": "5241ca0f42089492bf71a1160bd325e0bea797d35577f93f2f89ac19c22e4dee"
+            }
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          },
+          {
+            "frame": "40012000ffff2500000100000002000000021a7a6c6766782d376530623835613433653634356365622e6c767a",
+            "via": "datagram"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43": "5241ca0f42089492bf71a1160bd325e0bea797d35577f93f2f89ac19c22e4dee",
+            "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+          },
+          "log": 1
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "level-files-entry-late-removed",
+      "description": "Since 0.19.2. A removal applied while the entry copy was still downloading wins, as a swap does: the entry copy that ends afterwards is not worn.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {}
+          },
+          {
+            "frame": "40012000ffff2500000100000001000000021a7a6c6766782d376530623835613433653634356365622e6c767a",
+            "via": "datagram"
+          },
+          {
+            "entry_done": {
+              "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {},
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-entry-name-two-remove",
+      "description": "A removal whose name matches two files got on entry takes neither away, and is logged.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738",
+              "zlgfx-7e0b85a43": "5241ca0f42089492bf71a1160bd325e0bea797d35577f93f2f89ac19c22e4dee"
+            }
+          },
+          {
+            "frame": "40012000ffff2500000100000001000000021a7a6c6766782d376530623835613433653634356365622e6c767a",
+            "via": "datagram"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43": "5241ca0f42089492bf71a1160bd325e0bea797d35577f93f2f89ac19c22e4dee",
+            "zlgfx-7e0b85a43e": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+          },
+          "log": 1
+        }
+      },
+      "tags": [
+        "negative"
+      ]
     }
   ]
 }
