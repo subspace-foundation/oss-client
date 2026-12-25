@@ -11,6 +11,7 @@
 //! npcs/, loot/, quests/   an NPC pack's files (server/npcs/ and so on),
 //! places.toml, rewards.toml, spawners.toml
 //! arena/                  a mode's map and level files
+//! graphics/               graphics slots' stock pictures
 //! README.md, CHANGELOG.md, media/
 //! ```
 //!
@@ -51,6 +52,7 @@ const FIELD_CODES: &[&str] = &[
     "module_missing",
     "module_undeclared",
     "no_server_half",
+    "bad_graphics_slot",
 ];
 
 /// `b` as a [`Problem`], with the file it is in: `inside` turns a bundle path
@@ -155,7 +157,12 @@ fn bundle_path(rel: &str) -> Option<String> {
         {
             Some(format!("server/{rel}"))
         }
-        _ if rel.starts_with("media/") || rel.starts_with("arena/") => Some(rel.to_string()),
+        _ if ["media/", "arena/", "graphics/"]
+            .iter()
+            .any(|d| rel.starts_with(d)) =>
+        {
+            Some(rel.to_string())
+        }
         _ => None,
     }
 }
@@ -275,7 +282,8 @@ pub fn build_with(
                 hint: Some(
                     "A feature folder holds feature.toml, module.toml, main.lua, scripts/, \
                      an NPC pack's npcs/, loot/, quests/, places.toml, rewards.toml and \
-                     spawners.toml, a mode's arena/, media/, README.md and CHANGELOG.md; \
+                     spawners.toml, a mode's arena/, graphics/, media/, README.md and \
+                     CHANGELOG.md; \
                      give the pack with --pack."
                         .into(),
                 ),

@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "feature-bundle",
-  "spec_version": "0.2.0",
+  "spec_version": "0.12.3",
   "description": "Verifying a bundle's detached signature (verify_signature).",
   "cases": [
     {
@@ -327,6 +327,56 @@
       },
       "tags": [
         "negative"
+      ]
+    },
+    {
+      "id": "pack-signature-file",
+      "description": "A pack signature file, from a trusted key, over the bundle's hash.",
+      "section": "verifying",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "pack-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 10eb1763734a1f3e175a313c617fcbb86ad856dd2c408a46f2c119f5452e324bba1c289007254c191fa3366eead0a3212ec76cd9bf3bf705eaa42649e5fbce06\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature_file",
+          "where": null,
+          "message": "The signature file is not a feature bundle signature."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "pack-domain-signature",
+      "description": "A bundle signature file whose signature is over the pack message for the bundle's hash.",
+      "section": "verifying",
+      "op": "verify_signature",
+      "input": {
+        "archive_file": "feature-bundle/full.feature.zip",
+        "signature": "feature-bundle-signature 1\nkey 8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b\nsig 10eb1763734a1f3e175a313c617fcbb86ad856dd2c408a46f2c119f5452e324bba1c289007254c191fa3366eead0a3212ec76cd9bf3bf705eaa42649e5fbce06\n",
+        "keys": [
+          "8df0e938e841f2a0b5b05a96acaef9ebba44dcd5d33e78f394f24a6a5b33ed0b"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "bad_signature",
+          "where": null,
+          "message": "The signature does not match the bundle."
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
       ]
     }
   ]

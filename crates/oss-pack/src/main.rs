@@ -220,6 +220,7 @@ build   Makes <id>-<version>.feature.zip from a feature folder:
           npcs/, loot/, quests/, places.toml, rewards.toml, spawners.toml
                                   an NPC pack's files (kind = \"npcs\")
           arena/                  a mode's map (.lvl) and level files (.lvz)
+          graphics/               graphics slots' stock pictures (.png, .bmp)
           README.md, CHANGELOG.md, media/   shown by a catalogue
 
         --pack gives the pack, as a folder (packed as `oss-pack pack` packs
@@ -791,19 +792,26 @@ fn feature_build(args: &[String]) -> Result<ExitCode, Usage> {
     };
     let out =
         oss_pack::feature_dir::output_path(flag(&["-o", "--output"]).as_deref(), &built.bundle);
-    // The bundle may not land on a pack zip given with --pack; signing, it
-    // and its signatures may not land on the key file either, nor on each
-    // other. Checked before anything is written, the bundle included.
-    // Writing over an earlier build of the same bundle is a rebuild, and
-    // allowed.
+    // The bundle may not land on a pack zip given with --pack, nor on the
+    // pack signature given with --pack-sig; signing, it and its signatures
+    // may not land on the key file either, nor on each other. Checked before
+    // anything is written, the bundle included. Writing over an earlier build
+    // of the same bundle is a rebuild, and allowed. The pack signature beside
+    // a bundle that carries one is the carried file, byte for byte, so it may
+    // be the --pack-sig input itself (sign_to leaves an identical file alone).
     let mut keep: Vec<PathBuf> = pack.iter().filter(|p| p.is_file()).cloned().collect();
+    let pack_sig_input: Vec<PathBuf> = pack_sig.iter().filter(|p| p.is_file()).cloned().collect();
     let mut outs = vec![out.clone()];
+    let mut pack_out = None;
     if secret.is_some() {
         keep.extend(key_file(&flags));
         let sig = oss_pack::feature_dir::sig_path(&out);
         if let Some(pack) = &built.bundle.pack {
             match pack_sig_path(&pack.path, &sig) {
-                Ok(path) => outs.push(path),
+                Ok(path) => {
+                    pack_out = Some(path.clone());
+                    outs.push(path);
+                }
                 Err(e) => {
                     eprintln!("error: {e}");
                     return Ok(ExitCode::FAILURE);
@@ -813,7 +821,11 @@ fn feature_build(args: &[String]) -> Result<ExitCode, Usage> {
         outs.insert(1, sig);
     }
     for o in &outs {
-        if let Err(c) = refuse_clobber(o, &keep) {
+        let mut kept = keep.clone();
+        if pack_out.as_ref() != Some(o) {
+            kept.extend(pack_sig_input.iter().cloned());
+        }
+        if let Err(c) = refuse_clobber(o, &kept) {
             return Ok(c);
         }
     }
