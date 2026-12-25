@@ -1915,8 +1915,6 @@ mod tests {
     }
 }
 
-/// Pack widgets driven through a game session's own input path: keys go in
-/// through [`InputState`] and [`Sandbox::update`], as the window sends them.
 // The browser preview's commands, run as its page sends them. These run
 // pack scripts, so they need the engine.
 #[cfg(all(test, feature = "scripts"))]
@@ -2170,6 +2168,8 @@ function on_look(changed) say('look', changed) end";
     }
 }
 
+/// Pack widgets driven through a game session's own input path: keys go in
+/// through [`InputState`] and [`Sandbox::update`], as the window sends them.
 #[cfg(all(test, feature = "scripts"))]
 mod session_tests {
     use oss_sandbox::Layer;
