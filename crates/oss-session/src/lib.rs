@@ -328,6 +328,7 @@ impl Default for SessionConfig {
                 pack_signatures: true,
                 level_file_swap: true,
                 staff_levels: true,
+                hud_layout: true,
                 ..ext::Capabilities::default()
             }),
         }
@@ -965,6 +966,9 @@ pub struct Session {
     /// The zone's staff in this arena, for the player list's tags
     /// (`STAFF_LEVELS`); filled only when `staff_levels` was granted.
     staff: ext::StaffList,
+    /// The arena's `HUD_POLICY`, the last one since entering it; kept only
+    /// when `hud_layout` was granted.
+    hud_policy: Option<ext::HudPolicy>,
     buf: Vec<u8>,
     /// Records the session to a replay file.
     recorder: Option<replay::Recorder>,
@@ -1157,6 +1161,7 @@ impl Session {
             visuals: visual::ShipVisuals::default(),
             level_files: level_files::LevelFiles::new(),
             staff: ext::StaffList::new(),
+            hud_policy: None,
             buf: Vec::with_capacity(512),
             recorder: None,
             playback: false,
@@ -1324,6 +1329,13 @@ impl Session {
         self.staff
             .iter()
             .filter_map(|(pid, level)| ext::staff_tag(level).map(|t| (pid, t)))
+    }
+
+    /// The arena's `HUD_POLICY` (spec page `extension-packet`): the last
+    /// one the zone sent since the player entered this arena, or `None` when
+    /// it sent none, or `hud_layout` wasn't granted. A new arena forgets it.
+    pub fn hud_policy(&self) -> Option<ext::HudPolicy> {
+        self.hud_policy
     }
 
     /// Whether the zone granted `level_file_swap` on this connection.
@@ -1924,6 +1936,7 @@ impl Session {
                 self.visuals.clear();
                 self.level_files.leave();
                 self.staff.enter();
+                self.hud_policy = None;
                 self.entering_done = false;
                 self.last_position_ticks = None;
                 self.drop_pack_settings();
@@ -2481,6 +2494,11 @@ impl Session {
             ext::Message::StaffLevels(m) if granted.grant.caps.staff_levels => {
                 // the player list reads Session::staff_tag every frame: no event
                 self.staff.apply(&m);
+                return;
+            }
+            ext::Message::HudPolicy(p) if granted.grant.caps.hud_layout => {
+                // the HUD reads Session::hud_policy as it lays out: no event
+                self.hud_policy = Some(p);
                 return;
             }
             ext::Message::LevelFile(m) if granted.grant.caps.level_file_swap => {
@@ -6744,6 +6762,60 @@ mod tests {
         assert_eq!(s.staff_tags().count(), 0, "a new arena starts empty");
     }
 
+    /// A HUD_POLICY is dropped without the `hud_layout` grant. A granted one
+    /// is kept, with no event, until a later one replaces it or the player
+    /// enters another arena; one that doesn't decode changes nothing.
+    #[test]
+    fn the_hud_policy_is_kept_for_the_arena() {
+        // The spec's example: packs off the radar, personal styles allowed.
+        let example = "40011e00ffff040000bf0301";
+        let mut off = granted(ext::Capabilities::default());
+        off.handle_packet(0, &unhex(example));
+        assert_eq!(off.hud_policy(), None, "not granted");
+
+        let mut s = granted(ext::Capabilities {
+            hud_layout: true,
+            ..Default::default()
+        });
+        assert_eq!(s.hud_policy(), None, "none sent yet");
+        s.handle_packet(0, &unhex(example));
+        assert_eq!(
+            s.hud_policy(),
+            Some(ext::HudPolicy {
+                version: 0,
+                pack_slots: 0x03bf,
+                personal_styles: true,
+            })
+        );
+        assert!(
+            drained(&mut s)
+                .iter()
+                .all(|e| !matches!(e, SessionEvent::Other(_))),
+            "no stray event"
+        );
+        // Every slot, no personal styles: replaces the one before.
+        s.handle_packet(0, &unhex("40011e00ffff040000ff0300"));
+        assert_eq!(
+            s.hud_policy(),
+            Some(ext::HudPolicy {
+                version: 0,
+                pack_slots: 0x03ff,
+                personal_styles: false,
+            })
+        );
+        // Version 1 is malformed: the policy in force stays.
+        s.handle_packet(0, &unhex("40011e00ffff040001000001"));
+        assert_eq!(s.hud_policy().map(|p| p.pack_slots), Some(0x03ff));
+        let mut arena = Vec::new();
+        oss_proto::s2c::PlayerId {
+            pid: 3,
+            arena: None,
+        }
+        .encode(&mut arena);
+        s.handle_packet(0, &arena);
+        assert_eq!(s.hud_policy(), None, "a new arena has no zone rule");
+    }
+
     /// Spec vectors fed through the session after a grant of tile layers and
     /// ship visuals: each known message becomes its event.
     #[test]
@@ -7096,9 +7168,10 @@ mod tests {
                 pack_signatures: true,
                 level_file_swap: true,
                 staff_levels: true,
+                hud_layout: true,
                 ..Default::default()
             },
-            "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands, pack_list, pack_settings, animated_banners, pack_signatures, level_file_swap and staff_levels, which the session implements"
+            "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands, pack_list, pack_settings, animated_banners, pack_signatures, level_file_swap, staff_levels and hud_layout, which the session implements"
         );
         assert!(offer.packs.is_empty());
         s.offer_extensions();

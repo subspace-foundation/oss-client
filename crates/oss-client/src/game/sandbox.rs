@@ -1435,12 +1435,16 @@ impl Sandbox {
     }
 
     /// What the HUD's slots are laid out from besides their classic rects:
-    /// the player's pins and "Let packs change my HUD", and the packs'
-    /// requests and panels on the slot board.
+    /// the arena's `HUD_POLICY`, the player's pins and "Let packs change my
+    /// HUD", and the packs' requests and panels on the slot board.
     pub(super) fn hud_state(&self) -> slots::State {
         let board = self.pack_host.hud_board().state();
         slots::State {
-            pack_slots: None,
+            pack_slots: self
+                .net
+                .as_ref()
+                .and_then(|n| n.session.hud_policy())
+                .map(|p| p.pack_slots),
             packs_on: self.hud.packs_on,
             pins: self.hud_edit.pins(&self.hud.pins).clone(),
             claims: board.claims,
@@ -1615,8 +1619,16 @@ impl Sandbox {
             .collect();
         self.update_pack_reserved(input);
         for pack in std::mem::take(&mut self.pack_pending) {
-            self.start_pack(&pack, LOCAL_PACK_IDX);
-            self.count_started(&pack.manifest.pack_id);
+            let id = &pack.manifest.pack_id;
+            // The list may have changed its mind since the pack was queued:
+            // a `--pack` style stops when the zone it connects to has
+            // another pick (and may start again when it picks it).
+            if self.pack_list.is_off(id) {
+                self.count_off(id);
+            } else if !self.pack_host.is_running(id) {
+                self.start_pack(&pack, LOCAL_PACK_IDX);
+            }
+            self.count_started(id);
         }
         self.say_packs_loaded();
         self.poll_pack_watch();
@@ -3073,8 +3085,13 @@ impl Sandbox {
                         pack.manifest.name,
                         pack.manifest.version
                     );
-                    self.add_pack_sheets(&pack, listing.pack_idx);
-                    self.add_pack_banners(&pack, listing.pack_idx);
+                    // A style can never reach the zone, nor change what
+                    // others look like: its ship sheets and banners are
+                    // never decoded.
+                    if !pack.manifest.hud_style {
+                        self.add_pack_sheets(&pack, listing.pack_idx);
+                        self.add_pack_banners(&pack, listing.pack_idx);
+                    }
                     if self.pack_list.ready(&listing, &pack, cached) {
                         self.start_pack(&pack, listing.pack_idx);
                         self.count_started(&pack.manifest.pack_id);

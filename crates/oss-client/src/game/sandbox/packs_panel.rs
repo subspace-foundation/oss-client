@@ -1046,6 +1046,128 @@ mod tests {
         (listing, Box::new(pack))
     }
 
+    /// #621: a saved pick whose pack the zone now serves as a plain pack
+    /// starts that pack as a plain one, with the whole API, and the HUD
+    /// menu names no style.
+    #[test]
+    fn a_saved_pick_that_is_no_longer_a_style_starts_as_a_plain_pack() {
+        use oss_session::SessionEvent;
+        let id = "example.arena-clock";
+        let (listing, pack) = zone_pack("arena-clock", id, 1);
+        assert!(!pack.manifest.hud_style);
+        let mut s = super::Sandbox::for_test();
+        s.pack_list
+            .prefs
+            .styles
+            .insert("zone.example:5000".into(), id.into());
+        s.pack_list.new_zone(Some("zone.example:5000"));
+        s.pack_list.listed(std::slice::from_ref(&listing));
+        let mut sim = Vec::new();
+        s.session_events(
+            vec![SessionEvent::PackReady {
+                listing,
+                pack,
+                cached: true,
+            }],
+            0,
+            0,
+            &mut sim,
+        );
+        assert_eq!(s.test_starts, [id]);
+        assert!(s.pack_host.is_running(id));
+        assert!(!s.pack_host.runs_as_style(id), "the whole API");
+        assert_eq!(s.hud_style_name(), None);
+    }
+
+    /// #621: a `--pack` style queued to start on the first frame doesn't
+    /// start if the zone connected before then has another pick, and starts
+    /// once, not twice, if the pick turns it on again before that frame.
+    #[test]
+    fn a_queued_local_style_follows_the_pick_before_the_first_frame() {
+        use crate::game::input::InputState;
+        let id = "example.arena-clock";
+        let queued = || {
+            let (_, mut pack) = zone_pack("arena-clock", id, 1);
+            pack.manifest.hud_style = true;
+            let mut s = super::Sandbox::for_test();
+            s.pack_list.prefs.styles.insert("offline".into(), id.into());
+            assert!(s.pack_list.local(&pack, super::super::LOCAL_PACK_IDX));
+            s.pack_pending.push((*pack).clone());
+            s.packs.push(*pack);
+            let choices = s.pack_list.new_zone(Some("zone.example:5000"));
+            s.apply_switches(choices);
+            assert_eq!(
+                s.pack_list.rows[0].state,
+                State::Style,
+                "not this zone's pick"
+            );
+            s
+        };
+        let mut s = queued();
+        s.update(&mut InputState::default());
+        assert!(s.test_starts.is_empty(), "never started");
+        assert!(!s.pack_host.is_running(id));
+
+        let mut s = queued();
+        let choices = s.pack_list.new_zone(None);
+        s.apply_switches(choices);
+        assert_eq!(s.test_starts, [id], "the pick again");
+        s.update(&mut InputState::default());
+        assert_eq!(s.test_starts, [id], "started once");
+        assert!(s.pack_host.runs_as_style(id));
+    }
+
+    /// #621: a zone style's ship sheets and banners are never decoded; the
+    /// same pack as a plain one has both.
+    #[test]
+    fn a_styles_ship_sheets_and_banners_are_not_decoded() {
+        use oss_session::SessionEvent;
+        let mut strip = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut strip, 12, 8);
+            enc.set_color(png::ColorType::Indexed);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.set_palette((0..=255u8).flat_map(|i| [i, i, i]).collect::<Vec<u8>>());
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&[7u8; 96])
+                .unwrap();
+        }
+        let ready = |hud_style: bool| {
+            let (listing, mut pack) = zone_pack("big-ship", "example.big-ship", 1);
+            pack.manifest.hud_style = hud_style;
+            pack.manifest.cosmetic = true;
+            pack.files.insert("assets/star.png".into(), strip.clone());
+            pack.manifest.banners = vec![oss_session::banner_pack::BannerDecl {
+                id: Some(1),
+                key: Some("star".into()),
+                name: Some("Star".into()),
+                frames: Some("assets/star.png".into()),
+                hold: Some(10),
+            }];
+            let mut s = super::Sandbox::for_test();
+            s.pack_list.listed(std::slice::from_ref(&listing));
+            let mut sim = Vec::new();
+            s.session_events(
+                vec![SessionEvent::PackReady {
+                    listing,
+                    pack,
+                    cached: true,
+                }],
+                0,
+                0,
+                &mut sim,
+            );
+            s
+        };
+        let plain = ready(false);
+        assert!(!plain.pack_sheets.is_empty(), "a plain pack's ship sheet");
+        assert!(!plain.pack_banners.is_empty(), "a plain pack's banner");
+        let style = ready(true);
+        assert!(style.pack_sheets.is_empty());
+        assert!(style.pack_banners.is_empty());
+    }
+
     /// #522: a zone's HUD style doesn't start until the player picks it
     /// with the HUD menu's S, which starts it as the style and keeps the
     /// pick for the zone; S again steps to none and stops it. A zone with
@@ -1618,5 +1740,167 @@ mod tests {
     fn the_title_names_the_console_key() {
         assert!(TITLE.contains("O console"));
         assert!(TITLE.chars().count() <= foot_width(640.0));
+    }
+
+    /// `HUD_POLICY` through a real session: the zone grants `hud_layout`
+    /// and sends the arena's policy.
+    mod hud_policy {
+        use oss_proto::ext::{self, Capabilities, CapsAck, Frame, HudPolicy, Message, Via};
+        use oss_proto::s2c::{LoginResponse, PlayerId};
+        use oss_proto::{C2SPacket, Packet};
+        use oss_session::SessionEvent;
+
+        use super::super::Sandbox;
+        use super::zone_pack;
+        use crate::game::pack_list::State;
+
+        /// A zone that logs the player in and grants `hud_layout`.
+        struct Zone {
+            server: oss_net::Server<u8>,
+        }
+
+        impl Zone {
+            fn new() -> Self {
+                let mut server = oss_net::Server::new(oss_net::Config::server());
+                server.add_acceptor(Box::new(oss_net::VieAcceptor::default()));
+                Zone { server }
+            }
+
+            fn send(&mut self, packet: &impl Packet) {
+                let mut out = Vec::new();
+                packet.encode(&mut out);
+                self.server.send(&0, &out, true);
+            }
+
+            fn policy(&mut self, pack_slots: u16, personal_styles: bool) {
+                let frame = Frame::control(Message::HudPolicy(HudPolicy {
+                    version: 0,
+                    pack_slots,
+                    personal_styles,
+                }))
+                .encode(Via::DATAGRAM)
+                .unwrap();
+                self.server.send(&0, &frame, true);
+            }
+
+            fn handle(&mut self, pkt: &[u8]) {
+                if pkt.first() == Some(&ext::TYPE) {
+                    if let Ok(Frame {
+                        message: Message::Caps(_),
+                        ..
+                    }) = Frame::decode(pkt, Via::DATAGRAM)
+                    {
+                        let ack = Frame::control(Message::CapsAck(CapsAck {
+                            ext_protocol: ext::PROTO,
+                            caps: Capabilities {
+                                hud_layout: true,
+                                ..Capabilities::default()
+                            },
+                            packs: Vec::new(),
+                        }))
+                        .encode(Via::DATAGRAM)
+                        .unwrap();
+                        self.server.send(&0, &ack, true);
+                    }
+                    return;
+                }
+                if let Ok(C2SPacket::Login(_) | C2SPacket::ContLogin(_)) = C2SPacket::decode(pkt) {
+                    self.send(&LoginResponse {
+                        code: 0,
+                        server_version: 134,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+
+        fn pump(s: &mut Sandbox, zone: &mut Zone, now: &mut u64, ms: u64) {
+            let session = &mut s.net.as_mut().unwrap().session;
+            let end = *now + ms;
+            while *now < end {
+                *now += 10;
+                session.tick(*now);
+                session.flush(*now);
+                zone.server.tick(*now);
+                while let Some(d) = session.poll_transmit() {
+                    zone.server.handle_datagram(*now, 0, &d);
+                }
+                while let Some((_, e)) = zone.server.poll_event() {
+                    if let oss_net::Event::Packet(p) = e {
+                        zone.handle(&p);
+                    }
+                }
+                while let Some((_, d)) = zone.server.poll_transmit() {
+                    session.handle_datagram(*now, &d);
+                }
+            }
+        }
+
+        /// The game's own handling of what the session reports.
+        fn events(s: &mut Sandbox) {
+            let session = &mut s.net.as_mut().unwrap().session;
+            let events: Vec<_> = std::iter::from_fn(|| session.poll_event()).collect();
+            let mut sim = Vec::new();
+            s.session_events(events, 0, 0, &mut sim);
+        }
+
+        /// The arena's `HUD_POLICY` is the zone's rule for the packs' HUD
+        /// slots while the player is in that arena; the next arena has none
+        /// until its own comes. A style the zone offers runs as the style
+        /// whatever the policy says about personal styles.
+        #[test]
+        fn the_arenas_policy_rules_the_slots_and_never_the_zones_style() {
+            let mut zone = Zone::new();
+            let mut now = 0;
+            let mut s = Sandbox::for_test();
+            let cfg = oss_session::SessionConfig {
+                name: "tester".into(),
+                ..Default::default()
+            };
+            s.net = Some(crate::game::online::Online::detached(
+                oss_session::Session::new(cfg, 0, 1),
+            ));
+            pump(&mut s, &mut zone, &mut now, 2_000);
+            events(&mut s);
+            assert_eq!(s.hud_state().pack_slots, None, "no arena yet");
+            zone.send(&PlayerId {
+                pid: 3,
+                arena: None,
+            });
+            // Packs off the radar, and no personal styles here.
+            zone.policy(0x03bf, false);
+            pump(&mut s, &mut zone, &mut now, 500);
+            events(&mut s);
+            assert_eq!(s.hud_state().pack_slots, Some(0x03bf));
+
+            let id = "example.arena-clock";
+            // Picked for this zone before, as the HUD menu keeps it.
+            assert!(s.pack_list.pick_style(Some(id.into())).is_empty());
+            let (listing, mut pack) = zone_pack("arena-clock", id, 1);
+            pack.manifest.hud_style = true;
+            s.pack_list.listed(std::slice::from_ref(&listing));
+            let mut sim = Vec::new();
+            s.session_events(
+                vec![SessionEvent::PackReady {
+                    listing,
+                    pack,
+                    cached: true,
+                }],
+                0,
+                0,
+                &mut sim,
+            );
+            assert_eq!(s.pack_list.rows[0].state, State::On);
+            assert!(s.pack_host.runs_as_style(id), "the zone's style runs");
+
+            zone.send(&PlayerId {
+                pid: 3,
+                arena: None,
+            });
+            pump(&mut s, &mut zone, &mut now, 500);
+            events(&mut s);
+            assert_eq!(s.hud_state().pack_slots, None, "a new arena, no rule yet");
+            assert!(s.pack_host.runs_as_style(id), "still the style");
+        }
     }
 }
