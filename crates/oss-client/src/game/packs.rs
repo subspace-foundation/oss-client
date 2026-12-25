@@ -23,6 +23,7 @@ use oss_sandbox::client::{
 };
 use oss_sandbox::graphics::{self, Blend, Paint, Style};
 use oss_sandbox::hud_slots::{Board, Rank};
+use oss_sandbox::item_rows::{self, Column, Placed, Row};
 use oss_sandbox::store::Store;
 use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome, Release};
 use oss_session::look;
@@ -295,6 +296,39 @@ pub(super) fn always_reserved() -> BTreeSet<String> {
     keys
 }
 
+/// The client's art an item row is drawn with (lua-client-api 0.20.0): the
+/// marker it draws for an empty item slot, the count tab's sheet
+/// (`icondoor`), and whether the column is turned into a row.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ItemArt {
+    pub atlas: TextureId,
+    pub marker: Region,
+    pub tab: Region,
+    pub row: bool,
+}
+
+thread_local! {
+    // Set by the HUD's draw, before the packs' HUD hooks run and draw, on
+    // the same thread.
+    static ITEM_FRAME: std::cell::Cell<Option<(Column, ItemArt)>> = const { std::cell::Cell::new(None) };
+}
+
+/// This frame's item column and the art its rows are drawn with.
+pub(super) fn set_item_frame(column: Column, art: ItemArt) {
+    ITEM_FRAME.set(Some((column, art)));
+}
+
+/// The area of the icon cell right of the marker that a row's icon is fitted
+/// into: the 26 by 24 cell less the 4 wide marker.
+const ROW_ICON: (f32, f32) = (22.0, 24.0);
+
+/// How many of `rows`, placed after `before` rows, are drawn.
+fn drawn_rows(column: &Column, before: usize, rows: &[Row]) -> usize {
+    (0..rows.len())
+        .take_while(|i| column.place(before + i).is_some())
+        .count()
+}
+
 struct Running {
     name: String,
     pack_id: String,
@@ -319,6 +353,10 @@ struct Running {
     /// Its images' sizes, for grid fonts and sprite frames.
     image_sizes: BTreeMap<String, (u32, u32)>,
     buttons: Vec<(Rect, String)>,
+    /// The `ui.item_row` calls of the last HUD hook run, and when it ran
+    /// (seconds of [`Packs::started`]), for the cooldowns.
+    item_rows: Vec<Row>,
+    rows_at: f64,
     /// Whether each draw hook is due: set by any other call into the pack
     /// (a hook, defined or not, a timer, input, `DATA`, an arena change), by
     /// a change of the screen's size, and, in an API 2 pack, on every tick
@@ -681,6 +719,8 @@ impl Packs {
             api2: pack.manifest.api_version >= graphics::API_GRAPHICS,
             image_sizes,
             buttons: Vec::new(),
+            item_rows: Vec::new(),
+            rows_at: 0.0,
             redraw: [true; pack_fx::LAYERS],
             live: [false; pack_fx::LAYERS],
             gone: Default::default(),
@@ -1616,6 +1656,42 @@ impl Packs {
         (false, out)
     }
 
+    /// Places every pack's item rows in this frame (lua-client-api 0.20.0),
+    /// in load order, each after the rows earlier packs drew, and makes a
+    /// row with an `id` take clicks as a button does. Clears the HUD
+    /// buttons first: the pack's own drawing adds its own after. A pack with
+    /// no `on_ui_event` (a HUD style) gets no clicks from its rows. Returns
+    /// each pack's places, empty with no item frame yet.
+    fn place_item_rows(&mut self) -> Vec<Vec<Option<Placed>>> {
+        let clock = self.started.elapsed().as_secs_f64();
+        let column = ITEM_FRAME.get().map(|(c, _)| c);
+        let mut before = 0;
+        let mut all = Vec::with_capacity(self.list.len());
+        for p in &mut self.list {
+            p.buttons.clear();
+            let Some(column) = column else {
+                all.push(Vec::new());
+                continue;
+            };
+            let (placed, _) =
+                item_rows::item_rows(&column, before, &p.item_rows, clock - p.rows_at);
+            before += placed.iter().flatten().count();
+            if p.script.has_function("on_ui_event") {
+                for (row, at) in p.item_rows.iter().zip(&placed) {
+                    if let (Some(at), Some(id)) = (at, &row.id) {
+                        let a = at.at;
+                        p.buttons.push((
+                            Rect::new(a.x as f32, a.y as f32, a.w as f32, a.h as f32),
+                            id.clone(),
+                        ));
+                    }
+                }
+            }
+            all.push(placed);
+        }
+        all
+    }
+
     /// `DATA` for `pack_idx` arrived from the zone.
     pub fn ext(&mut self, pack_idx: u16, payload: &[u8]) -> Vec<Request> {
         let now = self.now();
@@ -1883,6 +1959,14 @@ impl Packs {
             resized |= self.board_seen != slots;
             self.board_seen = slots;
         }
+        // Item rows (lua-client-api 0.20.0): each pack's rows go after the
+        // rows earlier packs drew this frame, in load order.
+        let column = match layer {
+            Layer::Hud => ITEM_FRAME.get().map(|(c, _)| c),
+            _ => None,
+        };
+        let clock = self.started.elapsed().as_secs_f64();
+        let mut rows_before = 0;
         for p in &mut self.list {
             p.redraw[slot] |= resized;
             if !p.script.is_running() {
@@ -1892,12 +1976,44 @@ impl Packs {
                 p.hud_style.clear();
                 p.world_style.clear();
                 p.under_style.clear();
+                if layer == Layer::Hud {
+                    p.item_rows.clear();
+                }
                 continue;
             }
+            if let Some(column) = column {
+                // A row that would be somewhere else than its call returned
+                // (the column moved, an earlier pack's rows changed, the chat
+                // grew): the hook runs again, so what it returned stays true.
+                let (_, rerun) =
+                    item_rows::item_rows(&column, rows_before, &p.item_rows, clock - p.rows_at);
+                p.redraw[slot] |= rerun;
+                oss_sandbox::client::publish_item_column(column, rows_before);
+            }
             if !p.redraw[slot] {
+                if let Some(column) = column {
+                    rows_before += drawn_rows(&column, rows_before, &p.item_rows);
+                }
                 continue;
             }
             let o = p.script.draw(layer, screen, now);
+            if layer == Layer::Hud {
+                p.item_rows = match o.result {
+                    Ok(_) => o
+                        .effects
+                        .iter()
+                        .filter_map(|e| match e {
+                            Effect::ItemRow(r) => Some((**r).clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    Err(_) => Vec::new(),
+                };
+                p.rows_at = clock;
+                if let Some(column) = column {
+                    rows_before += drawn_rows(&column, rows_before, &p.item_rows);
+                }
+            }
             p.gone[slot].clear();
             // A hook that failed runs again on every tick too, so the
             // overrun rule stops a pack whose hook keeps failing.
@@ -1995,18 +2111,22 @@ impl Packs {
         }
         let (sw, sh) = r.size();
         let full_area = graphics::AREA_SCREENS * sw as f64 * sh as f64;
+        // Item rows are placed (and take their clicks) before the packs draw.
+        let (art, mut placed) = match layer {
+            Layer::Hud => (ITEM_FRAME.get().map(|(_, a)| a), self.place_item_rows()),
+            _ => (None, Vec::new()),
+        };
         let images = &mut self.images;
         let console = &mut self.console;
         let (held, scrolls, hidden) = (&self.held, &self.scrolls, self.widgets_hidden);
         let ships = &self.ships;
         let slot = pack_fx::slot(layer);
         let caret = (clock * 2.0) as i64 % 2 == 0;
-        for p in &mut self.list {
+        for (n, p) in self.list.iter_mut().enumerate() {
             let (ops, styles) = match layer {
-                Layer::Hud => {
-                    p.buttons.clear();
-                    (&p.hud, &p.hud_style)
-                }
+                // The buttons were cleared, and the item rows' put in, by
+                // `place_item_rows`.
+                Layer::Hud => (&p.hud, &p.hud_style),
                 Layer::World => (&p.world, &p.world_style),
                 Layer::Under => (&p.under, &p.under_style),
             };
@@ -2024,6 +2144,18 @@ impl Packs {
                 files: &p.files,
                 sizes: &p.image_sizes,
             };
+            // The pack's item rows, in the client's art, under its own
+            // drawing (so it can draw over a row it got the rect of).
+            if let Some(art) = art
+                && let Some(placed) = placed.get_mut(n)
+            {
+                r.set_look(None);
+                for (row, at) in p.item_rows.iter().zip(placed.iter()) {
+                    if let Some(at) = at {
+                        c.item_row(images, r, art, row, at);
+                    }
+                }
+            }
             for (i, op) in ops.iter().enumerate() {
                 let style = styles.get(i).and_then(|s| s.as_deref());
                 if let DrawOp::Widget(w) = op {
@@ -2437,6 +2569,47 @@ impl Draw<'_> {
                 ui.ui_tex(r, tex, region, x, y, Some(size), tint);
             }
         }
+    }
+
+    /// One item row (lua-client-api 0.20.0) placed at `at`: the client's
+    /// empty item slot marker at its left, the pack's `icon` fitted into the
+    /// rest of the icon cell (aspect kept, centred), and the count tab as the
+    /// client draws its own items' counts. Dimmed while its cooldown runs.
+    fn item_row(
+        &self,
+        images: &mut HashMap<(String, String), Option<Image>>,
+        r: &mut Renderer,
+        art: ItemArt,
+        row: &Row,
+        at: &Placed,
+    ) {
+        let ui = self.ui;
+        let tint = super::hud::item_row_tint(at);
+        let (x, y) = (at.at.x as f32, at.at.y as f32);
+        if let Some((tex, iw, ih)) = self.texture(images, r, &row.icon)
+            && iw > 0
+            && ih > 0
+        {
+            let (bx, bw, bh) = (x + art.marker.w as f32, ROW_ICON.0, ROW_ICON.1);
+            let k = (bw / iw as f32).min(bh / ih as f32);
+            let (w, h) = (iw as f32 * k, ih as f32 * k);
+            let whole = Region {
+                x: 0,
+                y: 0,
+                w: iw,
+                h: ih,
+            };
+            ui.ui_tex(
+                r,
+                tex,
+                whole,
+                bx + (bw - w) / 2.0,
+                y + (bh - h) / 2.0,
+                Some((w, h)),
+                tint,
+            );
+        }
+        super::hud::item_row_frame(ui, r, art, at);
     }
 
     /// The layer's particles, each centred on its place.
@@ -7896,5 +8069,182 @@ end",
         );
         packs.unload_all();
         assert!(packs.hud_board().state().claims.is_empty(), "all gone");
+    }
+
+    // Item rows (lua-client-api 0.20.0, oss-client#609).
+
+    use super::{Column, ItemArt, item_rows, set_item_frame};
+    use crate::gfx::{Region, TextureId};
+
+    /// A column of the client's items: 26 wide, 7 rows of 25.
+    fn item_column_at(x: f64, y: f64, row: bool) -> Column {
+        Column {
+            width: 640.0,
+            height: 480.0,
+            items: Some(item_rows::Items {
+                at: item_rows::Rect {
+                    x,
+                    y,
+                    w: 26.0,
+                    h: 175.0,
+                },
+                row,
+            }),
+            frame: super::super::hud::ITEM_FRAME,
+            chat: None,
+        }
+    }
+
+    fn item_art() -> ItemArt {
+        ItemArt {
+            atlas: TextureId::for_test(0),
+            marker: Region {
+                x: 152,
+                y: 120,
+                w: 4,
+                h: 24,
+            },
+            tab: Region {
+                x: 0,
+                y: 0,
+                w: 132,
+                h: 26,
+            },
+            row: false,
+        }
+    }
+
+    /// A pack with the arena board example's images, whose HUD hook adds `rows`
+    /// item rows and keeps what each call returned in `got`, and counts its
+    /// runs in `runs`.
+    fn rows_pack(id: &str, rows: usize) -> Pack {
+        let mut pack = load_example("arena-board");
+        let source = format!(
+            "runs, got = 0, {{}}\n\
+             function on_ui_event(ev) if ev.kind == 'click' then clicked = ev.id end end\n\
+             function peek(what)\n\
+               if what == 'got' then return table.concat(got, ' ') end\n\
+               return tostring(_G[what])\n\
+             end\n\
+             function on_draw_hud(ui)\n\
+               runs = runs + 1\n\
+               for i = 1, {rows} do\n\
+                 local x, y, w, h = ui.item_row('assets/img/flag.png', {{ count = i, id = 'row' .. i }})\n\
+                 got[i] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n\
+               end\n\
+             end\n"
+        );
+        pack.manifest.pack_id = id.into();
+        pack.manifest.api_version = 2;
+        pack.files
+            .insert("scripts/main.lua".into(), source.into_bytes());
+        pack.entry = Some("scripts/main.lua".into());
+        pack
+    }
+
+    /// The pack's `peek(what)`: its rows' returns (`got`), `runs` or `clicked`.
+    fn peek(packs: &mut Packs, n: usize, what: &str) -> String {
+        let now = packs.now();
+        let o = packs.list[n]
+            .script
+            .call("peek", &[oss_sandbox::Value::String(what.into())], now);
+        match o.result.expect("peek runs").first() {
+            Some(oss_sandbox::Value::String(s)) => String::from_utf8_lossy(s).into_owned(),
+            v => panic!("{v:?}"),
+        }
+    }
+
+    #[test]
+    fn item_rows_continue_the_column_and_run_the_hook_again_when_it_moves() {
+        let mut packs = Packs::default();
+        packs.start(&rows_pack("test.rows", 2), 0, reserved());
+        set_item_frame(item_column_at(0.0, 100.0, false), item_art());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        let returned = |packs: &Packs| {
+            packs.list[0]
+                .item_rows
+                .iter()
+                .map(|r| r.returned)
+                .collect::<Vec<_>>()
+        };
+        let rect = |x, y| {
+            Some(item_rows::Rect {
+                x,
+                y,
+                w: 26.0,
+                h: 25.0,
+            })
+        };
+        assert_eq!(returned(&packs), [rect(0.0, 275.0), rect(0.0, 300.0)]);
+        assert_eq!(packs.list[0].item_rows[0].count, Some(1));
+        assert_eq!(peek(&mut packs, 0, "got"), "0,275,26,25 0,300,26,25");
+
+        // Nothing changed: the hook doesn't run again.
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert_eq!(peek(&mut packs, 0, "runs"), "1");
+
+        // The player moved the column: the rows move with it, and the hook
+        // runs again so what it returned is where they are.
+        set_item_frame(item_column_at(400.0, 50.0, false), item_art());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert_eq!(peek(&mut packs, 0, "runs"), "2");
+        assert_eq!(returned(&packs), [rect(400.0, 225.0), rect(400.0, 250.0)]);
+
+        // No column (dead, spectating): nil, and again when it is back.
+        let mut gone = item_column_at(400.0, 50.0, false);
+        gone.items = None;
+        set_item_frame(gone, item_art());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert_eq!(peek(&mut packs, 0, "got"), "nil nil");
+        assert_eq!(peek(&mut packs, 0, "runs"), "3");
+        set_item_frame(item_column_at(400.0, 50.0, false), item_art());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert_eq!(peek(&mut packs, 0, "runs"), "4");
+    }
+
+    #[test]
+    fn item_rows_stack_in_load_order() {
+        let mut packs = Packs::default();
+        packs.start(&rows_pack("test.first", 1), 0, reserved());
+        packs.start(&rows_pack("test.second", 2), 1, reserved());
+        set_item_frame(item_column_at(0.0, 100.0, false), item_art());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert_eq!(peek(&mut packs, 0, "got"), "0,275,26,25");
+        assert_eq!(peek(&mut packs, 1, "got"), "0,300,26,25 0,325,26,25");
+    }
+
+    #[test]
+    fn a_click_on_an_item_row_goes_to_its_pack_and_selects_no_ship() {
+        let mut packs = Packs::default();
+        packs.start(&rows_pack("test.rows", 2), 0, reserved());
+        set_item_frame(item_column_at(0.0, 100.0, false), item_art());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        packs.place_item_rows();
+        let (taken, _) = packs.click(10.0, 305.0);
+        assert!(taken, "the second row takes it, so it selects no ship");
+        assert_eq!(peek(&mut packs, 0, "clicked"), "row2");
+        assert!(
+            !packs.click(10.0, 200.0).0,
+            "the client's own column is no row"
+        );
+    }
+
+    #[test]
+    fn a_pack_without_on_ui_event_gets_no_clicks_from_its_rows() {
+        // A HUD style has no on_ui_event, so its rows' ids are ignored.
+        let mut pack = rows_pack("test.style", 1);
+        let source = String::from_utf8(pack.files["scripts/main.lua"].clone()).unwrap();
+        pack.files.insert(
+            "scripts/main.lua".into(),
+            source
+                .replace("function on_ui_event(ev)", "local function unused(ev)")
+                .into_bytes(),
+        );
+        let mut packs = Packs::default();
+        packs.start(&pack, 0, reserved());
+        set_item_frame(item_column_at(0.0, 100.0, false), item_art());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        packs.place_item_rows();
+        assert!(!packs.click(10.0, 280.0).0);
     }
 }

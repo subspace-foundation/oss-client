@@ -5,7 +5,8 @@
 //! regression case in `../oss-session/tests/replays/`, and the start-up screen
 //! (the lobby) with no zone directory asked. Each must leave by
 //! itself, with success, within the time limit, and save a PNG that is a
-//! frame of the game rather than an empty one.
+//! frame of the game rather than an empty one. Two more find a large ship's
+//! frame, and a pack's item rows, where they must be on the screen.
 //!
 //! These tests need a display and a GPU, or a software driver, so they are
 //! `#[ignore]`d and CI runs them on Linux under a virtual X server with Mesa's
@@ -275,8 +276,106 @@ fn a_large_ship_is_centred_on_the_screen() {
     );
 }
 
+/// Item rows (lua-client-api 0.20.0), at the smallest window and a large one:
+/// a pack draws two rows with a one-colour icon and prints the rects
+/// `ui.item_row` returned. Each must be where the client's item column ends,
+/// just under its seventh item at the left edge, one under the other, and the
+/// icon must be drawn in it, right of the client's 4-pixel empty-slot marker.
+#[test]
+#[ignore = "needs a display and a GPU or software driver; CI runs it under xvfb"]
+fn item_rows_continue_the_item_column_at_both_window_sizes() {
+    for (w, h) in [(640u32, 480u32), (1440, 900)] {
+        let name = format!("item-rows-{w}x{h}");
+        let scratch = Scratch::new(&format!("{name}-pack"));
+        let pack = scratch.0.join("rows");
+        rows_pack(&pack);
+        let size = format!("{w}x{h}");
+        let ((width, height, rgba), log) = screenshot_with(
+            &name,
+            &[
+                "--sandbox",
+                "--ship",
+                "1",
+                "--scale",
+                "1",
+                "--window",
+                &size,
+                "--pack",
+                pack.to_str().expect("a UTF-8 path"),
+            ],
+            &[],
+        );
+        assert_eq!((width, height), (w, h), "{name}: the window's size\n{log}");
+        let line = log
+            .lines()
+            .rev()
+            .find_map(|l| l.split_once("[test.item-rows] rows ").map(|(_, r)| r))
+            .unwrap_or_else(|| panic!("{name}: the pack printed no rows\n{log}"));
+        // As the client lays the column out (`icons_top` in game/hud.rs):
+        // seven items of 25 from its top, 26 wide, at the left edge.
+        let top = (h as f32 * 0.57 + 1.0 - 100.0).floor() as u32 - 20;
+        let first = (0, top + 7 * 25);
+        let rows: Vec<&str> = line.split(' ').collect();
+        assert_eq!(rows.len(), 2, "{name}: {line}");
+        for (k, row) in rows.iter().enumerate() {
+            let want = (first.0, first.1 + 25 * k as u32);
+            assert_eq!(
+                *row,
+                format!("{},{},26,25", want.0, want.1),
+                "{name}: row {k} returned"
+            );
+            // The icon, 22 by 24, fills the area right of the marker.
+            let centre = (want.0 + 4 + 11, want.1 + 12);
+            let [x0, y0, x1, y1] = patch_near(width, height, &rgba, centre)
+                .unwrap_or_else(|| panic!("{name}: no icon on the screen\n{log}"));
+            assert_eq!(
+                [x0, y0, x1, y1],
+                [want.0 + 4, want.1, want.0 + 25, want.1 + 23],
+                "{name}: row {k}'s icon"
+            );
+        }
+    }
+}
+
+/// A pack, written to `dir`, whose HUD draws two item rows with a 22 by 24
+/// icon of [`SHIP_COLOUR`] and prints the rects they returned when they
+/// change: `rows x,y,w,h x,y,w,h`, or `nil` for a row not drawn.
+fn rows_pack(dir: &Path) {
+    use oss_session::pack::{hex, sha256};
+    let script = b"local last\n\
+function on_draw_hud(ui)\n\
+  local out = {}\n\
+  for k = 1, 2 do\n\
+    local x, y, w, h = ui.item_row('icon.png', { count = k })\n\
+    out[k] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n\
+  end\n\
+  local line = table.concat(out, ' ')\n\
+  if line ~= last then print('rows ' .. line) last = line end\n\
+end\n";
+    let mut icon = Vec::new();
+    {
+        let mut e = png::Encoder::new(&mut icon, 22, 24);
+        e.set_color(png::ColorType::Rgba);
+        let mut w = e.write_header().expect("PNG header");
+        let [r, g, b] = SHIP_COLOUR;
+        w.write_image_data(&[r, g, b, 255].repeat(22 * 24))
+            .expect("PNG data");
+    }
+    std::fs::create_dir_all(dir.join("scripts")).expect("pack folder");
+    std::fs::write(dir.join("scripts/main.lua"), script).expect("script");
+    std::fs::write(dir.join("icon.png"), &icon).expect("icon");
+    let manifest = format!(
+        "pack_id = \"test.item-rows\"\nversion = \"1.0.0\"\napi_version = 2\n\
+         name = \"Item rows\"\n\n[files]\n\
+         \"icon.png\" = \"{}\"\n\"scripts/main.lua\" = \"{}\"\n",
+        hex(&sha256(&icon)),
+        hex(&sha256(script)),
+    );
+    std::fs::write(dir.join("manifest.toml"), manifest).expect("manifest");
+}
+
 /// The ship colour of [`a_large_ship_is_centred_on_the_screen`]: one nothing
-/// in the built-in arena uses.
+/// in the built-in arena uses. Also the icon of the item rows' pack.
 const SHIP_COLOUR: [u8; 3] = [255, 0, 255];
 
 /// A 24-bit BMP of `width` by `height` pixels of one colour.

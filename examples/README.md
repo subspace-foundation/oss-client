@@ -26,7 +26,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.1.1 | `e24328d719d828efebd82dc34929241e323dcf31fffdb7096480cbaeb130e5d0` |
 | [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.3 | `bb6c57cb3623b0e69667842e7f57671dca339d8eda3fe645ef225dfe8266ead9` |
 | [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.1.2 | `9896b36b6c4161f11118cc570e6da060a0c228cae28e554e4c29c34a244d7df6` |
-| [Orbital Exchange](shop) | `example.shop` | 0.3.0 | `4f4e7b3f0c98e025962d54626e4e847ccb00dc08fc538442a368da3c930f6769` |
+| [Orbital Exchange](shop) | `example.shop` | 0.4.0 | `46665496c5bce06862be8f97f47cce7d2bb3951781fa3d3d316c0ea93898471e` |
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
 | [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `fb8658ad1ef5c1a74c06852a9ec959df9d80179600860073bd6df56599ccec27` |
 | [HUD Panels](hud-panels) | `example.hud-panels` | 1.0.0 | `08b7f9fbfc500fd1534a81a08f65535909ec12e9da5186f5a012b03b48719b01` |
@@ -284,8 +284,13 @@ nothing is copied. They need a client that supports API 2.
   outside the player's own trade is shown the same way; the inventory after a trade never is.
 
   An ability (a usable item) is used with the Use button on its panel in the market (either
-  style), which counts down its cooldown. The HUD draws no ability bar: abilities will take the client's
-  own item slots (subspace-extensions#213).
+  style), which counts down its cooldown, or from the HUD. Since 0.4.0 the hull's abilities
+  continue the client's item column under its own items, one row each: where the client has
+  item rows (lua-client-api 0.20.0's `ui.item_row`), in the client's own item frame and count
+  tab, following the column wherever the player puts it, and dimmed with the seconds left
+  while an ability cools down. On an older client the rows are a look-alike in the same
+  place: the item's picture in an outline, its count, and the seconds left. A click on a row
+  uses the ability.
 
   Needs a zone running
   oss-server's `items` module with a catalogue (its `zone/conf/items.conf` is a sample).
@@ -404,7 +409,7 @@ assistant for the project's maintainer and contributed to the project, with the 
 model was used, and nothing was taken from Continuum, SubSpace or any other game.
 
 Run with Pillow 13.0.0, the script writes the four sounds byte for byte and every pixel of
-the seven images as committed. Only the PNGs' compressed bytes differ, by zlib build.
+the seven images and fifteen icons as committed. Only the PNGs' compressed bytes differ, by zlib build.
 
 | File | What it is | How the script makes it |
 |---|---|---|
@@ -415,6 +420,8 @@ the seven images as committed. Only the PNGs' compressed bytes differ, by zlib b
 | `shop/assets/flare.png` | 160 x 70 activation flare | a radial alpha falloff |
 | `shop/assets/equipment.png` | 1792 x 128 sheet of 14 module icons, one per item key of the sample catalogue | `equipment`: isometric boxes and tubes, drawn at 3x and downscaled |
 | `shop/assets/hulls.png` | 896 x 112 sheet of 8 hull silhouettes | `hull`: mirrored polygons per hull, drawn at 3x and downscaled |
+| `shop/assets/icons/<key>.png` | 48 x 48 icon of each of the 14 module pictures, for item rows (added in 0.4.0) | `equipment`, the same drawing as its sheet cell, downscaled |
+| `shop/assets/icons/ability.png` | 48 x 48 badge for an ability with no picture (added in 0.4.0) | a diamond outline, drawn at 3x and downscaled |
 | `shop/sounds/buy.wav` | 0.40 s buy tone, 22 kHz mono | `audio`: three rising sine notes |
 | `shop/sounds/sell.wav` | 0.36 s sell tone, 22 kHz mono | `audio`: three falling notes |
 | `shop/sounds/refuse.wav` | 0.28 s refusal tone, 22 kHz mono | `audio`: two low notes |

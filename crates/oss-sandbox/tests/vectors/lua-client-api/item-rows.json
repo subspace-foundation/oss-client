@@ -1,0 +1,2812 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.20.0",
+  "description": "Item rows (0.20.0): ui.item_row, rows a pack adds to the client's item column.",
+  "cases": [
+    {
+      "id": "item-row-column",
+      "description": "Two rows under the item column: each is the item frame's size, right-aligned with the column, the first just under it and the second touching the first.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { count = 3, id = 'dash' })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/shield.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "12,400,24,25 12,425,24,25"
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/dash.png",
+                    "x": 12,
+                    "y": 400,
+                    "w": 24,
+                    "h": 25,
+                    "count": 3,
+                    "cooldown": null,
+                    "id": "dash",
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/shield.png",
+                    "x": 12,
+                    "y": 425,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-after-other-packs",
+      "description": "Two earlier packs drew three rows this frame: this pack's first row is the fourth, so rows stack in pack order and then call order.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { count = 1 })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/shield.png', { count = 2 })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  },
+                  "rows_before": 3
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "12,475,24,25 12,500,24,25"
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/dash.png",
+                    "x": 12,
+                    "y": 475,
+                    "w": 24,
+                    "h": 25,
+                    "count": 1,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/shield.png",
+                    "x": 12,
+                    "y": 500,
+                    "w": 24,
+                    "h": 25,
+                    "count": 2,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-player-moved",
+      "description": "The player moved the item column to the right side and made it taller: the rows are part of it, so they follow it there, under its new bottom.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { id = 'dash' })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/shield.png', { id = 'shield' })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 1220,
+                    "y": 120,
+                    "w": 36,
+                    "h": 200,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "1232,320,24,25 1232,345,24,25"
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/dash.png",
+                    "x": 1232,
+                    "y": 320,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": "dash",
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/shield.png",
+                    "x": 1232,
+                    "y": 345,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": "shield",
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-turned",
+      "description": "The column is turned into a row along the bottom: the rows continue to its right, aligned with its bottom edge.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/shield.png', { count = 9 })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 100,
+                    "y": 760,
+                    "w": 120,
+                    "h": 36,
+                    "row": true
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "220,771,24,25 244,771,24,25"
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/dash.png",
+                    "x": 220,
+                    "y": 771,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/shield.png",
+                    "x": 244,
+                    "y": 771,
+                    "w": 24,
+                    "h": 25,
+                    "count": 9,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-stops-at-chat",
+      "description": "The chat lines start 40 units under the column: the first row fits, the second would overlap the chat slot and is nil, and so is the third, though it is asked for.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/shield.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/dash.png', { count = 1 })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  },
+                  "chat": {
+                    "x": 0,
+                    "y": 440,
+                    "w": 600,
+                    "h": 120
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "12,400,24,25 nil nil"
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/dash.png",
+                    "x": 12,
+                    "y": 400,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-touches-chat",
+      "description": "A row that only touches the chat slot's top edge does not overlap it.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/shield.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  },
+                  "chat": {
+                    "x": 0,
+                    "y": 450,
+                    "w": 600,
+                    "h": 120
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "12,400,24,25 12,425,24,25"
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/dash.png",
+                    "x": 12,
+                    "y": 400,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/shield.png",
+                    "x": 12,
+                    "y": 425,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-chat-top",
+      "description": "With no chat rect but a chat_top ref, the chat lines run from chat_top to the bottom right corner, and the rows stop above them.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/shield.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/dash.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  },
+                  "refs": {
+                    "chat_top": [
+                      0,
+                      460
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "12,400,24,25 12,425,24,25 nil"
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/dash.png",
+                    "x": 12,
+                    "y": 400,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/shield.png",
+                    "x": 12,
+                    "y": 425,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-off-screen",
+      "description": "With no chat lines, the second row ends at the screen's bottom edge, which is allowed, and the third, which would leave the screen, is nil.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/shield.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/dash.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 700,
+                    "w": 36,
+                    "h": 50,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "12,750,24,25 12,775,24,25 nil"
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/dash.png",
+                    "x": 12,
+                    "y": 750,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/shield.png",
+                    "x": 12,
+                    "y": 775,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-no-column",
+      "description": "The client draws no item column (the player is dead or spectating, or the slot is hidden or drawn by its owner): every row is nil and nothing is drawn.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { count = 1 })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/shield.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": null
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "nil nil"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-default-column",
+      "description": "With no items rect, the test host's column is a zero-height one whose bottom right is specials_bottom.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/shield.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "refs": {
+                    "specials_bottom": [
+                      40,
+                      300
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "16,300,24,25 16,325,24,25"
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/dash.png",
+                    "x": 16,
+                    "y": 300,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/shield.png",
+                    "x": 16,
+                    "y": 325,
+                    "w": 24,
+                    "h": 25,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-frame-size",
+      "description": "Rows are the client's item frame size, whatever it is.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/shield.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  },
+                  "item_frame": [
+                    32,
+                    30
+                  ]
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "4,400,32,30 4,430,32,30"
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/dash.png",
+                    "x": 4,
+                    "y": 400,
+                    "w": 32,
+                    "h": 30,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/shield.png",
+                    "x": 4,
+                    "y": 430,
+                    "w": 32,
+                    "h": 30,
+                    "count": null,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-cooldown",
+      "description": "A cooldown and a count together: the effect has both, as given; the client shows the seconds left in place of the count.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { count = 4, cooldown = 2.5 })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "12,400,24,25"
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/dash.png",
+                    "x": 12,
+                    "y": 400,
+                    "w": 24,
+                    "h": 25,
+                    "count": 4,
+                    "cooldown": 2.5,
+                    "id": null,
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-limits",
+      "description": "The ends of the ranges are allowed: count 0 and 9999, an id of 64 bytes.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { count = 0 })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  local x, y, w, h = ui.item_row('img/shield.png', { count = 9999, id = 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                "12,400,24,25 12,425,24,25"
+              ],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/dash.png",
+                    "x": 12,
+                    "y": 400,
+                    "w": 24,
+                    "h": 25,
+                    "count": 0,
+                    "cooldown": null,
+                    "id": null,
+                    "style": {}
+                  }
+                },
+                {
+                  "ui": {
+                    "op": "item_row",
+                    "icon": "img/shield.png",
+                    "x": 12,
+                    "y": 425,
+                    "w": 24,
+                    "h": 25,
+                    "count": 9999,
+                    "cooldown": null,
+                    "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-world-context",
+      "description": "item_row is nil on the world context.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_world(g) return g.item_row == nil end",
+        "steps": [
+          {
+            "call": "on_draw_world",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-api-1",
+      "description": "item_row is nil in an API 1 pack.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) return ui.item_row == nil end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 1,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                true
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-icon-not-string",
+      "description": "An icon that is not a string is a runtime error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row(7)\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-icon-unknown",
+      "description": "An icon that is not one of the pack's images is a runtime error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/none.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-count-fraction",
+      "description": "A count that is not a whole number is a runtime error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { count = 1.5 })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-count-string",
+      "description": "A count that is not a number is a runtime error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { count = '3' })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-count-negative",
+      "description": "A count below 0 is a runtime error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { count = -1 })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-count-too-big",
+      "description": "A count above 9999 is a runtime error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { count = 10000 })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-cooldown-zero",
+      "description": "A cooldown of 0 is a runtime error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { cooldown = 0 })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-cooldown-string",
+      "description": "A cooldown that is not a number is a runtime error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { cooldown = '2' })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-id-empty",
+      "description": "An empty id is a runtime error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { id = '' })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-id-too-long",
+      "description": "An id of 65 bytes is a runtime error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { id = 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-id-number",
+      "description": "An id that is not a string is a runtime error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/dash.png', { id = 5 })\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-opts-not-table",
+      "description": "An opts that is not a table is a runtime error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui) ui.item_row('img/dash.png', 3) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": {
+                    "x": 0,
+                    "y": 300,
+                    "w": 36,
+                    "h": 100,
+                    "row": false
+                  }
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-drawing-calls",
+      "description": "item_row calls count toward the 1000 drawing calls of one hook call, nil ones included: with no column, 1000 calls are allowed and the 1001st is a limit error.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  for i = 1, 1001 do ui.item_row('img/dash.png') end\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": null
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "limit"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-row-drawing-calls-at-limit",
+      "description": "1000 item_row calls in one hook call are allowed.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local n = 0\n  for i = 1, 1000 do\n    if ui.item_row('img/dash.png') == nil then n = n + 1 end\n  end\n  return n\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": null
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                1000
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "item-row-error-without-column",
+      "description": "A bad icon is a runtime error even while the client draws no column, when no row would be drawn.",
+      "section": "item-rows",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function on_draw_hud(ui)\n  local out = {}\n  local x, y, w, h = ui.item_row('img/none.png')\n  out[#out + 1] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n  return table.concat(out, ' ')\nend",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 1,
+                  "items": null
+                }
+              }
+            ]
+          }
+        ],
+        "host": {
+          "api_version": 2,
+          "images": {
+            "img/dash.png": [
+              32,
+              32
+            ],
+            "img/shield.png": [
+              48,
+              24
+            ]
+          }
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "item-rows-kept",
+      "description": "Nothing changed since the run: the rows are placed where the calls returned, and the hook does not run again.",
+      "section": "item-rows",
+      "op": "item_rows",
+      "input": {
+        "ui": {
+          "width": 1280,
+          "height": 800,
+          "items": {
+            "x": 0,
+            "y": 300,
+            "w": 36,
+            "h": 100,
+            "row": false
+          }
+        },
+        "rows": [
+          {
+            "icon": "img/dash.png",
+            "count": 3,
+            "cooldown": null,
+            "id": null,
+            "returned": [
+              12,
+              400,
+              24,
+              25
+            ]
+          },
+          {
+            "icon": "img/shield.png",
+            "count": null,
+            "cooldown": null,
+            "id": null,
+            "returned": [
+              12,
+              425,
+              24,
+              25
+            ]
+          }
+        ],
+        "elapsed": 0.0
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            {
+              "x": 12,
+              "y": 400,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": 3
+            },
+            {
+              "x": 12,
+              "y": 425,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": null
+            }
+          ],
+          "rerun": false
+        }
+      }
+    },
+    {
+      "id": "item-rows-column-moved",
+      "description": "The player moved the column after the run: the kept rows are placed under it at once, and since their rects differ from what the calls returned, the hook runs again.",
+      "section": "item-rows",
+      "op": "item_rows",
+      "input": {
+        "ui": {
+          "width": 1280,
+          "height": 800,
+          "items": {
+            "x": 1220,
+            "y": 120,
+            "w": 36,
+            "h": 200,
+            "row": false
+          }
+        },
+        "rows": [
+          {
+            "icon": "img/dash.png",
+            "count": null,
+            "cooldown": null,
+            "id": "dash",
+            "returned": [
+              12,
+              400,
+              24,
+              25
+            ]
+          },
+          {
+            "icon": "img/shield.png",
+            "count": null,
+            "cooldown": null,
+            "id": "shield",
+            "returned": [
+              12,
+              425,
+              24,
+              25
+            ]
+          }
+        ],
+        "elapsed": 0.0
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            {
+              "x": 1232,
+              "y": 320,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": null
+            },
+            {
+              "x": 1232,
+              "y": 345,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": null
+            }
+          ],
+          "rerun": true
+        }
+      }
+    },
+    {
+      "id": "item-rows-column-gone",
+      "description": "The player died after the run: no column, so no row is shown, and the hook runs again, since the calls returned rects.",
+      "section": "item-rows",
+      "op": "item_rows",
+      "input": {
+        "ui": {
+          "width": 1280,
+          "height": 800,
+          "items": null
+        },
+        "rows": [
+          {
+            "icon": "img/dash.png",
+            "count": null,
+            "cooldown": null,
+            "id": null,
+            "returned": [
+              12,
+              400,
+              24,
+              25
+            ]
+          },
+          {
+            "icon": "img/shield.png",
+            "count": null,
+            "cooldown": null,
+            "id": null,
+            "returned": [
+              12,
+              425,
+              24,
+              25
+            ]
+          }
+        ],
+        "elapsed": 0.0
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            null,
+            null
+          ],
+          "rerun": true
+        }
+      }
+    },
+    {
+      "id": "item-rows-column-back",
+      "description": "Rows that were nil when the hook ran, with no column, would now be drawn: the hook runs again, and until it does they are placed from what it kept.",
+      "section": "item-rows",
+      "op": "item_rows",
+      "input": {
+        "ui": {
+          "width": 1280,
+          "height": 800,
+          "items": {
+            "x": 0,
+            "y": 300,
+            "w": 36,
+            "h": 100,
+            "row": false
+          }
+        },
+        "rows": [
+          {
+            "icon": "img/dash.png",
+            "count": null,
+            "cooldown": null,
+            "id": null,
+            "returned": null
+          },
+          {
+            "icon": "img/shield.png",
+            "count": null,
+            "cooldown": null,
+            "id": null,
+            "returned": null
+          }
+        ],
+        "elapsed": 0.0
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            {
+              "x": 12,
+              "y": 400,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": null
+            },
+            {
+              "x": 12,
+              "y": 425,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": null
+            }
+          ],
+          "rerun": true
+        }
+      }
+    },
+    {
+      "id": "item-rows-still-none",
+      "description": "Still no column: the rows stay nil, as the calls returned, and the hook does not run again.",
+      "section": "item-rows",
+      "op": "item_rows",
+      "input": {
+        "ui": {
+          "width": 1280,
+          "height": 800,
+          "items": null
+        },
+        "rows": [
+          {
+            "icon": "img/dash.png",
+            "count": null,
+            "cooldown": null,
+            "id": null,
+            "returned": null
+          }
+        ],
+        "elapsed": 0.0
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            null
+          ],
+          "rerun": false
+        }
+      }
+    },
+    {
+      "id": "item-rows-earlier-pack",
+      "description": "An earlier pack's run now draws one more row: this pack's kept rows move one row down, and its hook runs again.",
+      "section": "item-rows",
+      "op": "item_rows",
+      "input": {
+        "ui": {
+          "width": 1280,
+          "height": 800,
+          "items": {
+            "x": 0,
+            "y": 300,
+            "w": 36,
+            "h": 100,
+            "row": false
+          },
+          "rows_before": 1
+        },
+        "rows": [
+          {
+            "icon": "img/dash.png",
+            "count": null,
+            "cooldown": null,
+            "id": null,
+            "returned": [
+              12,
+              400,
+              24,
+              25
+            ]
+          },
+          {
+            "icon": "img/shield.png",
+            "count": null,
+            "cooldown": null,
+            "id": null,
+            "returned": [
+              12,
+              425,
+              24,
+              25
+            ]
+          }
+        ],
+        "elapsed": 0.0
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            {
+              "x": 12,
+              "y": 425,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": null
+            },
+            {
+              "x": 12,
+              "y": 450,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": null
+            }
+          ],
+          "rerun": true
+        }
+      }
+    },
+    {
+      "id": "item-rows-chat-grew",
+      "description": "The chat lines grew up over the second row: it is nil now, and the hook runs again.",
+      "section": "item-rows",
+      "op": "item_rows",
+      "input": {
+        "ui": {
+          "width": 1280,
+          "height": 800,
+          "items": {
+            "x": 0,
+            "y": 300,
+            "w": 36,
+            "h": 100,
+            "row": false
+          },
+          "chat": {
+            "x": 0,
+            "y": 440,
+            "w": 600,
+            "h": 120
+          }
+        },
+        "rows": [
+          {
+            "icon": "img/dash.png",
+            "count": null,
+            "cooldown": null,
+            "id": null,
+            "returned": [
+              12,
+              400,
+              24,
+              25
+            ]
+          },
+          {
+            "icon": "img/shield.png",
+            "count": null,
+            "cooldown": null,
+            "id": null,
+            "returned": [
+              12,
+              425,
+              24,
+              25
+            ]
+          }
+        ],
+        "elapsed": 0.0
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            {
+              "x": 12,
+              "y": 400,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": null
+            },
+            null
+          ],
+          "rerun": true
+        }
+      }
+    },
+    {
+      "id": "item-rows-no-cooldown",
+      "description": "Without a cooldown the tab shows the count, or nothing, and the row is not dimmed, however long since the run.",
+      "section": "item-rows",
+      "op": "item_rows",
+      "input": {
+        "ui": {
+          "width": 1280,
+          "height": 800,
+          "items": {
+            "x": 0,
+            "y": 300,
+            "w": 36,
+            "h": 100,
+            "row": false
+          }
+        },
+        "rows": [
+          {
+            "icon": "img/dash.png",
+            "count": 7,
+            "cooldown": null,
+            "id": null,
+            "returned": [
+              12,
+              400,
+              24,
+              25
+            ]
+          },
+          {
+            "icon": "img/shield.png",
+            "count": null,
+            "cooldown": null,
+            "id": null,
+            "returned": [
+              12,
+              425,
+              24,
+              25
+            ]
+          }
+        ],
+        "elapsed": 30.0
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            {
+              "x": 12,
+              "y": 400,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": 7
+            },
+            {
+              "x": 12,
+              "y": 425,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": null
+            }
+          ],
+          "rerun": false
+        }
+      }
+    },
+    {
+      "id": "item-rows-cooldown-counting",
+      "description": "A cooldown of 5 seconds, 1.2 seconds after the run: the row is dimmed and its tab shows the 3.8 seconds left rounded up, 4, in place of its count; the hook need not run.",
+      "section": "item-rows",
+      "op": "item_rows",
+      "input": {
+        "ui": {
+          "width": 1280,
+          "height": 800,
+          "items": {
+            "x": 0,
+            "y": 300,
+            "w": 36,
+            "h": 100,
+            "row": false
+          }
+        },
+        "rows": [
+          {
+            "icon": "img/dash.png",
+            "count": 2,
+            "cooldown": 5,
+            "id": null,
+            "returned": [
+              12,
+              400,
+              24,
+              25
+            ]
+          }
+        ],
+        "elapsed": 1.2
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            {
+              "x": 12,
+              "y": 400,
+              "w": 24,
+              "h": 25,
+              "dim": true,
+              "tab": 4
+            }
+          ],
+          "rerun": false
+        }
+      }
+    },
+    {
+      "id": "item-rows-cooldown-last-second",
+      "description": "4.9 seconds into a cooldown of 5, the tab shows 1.",
+      "section": "item-rows",
+      "op": "item_rows",
+      "input": {
+        "ui": {
+          "width": 1280,
+          "height": 800,
+          "items": {
+            "x": 0,
+            "y": 300,
+            "w": 36,
+            "h": 100,
+            "row": false
+          }
+        },
+        "rows": [
+          {
+            "icon": "img/dash.png",
+            "count": null,
+            "cooldown": 5,
+            "id": null,
+            "returned": [
+              12,
+              400,
+              24,
+              25
+            ]
+          }
+        ],
+        "elapsed": 4.9
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            {
+              "x": 12,
+              "y": 400,
+              "w": 24,
+              "h": 25,
+              "dim": true,
+              "tab": 1
+            }
+          ],
+          "rerun": false
+        }
+      }
+    },
+    {
+      "id": "item-rows-cooldown-ended-count",
+      "description": "Exactly at the end of its cooldown the row is undimmed and shows its count again, without the hook running.",
+      "section": "item-rows",
+      "op": "item_rows",
+      "input": {
+        "ui": {
+          "width": 1280,
+          "height": 800,
+          "items": {
+            "x": 0,
+            "y": 300,
+            "w": 36,
+            "h": 100,
+            "row": false
+          }
+        },
+        "rows": [
+          {
+            "icon": "img/dash.png",
+            "count": 2,
+            "cooldown": 3,
+            "id": null,
+            "returned": [
+              12,
+              400,
+              24,
+              25
+            ]
+          }
+        ],
+        "elapsed": 3.0
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            {
+              "x": 12,
+              "y": 400,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": 2
+            }
+          ],
+          "rerun": false
+        }
+      }
+    },
+    {
+      "id": "item-rows-cooldown-ended-no-count",
+      "description": "After its cooldown a row given no count is undimmed and its tab shows nothing.",
+      "section": "item-rows",
+      "op": "item_rows",
+      "input": {
+        "ui": {
+          "width": 1280,
+          "height": 800,
+          "items": {
+            "x": 0,
+            "y": 300,
+            "w": 36,
+            "h": 100,
+            "row": false
+          }
+        },
+        "rows": [
+          {
+            "icon": "img/dash.png",
+            "count": null,
+            "cooldown": 1.5,
+            "id": null,
+            "returned": [
+              12,
+              400,
+              24,
+              25
+            ]
+          },
+          {
+            "icon": "img/shield.png",
+            "count": null,
+            "cooldown": 60,
+            "id": null,
+            "returned": [
+              12,
+              425,
+              24,
+              25
+            ]
+          }
+        ],
+        "elapsed": 10.0
+      },
+      "expect": {
+        "ok": {
+          "rows": [
+            {
+              "x": 12,
+              "y": 400,
+              "w": 24,
+              "h": 25,
+              "dim": false,
+              "tab": null
+            },
+            {
+              "x": 12,
+              "y": 425,
+              "w": 24,
+              "h": 25,
+              "dim": true,
+              "tab": 50
+            }
+          ],
+          "rerun": false
+        }
+      }
+    }
+  ]
+}

@@ -77,6 +77,8 @@ Options:
   --scale <n>               Integer pixel scale (default: from display DPI)
   --vsync                   Cap frame rate to the display refresh
   --fullscreen              Borderless fullscreen
+  --window <w>x<h>          The window's size in screen pixels, e.g. 640x480
+                            (default: 1280x800 at the display's scale)
   --mute                    No sound
   --no-intro                Go straight to the start-up screen, without the
                             opening title
@@ -180,6 +182,18 @@ pub fn options_with(
     Ok(Some(opts))
 }
 
+/// `--window`'s `<w>x<h>`: whole screen pixels, from the smallest window the
+/// HUD lays out in, 640x480, to 8192 on a side.
+fn window_size(v: &str) -> Result<(u32, u32), String> {
+    let bad = || format!("--window needs <width>x<height>, 640x480 to 8192x8192, not {v:?}");
+    let (w, h) = v.split_once(['x', 'X']).ok_or_else(bad)?;
+    let side = |n: &str, least: u32| n.parse::<u32>().ok().filter(|n| (least..=8192).contains(n));
+    match (side(w, 640), side(h, 480)) {
+        (Some(w), Some(h)) => Ok((w, h)),
+        _ => Err(bad()),
+    }
+}
+
 fn parse_args(
     args: impl Iterator<Item = String>,
     mechanisms: &MechanismRegistry,
@@ -199,6 +213,7 @@ fn parse_args(
     let mut scale = None;
     let mut vsync = false;
     let mut fullscreen = false;
+    let mut window = None;
     let mut screenshot = None;
     let mut screenshot_at = 2.0f32;
     let mut quit_at: Option<f32> = None;
@@ -274,6 +289,7 @@ fn parse_args(
             }
             "--vsync" => vsync = true,
             "--fullscreen" => fullscreen = true,
+            "--window" => window = Some(window_size(&value("--window")?)?),
             "--screenshot" => screenshot = Some(PathBuf::from(value("--screenshot")?)),
             "--screenshot-at" => {
                 screenshot_at = value("--screenshot-at")?
@@ -454,6 +470,7 @@ fn parse_args(
             scale,
             vsync,
             fullscreen,
+            window,
             screenshot,
             screenshot_at,
             quit_at,
@@ -554,6 +571,7 @@ fn parse_args(
         scale,
         vsync,
         fullscreen,
+        window,
         screenshot,
         screenshot_at,
         quit_at,
@@ -1119,6 +1137,43 @@ mod tests {
         assert!(parse("--hold 3:ArrowUp").is_err(), "no duration");
         assert!(parse("--hold 3:ArrowUp:0").is_err(), "a hold of nothing");
         assert!(parse("--hold 3:Nonesuch:1").is_err(), "no such key");
+    }
+
+    #[test]
+    fn window_sets_the_window_s_size_in_screen_pixels() {
+        let o = parse("--sandbox").unwrap().unwrap();
+        assert_eq!(o.window, None, "the default size");
+        for (arg, size) in [
+            ("640x480", (640, 480)),
+            ("1440X900", (1440, 900)),
+            ("8192x8192", (8192, 8192)),
+        ] {
+            let o = parse(&format!("--sandbox --window {arg}"))
+                .unwrap()
+                .unwrap();
+            assert_eq!(o.window, Some(size), "{arg}");
+        }
+        let o = parse("--replay r.ossr --window 800x600").unwrap().unwrap();
+        assert_eq!(o.window, Some((800, 600)), "a replay too");
+        for bad in [
+            "639x480",
+            "640x479",
+            "8193x900",
+            "640x8193",
+            "640",
+            "640x",
+            "x480",
+            "ax480",
+            "640x480x2",
+            "-640x480",
+            "640 x480",
+        ] {
+            assert!(
+                parse(&format!("--sandbox --window {bad}")).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(parse("--sandbox --window").is_err(), "no value");
     }
 
     #[test]

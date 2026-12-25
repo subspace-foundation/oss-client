@@ -19,7 +19,7 @@ they are written from, copied unchanged from the Open SubSpace extension spec
 repository, `subspace-foundation/subspace-extensions`, at commit `ee69224`:
 
 - `lua-sandbox.md`: `lua-sandbox` 0.5.0, copied from commit `b5b4755`, a load's own backstop
-- `lua-client-api.md`: `lua-client-api` 0.18.0, copied from commit `cb7266d`, HUD slots and pack panels
+- `lua-client-api.md`: `lua-client-api` 0.20.0, copied from commit `66c014b`, actions and item rows
 - `lua-server-api.md`: `lua-server-api` 0.2.0
 
 `tests/luals.rs` checks the stubs against these pages in both directions, so

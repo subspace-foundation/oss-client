@@ -132,8 +132,57 @@ local function quiet(ui, S)
   end
 end
 
+-- The client's item column (bursts, repels, decoys, thors, bricks, rockets,
+-- portals) down the left edge: its bottom right corner. From
+-- `ui.ref("specials_bottom")` where the client has it; otherwise as the
+-- client lays it out: 26 wide, seven rows of 25 from its top.
+local function item_column(ui)
+  local x, y = ref(ui, 'specials_bottom')
+  if x then return x, y end
+  local top = math.floor(ui.height * 0.57 + 1 - 100) - 20
+  return 26, top + 7 * 25
+end
+
+-- The hull's abilities, one row each, continuing the client's item column
+-- under its own items; a click uses one. Where the client has item rows
+-- (lua-client-api 0.20.0), they are its own: its item frame and count tab,
+-- following the column wherever the player puts it, and dimmed with the
+-- seconds left while an ability cools down. Otherwise a look-alike: the
+-- item's picture in an outline, its count, and the seconds left.
+local ITEM_ROW = 'item_row'
+local function ability_rows(ui, S)
+  local inv = S.inventory
+  local abilities = inv and inv.ready and inv.counts and inv.abilities
+  if not abilities then return end
+  local item_row = ui[ITEM_ROW]
+  local right, bottom = item_column(ui)
+  for i, item in ipairs(abilities) do
+    local count = math.min(inv.counts[item.item_id] or 0, 9999)
+    local deadline = S.cooldowns[item.item_id]
+    local left = deadline and (deadline - S.clock) / 100
+    if not (left and left > 0) then left = nil end
+    local id = 'use:' .. item.item_id
+    if type(item_row) == 'function' then
+      item_row(kit.icon(item), { count = count, cooldown = left, id = id })
+    else
+      local x, y = right - 26, bottom + (i - 1) * 25
+      if y + 24 > ui.height then return end
+      local cell = kit.art(item)
+      local alpha = left and 0.5 or 1
+      ui.rect(x, y, 26, 24, { color = '#9aafad' })
+      if cell then
+        ui.image('assets/equipment.png', x + 3, y + 2, 20, 20, { src = { cell * 128, 0, 128, 128 }, alpha = alpha })
+      end
+      local tab = left and tostring(math.ceil(left)) or tostring(count)
+      ui.text(x + 28, y + 6, tab, { color = left and 'yellow' or 'white' })
+      ui.button(x, y, 26, 24, '', { id = id, alpha = 0 })
+    end
+  end
+end
+
 function view.draw(ui, S)
   quiet(ui, S)
+  ability_rows(ui, S)
   if not S.open then return end
   local style = styles[S.style] or styles.classic
   S.pages = style.pages

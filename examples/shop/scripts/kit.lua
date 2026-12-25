@@ -21,6 +21,15 @@ function kit.art(item)
   return key and kit.ART[key] or nil
 end
 
+-- `item`'s picture on its own, for an item row (`ui.item_row` draws a whole
+-- image): `assets/icons/<key>.png`, the same picture as its sheet cell, or
+-- a plain ability badge for an item with no picture.
+function kit.icon(item)
+  local key = item and item.key
+  if key and kit.ART[key] then return 'assets/icons/' .. key .. '.png' end
+  return 'assets/icons/ability.png'
+end
+
 function kit.signed(n)
   return string.format('%+.0f', n)
 end

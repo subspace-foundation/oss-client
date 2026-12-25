@@ -1,5 +1,5 @@
 ---@meta
--- lua-client-api 0.18.0
+-- lua-client-api 0.20.0
 --
 -- The client pack API, for editors: stubs for the Lua language server
 -- (LuaLS) that give completion and hover docs. The client provides the real
@@ -223,6 +223,37 @@ function oss.chat_input(text) end
 ---@param key oss.Key|string
 ---@return boolean bound
 function oss.bind_menu_key(key) end
+
+-- Actions (since 0.19.0) ----------------------------------------------------
+
+---@class oss.ActionSpec
+---@field label string 1-40 characters, no control characters: the name the client's key map shows.
+---@field group? string 1-24 characters: a heading it is shown under, such as `"Abilities"`.
+---@field key? oss.Key|string The key the pack suggests, taken only when it is free.
+
+--- Since 0.19.0: declares an action, a named thing the player binds to a
+--- key in the client's key map, or updates one declared already, keeping
+--- its binding. `id` is 1-32 characters: lower-case ASCII letters, digits,
+--- `_`, `.` or `-`. Its key is the player's saved binding, else the
+--- suggested key if nothing holds it, else none. A press of it sends
+--- `on_ui_event({ kind = "action", id = id })`. `false` for an `id`, label,
+--- group or key out of range, or a 33rd action.
+---@param id string
+---@param opts oss.ActionSpec
+---@return boolean declared
+function oss.action(id, opts) end
+
+--- Since 0.19.0: removes an action: it no longer fires and its key is free,
+--- until it is declared again. The player's binding stays saved.
+---@param id string
+---@return boolean removed `true` if it was declared
+function oss.remove_action(id) end
+
+--- Since 0.19.0: the key an action is bound to now, or `nil` when it is
+--- unbound, removed or never declared.
+---@param id string
+---@return oss.Key|string?
+function oss.action_key(id) end
 
 --- Takes the keys that type (letters, digits, Backspace, Esc) until
 --- `oss.release_keys`, Esc, four idle seconds or another key that types.
@@ -605,6 +636,26 @@ function Draw.from_world(x, y) end
 ---@return oss.HudSlot?
 function Draw.slot(name) end
 
+---@class oss.ItemRowOptions
+---@field count? integer A whole number 0-9999, in the count tab as the client shows its own items' counts.
+---@field cooldown? number Seconds greater than 0, counted down from this run: the row is dimmed and its tab shows the seconds left.
+---@field id? string 1-64 bytes: a click on the row sends `on_ui_event({ kind = "click", id = id })`.
+
+--- API 2, HUD only (since 0.20.0): a row added to the client's item column,
+--- in its own item frame and count tab, with `icon` (one of the pack's
+--- images) in it. The rows continue the `items` slot wherever the player
+--- puts it, in pack load order, then call order. Returns the row's rect, or
+--- `nil` while the client draws no item column, or for a row off screen or
+--- over the chat lines (and every later one). Each call counts toward the
+--- 1000 drawing calls.
+---@param icon string
+---@param opts? oss.ItemRowOptions
+---@return number? x
+---@return number? y
+---@return number? w
+---@return number? h
+function Draw.item_row(icon, opts) end
+
 -- Widgets (API 2) -----------------------------------------------------------
 
 --- API 2, HUD only: a window with a title bar the player may drag, close or
@@ -790,12 +841,14 @@ function Draw.list(id, x, y, w, h, items, opts) end
 
 --- `{ kind = "key", key = name, down = true|false }` for a key bound to the
 --- pack, or `{ kind = "click", id = button_id }` for a click on one of its
---- buttons. API 2 adds the widget events.
+--- buttons or item rows. API 2 adds the widget events; 0.19.0 adds
+--- `{ kind = "action", id = id }` for a press of an action's key and
+--- `{ kind = "rebind", id = id, key = name or nil }` when its key changes.
 ---@class oss.UiEvent
----@field kind "key"|"click"|"select"|"release"|"change"|"submit"|"pick"|"move"|"close"|"collapse"|"focus"
----@field key? oss.Key for `"key"`
+---@field kind "key"|"click"|"select"|"release"|"change"|"submit"|"pick"|"move"|"close"|"collapse"|"focus"|"action"|"rebind"
+---@field key? oss.Key for `"key"`; for `"rebind"`: the action's key now, `nil` when unbound
 ---@field down? boolean for `"key"`
----@field id? string for `"click"`: the button's `id`; for a widget event, the widget's
+---@field id? string for `"click"`: the button's or item row's `id`; for a widget event, the widget's; for `"action"` and `"rebind"`: the action's
 ---@field value? boolean|number|string `"change"`: the new value; `"submit"`: the text; `"collapse"`: the new `collapsed`; `"focus"`: gained or lost
 ---@field index? integer for `"pick"`: the row, 1 first
 ---@field x? number for `"move"`: where the window was dropped

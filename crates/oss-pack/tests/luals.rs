@@ -585,6 +585,12 @@ fn the_client_stub_matches_the_spec() {
         );
         set.extend(widget_style.iter().cloned());
     }
+    // Item rows (0.20.0): the options of `ui.item_row`, in the table under
+    // its heading.
+    let set = options.entry(class_of("item_row")).or_default();
+    for row in spec.table_after("### Item rows") {
+        set.extend(cell_names(&row[0]));
+    }
     // Sound and music (API 2): the options of `oss.sound` and `oss.music`.
     for (heading, class) in [
         ("### Sound options", "oss.SoundOptions"),

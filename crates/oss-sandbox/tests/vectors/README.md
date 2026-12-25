@@ -40,6 +40,10 @@ editing capture) is from spec commit `3bffac7` (subspace-extensions#212).
 `on_look` and `oss.variant_path`) is from spec commit `a8f5b1d`
 (subspace-extensions#177).
 
+`lua-client-api/item-rows.json` (the client API page at 0.20.0: item rows,
+`ui.item_row` and the `item_rows` operation) is from spec commit `66c014b`
+(subspace-extensions#458).
+
 `lua-sandbox/limits.json` (the sandbox page at 0.3.0: the per-second
 instruction budget) is from spec commit `2ded783` (subspace-extensions#99).
 
