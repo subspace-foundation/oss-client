@@ -327,6 +327,7 @@ impl Default for SessionConfig {
                 animated_banners: true,
                 pack_signatures: true,
                 level_file_swap: true,
+                staff_levels: true,
                 ..ext::Capabilities::default()
             }),
         }
@@ -961,6 +962,9 @@ pub struct Session {
     visuals: visual::ShipVisuals,
     /// The arena's level files and their live swaps (`LEVEL_FILE`).
     level_files: level_files::LevelFiles,
+    /// The zone's staff in this arena, for the player list's tags
+    /// (`STAFF_LEVELS`); filled only when `staff_levels` was granted.
+    staff: ext::StaffList,
     buf: Vec<u8>,
     /// Records the session to a replay file.
     recorder: Option<replay::Recorder>,
@@ -1152,6 +1156,7 @@ impl Session {
             banner_seq_version: 0,
             visuals: visual::ShipVisuals::default(),
             level_files: level_files::LevelFiles::new(),
+            staff: ext::StaffList::new(),
             buf: Vec::with_capacity(512),
             recorder: None,
             playback: false,
@@ -1305,6 +1310,20 @@ impl Session {
     /// swaps (`LEVEL_FILE`) applied.
     pub fn level_files(&self) -> &level_files::LevelFiles {
         &self.level_files
+    }
+
+    /// The player list's staff tag for `pid`: `M` mod, `S` smod or `Z`
+    /// sysop, as the zone's `STAFF_LEVELS` says, or `None`. Nobody is tagged
+    /// unless the zone granted `staff_levels` and listed them in this arena.
+    pub fn staff_tag(&self, pid: i16) -> Option<char> {
+        u16::try_from(pid).ok().and_then(|p| self.staff.tag(p))
+    }
+
+    /// Every player the zone lists as staff in this arena, with their tag.
+    pub fn staff_tags(&self) -> impl Iterator<Item = (u16, char)> + '_ {
+        self.staff
+            .iter()
+            .filter_map(|(pid, level)| ext::staff_tag(level).map(|t| (pid, t)))
     }
 
     /// Whether the zone granted `level_file_swap` on this connection.
@@ -1904,6 +1923,7 @@ impl Session {
                 self.banner_seqs.clear();
                 self.visuals.clear();
                 self.level_files.leave();
+                self.staff.enter();
                 self.entering_done = false;
                 self.last_position_ticks = None;
                 self.drop_pack_settings();
@@ -1940,6 +1960,7 @@ impl Session {
             S2CPacket::PlayerLeaving(p) => {
                 self.players.remove(&p.pid);
                 self.visuals.leave(p.pid as u16);
+                self.staff.leave(p.pid as u16);
                 self.jitter.forget(p.pid);
                 self.weapons_seen.remove(&p.pid);
                 self.banners.remove(&p.pid);
@@ -2456,6 +2477,11 @@ impl Session {
             }
             ext::Message::TileLayer(bytes) if granted.grant.caps.tile_layer => {
                 SessionEvent::TileLayer(bytes)
+            }
+            ext::Message::StaffLevels(m) if granted.grant.caps.staff_levels => {
+                // the player list reads Session::staff_tag every frame: no event
+                self.staff.apply(&m);
+                return;
             }
             ext::Message::LevelFile(m) if granted.grant.caps.level_file_swap => {
                 match self.level_files.apply(&m) {
@@ -6620,6 +6646,104 @@ mod tests {
         assert!(!s.set_banner_seq(20, &[[1; BANNER_BYTES]]));
     }
 
+    /// The vendored `staff_levels` conformance vectors
+    /// (`tests/vectors/extension-packet/staff-levels.json`) through a real
+    /// session: an `enter` step is a new arena's player id, a `leave` step
+    /// that player's 0x04, and a `frame` a datagram as it came. The result is
+    /// every player the session tags, or none when `show` is off (the
+    /// client's setting, applied by the player list).
+    #[test]
+    fn staff_levels_vectors() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/vectors/extension-packet/staff-levels.json");
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(v["spec_version"], "0.18.0");
+        let cases = v["cases"].as_array().unwrap();
+        assert_eq!(cases.len(), 16);
+        for c in cases {
+            let id = c["id"].as_str().unwrap();
+            let input = &c["input"];
+            let mut s = granted(ext::Capabilities {
+                staff_levels: input["granted"].as_bool().unwrap(),
+                ..Default::default()
+            });
+            for step in input["steps"].as_array().unwrap() {
+                let mut buf = Vec::new();
+                if step.get("enter").is_some() {
+                    oss_proto::s2c::PlayerId {
+                        pid: 1000,
+                        arena: None,
+                    }
+                    .encode(&mut buf);
+                } else if let Some(pid) = step.get("leave") {
+                    oss_proto::s2c::PlayerLeaving {
+                        pid: pid.as_i64().unwrap() as i16,
+                    }
+                    .encode(&mut buf);
+                } else {
+                    buf = unhex(step["frame"].as_str().unwrap());
+                }
+                s.handle_packet(0, &buf);
+            }
+            let show = input.get("show").is_none_or(|b| b.as_bool().unwrap());
+            let tags: serde_json::Map<String, serde_json::Value> = s
+                .staff_tags()
+                .filter(|_| show)
+                .map(|(pid, t)| (pid.to_string(), t.to_string().into()))
+                .collect();
+            assert_eq!(serde_json::json!({ "ok": tags }), c["expect"], "{id}");
+            for (pid, t) in s.staff_tags() {
+                assert_eq!(s.staff_tag(pid as i16), Some(t), "{id}");
+            }
+        }
+    }
+
+    /// A STAFF_LEVELS is dropped without the grant, and a granted one is
+    /// read only for the arena it came in: a new arena starts with nobody
+    /// tagged, and a player who leaves loses their tag.
+    #[test]
+    fn staff_tags_follow_the_arena() {
+        let full = "40011f00ffff0d00000103000500032a0001090002"; // 5 Z, 42 M, 9 S
+        let mut off = granted(ext::Capabilities::default());
+        off.handle_packet(0, &unhex(full));
+        assert_eq!(off.staff_tag(5), None, "not granted");
+
+        let mut s = granted(ext::Capabilities {
+            staff_levels: true,
+            ..Default::default()
+        });
+        s.handle_packet(0, &unhex(full));
+        assert_eq!(
+            [
+                s.staff_tag(5),
+                s.staff_tag(42),
+                s.staff_tag(9),
+                s.staff_tag(7)
+            ],
+            [Some('Z'), Some('M'), Some('S'), None]
+        );
+        assert_eq!(s.staff_tag(-1), None);
+        assert!(
+            drained(&mut s)
+                .iter()
+                .all(|e| !matches!(e, SessionEvent::Other(_))),
+            "no stray event"
+        );
+        let mut leave = Vec::new();
+        oss_proto::s2c::PlayerLeaving { pid: 42 }.encode(&mut leave);
+        s.handle_packet(0, &leave);
+        assert_eq!(s.staff_tag(42), None);
+        let mut arena = Vec::new();
+        oss_proto::s2c::PlayerId {
+            pid: 3,
+            arena: None,
+        }
+        .encode(&mut arena);
+        s.handle_packet(0, &arena);
+        assert_eq!(s.staff_tags().count(), 0, "a new arena starts empty");
+    }
+
     /// Spec vectors fed through the session after a grant of tile layers and
     /// ship visuals: each known message becomes its event.
     #[test]
@@ -6971,9 +7095,10 @@ mod tests {
                 animated_banners: true,
                 pack_signatures: true,
                 level_file_swap: true,
+                staff_levels: true,
                 ..Default::default()
             },
-            "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands, pack_list, pack_settings, animated_banners, pack_signatures and level_file_swap, which the session implements"
+            "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands, pack_list, pack_settings, animated_banners, pack_signatures, level_file_swap and staff_levels, which the session implements"
         );
         assert!(offer.packs.is_empty());
         s.offer_extensions();

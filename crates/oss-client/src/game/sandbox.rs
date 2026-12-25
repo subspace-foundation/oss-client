@@ -4456,11 +4456,17 @@ impl Sandbox {
                 ..Default::default()
             }];
         };
+        let staff = self.display.staff_markers;
         net.session
             .players()
             .map(|p| statbox::Entry {
                 pid: p.pid,
                 name: p.name.clone(),
+                staff: if staff {
+                    net.session.staff_tag(p.pid)
+                } else {
+                    None
+                },
                 squad: p.squad.clone(),
                 spectator: p.ship == SPECTATOR,
                 freq: p.freq,
@@ -6989,5 +6995,166 @@ mod level_file_swap_tests {
         pump(&mut s, &mut zone, &mut now, 500);
         s.update(&mut input);
         assert!(s.lvz.objects.is_empty());
+    }
+}
+
+/// Staff markers (`STAFF_LEVELS`) through a real session: the zone grants
+/// `staff_levels` and lists a sysop, and the player list tags them `Z`, only
+/// while the player's staff markers are on and only for whom the zone named.
+#[cfg(test)]
+mod staff_marker_tests {
+    use oss_proto::common::PlayerData;
+    use oss_proto::ext::{
+        self, Capabilities, CapsAck, Frame, Message, StaffEntry, StaffLevels, Via,
+    };
+    use oss_proto::s2c::{LoginResponse, PlayerEntering, PlayerId};
+    use oss_proto::wire::FixedStr;
+    use oss_proto::{C2SPacket, Packet};
+
+    use super::Sandbox;
+
+    /// A zone that logs the player in and answers the extension handshake,
+    /// granting `staff_levels` only when `grant` is set.
+    struct Zone {
+        server: oss_net::Server<u8>,
+        grant: bool,
+    }
+
+    impl Zone {
+        fn new(grant: bool) -> Self {
+            let mut server = oss_net::Server::new(oss_net::Config::server());
+            server.add_acceptor(Box::new(oss_net::VieAcceptor::default()));
+            Zone { server, grant }
+        }
+
+        fn send(&mut self, packet: &impl Packet) {
+            let mut out = Vec::new();
+            packet.encode(&mut out);
+            self.server.send(&0, &out, true);
+        }
+
+        fn handle(&mut self, pkt: &[u8]) {
+            if pkt.first() == Some(&ext::TYPE) {
+                if let Ok(Frame {
+                    message: Message::Caps(_),
+                    ..
+                }) = Frame::decode(pkt, Via::DATAGRAM)
+                {
+                    let ack = Frame::control(Message::CapsAck(CapsAck {
+                        ext_protocol: ext::PROTO,
+                        caps: Capabilities {
+                            staff_levels: self.grant,
+                            ..Capabilities::default()
+                        },
+                        packs: Vec::new(),
+                    }))
+                    .encode(Via::DATAGRAM)
+                    .unwrap();
+                    self.server.send(&0, &ack, true);
+                }
+                return;
+            }
+            if let Ok(C2SPacket::Login(_) | C2SPacket::ContLogin(_)) = C2SPacket::decode(pkt) {
+                self.send(&LoginResponse {
+                    code: 0,
+                    server_version: 134,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    fn pump(s: &mut Sandbox, zone: &mut Zone, now: &mut u64, ms: u64) {
+        let session = &mut s.net.as_mut().unwrap().session;
+        let end = *now + ms;
+        while *now < end {
+            *now += 10;
+            session.tick(*now);
+            session.flush(*now);
+            zone.server.tick(*now);
+            while let Some(d) = session.poll_transmit() {
+                zone.server.handle_datagram(*now, 0, &d);
+            }
+            while let Some((_, e)) = zone.server.poll_event() {
+                if let oss_net::Event::Packet(p) = e {
+                    zone.handle(&p);
+                }
+            }
+            while let Some((_, d)) = zone.server.poll_transmit() {
+                session.handle_datagram(*now, &d);
+            }
+        }
+    }
+
+    /// Logged in to `zone` and in its arena with ann (5) and bob (9); the zone
+    /// then lists ann as its sysop.
+    fn in_arena(grant: bool) -> Sandbox {
+        let mut zone = Zone::new(grant);
+        let mut now = 0;
+        let mut s = Sandbox::for_test();
+        let cfg = oss_session::SessionConfig {
+            name: "tester".into(),
+            ..Default::default()
+        };
+        s.net = Some(crate::game::online::Online::detached(
+            oss_session::Session::new(cfg, 0, 1),
+        ));
+        pump(&mut s, &mut zone, &mut now, 2_000);
+        zone.send(&PlayerId {
+            pid: 3,
+            arena: None,
+        });
+        let player = |pid, name: &[u8]| PlayerData {
+            pid,
+            name: FixedStr::new(name),
+            ship: 0,
+            attached_to: -1,
+            ..Default::default()
+        };
+        zone.send(&PlayerEntering {
+            players: vec![player(5, b"ann"), player(9, b"bob")],
+        });
+        let staff = Frame::control(Message::StaffLevels(StaffLevels {
+            version: 0,
+            full: true,
+            entries: vec![StaffEntry {
+                pid: 5,
+                level: ext::staff_level::SYSOP,
+            }],
+        }))
+        .encode(Via::DATAGRAM)
+        .unwrap();
+        zone.server.send(&0, &staff, true);
+        pump(&mut s, &mut zone, &mut now, 500);
+        s
+    }
+
+    fn tags(s: &Sandbox) -> Vec<(String, Option<char>)> {
+        let mut t: Vec<_> = s
+            .statbox_entries()
+            .into_iter()
+            .map(|e| (e.name, e.staff))
+            .collect();
+        t.sort();
+        t
+    }
+
+    #[test]
+    fn the_player_list_tags_whom_the_zone_names_while_markers_are_on() {
+        let mut s = in_arena(true);
+        assert!(s.display.staff_markers, "on by default");
+        assert_eq!(tags(&s), [("ann".into(), Some('Z')), ("bob".into(), None)]);
+        s.display.staff_markers = false;
+        assert_eq!(
+            tags(&s),
+            [("ann".into(), None), ("bob".into(), None)],
+            "markers off"
+        );
+    }
+
+    #[test]
+    fn without_the_grant_nobody_is_tagged() {
+        let s = in_arena(false);
+        assert_eq!(tags(&s), [("ann".into(), None), ("bob".into(), None)]);
     }
 }
