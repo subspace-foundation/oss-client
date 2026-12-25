@@ -224,7 +224,7 @@ fn pack_settings_vectors() {
 /// (step 13.6).
 #[test]
 fn look_vectors() {
-    run_feature_cases("look.json", 11);
+    run_feature_cases("look.json", 12);
 }
 
 #[test]
@@ -355,5 +355,5 @@ fn graphics_vectors() {
 /// `arena/` files.
 #[test]
 fn npc_vectors() {
-    run_feature_cases("npc.json", 23);
+    run_feature_cases("npc.json", 30);
 }
