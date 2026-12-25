@@ -452,7 +452,7 @@ impl PackList {
         let required = required && !cosmetic && !hud_style;
         // A style runs only as the player's pick here; the HUD menu, not
         // the Packs menu, turns it on and off.
-        let unpicked = hud_style && self.picked_style() != Some(id.as_str());
+        let unpicked = hud_style && self.saved_style() != Some(id.as_str());
         let off = !required && !hud_style && self.prefs.off.contains(id);
         let held = cosmetic && self.cosmetics_hidden;
         let mut row = Row {
@@ -501,8 +501,17 @@ impl PackList {
             .collect()
     }
 
-    /// The HUD style the player picked for this zone, if any.
+    /// The HUD style the player picked for this zone, if any: a pack the
+    /// list knows as a style. A saved pick whose pack is here but no longer
+    /// a style, or isn't here, names none.
     pub fn picked_style(&self) -> Option<&str> {
+        self.saved_style()
+            .filter(|id| self.rows.iter().any(|r| r.hud_style && r.pack_id == *id))
+    }
+
+    /// The pack id saved as this zone's HUD style pick, whatever that pack
+    /// is now.
+    fn saved_style(&self) -> Option<&str> {
         self.prefs.styles.get(self.zone_key()).map(String::as_str)
     }
 
@@ -520,7 +529,7 @@ impl PackList {
     /// and start (the new one, unless a setting holds it back).
     pub fn pick_style(&mut self, pick: Option<String>) -> Vec<Choice> {
         let mut out = Vec::new();
-        let old = self.picked_style().map(String::from);
+        let old = self.saved_style().map(String::from);
         if old == pick {
             return out;
         }
@@ -1410,6 +1419,33 @@ mod tests {
         list.set_zone_scripts(crate::config::ZoneScripts::Off);
         assert_eq!(list.rows[0].state, State::ScriptsHeld);
         assert_eq!(ids(&list), ["example.zone"]);
+    }
+
+    /// #621: a saved pick names a style only while its pack is one. A pack
+    /// that is no longer a style runs as a plain pack, and the pick comes
+    /// back when it is a style again; picking none clears the stale pick.
+    #[test]
+    fn a_saved_pick_that_is_no_longer_a_style_names_none() {
+        let mut list = PackList::default();
+        list.prefs
+            .styles
+            .insert("offline".into(), "example.mine".into());
+        assert_eq!(list.picked_style(), None, "not here");
+        list.local(&pack("example.mine"), 9);
+        assert_eq!(list.rows[0].state, State::On, "a plain pack, on");
+        assert_eq!(list.picked_style(), None, "not a style");
+        list.local(&style("example.mine"), 9);
+        assert_eq!(list.rows[0].state, State::On, "the pick, on");
+        assert_eq!(list.picked_style(), Some("example.mine"));
+
+        let mut stale = PackList::default();
+        stale
+            .prefs
+            .styles
+            .insert("offline".into(), "example.mine".into());
+        stale.local(&pack("example.mine"), 9);
+        assert!(stale.pick_style(None).is_empty(), "nothing to stop");
+        assert!(stale.prefs.styles.is_empty(), "the stale pick is gone");
     }
 
     /// #623 re-check: entering an arena in a zone that sent no extension
