@@ -162,10 +162,12 @@ local function follow(ui)
     left = ui.width - list.x + MARGIN
     below = list.y + list.h + MARGIN
   end
+  -- A number the player pinned, or another pack holds, takes no room here.
+  local ours = number ~= nil and mine(number)
   local centre = math.floor(ui.width / 2)
   local beside = false
   local half = (ui.width - left) - MARGIN - centre
-  if number then
+  if number and ours then
     local room = half - number.w
     if room >= BAR_HALF_MIN then
       beside, half = true, room
@@ -176,15 +178,15 @@ local function follow(ui)
     ask('energy_number', { place = top_right(left, MARGIN) })
     -- With the list somewhere else, the number has the corner, and the
     -- lines below go under it.
-    if number and number.shown then below = math.max(below, MARGIN + number.h + MARGIN) end
+    if number and ours then below = math.max(below, MARGIN + number.h + MARGIN) end
   else
     ask('energy_number', { place = top_right(MARGIN, below) })
-    if number and number.shown then below = below + number.h + MARGIN end
+    if number and ours then below = below + number.h + MARGIN end
   end
   ask('energy_bar', { draw = 'own', size = { half = half } })
   ask('status', { place = top_right(MARGIN, below) })
   local status = ui.slot('status')
-  if status and status.shown then below = status.y + status.h + MARGIN end
+  if status and mine(status) then below = status.y + status.h + MARGIN end
   ask('effects', { place = top_right(MARGIN, below) })
 end
 

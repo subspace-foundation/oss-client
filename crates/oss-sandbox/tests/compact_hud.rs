@@ -566,3 +566,65 @@ fn a_death_starts_the_count_again() {
     run.set_energy(800);
     assert_eq!(lit(&run.frame()), 20, "full again at 800 after the respawn");
 }
+
+/// The player pinned the status lines to the left: the effects keep the
+/// corner under the list, rather than following the status lines.
+#[test]
+fn pinned_status_lines_leave_the_effects_under_the_list() {
+    let (w, h) = (1280, 800);
+    let mut run = Run::pinned(w, h, &[("status", Anchor::ML, 4, 0)]);
+    run.settle();
+    let (list, effects) = (run.slot(Slot::StatBox), run.slot(Slot::Effects));
+    assert_eq!(run.view(Slot::Status).by, Seen::Player);
+    assert!(
+        run.slot(Slot::Status).x < w / 2,
+        "where the player put them"
+    );
+    assert_eq!(
+        (effects.x + effects.w, effects.y),
+        (w - 4, bottom(list) + 4)
+    );
+}
+
+/// A pack the zone requires holds the status lines at their classic place,
+/// near the top: the effects do not go there with them, over the list.
+#[test]
+fn zone_held_status_lines_leave_the_effects_under_the_list() {
+    let (w, h) = (1280, 800);
+    let mut run = Run::with(w, h, |b| {
+        b.join("zone.status", 0, Rank::Required);
+        b.take("zone.status", Slot::Status, Default::default());
+    });
+    run.settle();
+    let (list, effects) = (run.slot(Slot::StatBox), run.slot(Slot::Effects));
+    assert_eq!(run.view(Slot::Status).by, Seen::Pack);
+    assert_eq!(
+        (effects.x + effects.w, effects.y),
+        (w - 4, bottom(list) + 4)
+    );
+    assert!(!effects.overlaps(&list), "effects clear of the list");
+}
+
+/// The player pinned the energy number to the left: on a wide screen and a
+/// narrow one, it takes no room in the corner. The bar has the room up to
+/// the list, and the status lines go straight under the list.
+#[test]
+fn a_pinned_energy_number_takes_no_room_in_the_corner() {
+    for (w, h) in [(1280, 800), (600, 600)] {
+        let mut run = Run::pinned(w, h, &[("energy_number", Anchor::ML, 4, 0)]);
+        run.settle();
+        let at = |s| run.slot(s);
+        let (list, status, bar) = (at(Slot::StatBox), at(Slot::Status), at(Slot::EnergyBar));
+        let size = format!("{w} x {h}");
+        assert_eq!(run.view(Slot::EnergyNumber).by, Seen::Player, "{size}");
+        assert!(
+            at(Slot::EnergyNumber).x < w / 2,
+            "where the player put it, {size}"
+        );
+        assert_eq!(status.y, bottom(list) + 4, "status, {size}");
+        // The room up to the list, less the style's margin on each side.
+        let room = (list.x - 8) - w / 2;
+        assert_eq!(bar.w / 2, room.min(240), "bar, {size}");
+        assert!(bar.x + bar.w <= list.x - 4, "bar clear of the list, {size}");
+    }
+}
