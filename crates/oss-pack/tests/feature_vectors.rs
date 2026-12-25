@@ -100,6 +100,11 @@ fn feature_json(f: &Feature) -> Value {
             (k.clone(), Value::Object(e))
         }).collect::<serde_json::Map<_, _>>(),
         "kind": f.kind,
+        "graphics_slots": f.graphics_slots.iter().map(|s| json!({
+            "id": s.id, "label": s.label, "hint": s.hint, "sheet": s.sheet,
+            "object": s.object, "max_width": s.max_width, "max_height": s.max_height,
+            "stock": s.stock,
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -116,6 +121,7 @@ fn expected(c: &Value) -> Value {
     if let Some(f) = e.get_mut("feature").and_then(Value::as_object_mut) {
         f.entry("pack_settings").or_insert(json!({}));
         f.entry("kind").or_insert(Value::Null);
+        f.entry("graphics_slots").or_insert(json!([]));
         if let Some(u) = f.get_mut("uses").and_then(Value::as_object_mut) {
             u.entry("banners").or_insert(json!([]));
         }
@@ -305,13 +311,6 @@ fn signature_vectors() {
     }
 }
 
-/// The cases oss-pack can't run yet, with why: each names the issue that
-/// adds what it needs.
-const NOT_YET: &[(&str, &str)] = &[(
-    "order-graphics",
-    "needs feature-bundle 0.12.0's graphics/ folder (oss-client#598)",
-)];
-
 /// feature-bundle 0.13.0: the pack's signature carried in the bundle,
 /// `pack/<pack_id>-<version>.pack.sig`. `check_feature` accepts it without
 /// reading it and refuses any other; `pack_signature` is what a zone that
@@ -320,12 +319,8 @@ const NOT_YET: &[(&str, &str)] = &[(
 fn pack_signature_vectors() {
     let all = cases("pack-signature.json");
     assert!(all.len() >= 25, "pack-signature.json: {} cases", all.len());
-    let mut ran = 0;
     for c in all {
         let id = c["id"].as_str().unwrap();
-        if NOT_YET.iter().any(|(n, _)| *n == id) {
-            continue;
-        }
         let got = match c["op"].as_str().unwrap() {
             "check_feature" => check_json(&c),
             "pack_signature" => {
@@ -344,9 +339,15 @@ fn pack_signature_vectors() {
             op => panic!("{id}: unknown op {op}"),
         };
         assert_eq!(got, expected(&c), "{id}");
-        ran += 1;
     }
-    assert_eq!(ran, 24, "every case but the ones NOT_YET names");
+}
+
+/// feature-bundle 0.12.0 (vectors at 0.13.3): `[[graphics_slot]]` in the
+/// manifest, and in a bundle the `graphics/` folder, its stock pictures'
+/// headers and their fit with the slots.
+#[test]
+fn graphics_vectors() {
+    run_feature_cases("graphics.json", 75);
 }
 
 /// feature-bundle 0.9.0: NPC packs (`kind = "npcs"`, `[uses] banners`, the

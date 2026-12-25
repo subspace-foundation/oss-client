@@ -1702,3 +1702,170 @@ fn the_pack_size_limit_is_the_archives() {
         ("file_too_large", Some(zip.as_str()))
     );
 }
+
+/// `feature sign` of a bundle whose carried pack signature fails writes the
+/// bundle's signature and no pack signature beside it.
+#[test]
+fn signing_a_bundle_whose_carried_signature_fails_writes_no_pack_signature() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/feature-bundle/fixtures");
+    std::fs::copy(
+        fixtures.join("ps-tampered.feature.zip"),
+        dir.join("ps-tampered.feature.zip"),
+    )
+    .unwrap();
+    let public = sign::write_secret(&dir.join("test.key"), &sign::new_secret().unwrap()).unwrap();
+    let o = oss_pack(
+        dir,
+        &[
+            "feature",
+            "sign",
+            "ps-tampered.feature.zip",
+            "--key",
+            "test.key",
+        ],
+    );
+    assert!(o.status.success(), "{o:?}");
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("No pack signature written"),
+        "{o:?}"
+    );
+    let bundle = std::fs::read(dir.join("ps-tampered.feature.zip")).unwrap();
+    let sig = std::fs::read(dir.join("ps-tampered.feature.sig")).unwrap();
+    assert_eq!(
+        sign::verify(&pack::sha256(&bundle), &sig, &[public]),
+        Ok(public)
+    );
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names.iter().any(|n| n.ends_with(".pack.sig")), "{names:?}");
+}
+
+/// `feature build -o` naming the pack signature given with --pack-sig is
+/// refused, with or without a key, and the signer's file is untouched.
+#[test]
+fn build_never_writes_over_the_pack_sig_input() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    signed_setup(dir);
+    let name = "example.round-hud-0.1.0.pack.sig";
+    assert!(
+        oss_pack(dir, &["pack", "sign", "renamed.zip", "--key", "test.key"])
+            .status
+            .success()
+    );
+    let theirs = std::fs::read(dir.join(name)).unwrap();
+    for key in [&[][..], &["--key", "test.key"][..]] {
+        let mut args = vec![
+            "feature",
+            "build",
+            "skin",
+            "--pack",
+            "renamed.zip",
+            "--pack-sig",
+            name,
+            "-o",
+            name,
+        ];
+        args.extend_from_slice(key);
+        refused(&oss_pack(dir, &args), "Not written");
+        assert_eq!(std::fs::read(dir.join(name)).unwrap(), theirs, "{key:?}");
+    }
+}
+
+/// A PNG header of `w` by `h`: the 24 bytes the page reads, all a check needs.
+fn png_header(w: u32, h: u32) -> Vec<u8> {
+    let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    b.extend_from_slice(&w.to_be_bytes());
+    b.extend_from_slice(&h.to_be_bytes());
+    b
+}
+
+/// feature-bundle 0.12.0: a feature folder's `graphics/` goes into the
+/// bundle, its slots checked; a stock picture that doesn't fit is refused at
+/// its file, and a slot that breaks a rule at feature.toml.
+#[test]
+fn graphics_slots_build_and_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (feat, hud) = folders(tmp.path());
+    let slots = "\n[[graphics_slot]]\nid = \"flag\"\nlabel = \"Flag\"\nsheet = \"flag\"\nstock = \"graphics/flag.png\"\n\n\
+                 [[graphics_slot]]\nid = \"beacon\"\nlabel = \"Beacon\"\nobject = 7000\nmax_width = 96\nmax_height = 96\nstock = \"graphics/beacon.png\"\n";
+    write(&feat, "feature.toml", &format!("{FEATURE}{slots}"));
+    std::fs::create_dir_all(feat.join("graphics")).unwrap();
+    std::fs::write(feat.join("graphics/flag.png"), png_header(160, 32)).unwrap();
+    std::fs::write(feat.join("graphics/beacon.png"), png_header(96, 40)).unwrap();
+    let built = feature_dir::build(&feat, Some(&hud)).unwrap();
+    assert_eq!(built.bundle.files["graphics/flag.png"], png_header(160, 32));
+    let ids: Vec<&str> = built
+        .bundle
+        .feature
+        .graphics_slots
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert_eq!(ids, ["flag", "beacon"]);
+    assert_eq!(
+        oss_pack::feature::check(&built.zip)
+            .unwrap()
+            .feature
+            .graphics_slots,
+        built.bundle.feature.graphics_slots
+    );
+
+    std::fs::write(feat.join("graphics/beacon.png"), png_header(97, 40)).unwrap();
+    let e = feature_dir::build(&feat, Some(&hud)).unwrap_err();
+    assert_eq!(
+        e.file,
+        feat.join("graphics/beacon.png").display().to_string()
+    );
+    assert!(e.message.ends_with("[graphics_size]"), "{e:?}");
+    std::fs::write(feat.join("graphics/beacon.png"), png_header(96, 40)).unwrap();
+
+    std::fs::write(feat.join("graphics/spare.png"), png_header(1, 1)).unwrap();
+    let e = feature_dir::build(&feat, Some(&hud)).unwrap_err();
+    assert!(e.message.ends_with("[graphics_undeclared]"), "{e:?}");
+    std::fs::remove_file(feat.join("graphics/spare.png")).unwrap();
+
+    write(
+        &feat,
+        "feature.toml",
+        &format!(
+            "{FEATURE}{}",
+            slots.replace("sheet = \"flag\"", "sheet = \"flags\"")
+        ),
+    );
+    let e = feature_dir::build(&feat, Some(&hud)).unwrap_err();
+    assert_eq!(e.file, feat.join("feature.toml").display().to_string());
+    assert!(e.message.ends_with("[bad_graphics_slot]"), "{e:?}");
+}
+
+/// feature-bundle 0.12.0: a picture's size is read from its header alone:
+/// a PNG's IHDR, a BMP's info header (a negative height counts as its
+/// absolute value), and nothing for a header that isn't there.
+#[test]
+fn picture_sizes_come_from_headers() {
+    use oss_pack::feature::picture_size;
+    assert_eq!(picture_size("a.png", &png_header(160, 32)), Some((160, 32)));
+    let mut no_ihdr = png_header(160, 32);
+    no_ihdr[12..16].copy_from_slice(b"IDAT");
+    assert_eq!(picture_size("a.png", &no_ihdr), None);
+    assert_eq!(picture_size("a.png", &png_header(160, 32)[..23]), None);
+    let bmp = |header: u32, w: i32, h: i32| {
+        let mut b = b"BM".to_vec();
+        b.resize(14, 0);
+        b.extend_from_slice(&header.to_le_bytes());
+        b.extend_from_slice(&w.to_le_bytes());
+        b.extend_from_slice(&h.to_le_bytes());
+        b
+    };
+    assert_eq!(picture_size("a.bmp", &bmp(40, 96, 40)), Some((96, 40)));
+    assert_eq!(picture_size("a.bmp", &bmp(124, 96, -40)), Some((96, 40)));
+    assert_eq!(picture_size("a.bmp", &bmp(12, 96, 40)), None);
+    assert_eq!(picture_size("a.bmp", &bmp(40, 96, i32::MIN)), None);
+    assert_eq!(picture_size("a.bmp", &bmp(40, -96, 40)), None);
+    assert_eq!(picture_size("a.bmp", &bmp(40, 96, 40)[..25]), None);
+}
