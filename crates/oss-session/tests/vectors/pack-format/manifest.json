@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "pack-format",
-  "spec_version": "0.6.0",
+  "spec_version": "0.13.0",
   "description": "Validating manifest.toml, with the message each problem must produce.",
   "cases": [
     {
@@ -29,6 +29,7 @@
             "requires": [],
             "conflicts": [],
             "cosmetic": false,
+            "hud_style": false,
             "files": null
           }
         }
@@ -66,6 +67,7 @@
               "example.old-voice"
             ],
             "cosmetic": false,
+            "hud_style": false,
             "files": {
               "scripts/main.lua": "abababababababababababababababababababababababababababababababab"
             }
@@ -98,6 +100,7 @@
             "requires": [],
             "conflicts": [],
             "cosmetic": false,
+            "hud_style": false,
             "files": null
           }
         }
@@ -348,6 +351,7 @@
             "requires": [],
             "conflicts": [],
             "cosmetic": false,
+            "hud_style": false,
             "files": null
           }
         }
@@ -378,6 +382,7 @@
             "requires": [],
             "conflicts": [],
             "cosmetic": false,
+            "hud_style": false,
             "files": null
           }
         }
@@ -608,6 +613,7 @@
             "requires": [],
             "conflicts": [],
             "cosmetic": false,
+            "hud_style": false,
             "files": null
           }
         }
@@ -925,6 +931,7 @@
             "requires": [],
             "conflicts": [],
             "cosmetic": true,
+            "hud_style": false,
             "files": null
           }
         }
@@ -950,6 +957,162 @@
       "tags": [
         "negative"
       ]
+    },
+    {
+      "id": "bad-stock-sheets-still-valid",
+      "description": "A [stock_sheets] table that breaks every rule leaves the pack valid, and validate_manifest does not report or echo it; the stock_sheets operation reads it.",
+      "section": "stock-sheets",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.name-glow\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"Name glow\"\ndescription = \"Makes names glow.\"\ncosmetic = true\n\n[stock_sheets]\nship9 = \"assets/ship9.png\"\nbombs = \"../bombs.jpg\"\nflag = 3\n",
+        "api_version": 2
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "manifest": {
+            "pack_id": "example.name-glow",
+            "version": "1.0.0",
+            "api_version": 2,
+            "name": "Name glow",
+            "description": "Makes names glow.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": true,
+            "hud_style": false,
+            "files": null
+          }
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "stock-sheets-not-a-table-still-valid",
+      "description": "A stock_sheets that is not a table leaves the pack valid too; validate_manifest does not report it.",
+      "section": "stock-sheets",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.name-glow\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"Name glow\"\ndescription = \"Makes names glow.\"\ncosmetic = true\n\nstock_sheets = \"assets/ships.png\"\n",
+        "api_version": 2
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "manifest": {
+            "pack_id": "example.name-glow",
+            "version": "1.0.0",
+            "api_version": 2,
+            "name": "Name glow",
+            "description": "Makes names glow.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": true,
+            "hud_style": false,
+            "files": null
+          }
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "hud-style-true",
+      "description": "A HUD style.",
+      "section": "hud-styles",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.big-hud\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"Big HUD\"\ndescription = \"A larger HUD, for big screens.\"\nhud_style = true\n",
+        "api_version": 2
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "manifest": {
+            "pack_id": "example.big-hud",
+            "version": "1.0.0",
+            "api_version": 2,
+            "name": "Big HUD",
+            "description": "A larger HUD, for big screens.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "hud_style": true,
+            "files": null
+          }
+        }
+      }
+    },
+    {
+      "id": "hud-style-not-boolean",
+      "description": "hud_style must be a boolean, not text.",
+      "section": "hud-styles",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.big-hud\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"Big HUD\"\ndescription = \"A larger HUD, for big screens.\"\nhud_style = \"yes\"\n",
+        "api_version": 2
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "wrong_type",
+          "where": "hud_style",
+          "message": "hud_style must be true or false."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "bad-hud-tables-still-valid",
+      "description": "[[hud_slot]] and [[hud_panel]] entries that break rules leave the pack valid, and validate_manifest does not report or echo them; load_hud reads them.",
+      "section": "hud-slots-and-panels",
+      "op": "validate_manifest",
+      "input": {
+        "manifest_toml": "pack_id = \"example.big-hud\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"Big HUD\"\ndescription = \"A larger HUD, for big screens.\"\n\n[[hud_slot]]\nname = \"minimap\"\n\n[[hud_panel]]\nname = \"Score\"\nw = 4\n",
+        "api_version": 2
+      },
+      "expect": {
+        "ok": {
+          "valid": true,
+          "manifest": {
+            "pack_id": "example.big-hud",
+            "version": "1.0.0",
+            "api_version": 2,
+            "name": "Big HUD",
+            "description": "A larger HUD, for big screens.",
+            "authors": [],
+            "license": null,
+            "homepage": null,
+            "entry": null,
+            "min_ext_protocol": 1,
+            "requires": [],
+            "conflicts": [],
+            "cosmetic": false,
+            "hud_style": false,
+            "files": null
+          }
+        }
+      }
     }
   ]
 }

@@ -710,7 +710,45 @@ pub struct ClientState {
     /// The player's saved action bindings for this pack in this zone. The
     /// host keeps them when they change ([`ClientApi::take_bindings`]).
     pub bindings: crate::actions::Bindings,
+    /// The pack runs as the player's HUD style (lua-client-api "HUD
+    /// styles"): the HUD part of the API only. The functions in
+    /// [`HUD_STYLE_NIL`] and the widgets are `nil`, `oss.burst` draws on
+    /// the HUD only, and only the hooks in [`HUD_STYLE_HOOKS`] are called.
+    pub hud_style: bool,
 }
+
+/// The `oss` functions that are `nil` in a HUD style (lua-client-api "HUD
+/// styles"): those that reach the zone (`oss.send`, `oss.configure`), the
+/// chat line, key binding (bind keys, and actions, which bind keys too),
+/// key capture and menu keys. The widgets go from the HUD's drawing
+/// context.
+pub const HUD_STYLE_NIL: [&str; 10] = [
+    "send",
+    "configure",
+    "chat_input",
+    "bind_key",
+    "bind_menu_key",
+    "capture_keys",
+    "release_keys",
+    "action",
+    "remove_action",
+    "action_key",
+];
+
+/// The only hooks a HUD style gets (lua-client-api "HUD styles"). Every
+/// other one, such as `on_chat`, `on_kill`, `on_ext` or `on_ui_event`, is
+/// never called, whatever the style defines.
+pub const HUD_STYLE_HOOKS: [&str; 9] = [
+    "on_load",
+    "on_unload",
+    "on_arena_enter",
+    "on_arena_leave",
+    "on_tick",
+    "on_draw_hud",
+    "on_hud_slot",
+    "on_look",
+    "on_settings",
+];
 
 impl ClientState {
     /// Whether the pack has API 2's graphics.
@@ -1896,6 +1934,11 @@ impl Api for ClientApi {
                     let Some(b) = burst(&spec, &i.state.images)? else {
                         return Ok(false);
                     };
+                    // A HUD style draws on the HUD only: no world or under
+                    // burst, which would draw over the arena.
+                    if i.state.hud_style && b.layer != Layer::Hud {
+                        return Ok(false);
+                    }
                     let second = h.now_ms() / 1000;
                     if i.bursts.0 != second {
                         i.bursts = (second, 0);
@@ -2577,6 +2620,11 @@ impl Api for ClientApi {
             })?,
         )?;
 
+        if self.0.borrow().state.hud_style {
+            for name in HUD_STYLE_NIL {
+                oss.raw_set(name, LuaValue::Nil)?;
+            }
+        }
         env.raw_set("oss", oss)?;
         Ok(())
     }
@@ -2839,8 +2887,8 @@ fn context_maker(
             })?,
         )?;
     }
-    // API 2's widgets, on the HUD only.
-    if api2 && layer == Layer::Hud {
+    // API 2's widgets, on the HUD only, and never in a HUD style.
+    if api2 && layer == Layer::Hud && !inner.borrow().state.hud_style {
         for name in ["window", "toggle", "slider", "input", "list"] {
             let (inner, host) = (inner.clone(), host.clone());
             ctx.raw_set(
@@ -3784,6 +3832,32 @@ impl Script<ClientApi> {
         self.state.as_ref().map(|s| Host(s.shared.clone()))
     }
 
+    /// Whether the script gets `hook`: a HUD style gets only the hooks in
+    /// [`HUD_STYLE_HOOKS`], whatever else it defines.
+    fn gets(&self, hook: &str) -> bool {
+        !self.api().0.borrow().state.hud_style || HUD_STYLE_HOOKS.contains(&hook)
+    }
+
+    /// Whether the script takes `on_ui_event`: it defines it, and isn't a
+    /// HUD style. The host gives its buttons and item rows clicks only then.
+    pub fn takes_ui_events(&self) -> bool {
+        self.gets("on_ui_event") && self.has_function("on_ui_event")
+    }
+
+    /// [`Script::call_with`] for a hook the script may not get: empty
+    /// values, and nothing runs, when it doesn't ([`Self::gets`]).
+    fn hook_with(
+        &mut self,
+        hook: &str,
+        now_ms: u64,
+        args: impl FnOnce(&Lua) -> mlua::Result<MultiValue>,
+    ) -> Outcome {
+        if !self.gets(hook) {
+            return Outcome::values(Vec::new());
+        }
+        self.call_with(hook, now_ms, args)
+    }
+
     /// Calls `on_draw_hud(ui)`, `on_draw_world(g)` or, in API 2,
     /// `on_draw_under(g)` with a fresh drawing context. The draws are the
     /// outcome's effects. An API 1 pack has no under layer: empty values.
@@ -3793,7 +3867,8 @@ impl Script<ClientApi> {
             Layer::World => "on_draw_world",
             Layer::Under => "on_draw_under",
         };
-        if layer == Layer::Under && !self.api().0.borrow().state.game_state() {
+        if (layer == Layer::Under && !self.api().0.borrow().state.game_state()) || !self.gets(hook)
+        {
             return Outcome::values(Vec::new());
         }
         let inner = self.api().0.clone();
@@ -3864,7 +3939,7 @@ impl Script<ClientApi> {
             }
             i.input_call = true;
         }
-        let out = self.call_with("on_ui_event", now_ms, move |lua| {
+        let out = self.hook_with("on_ui_event", now_ms, move |lua| {
             let t = lua.create_table()?;
             match ev {
                 UiEvent::Key { key, down } => {
@@ -3904,7 +3979,7 @@ impl Script<ClientApi> {
             i.input_call = true;
             id
         };
-        let out = self.call_with("on_ui_event", now_ms, move |lua| {
+        let out = self.hook_with("on_ui_event", now_ms, move |lua| {
             let t = lua.create_table()?;
             t.raw_set("kind", "action")?;
             t.raw_set("id", id)?;
@@ -3975,7 +4050,7 @@ impl Script<ClientApi> {
     /// Tells the pack its action `id` is now bound to `key`, or unbound.
     fn rebind_event(&mut self, id: &str, key: Option<&str>, now_ms: u64) -> Outcome {
         let (id, key) = (id.to_string(), key.map(String::from));
-        self.call_with("on_ui_event", now_ms, move |lua| {
+        self.hook_with("on_ui_event", now_ms, move |lua| {
             let t = lua.create_table()?;
             t.raw_set("kind", "rebind")?;
             t.raw_set("id", id)?;
@@ -4070,7 +4145,7 @@ impl Script<ClientApi> {
         use widgets::{Event, Value as V};
         let inner = self.api().0.clone();
         inner.borrow_mut().input_call = true;
-        let out = self.call_with("on_ui_event", now_ms, move |lua| {
+        let out = self.hook_with("on_ui_event", now_ms, move |lua| {
             let t = lua.create_table()?;
             let (kind, id) = match &ev {
                 Event::Change(id, _) => ("change", id),
@@ -4118,7 +4193,7 @@ impl Script<ClientApi> {
         // it held back to the chat line.
         let own = matches!(reason, Release::Esc | Release::Typing);
         inner.borrow_mut().input_call = own;
-        let mut out = self.call_with("on_ui_event", now_ms, move |lua| {
+        let mut out = self.hook_with("on_ui_event", now_ms, move |lua| {
             let t = lua.create_table()?;
             t.raw_set("kind", "release")?;
             t.raw_set("reason", reason.as_str())?;
@@ -4147,7 +4222,7 @@ impl Script<ClientApi> {
         if before == after {
             return Outcome::values(Vec::new());
         }
-        self.call_with("on_ui_event", now_ms, move |lua| {
+        self.hook_with("on_ui_event", now_ms, move |lua| {
             let t = lua.create_table()?;
             t.raw_set("kind", "select")?;
             t.raw_set("pid", after)?;
@@ -4157,6 +4232,9 @@ impl Script<ClientApi> {
 
     /// Calls `on_ext(payload)` with a `DATA` payload on the pack's own index.
     pub fn ext(&mut self, payload: &[u8], now_ms: u64) -> Outcome {
+        if !self.gets("on_ext") {
+            return Outcome::values(Vec::new());
+        }
         self.call("on_ext", &[crate::Value::String(payload.to_vec())], now_ms)
     }
 
@@ -4182,7 +4260,7 @@ impl Script<ClientApi> {
             GameEvent::Goal { .. } => "on_goal",
             GameEvent::FlagVictory { .. } => "on_flag_victory",
         };
-        self.call_with(hook, now_ms, move |lua| {
+        self.hook_with(hook, now_ms, move |lua| {
             let t = lua.create_table()?;
             match ev {
                 GameEvent::Kill {
@@ -4265,7 +4343,7 @@ impl Script<ClientApi> {
         drop(i);
         if changed {
             self.call("on_settings", &[], now_ms)
-        } else if ended {
+        } else if ended && self.gets("on_configured") {
             self.call(
                 "on_configured",
                 &[Value::Bool(false), Value::str("unavailable")],
@@ -4290,12 +4368,18 @@ impl Script<ClientApi> {
         } else {
             vec![Value::Bool(false), Value::str(status)]
         };
+        if !self.gets("on_configured") {
+            return Outcome::values(Vec::new());
+        }
         self.call("on_configured", &args, now_ms)
     }
 
     /// Calls `on_commands()`: what `oss.commands()` returns has changed.
     /// The host changes the state first.
     pub fn commands_changed(&mut self, now_ms: u64) -> Outcome {
+        if !self.gets("on_commands") {
+            return Outcome::values(Vec::new());
+        }
         self.call("on_commands", &[], now_ms)
     }
 

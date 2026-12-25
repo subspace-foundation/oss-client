@@ -38,7 +38,9 @@ impl Sandbox {
                 .set_data_store(crate::web::storage::pack_data());
         }
         self.pack_host.set_data_root(data);
-        self.pack_list.use_prefs(path);
+        // A `--pack` HUD style here before the saved picks follows them.
+        let choices = self.pack_list.use_prefs(path);
+        self.apply_switches(choices);
     }
 
     /// The player's client-only effects, from the settings. Turning "Show
@@ -103,7 +105,7 @@ impl Sandbox {
 
     /// Stops and starts the packs a settings change asks for. Returns whether
     /// it asked for any.
-    fn apply_switches(&mut self, choices: Vec<Choice>) -> bool {
+    pub(super) fn apply_switches(&mut self, choices: Vec<Choice>) -> bool {
         let changed = !choices.is_empty();
         for choice in choices {
             match choice {
@@ -137,6 +139,10 @@ impl Sandbox {
             .set_muted(id, self.pack_list.prefs.muted.contains(id));
         self.sync_pack_zone();
         let letter_key = self.pack_list.letter_key_allowed(id);
+        // The player's HUD style here starts as one: the HUD part of the
+        // API only, ranked as a style.
+        self.pack_host
+            .set_style(self.pack_list.picked_style().map(String::from));
         let started =
             self.pack_host
                 .start_as(pack, pack_idx, self.pack_reserved.clone(), letter_key);
@@ -148,6 +154,47 @@ impl Sandbox {
     fn sync_pack_zone(&mut self) {
         let zone = self.zone_address().map(String::from);
         self.pack_host.set_zone(zone.as_deref());
+    }
+
+    /// The HUD menu's S: the next of the zone's HUD styles, then none, and
+    /// round again. The style picked before stops and the new one starts;
+    /// the pick is kept for this zone.
+    pub(super) fn next_hud_style(&mut self) {
+        let styles = self.pack_list.styles();
+        if styles.is_empty() {
+            self.message("This zone offers no HUD style.", color::YELLOW);
+            return;
+        }
+        let at = self
+            .pack_list
+            .picked_style()
+            .and_then(|id| styles.iter().position(|(s, _)| s == id));
+        let next = match at {
+            None => styles.first(),
+            Some(i) => styles.get(i + 1),
+        };
+        let pick = next.map(|(id, _)| id.clone());
+        let choices = self.pack_list.pick_style(pick.clone());
+        self.pack_host.set_style(pick);
+        self.apply_switches(choices);
+        let text = match next {
+            Some((id, name)) => match self.pack_list.rows.iter().find(|r| &r.pack_id == id) {
+                Some(row) if row.state != State::On => format!(
+                    "HUD style: {name}, {}.",
+                    row.reason().unwrap_or_else(|| row.state_word().into())
+                ),
+                _ => format!("HUD style: {name}."),
+            },
+            None => "HUD style: none.".to_string(),
+        };
+        self.message(text, color::YELLOW);
+    }
+
+    /// The name of the HUD style picked here, for the HUD menu.
+    pub(super) fn hud_style_name(&self) -> Option<String> {
+        let id = self.pack_list.picked_style()?;
+        let row = self.pack_list.rows.iter().find(|r| r.pack_id == id)?;
+        Some(row.name.clone())
     }
 
     /// The menu's P: puts the list up, with the cache counted afresh.
@@ -686,7 +733,9 @@ fn detail_line(row: &Row, saved: u64) -> String {
 fn state_colour(state: &State) -> u32 {
     match state {
         State::On => color::GREEN,
-        State::Fetching | State::Off | State::Held | State::ScriptsHeld => color::WHITE,
+        State::Fetching | State::Off | State::Held | State::ScriptsHeld | State::Style => {
+            color::WHITE
+        }
         State::Stopped(_) | State::Failed(_) => color::RED,
     }
 }
@@ -717,6 +766,7 @@ mod tests {
             muted: false,
             letter_off: false,
             cosmetic: false,
+            hud_style: false,
             has_script: true,
             signed: false,
         }
@@ -785,6 +835,7 @@ mod tests {
             (State::On, "on"),
             (State::Off, "off"),
             (State::Held, "held"),
+            (State::Style, "style"),
             (State::Stopped("x".into()), "stopped"),
             (State::Failed("x".into()), "failed"),
         ] {
@@ -993,6 +1044,89 @@ mod tests {
             },
         };
         (listing, Box::new(pack))
+    }
+
+    /// #522: a zone's HUD style doesn't start until the player picks it
+    /// with the HUD menu's S, which starts it as the style and keeps the
+    /// pick for the zone; S again steps to none and stops it. A zone with
+    /// no style says so.
+    #[test]
+    fn the_hud_menus_s_picks_the_zones_style_and_none() {
+        use crate::game::input::Stroke;
+        use crate::game::pack_list::State;
+        use oss_session::SessionEvent;
+        use winit::keyboard::KeyCode;
+        let said = |s: &super::Sandbox, text: &str| {
+            s.chat.lines(200, 100).iter().any(|l| l.text.contains(text))
+        };
+        let press_s = |s: &mut super::Sandbox| {
+            s.hud_edit_input(&[Stroke::press(KeyCode::KeyS)], false);
+        };
+
+        let mut s = super::Sandbox::for_test();
+        s.open_hud_menu();
+        press_s(&mut s);
+        assert!(said(&s, "This zone offers no HUD style."));
+
+        let id = "example.arena-clock";
+        let (listing, mut pack) = zone_pack("arena-clock", id, 1);
+        pack.manifest.hud_style = true;
+        let mut s = super::Sandbox::for_test();
+        s.pack_list.new_zone(Some("zone.example:5000"));
+        s.pack_list.listed(std::slice::from_ref(&listing));
+        let mut sim = Vec::new();
+        s.session_events(
+            vec![SessionEvent::PackReady {
+                listing,
+                pack,
+                cached: true,
+            }],
+            0,
+            0,
+            &mut sim,
+        );
+        assert_eq!(s.pack_list.rows[0].state, State::Style);
+        assert!(s.test_starts.is_empty(), "not picked, not started");
+        assert_eq!(s.hud_style_name(), None);
+
+        s.open_hud_menu();
+        press_s(&mut s);
+        assert_eq!(s.test_starts, [id]);
+        assert!(s.pack_host.is_running(id));
+        assert_eq!(s.pack_list.picked_style(), Some(id));
+        assert_eq!(s.pack_list.prefs.styles["zone.example:5000"], id);
+        let name = s.pack_list.rows[0].name.clone();
+        assert_eq!(s.hud_style_name().as_deref(), Some(name.as_str()));
+        assert!(said(&s, &format!("HUD style: {name}.")));
+
+        assert!(s.pack_host.runs_as_style(id));
+
+        // Back in the zone later, the kept pick starts the style as the
+        // style when it arrives.
+        let (listing, mut pack) = zone_pack("arena-clock", id, 1);
+        pack.manifest.hud_style = true;
+        let mut again = super::Sandbox::for_test();
+        again.pack_list.prefs = s.pack_list.prefs.clone();
+        again.pack_list.new_zone(Some("zone.example:5000"));
+        again.pack_list.listed(std::slice::from_ref(&listing));
+        again.session_events(
+            vec![SessionEvent::PackReady {
+                listing,
+                pack,
+                cached: true,
+            }],
+            0,
+            0,
+            &mut sim,
+        );
+        assert_eq!(again.test_starts, [id]);
+        assert!(again.pack_host.runs_as_style(id));
+
+        press_s(&mut s);
+        assert!(!s.pack_host.is_running(id));
+        assert_eq!(s.pack_list.rows[0].state, State::Style);
+        assert_eq!(s.pack_list.picked_style(), None);
+        assert!(said(&s, "HUD style: none."));
     }
 
     /// "Zone scripts" set in the settings while a zone pack runs: Off stops

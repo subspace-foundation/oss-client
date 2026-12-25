@@ -88,6 +88,10 @@ pub struct Manifest {
     /// The pack only changes how players look: always optional, and the
     /// player can turn every cosmetic pack off. Self-declared.
     pub cosmetic: bool,
+    /// `hud_style = true` (pack-format 0.13.0, "HUD styles"): the pack is a
+    /// HUD style, which the player picks for the whole HUD and which runs
+    /// the HUD part of the client API only. Always optional.
+    pub hud_style: bool,
     /// `[files]`: pack path to lower-case hex SHA-256, if present.
     pub files: Option<BTreeMap<String, String>>,
     /// The `[[ship_sheet]]` tables as written. A bad one doesn't make the
@@ -470,6 +474,12 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
             .as_bool()
             .ok_or_else(|| wrong_type("cosmetic", "true or false"))?,
     };
+    let hud_style = match m.item("hud_style") {
+        None => false,
+        Some(item) => item
+            .as_bool()
+            .ok_or_else(|| wrong_type("hud_style", "true or false"))?,
+    };
     let files = match m.item("files") {
         None => None,
         Some(item) => {
@@ -538,6 +548,7 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
         requires,
         conflicts,
         cosmetic,
+        hud_style,
         files,
         ship_sheets: sheet_decls(doc.as_table()),
         lighting: crate::lighting::LightingDecl::from_manifest(doc.as_table()),

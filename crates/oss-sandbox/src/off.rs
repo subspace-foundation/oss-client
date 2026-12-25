@@ -67,6 +67,11 @@ impl<A: Api> Script<A> {
         false
     }
 
+    /// Never.
+    pub fn takes_ui_events(&self) -> bool {
+        false
+    }
+
     fn not_run(&self) -> Outcome {
         Outcome::failed(self.disabled.class, UNAVAILABLE)
     }

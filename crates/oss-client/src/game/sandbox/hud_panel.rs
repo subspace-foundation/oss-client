@@ -2,8 +2,10 @@
 //! the HUD menu, the layout editor in the game, and the reset.
 //!
 //! - **The HUD menu**, from the Esc menu (H) or `?hud`: who draws each part,
-//!   "Let packs change my HUD", Edit layout and Reset to classic. A click on
-//!   a part's row opens the editor on that part.
+//!   "Let packs change my HUD", the HUD style, Edit layout and Reset to
+//!   classic. A click on a part's row opens the editor on that part.
+//!   The style (S) steps through the zone's HUD styles and none
+//!   (lua-client-api "HUD styles"); the player's pins still win over it.
 //! - **The layout editor** ([`crate::game::hud::editor`]) edits a copy of the
 //!   pins, which the HUD is laid out from while it is up; Enter keeps the
 //!   copy, Esc throws it away.
@@ -68,6 +70,7 @@ impl HudEdit {
 enum Row {
     Part(String),
     Packs,
+    Style,
     Boxed,
     Edit,
     Reset,
@@ -84,9 +87,9 @@ struct HudMenu {
     page: usize,
 }
 
-/// The menu's rows below the parts: a gap, Let packs change my HUD, Boxed
-/// HUD, Edit layout, Reset to classic and the closing line.
-const MENU_TAIL: usize = 6;
+/// The menu's rows below the parts: a gap, Let packs change my HUD, HUD
+/// style, Boxed HUD, Edit layout, Reset to classic and the closing line.
+const MENU_TAIL: usize = 7;
 
 /// Of `parts` part rows, which the menu shows in a screen `view_h` high:
 /// the first and how many, with `scroll` kept in range. When they don't all
@@ -202,6 +205,7 @@ impl Sandbox {
         }
         let row = match key {
             KeyCode::KeyP => Row::Packs,
+            KeyCode::KeyS => Row::Style,
             KeyCode::KeyB => Row::Boxed,
             KeyCode::KeyE => Row::Edit,
             KeyCode::KeyR => Row::Reset,
@@ -229,6 +233,7 @@ impl Sandbox {
                 self.hud.packs_on = !self.hud.packs_on;
                 self.hud_changed = true;
             }
+            Row::Style => self.next_hud_style(),
             Row::Boxed => {
                 self.hud.boxed = !self.hud.boxed;
                 self.hud_changed = true;
@@ -365,6 +370,13 @@ impl Sandbox {
             color::WHITE,
             Some(Row::Packs),
         ));
+        let style = self.hud_style_name().unwrap_or_else(|| "none".into());
+        let style: String = style.chars().take(20).collect();
+        lines.push((
+            format!("{:<20}{style:>16}", "S = HUD style"),
+            color::WHITE,
+            Some(Row::Style),
+        ));
         let boxed = if self.hud.boxed { "on" } else { "off" };
         lines.push((
             format!("{:<36}{boxed}", "B = Boxed HUD"),
@@ -427,12 +439,14 @@ mod tests {
     #[test]
     fn the_hud_menu_scrolls_when_its_rows_overflow() {
         use super::menu_window;
-        // 480 high: room for 37 rows, 31 of them parts. Ten fit whole.
+        // 480 high: room for 37 rows, 30 of them parts. Ten fit whole.
         assert_eq!(menu_window(10, 0, 480.0), (0, 10, false));
-        // 120 high: 7 rows, 1 for parts: one part, and the "which" line.
+        // 120 high: 7 rows, all the menu's own: still one part, and the
+        // "which" line.
         assert_eq!(menu_window(26, 0, 120.0), (0, 1, true));
         assert_eq!(menu_window(26, 99, 120.0), (25, 1, true), "kept in range");
-        assert_eq!(menu_window(40, 3, 240.0), (3, 10, true));
+        // 240 high: 17 rows, 10 for parts: nine, and the "which" line.
+        assert_eq!(menu_window(40, 3, 240.0), (3, 9, true));
 
         let mut s = Sandbox::for_test();
         s.open_hud_menu();

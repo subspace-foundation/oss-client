@@ -25,6 +25,9 @@ subspace-extensions#250).
 
 `stock-sheets.json` (the `stock_sheets` operation: pack-format "Stock sheets",
 0.11.0 and the HUD sheets of 0.13.0) is from spec commit `31a9d2d`.
+`manifest.json` and `archive.json` were refreshed from the same commit
+(pack-format 0.13.0: the `hud_style` field, and a bad `[stock_sheets]`
+leaves the manifest valid).
 
 `signature.json` (the `verify_pack_signature` operation: pack-format
 "Signatures", 0.15.0) is from spec commit `ea12f61`; its archives are the

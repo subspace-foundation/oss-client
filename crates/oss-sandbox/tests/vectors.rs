@@ -614,6 +614,7 @@ fn client_api(host: &Json) -> ClientApi {
         ),
         focus_elsewhere: false,
         capture_elsewhere: false,
+        hud_style: false,
     })
 }
 
