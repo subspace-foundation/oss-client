@@ -206,7 +206,17 @@ impl Sandbox {
     /// Runs what the preview's page queued, and reports stats when due.
     pub(super) fn poll_preview(&mut self) {
         let Some(last) = self.preview else { return };
-        for command in preview::take() {
+        self.run_preview(preview::take());
+        if last.elapsed() >= Duration::from_secs(1) {
+            self.preview = Some(Instant::now());
+            let stats = self.pack_host.take_stats();
+            preview::report(&preview::json(&stats));
+        }
+    }
+
+    /// Carries out what the preview's page asked for, in order.
+    fn run_preview(&mut self, commands: Vec<preview::Command>) {
+        for command in commands {
             match command {
                 preview::Command::Pack(bytes) => self.preview_pack(&bytes, false),
                 preview::Command::QuietPack(bytes) => self.preview_pack(&bytes, true),
@@ -221,13 +231,40 @@ impl Sandbox {
                         });
                     self.pack_game(preview::event(&fired, me));
                 }
+                preview::Command::Look(values) => {
+                    let report = self.preview_look(&values);
+                    preview::report_look(&report);
+                }
             }
         }
-        if last.elapsed() >= Duration::from_secs(1) {
-            self.preview = Some(Instant::now());
-            let stats = self.pack_host.take_stats();
-            preview::report(&preview::json(&stats));
-        }
+    }
+
+    /// Look values the preview's page tries (`set_look`): the previewed
+    /// packs get them as an arena's `look.` keys, in place of the last ones
+    /// tried, so they resolve as the zone's do and `on_look` hears what
+    /// changed. A reloaded pack keeps them. Returns the page's report: what
+    /// each pack dropped.
+    fn preview_look(&mut self, values: &preview::LookValues) -> String {
+        let reports: Vec<(String, Vec<String>)> = self
+            .packs
+            .iter()
+            .map(|p| {
+                (
+                    p.manifest.pack_id.clone(),
+                    preview::dropped(&p.look(), values),
+                )
+            })
+            .collect();
+        let settings = oss_sandbox::client::PackSettings {
+            revision: preview::next_revision(),
+            entries: preview::look_entries(values),
+            can_configure: false,
+        };
+        let out = self
+            .pack_host
+            .settings(Some(LOCAL_PACK_IDX), Some(settings));
+        self.pack_requests(out);
+        preview::look_json(&reports)
     }
 
     /// A pack's zip from the preview's page, checked like a downloaded one.
@@ -1877,6 +1914,259 @@ mod tests {
 
 /// Pack widgets driven through a game session's own input path: keys go in
 /// through [`InputState`] and [`Sandbox::update`], as the window sends them.
+// The browser preview's commands, run as its page sends them. These run
+// pack scripts, so they need the engine.
+#[cfg(all(test, feature = "scripts"))]
+mod preview_tests {
+    use super::Sandbox;
+    use crate::game::preview::{Command, parse_look};
+
+    /// A pack that prints, at load and on each `on_look`, the keys that
+    /// changed, the team colours, the arrows and its banner's two files.
+    const LOOK_SCRIPT: &str = "local function say(what, changed)
+  local l = oss.look()
+  print(what .. ' ' .. table.concat(changed, ',') .. ' ' .. table.concat(l.team_colors, ',')
+    .. ' ' .. tostring(l.arrows) .. ' ' .. tostring(oss.variant_path('banner', 'flag.png'))
+    .. ' ' .. tostring(oss.variant_path('banner', 'capture.png')))
+end
+function on_load() say('load', {}) end
+function on_look(changed) say('look', changed) end";
+
+    fn look_pack() -> oss_session::pack::Pack {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/voice-menu");
+        let mut pack = oss_session::pack::load_local(&dir).expect("the example pack loads");
+        pack.manifest.pack_id = "test.look".into();
+        pack.manifest.name = "Test".into();
+        pack.files = std::collections::BTreeMap::from([(
+            "scripts/main.lua".to_string(),
+            LOOK_SCRIPT.as_bytes().to_vec(),
+        )]);
+        for f in [
+            "assets/banners/classic/flag.png",
+            "assets/banners/classic/capture.png",
+            "assets/banners/neon/capture.png",
+        ] {
+            pack.files.insert(f.to_string(), Vec::new());
+        }
+        pack.entry = Some("scripts/main.lua".into());
+        pack.manifest.look = oss_session::look::LookDecl::parse(
+            "[[variant]]\nset = \"banner\"\nid = \"classic\"\nname = \"Classic\"\ndir = \"assets/banners/classic\"\n\
+             [[variant]]\nset = \"banner\"\nid = \"neon\"\nname = \"Neon\"\ndir = \"assets/banners/neon\"\n\
+             [[setting]]\nkey = \"team_colors\"\nname = \"Team colours\"\ntype = \"color\"\nplayer = true\n\
+             per_team = 2\ndefault = [\"#F5D04A\", \"#4AA8F5\"]\n\
+             [[setting]]\nkey = \"arrows\"\nname = \"Arrows\"\ntype = \"bool\"\ndefault = true\n\
+             [[setting]]\nkey = \"banner\"\nname = \"Banner\"\ntype = \"variant\"\nfrom = \"banner\"\n",
+        )
+        .unwrap();
+        assert!(
+            pack.look().problems.is_empty(),
+            "{:?}",
+            pack.look().problems
+        );
+        pack
+    }
+
+    /// A preview game running the look pack, as the sandbox loads one.
+    fn previewing() -> Sandbox {
+        let mut s = Sandbox::for_test();
+        let pack = look_pack();
+        s.packs.push(pack.clone());
+        s.start_pack(&pack, super::LOCAL_PACK_IDX);
+        s
+    }
+
+    fn said(s: &Sandbox, what: &str) -> Vec<String> {
+        s.pack_host
+            .console_text()
+            .into_iter()
+            .filter_map(|l| l.strip_prefix("[Test] ").map(str::to_string))
+            .filter(|l| l.starts_with(what))
+            .collect()
+    }
+
+    fn tried(json: &str) -> Command {
+        Command::Look(parse_look(json).unwrap())
+    }
+
+    const CLASSIC: &str = "assets/banners/classic/flag.png assets/banners/classic/capture.png";
+
+    /// oss-client#602: tried values reach `on_look` and `oss.look()`
+    /// through the zone's own path: the keys that changed, a variant
+    /// switching `oss.variant_path`, a bad value falling back to the
+    /// default. Each set replaces the last; `{}` goes back to the defaults.
+    #[test]
+    fn a_tried_look_reaches_on_look_and_switches_variants() {
+        let mut s = previewing();
+        assert_eq!(
+            said(&s, "load"),
+            [format!("load  #F5D04A,#4AA8F5 true {CLASSIC}")]
+        );
+
+        s.run_preview(vec![tried(
+            r##"{"team_colors": "#000000;#111111", "arrows": false}"##,
+        )]);
+        assert_eq!(
+            said(&s, "look"),
+            [format!(
+                "look team_colors,arrows #000000,#111111 false {CLASSIC}"
+            )]
+        );
+
+        // The neon banner has a capture but no flag: the flag falls back
+        // to the default variant's. A bad colour falls back as well, and
+        // the arrows, no longer tried, go back to their default.
+        s.run_preview(vec![tried(
+            r#"{"team_colors": "red;#111111", "banner": "neon"}"#,
+        )]);
+        assert_eq!(
+            said(&s, "look")[1],
+            "look team_colors,arrows,banner #F5D04A,#4AA8F5 true \
+             assets/banners/classic/flag.png assets/banners/neon/capture.png"
+        );
+
+        s.run_preview(vec![tried("{}")]);
+        assert_eq!(
+            said(&s, "look")[2],
+            format!("look banner #F5D04A,#4AA8F5 true {CLASSIC}")
+        );
+    }
+
+    /// The page's report names, for each previewed pack, the keys it
+    /// dropped: not one of its settings, not a value of it, or a list.
+    #[test]
+    fn a_tried_look_reports_the_keys_each_pack_dropped() {
+        let mut s = previewing();
+        let values = parse_look(
+            r##"{"arrows": "0", "banner": "gold", "speed": "3", "team_colors": ["#000000"]}"##,
+        )
+        .unwrap();
+        assert_eq!(
+            s.preview_look(&values),
+            r#"[{"pack_id":"test.look","dropped":["banner","speed","team_colors"]}]"#
+        );
+        assert_eq!(
+            said(&s, "look"),
+            [format!("look arrows #F5D04A,#4AA8F5 false {CLASSIC}")]
+        );
+    }
+
+    /// A new version of the pack starts with the look being tried.
+    #[test]
+    fn a_reloaded_pack_keeps_the_tried_look() {
+        let mut s = previewing();
+        s.run_preview(vec![tried(r#"{"banner": "neon"}"#)]);
+        s.swap_in_pack(look_pack(), true);
+        assert_eq!(
+            said(&s, "load")[1],
+            "load  #F5D04A,#4AA8F5 true \
+             assets/banners/classic/flag.png assets/banners/neon/capture.png"
+        );
+    }
+
+    /// A stored (uncompressed) zip of `files`, as a page hands one over.
+    fn zip(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+        fn crc32(data: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for &b in data {
+                c ^= u32::from(b);
+                for _ in 0..8 {
+                    c = if c & 1 != 0 {
+                        (c >> 1) ^ 0xEDB8_8320
+                    } else {
+                        c >> 1
+                    };
+                }
+            }
+            !c
+        }
+        let (mut out, mut central) = (Vec::new(), Vec::new());
+        for (name, data) in files {
+            let (crc, len, at) = (crc32(data), data.len() as u32, out.len() as u32);
+            let fixed = |v: &mut Vec<u8>| {
+                for x in [0u16, 0, 0, 0] {
+                    v.extend(x.to_le_bytes()); // flags, method, time, date
+                }
+                v.extend(crc.to_le_bytes());
+                v.extend(len.to_le_bytes());
+                v.extend(len.to_le_bytes());
+                v.extend((name.len() as u16).to_le_bytes());
+                v.extend(0u16.to_le_bytes()); // extra
+            };
+            out.extend(0x0403_4b50u32.to_le_bytes());
+            out.extend(20u16.to_le_bytes());
+            fixed(&mut out);
+            out.extend(name.as_bytes());
+            out.extend(data);
+            central.extend(0x0201_4b50u32.to_le_bytes());
+            central.extend(20u16.to_le_bytes());
+            central.extend(20u16.to_le_bytes());
+            fixed(&mut central);
+            for x in [0u16, 0, 0] {
+                central.extend(x.to_le_bytes()); // comment, disk, internal
+            }
+            central.extend(0u32.to_le_bytes()); // external
+            central.extend(at.to_le_bytes());
+            central.extend(name.as_bytes());
+        }
+        let (cd_at, cd_len, n) = (out.len() as u32, central.len() as u32, files.len() as u16);
+        out.extend(central);
+        out.extend(0x0605_4b50u32.to_le_bytes());
+        out.extend([0u8; 4]);
+        out.extend(n.to_le_bytes());
+        out.extend(n.to_le_bytes());
+        out.extend(cd_len.to_le_bytes());
+        out.extend(cd_at.to_le_bytes());
+        out.extend(0u16.to_le_bytes());
+        out
+    }
+
+    /// Version `v` of a script-only pack, as a zip, whose script prints
+    /// its version when it loads.
+    fn versioned(v: u32) -> Vec<u8> {
+        let script = format!("print('running {v}')").into_bytes();
+        let hash: String = oss_session::pack::sha256(&script)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let manifest = format!(
+            "pack_id = \"test.preview\"\nversion = \"1.0.{v}\"\napi_version = 1\n\
+             name = \"Test\"\ndescription = \"A test.\"\nauthors = [\"Tester\"]\n\
+             license = \"MIT\"\n\n[files]\n\"scripts/main.lua\" = \"{hash}\"\n"
+        );
+        zip(&[
+            ("manifest.toml", manifest.into_bytes()),
+            ("scripts/main.lua", script),
+        ])
+    }
+
+    fn reloaded_lines(s: &Sandbox) -> usize {
+        s.pack_host
+            .console_text()
+            .iter()
+            .filter(|l| l.contains("reloaded version"))
+            .count()
+    }
+
+    /// oss-client#600: `QuietPack` reaches the quiet reload: the new
+    /// version runs and the console gets no "reloaded" line. `Pack` gets
+    /// the line.
+    #[test]
+    fn a_quiet_reload_says_nothing_and_a_loud_one_says_so() {
+        let mut s = Sandbox::for_test();
+        s.run_preview(vec![Command::Pack(versioned(1))]);
+        assert_eq!(said(&s, "running"), ["running 1"]);
+
+        s.run_preview(vec![Command::QuietPack(versioned(2))]);
+        assert_eq!(said(&s, "running"), ["running 1", "running 2"]);
+        assert_eq!(reloaded_lines(&s), 0, "{:?}", s.pack_host.console_text());
+
+        s.run_preview(vec![Command::Pack(versioned(3))]);
+        assert_eq!(said(&s, "running")[2], "running 3");
+        assert_eq!(reloaded_lines(&s), 1, "{:?}", s.pack_host.console_text());
+    }
+}
+
 #[cfg(all(test, feature = "scripts"))]
 mod session_tests {
     use oss_sandbox::Layer;
