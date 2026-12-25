@@ -322,6 +322,23 @@ pub(super) fn set_item_frame(column: Column, art: ItemArt) {
 /// into: the 26 by 24 cell less the 4 wide marker.
 const ROW_ICON: (f32, f32) = (22.0, 24.0);
 
+/// A hook run again only because its rows moved keeps their cooldowns
+/// counting: the pack's own clock may be up to a tick behind, so a row that
+/// is the same row as before (same place in the call order, icon and id)
+/// keeps the earlier of its two deadlines, and one that has ended stays
+/// ended. `old` are the rows of the run `elapsed` seconds before.
+fn keep_countdowns(rows: &mut [Row], old: &[Row], elapsed: f64) {
+    for (row, was) in rows.iter_mut().zip(old) {
+        if row.icon != was.icon || row.id != was.id {
+            continue;
+        }
+        if let (Some(now), Some(before)) = (row.cooldown, was.cooldown) {
+            let left = before - elapsed;
+            row.cooldown = (left > 0.0).then_some(now.min(left));
+        }
+    }
+}
+
 /// How many of `rows`, placed after `before` rows, are drawn.
 fn drawn_rows(column: &Column, before: usize, rows: &[Row]) -> usize {
     (0..rows.len())
@@ -1981,12 +1998,15 @@ impl Packs {
                 }
                 continue;
             }
+            // Whether the hook runs again only because its rows moved.
+            let mut moved_only = false;
             if let Some(column) = column {
                 // A row that would be somewhere else than its call returned
                 // (the column moved, an earlier pack's rows changed, the chat
                 // grew): the hook runs again, so what it returned stays true.
                 let (_, rerun) =
                     item_rows::item_rows(&column, rows_before, &p.item_rows, clock - p.rows_at);
+                moved_only = rerun && !p.redraw[slot];
                 p.redraw[slot] |= rerun;
                 oss_sandbox::client::publish_item_column(column, rows_before);
             }
@@ -1998,7 +2018,7 @@ impl Packs {
             }
             let o = p.script.draw(layer, screen, now);
             if layer == Layer::Hud {
-                p.item_rows = match o.result {
+                let mut rows: Vec<Row> = match o.result {
                     Ok(_) => o
                         .effects
                         .iter()
@@ -2009,6 +2029,10 @@ impl Packs {
                         .collect(),
                     Err(_) => Vec::new(),
                 };
+                if moved_only {
+                    keep_countdowns(&mut rows, &p.item_rows, clock - p.rows_at);
+                }
+                p.item_rows = rows;
                 p.rows_at = clock;
                 if let Some(column) = column {
                     rows_before += drawn_rows(&column, rows_before, &p.item_rows);
@@ -8200,6 +8224,66 @@ end",
         set_item_frame(item_column_at(400.0, 50.0, false), item_art());
         packs.draw_hooks(Layer::Hud, SCREEN);
         assert_eq!(peek(&mut packs, 0, "runs"), "4");
+    }
+
+    /// A hook run again only because the column moved keeps each row's
+    /// countdown: the pack's own clock is up to a tick behind, so the value it
+    /// gives again (here always the same) must not restart the cooldown, nor
+    /// bring back one that has ended. A run for any other reason takes the
+    /// pack's value as it is.
+    #[test]
+    fn a_rerun_for_a_moved_column_keeps_the_cooldowns_counting() {
+        let mut packs = Packs::default();
+        let mut pack = load_example("arena-board");
+        pack.manifest.pack_id = "test.cooldown".into();
+        pack.manifest.api_version = 2;
+        pack.files.insert(
+            "scripts/main.lua".into(),
+            b"function on_draw_hud(ui)\n\
+              ui.item_row('assets/img/flag.png', { cooldown = 10, id = 'a' })\n\
+              ui.item_row('assets/img/flag.png', { cooldown = 10 })\n\
+              end\n"
+                .to_vec(),
+        );
+        pack.entry = Some("scripts/main.lua".into());
+        packs.start(&pack, 0, reserved());
+        let at = |x: f64| item_column_at(x, 100.0, false);
+        set_item_frame(at(0.0), item_art());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        let later = |packs: &mut Packs, s: f64| {
+            packs.started = packs
+                .started
+                .checked_sub(std::time::Duration::from_secs_f64(s))
+                .expect("an earlier start");
+        };
+        let cooldowns = |packs: &Packs| {
+            packs.list[0]
+                .item_rows
+                .iter()
+                .map(|r| r.cooldown)
+                .collect::<Vec<_>>()
+        };
+        let near = |c: Option<f64>, want: f64| c.is_some_and(|c| (c - want).abs() < 0.05);
+
+        // Four seconds on, the player moves the column: the rows still end
+        // six seconds from now, though the pack said 10 again.
+        later(&mut packs, 4.0);
+        set_item_frame(at(300.0), item_art());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        let c = cooldowns(&packs);
+        assert!(near(c[0], 6.0) && near(c[1], 6.0), "{c:?}");
+
+        // Seven more on, they have ended: a move doesn't bring them back.
+        later(&mut packs, 7.0);
+        set_item_frame(at(0.0), item_art());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert_eq!(cooldowns(&packs), [None, None]);
+
+        // A run for another reason (a hook call, an event) takes the pack's
+        // value: a new cooldown.
+        packs.list[0].redraw = [true; super::pack_fx::LAYERS];
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert_eq!(cooldowns(&packs), [Some(10.0), Some(10.0)]);
     }
 
     #[test]

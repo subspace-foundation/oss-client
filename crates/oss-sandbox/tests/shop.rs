@@ -990,6 +990,23 @@ fn without_item_rows_the_abilities_are_a_look_alike_under_the_item_column() {
         "{:?}",
         r.texts
     );
+    // Dead or spectating, the client draws no item column: nor does the
+    // look-alike.
+    let held = |r: &Run| r.button_boxes.iter().any(|(id, _)| id == "use:9");
+    r.script.api().update(|s| {
+        s.me = Some(Player {
+            alive: Some(false),
+            ..me(0)
+        })
+    });
+    r.run(10);
+    assert!(!held(&r), "dead: {:?}", r.button_boxes);
+    r.script.api().update(|s| s.me = Some(me(8)));
+    r.run(10);
+    assert!(!held(&r), "spectating: {:?}", r.button_boxes);
+    r.script.api().update(|s| s.me = Some(me(0)));
+    r.run(10);
+    assert!(held(&r), "back in a ship: {:?}", r.button_boxes);
 }
 
 /// [`shop_catalog`]'s ability with the item key `repel`, one the pack has a

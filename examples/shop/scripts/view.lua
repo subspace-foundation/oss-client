@@ -148,13 +148,23 @@ end
 -- (lua-client-api 0.20.0), they are its own: its item frame and count tab,
 -- following the column wherever the player puts it, and dimmed with the
 -- seconds left while an ability cools down. Otherwise a look-alike: the
--- item's picture in an outline, its count, and the seconds left.
+-- item's picture in an outline, its count, and the seconds left, drawn only
+-- while the client draws its item column, so not while the player is dead
+-- or spectating.
 local ITEM_ROW = 'item_row'
+
+-- Whether the player is in a ship and alive (`oss.me()`), so the client's
+-- item column is on the HUD.
+local function flying()
+  local me = oss.me and oss.me()
+  return me ~= nil and me.ship < 8 and me.alive ~= false
+end
 local function ability_rows(ui, S)
   local inv = S.inventory
   local abilities = inv and inv.ready and inv.counts and inv.abilities
   if not abilities then return end
   local item_row = ui[ITEM_ROW]
+  if type(item_row) ~= 'function' and not flying() then return end
   local right, bottom = item_column(ui)
   for i, item in ipairs(abilities) do
     local count = math.min(inv.counts[item.item_id] or 0, 9999)

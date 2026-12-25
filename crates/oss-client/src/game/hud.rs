@@ -1868,6 +1868,168 @@ mod tests {
     use super::*;
     use crate::game::statbox;
 
+    /// The column item rows continue, from the HUD as the sandbox lays it out
+    /// (`item_column`), at the smallest window and a large one: the `items`
+    /// slot's rect while the client draws its own item column, wherever the
+    /// player puts it and turned or not; none while the player is dead or
+    /// spectating, or the slot is hidden or drawn by its owner; and the chat
+    /// lines while they are shown. The art is the client's (`item_art`).
+    #[test]
+    fn item_rows_follow_the_hud_s_own_item_column() {
+        use oss_sandbox::hud_slots::{Claim, Draw, How, Rank};
+        use oss_sandbox::item_rows::Rect as Spot;
+        let spot = |r: Rect| Spot {
+            x: r.x as f64,
+            y: r.y as f64,
+            w: r.w as f64,
+            h: r.h as f64,
+        };
+        let art = Art {
+            icons: Region {
+                x: 0,
+                y: 0,
+                w: 234,
+                h: 144,
+            },
+            icondoor: Region {
+                x: 0,
+                y: 200,
+                w: 132,
+                h: 26,
+            },
+            ..Default::default()
+        };
+        for size in [(640u32, 480u32), (1440, 900)] {
+            let c = Canvas::new(&art, TextureId::for_test(0), size, 1, (0.0, 0.0));
+            let fresh = || {
+                let mut s = crate::game::sandbox::Sandbox::for_test();
+                s.art = art.clone();
+                s
+            };
+            let laid_out = |s: &mut Sandbox| {
+                s.lay_out_frame(&c);
+                item_column(s, &c)
+            };
+            let top = icons_top(&c) as f64;
+
+            // As the client puts it: under nothing, at the left edge.
+            let mut s = fresh();
+            let col = laid_out(&mut s);
+            assert_eq!((col.width, col.height), (size.0 as f64, size.1 as f64));
+            assert_eq!(col.frame, ITEM_FRAME);
+            let items = col.items.expect("drawn");
+            assert_eq!(
+                items.at,
+                Spot {
+                    x: 0.0,
+                    y: top,
+                    w: 26.0,
+                    h: 175.0
+                },
+                "{size:?}"
+            );
+            assert!(!items.row);
+            let chat = s.hud_layout.rect(Slot::Chat).expect("chat");
+            assert_eq!(col.chat, Some(spot(chat)), "{size:?}: the chat lines");
+            let a = item_art(&s, &c);
+            assert_eq!(a.marker, art.icons.sub(152, 120, 4, 24), "the empty slot");
+            assert_eq!((a.tab, a.atlas, a.row), (art.icondoor, c.atlas, false));
+
+            // Moved by the player.
+            let mut s = fresh();
+            s.hud.pins.insert(
+                "items".into(),
+                crate::config::parse_pin("at=tl,300,40").unwrap(),
+            );
+            let items = laid_out(&mut s).items.expect("drawn");
+            assert_eq!(
+                items.at,
+                Spot {
+                    x: 300.0,
+                    y: 40.0,
+                    w: 26.0,
+                    h: 175.0
+                },
+                "{size:?}"
+            );
+
+            // Turned into a row: along, and the art's tab goes inside.
+            let mut s = fresh();
+            s.hud.pins.insert(
+                "items".into(),
+                crate::config::parse_pin("at=bl,0,-80 row").unwrap(),
+            );
+            let items = laid_out(&mut s).items.expect("drawn");
+            assert!(items.row, "{size:?}");
+            assert_eq!((items.at.w, items.at.h), (175.0, 26.0));
+            assert_eq!(items.at, spot(s.hud_layout.rect(Slot::Items).unwrap()));
+            assert!(item_art(&s, &c).row);
+
+            // Dead, then spectating: no column, the chat still there.
+            let mut s = fresh();
+            let i = s.me_index();
+            s.world.ships[i].state = oss_sim::ShipState::Dead { respawn_tick: 0 };
+            let col = laid_out(&mut s);
+            assert!(col.items.is_none() && col.chat.is_some(), "{size:?}: dead");
+            let mut s = fresh();
+            s.spectating = true;
+            assert!(laid_out(&mut s).items.is_none(), "{size:?}: spectating");
+
+            // Hidden by the player.
+            let mut s = fresh();
+            s.hud
+                .pins
+                .insert("items".into(), crate::config::parse_pin("hidden").unwrap());
+            assert!(laid_out(&mut s).items.is_none(), "{size:?}: hidden");
+
+            // Taken by a pack that draws it itself, or hides it; one that
+            // takes it and lets the client draw it keeps the rows.
+            for (draw, kept) in [
+                (Draw::Own, false),
+                (Draw::Hidden, false),
+                (Draw::Classic, true),
+            ] {
+                let mut s = fresh();
+                s.lay_out_frame(&c);
+                let (classic, _) = s.classic_hud(&c);
+                let state = State {
+                    claims: vec![Claim {
+                        pack: "test.items".into(),
+                        rank: Rank::Pack,
+                        slot: Slot::Items,
+                        how: How {
+                            draw,
+                            place: Some(oss_sandbox::hud_slots::Place {
+                                anchor: Anchor::TL,
+                                dx: 200,
+                                dy: 30,
+                            }),
+                            ..How::default()
+                        },
+                    }],
+                    ..State::default()
+                };
+                s.hud_layout = Layout::new(classic, &state);
+                let items = item_column(&s, &c).items;
+                assert_eq!(items.is_some(), kept, "{size:?}: taken, {draw:?}");
+                if kept {
+                    assert_eq!((items.unwrap().at.x, items.unwrap().at.y), (200.0, 30.0));
+                }
+            }
+
+            // The chat lines hidden: no chat to keep clear of.
+            let mut s = fresh();
+            s.hud
+                .pins
+                .insert("chat".into(), crate::config::parse_pin("hidden").unwrap());
+            let col = laid_out(&mut s);
+            assert!(
+                col.chat.is_none() && col.items.is_some(),
+                "{size:?}: chat hidden"
+            );
+        }
+    }
+
     /// Item rows (oss-client#609) at the smallest window and a large one:
     /// with the column where the client puts it, the first row is just under
     /// its seventh item, in the frame the client draws an empty item slot

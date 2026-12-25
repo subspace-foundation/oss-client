@@ -2753,17 +2753,13 @@ fn context_maker(
                     returned: at,
                     ..row
                 })));
-                let whole = |v: f64| {
-                    if v.fract() == 0.0 && v.abs() < 1e15 {
-                        LuaValue::Integer(v as mlua::Integer)
-                    } else {
-                        LuaValue::Number(v)
-                    }
-                };
                 Ok(match at {
-                    Some(r) => {
-                        MultiValue::from_vec(vec![whole(r.x), whole(r.y), whole(r.w), whole(r.h)])
-                    }
+                    Some(r) => MultiValue::from_vec(vec![
+                        lua_number(r.x),
+                        lua_number(r.y),
+                        lua_number(r.w),
+                        lua_number(r.h),
+                    ]),
                     None => MultiValue::from_vec(vec![LuaValue::Nil]),
                 })
             })?,

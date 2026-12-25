@@ -276,23 +276,35 @@ fn a_large_ship_is_centred_on_the_screen() {
     );
 }
 
-/// Item rows (lua-client-api 0.20.0), at the smallest window and a large one:
-/// a pack draws two rows with a one-colour icon and prints the rects
-/// `ui.item_row` returned. Each must be where the client's item column ends,
-/// just under its seventh item at the left edge, one under the other, and the
-/// icon must be drawn in it, right of the client's 4-pixel empty-slot marker.
+/// Item rows (lua-client-api 0.20.0), at the smallest window and a large one,
+/// with the item column where the client puts it and moved by the player (a
+/// pin in the settings file): a pack draws two rows with a one-colour icon,
+/// counts 3 and 12, and prints the rects `ui.item_row` returned. Each row
+/// must be where the column ends, one under the other; in it, the client's
+/// own art: its empty-slot marker at the left, and the count tab where it
+/// puts its own items' counts, the frame for the count (10 for 10 or more);
+/// and the pack's icon in the rest.
 #[test]
 #[ignore = "needs a display and a GPU or software driver; CI runs it under xvfb"]
 fn item_rows_continue_the_item_column_at_both_window_sizes() {
+    let marker = client_graphic("Icons").crop(152, 120, 4, 24);
+    let door = client_graphic("icondoor");
+    // The count tab: an 11 by 13 frame of `icondoor` for the count, drawn 23
+    // right and 5 down of the row's corner (`ITEM_COUNT_AT` in game/hud.rs).
+    let tab = |n: u32| {
+        let cols = door.width / 11;
+        door.crop((n % cols) * 11, (n / cols) * 13, 11, 13)
+    };
     for (w, h) in [(640u32, 480u32), (1440, 900)] {
-        let name = format!("item-rows-{w}x{h}");
-        let scratch = Scratch::new(&format!("{name}-pack"));
-        let pack = scratch.0.join("rows");
-        rows_pack(&pack);
-        let size = format!("{w}x{h}");
-        let ((width, height, rgba), log) = screenshot_with(
-            &name,
-            &[
+        for moved in [false, true] {
+            let name = format!("item-rows-{w}x{h}{}", if moved { "-moved" } else { "" });
+            let scratch = Scratch::new(&format!("{name}-pack"));
+            let pack = scratch.0.join("rows");
+            rows_pack(&pack);
+            let config = scratch.0.join("settings.ini");
+            std::fs::write(&config, "[hud]\npin.items = at=tl,300,40\n").expect("settings");
+            let size = format!("{w}x{h}");
+            let mut args = vec![
                 "--sandbox",
                 "--ship",
                 "1",
@@ -302,39 +314,109 @@ fn item_rows_continue_the_item_column_at_both_window_sizes() {
                 &size,
                 "--pack",
                 pack.to_str().expect("a UTF-8 path"),
-            ],
-            &[],
-        );
-        assert_eq!((width, height), (w, h), "{name}: the window's size\n{log}");
-        let line = log
-            .lines()
-            .rev()
-            .find_map(|l| l.split_once("[test.item-rows] rows ").map(|(_, r)| r))
-            .unwrap_or_else(|| panic!("{name}: the pack printed no rows\n{log}"));
-        // As the client lays the column out (`icons_top` in game/hud.rs):
-        // seven items of 25 from its top, 26 wide, at the left edge.
-        let top = (h as f32 * 0.57 + 1.0 - 100.0).floor() as u32 - 20;
-        let first = (0, top + 7 * 25);
-        let rows: Vec<&str> = line.split(' ').collect();
-        assert_eq!(rows.len(), 2, "{name}: {line}");
-        for (k, row) in rows.iter().enumerate() {
-            let want = (first.0, first.1 + 25 * k as u32);
-            assert_eq!(
-                *row,
-                format!("{},{},26,25", want.0, want.1),
-                "{name}: row {k} returned"
-            );
-            // The icon, 22 by 24, fills the area right of the marker.
-            let centre = (want.0 + 4 + 11, want.1 + 12);
-            let [x0, y0, x1, y1] = patch_near(width, height, &rgba, centre)
-                .unwrap_or_else(|| panic!("{name}: no icon on the screen\n{log}"));
-            assert_eq!(
-                [x0, y0, x1, y1],
-                [want.0 + 4, want.1, want.0 + 25, want.1 + 23],
-                "{name}: row {k}'s icon"
-            );
+            ];
+            if moved {
+                args.extend(["--config", config.to_str().expect("a UTF-8 path")]);
+            }
+            let ((width, height, rgba), log) = screenshot_with(&name, &args, &[]);
+            assert_eq!((width, height), (w, h), "{name}: the window's size\n{log}");
+            let line = log
+                .lines()
+                .rev()
+                .find_map(|l| l.split_once("[test.item-rows] rows ").map(|(_, r)| r))
+                .unwrap_or_else(|| panic!("{name}: the pack printed no rows\n{log}"));
+            // Where the column ends. As the client lays it out (`icons_top`
+            // in game/hud.rs): seven items of 25 from its top, 26 wide, at
+            // the left edge; pinned, its top left corner at (300, 40).
+            let top = (h as f32 * 0.57 + 1.0 - 100.0).floor() as u32 - 20;
+            let first = if moved {
+                (300, 40 + 7 * 25)
+            } else {
+                (0, top + 7 * 25)
+            };
+            let rows: Vec<&str> = line.split(' ').collect();
+            assert_eq!(rows.len(), 2, "{name}: {line}");
+            for (k, row) in rows.iter().enumerate() {
+                let (x, y) = (first.0, first.1 + 25 * k as u32);
+                assert_eq!(*row, format!("{x},{y},26,25"), "{name}: row {k} returned");
+                // The icon, 22 by 24, fills the area right of the marker.
+                let [x0, y0, x1, y1] = patch_near(width, height, &rgba, (x + 15, y + 12))
+                    .unwrap_or_else(|| panic!("{name}: no icon on the screen\n{log}"));
+                assert_eq!(
+                    [x0, y0, x1, y1],
+                    [x + 4, y, x + 25, y + 23],
+                    "{name}: row {k}'s icon"
+                );
+                let what = format!("{name}: row {k}'s");
+                assert_art(&what, "marker", (width, &rgba), &marker, (x, y));
+                let count = [3, 12][k];
+                assert_art(
+                    &what,
+                    "count tab",
+                    (width, &rgba),
+                    &tab(count.min(10)),
+                    (x + 23, y + 5),
+                );
+            }
         }
     }
+}
+
+/// The art the item rows' screenshots are checked against has opaque pixels
+/// to check, without a GPU: the empty-slot marker and both count tabs.
+#[test]
+fn the_item_rows_art_has_pixels_to_check() {
+    let opaque = |img: &oss_assets::Image| img.rgba.chunks(4).filter(|p| p[3] != 0).count();
+    assert!(opaque(&client_graphic("Icons").crop(152, 120, 4, 24)) >= 12);
+    let door = client_graphic("icondoor");
+    let cols = door.width / 11;
+    for n in [3u32, 10] {
+        let tab = door.crop((n % cols) * 11, (n / cols) * 13, 11, 13);
+        assert!(opaque(&tab) >= 12, "tab {n}: {}", opaque(&tab));
+    }
+}
+
+/// One of the client's own graphics, as the sandbox draws it: from the
+/// bundled classic set, black transparent.
+fn client_graphic(name: &str) -> oss_assets::Image {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../assets/classic/graphics")
+        .join(format!("{name}.bm2"));
+    let mut img = oss_assets::image::decode_image(&std::fs::read(&path).expect("the graphic"))
+        .expect("decodes");
+    img.key_black_transparent();
+    img
+}
+
+/// Every opaque pixel of `art` is on the screen (`width` wide, `rgba`) with
+/// its top left corner at `at`, to within a few levels of each colour; and
+/// there are enough of them for that to say something.
+fn assert_art(
+    what: &str,
+    part: &str,
+    (width, rgba): (u32, &[u8]),
+    art: &oss_assets::Image,
+    at: (u32, u32),
+) {
+    let mut checked = 0;
+    for ay in 0..art.height {
+        for ax in 0..art.width {
+            let a = ((ay * art.width + ax) * 4) as usize;
+            if art.rgba[a + 3] == 0 {
+                continue;
+            }
+            let i = (((at.1 + ay) * width + at.0 + ax) * 4) as usize;
+            let (want, got) = (&art.rgba[a..a + 3], &rgba[i..i + 3]);
+            assert!(
+                want.iter().zip(got).all(|(w, g)| w.abs_diff(*g) <= 8),
+                "{what} {part}: pixel ({ax}, {ay}) at ({}, {}) is {got:?}, not {want:?}",
+                at.0 + ax,
+                at.1 + ay
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked >= 12, "{what} {part}: only {checked} opaque pixels");
 }
 
 /// The item rows' pack loads as `--pack` loads it, so a run that prints no
@@ -350,7 +432,7 @@ fn the_item_rows_pack_loads() {
 }
 
 /// A pack, written to `dir`, whose HUD draws two item rows with a 22 by 24
-/// icon of [`SHIP_COLOUR`] and prints the rects they returned when they
+/// icon of [`SHIP_COLOUR`], counts 3 and 12, and prints the rects they returned when they
 /// change: `rows x,y,w,h x,y,w,h`, or `nil` for a row not drawn.
 fn rows_pack(dir: &Path) {
     use oss_session::pack::{hex, sha256};
@@ -358,7 +440,7 @@ fn rows_pack(dir: &Path) {
 function on_draw_hud(ui)\n\
   local out = {}\n\
   for k = 1, 2 do\n\
-    local x, y, w, h = ui.item_row('assets/icon.png', { count = k })\n\
+    local x, y, w, h = ui.item_row('assets/icon.png', { count = k == 1 and 3 or 12 })\n\
     out[k] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n\
   end\n\
   local line = table.concat(out, ' ')\n\
