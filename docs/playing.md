@@ -196,6 +196,32 @@ connection, and on another zone, until you turn it back on.
 Emptying the cache removes the downloaded packs from disk. Packs in use keep running; the
 next connection downloads what its zone offers again.
 
+### Your own packs
+
+Packs you keep for yourself go in the `personal-packs` folder beside the settings file: a
+pack's folder, or its `.zip`. The game makes the folder if it is missing, reads it when the
+game starts, and lists what it finds under **Your packs**, last in the Packs menu, in the
+order of their file names. Other files there are left alone. Emptying the cache never
+touches this folder, and no zone can add to it or take from it.
+
+Offline, each of your packs runs. On a zone, they run only if the zone allows personal
+packs, and then never under the id of one of the zone's own packs; until the zone says,
+they stay off. One that doesn't run here shows **off here** and why:
+
+| Why | Meaning |
+|---|---|
+| this zone keeps personal packs off | The zone doesn't allow personal packs |
+| this zone allows personal HUD styles only | The zone allows only HUD styles, and this pack isn't one |
+| a pack of the zone's (or a `--pack`) with this id runs | That pack runs instead |
+| an earlier pack in your folder has the same id | Two of your packs share an id: the first by file name runs |
+
+A pack newly put in the folder starts on. Enter turns one off, or back on, everywhere; the
+choice is kept by its file name in `packs.txt`, as `personal_off = <name>`. Your packs
+never talk to the zone: what their scripts send goes nowhere. "Show cosmetics" and "Zone
+scripts" are about the zone's packs, and leave yours alone. A pack of yours that is a HUD
+style is listed, but the HUD menu doesn't offer your own styles yet. The browser has no
+personal-packs folder.
+
 ### Look page
 
 L on a pack opens its **Look** page: the settings of the pack's look that the pack lets you

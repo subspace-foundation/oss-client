@@ -123,10 +123,72 @@ impl Sandbox {
                         self.start_pack(&pack, pack_idx);
                     }
                 }
+                Choice::PersonalOn { entry } => self.start_personal(&entry),
                 _ => {}
             }
         }
         changed
+    }
+
+    /// Starts the personal pack with this entry name: with no `DATA`
+    /// channel (pack-format "Personal packs": `oss.send` returns false and
+    /// `on_ext` is never called), muted from its first call if the player
+    /// muted it.
+    pub(super) fn start_personal(&mut self, entry: &str) {
+        let Some(pack) = self
+            .personal_packs
+            .iter()
+            .find(|(name, _)| name == entry)
+            .map(|(_, pack)| pack.clone())
+        else {
+            return;
+        };
+        let id = &pack.manifest.pack_id;
+        #[cfg(test)]
+        self.test_starts.push(id.clone());
+        let letter = self.pack_list.letter_key_allowed(id);
+        let out = self
+            .pack_host
+            .start_personal(&pack, self.pack_reserved.clone(), letter);
+        if self.pack_list.prefs.muted.contains(id) {
+            self.pack_host.set_muted(id, true);
+        }
+        self.pack_requests(out);
+    }
+
+    /// Reads the personal-packs folder (pack-format "Personal packs") and
+    /// puts each pack in the Packs menu, starting those that may run here:
+    /// offline every one the player left on; in a session none until the
+    /// zone's `CAPS_ACK` grants them. The folder is made if it's missing.
+    pub fn load_personal_packs(&mut self, dir: &std::path::Path) {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            log::warn!("couldn't make {}: {e}", dir.display());
+        }
+        for entry in oss_session::personal::scan(dir) {
+            match entry.pack {
+                Ok(pack) => {
+                    log::info!(
+                        "your pack {} {} read from {}",
+                        pack.manifest.name,
+                        pack.manifest.version,
+                        entry.path.display()
+                    );
+                    self.pack_list.personal(&entry.name, Ok(&pack));
+                    self.personal_packs.retain(|(name, _)| *name != entry.name);
+                    self.personal_packs.push((entry.name, pack));
+                }
+                Err(e) => {
+                    let why = e.to_string();
+                    self.message(
+                        format!("Your pack {} is off: {why}", entry.name),
+                        color::RED,
+                    );
+                    self.pack_list.personal(&entry.name, Err(why));
+                }
+            }
+        }
+        let choices = self.pack_list.set_session(self.net.is_some(), None);
+        self.apply_switches(choices);
     }
 
     /// Starts a pack's script, muted from its first call if the player
@@ -403,6 +465,10 @@ impl Sandbox {
                 }
                 self.message(format!("Pack {pack_id} is on."), color::GREEN);
             }
+            Choice::PersonalOn { entry } => {
+                self.start_personal(&entry);
+                self.message(format!("Your pack {entry} is on."), color::GREEN);
+            }
             Choice::Mute { pack_id, muted } => self.pack_host.set_muted(&pack_id, muted),
             Choice::LetterKey { pack_id, pack_idx } => {
                 let off = self.pack_list.prefs.letters_off.contains(&pack_id);
@@ -640,22 +706,29 @@ enum Line {
 }
 
 /// The list as the menu draws it: "Required by this zone" and its packs,
-/// then "Optional" and its packs. A group with no packs has no heading.
+/// then "Optional" and its packs, then "Your packs" (the personal-packs
+/// folder's). A group with no packs has no heading.
 fn menu_lines(list: &PackList) -> Vec<Line> {
     let order = list.display_order();
+    let (personal, zone): (Vec<usize>, Vec<usize>) = order
+        .into_iter()
+        .partition(|&i| list.rows[i].entry.is_some());
     let (required, optional): (Vec<usize>, Vec<usize>) =
-        order.into_iter().partition(|&i| list.rows[i].required);
+        zone.into_iter().partition(|&i| list.rows[i].required);
     let mut lines = Vec::new();
-    if !required.is_empty() {
-        lines.push(Line::Heading("Required by this zone"));
-        lines.extend(required.into_iter().map(Line::Pack));
-    }
-    if !optional.is_empty() {
+    for (heading, group) in [
+        ("Required by this zone", required),
+        ("Optional", optional),
+        ("Your packs", personal),
+    ] {
+        if group.is_empty() {
+            continue;
+        }
         if !lines.is_empty() {
             lines.push(Line::Gap);
         }
-        lines.push(Line::Heading("Optional"));
-        lines.extend(optional.into_iter().map(Line::Pack));
+        lines.push(Line::Heading(heading));
+        lines.extend(group.into_iter().map(Line::Pack));
     }
     lines
 }
@@ -717,7 +790,11 @@ fn detail_line(row: &Row, saved: u64) -> String {
     if row.size > 0 {
         parts.push(size_text(row.size));
     }
-    parts.push(row.source_text().to_string());
+    match &row.entry {
+        // Which file or folder in the personal-packs folder it is.
+        Some(entry) => parts.push(format!("yours: personal-packs/{entry}")),
+        None => parts.push(row.source_text().to_string()),
+    }
     if row.muted {
         parts.push("muted".into());
     }
@@ -736,6 +813,7 @@ fn state_colour(state: &State) -> u32 {
         State::Fetching | State::Off | State::Held | State::ScriptsHeld | State::Style => {
             color::WHITE
         }
+        State::NotHere(_) => color::WHITE,
         State::Stopped(_) | State::Failed(_) => color::RED,
     }
 }
@@ -769,6 +847,7 @@ mod tests {
             hud_style: false,
             has_script: true,
             signed: false,
+            entry: None,
         }
     }
 
@@ -1551,6 +1630,52 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["Packs loaded (1)."]
         );
+    }
+
+    /// #580: offline, the personal-packs folder's packs run; one that fails
+    /// its checks is listed as failed, other files are left alone, and the
+    /// Packs menu turns a personal pack off and on.
+    #[test]
+    fn the_personal_packs_folder_runs_offline_and_the_menu_switches_its_packs() {
+        use crate::game::input::InputState;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let dir = std::env::temp_dir().join(format!("oss-personal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("personal-packs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(examples.join("arena-clock.zip"), folder.join("clock.zip")).unwrap();
+        std::fs::write(folder.join("broken.zip"), b"not a zip").unwrap();
+        std::fs::write(folder.join("notes.txt"), b"mine").unwrap();
+
+        let mut s = super::Sandbox::for_test();
+        s.load_personal_packs(&folder);
+        let mut input = InputState::default();
+        s.update(&mut input);
+        assert!(s.pack_host.is_running("example.arena-clock"));
+        let names: Vec<_> = s
+            .pack_list
+            .rows
+            .iter()
+            .map(|r| (r.entry.clone(), r.state_word()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                (Some("broken.zip".to_string()), "failed"),
+                (Some("clock.zip".to_string()), "on"),
+            ]
+        );
+        assert!(super::menu_lines(&s.pack_list).contains(&super::Line::Heading("Your packs")));
+
+        // The menu turns it off, and on again.
+        s.pack_list.selected = 1;
+        let choice = s.pack_list.toggle_selected().unwrap();
+        s.pack_choice(choice);
+        assert!(!s.pack_host.is_running("example.arena-clock"));
+        let choice = s.pack_list.toggle_selected().unwrap();
+        s.pack_choice(choice);
+        assert!(s.pack_host.is_running("example.arena-clock"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// "Show cosmetics" off stops a running cosmetic pack (`examples/name-fx`)

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use oss_proto::ext::AckPack;
 use oss_session::pack::Pack;
 use oss_session::pack_signature;
+use oss_session::personal::{self, Candidate, Scope};
 
 use crate::config::ZoneScripts;
 
@@ -40,6 +41,9 @@ pub enum Source {
     Downloaded,
     /// Loaded with `--pack`, for development.
     Local,
+    /// The player's own, from the personal-packs folder (pack-format
+    /// "Personal packs").
+    Personal,
 }
 
 /// What a pack is doing.
@@ -64,6 +68,9 @@ pub enum State {
     /// Inactive: it never loaded, and the sentence says why (the spec's
     /// message where there is one).
     Failed(String),
+    /// A personal pack this zone doesn't run, and why (pack-format
+    /// "Personal packs").
+    NotHere(personal::Off),
 }
 
 /// One pack in the menu.
@@ -99,11 +106,25 @@ pub struct Row {
     /// Signed by a key this client trusts, with every condition the spec
     /// sets (`pack_signature::signed`). Never for a `--pack` pack.
     pub signed: bool,
+    /// A personal pack's entry name in the folder (`waypoints.zip`); `None`
+    /// for every other pack. Two personal packs can share a pack id, so
+    /// their rows and choices go by this.
+    pub entry: Option<String>,
 }
 
 impl Row {
     /// Whether the player may turn this pack off (or back on).
     pub fn switchable(&self) -> bool {
+        // A personal pack the zone doesn't run may still be turned off (or
+        // on again), for wherever it may run; a personal style waits for
+        // the HUD menu.
+        if self.entry.is_some() {
+            return !self.hud_style
+                && matches!(
+                    self.state,
+                    State::On | State::Off | State::Stopped(_) | State::NotHere(_)
+                );
+        }
         !self.required
             && !self.hud_style
             && matches!(
@@ -123,6 +144,7 @@ impl Row {
             State::Style => "style: not picked (HUD menu)".into(),
             State::Stopped(why) => format!("stopped: {why}"),
             State::Failed(why) => format!("failed: {why}"),
+            State::NotHere(off) => format!("off here: {}", off.word()),
             _ => self.state_word().into(),
         }
     }
@@ -138,6 +160,7 @@ impl Row {
             State::Style => "style",
             State::Stopped(_) => "stopped",
             State::Failed(_) => "failed",
+            State::NotHere(_) => "off here",
         }
     }
 
@@ -152,9 +175,27 @@ impl Row {
                 "script held back: not signed by a trusted publisher (Zone scripts, Settings)"
                     .into()
             }),
+            State::Style if self.entry.is_some() => {
+                Some("a HUD style: the HUD menu doesn't offer your own styles yet".into())
+            }
             State::Style => {
                 Some("a HUD style, not picked: pick it in the HUD menu (Esc, H)".into())
             }
+            State::NotHere(off) => Some(
+                match off {
+                    personal::Off::ZoneOff => "off here: this zone keeps personal packs off",
+                    personal::Off::NotStyle => {
+                        "off here: this zone allows personal HUD styles only"
+                    }
+                    personal::Off::ZonePack => {
+                        "off here: a pack of the zone's (or a --pack) with this id runs"
+                    }
+                    personal::Off::Duplicate => {
+                        "off here: an earlier pack in your folder has the same id"
+                    }
+                }
+                .into(),
+            ),
             State::Stopped(why) => Some(format!("stopped: {why}")),
             State::Failed(why) => Some(format!("failed: {why}")),
             // A style that runs says so, as the Packs menu can't switch it.
@@ -172,6 +213,7 @@ impl Row {
             Source::Cached => "cached",
             Source::Downloaded => "downloaded",
             Source::Local => "local",
+            Source::Personal => "yours",
         }
     }
 }
@@ -214,6 +256,10 @@ pub struct Prefs {
     /// "HUD styles": the pick is saved for each zone). A zone with none
     /// picked has no entry.
     pub styles: BTreeMap<String, String>,
+    /// Personal packs turned off, by entry name in the folder, not by pack
+    /// id: two personal packs can share an id. A pack newly put in the
+    /// folder isn't here, so it starts on.
+    pub personal_off: BTreeSet<String>,
 }
 
 impl Prefs {
@@ -238,6 +284,14 @@ impl Prefs {
                     && !id.trim().is_empty()
                 {
                     p.styles.insert(zone.into(), id.trim().into());
+                }
+                continue;
+            }
+            // One entry name a line: a name may hold a comma.
+            if key == "personal_off" {
+                let name = value.trim();
+                if !name.is_empty() {
+                    p.personal_off.insert(name.into());
                 }
                 continue;
             }
@@ -275,6 +329,17 @@ impl Prefs {
         for (zone, id) in &self.styles {
             text.push_str(&format!("style = {zone} {id}\n"));
         }
+        if !self.personal_off.is_empty() {
+            text.push_str("; Your own packs turned off, one entry name a line.\n");
+        }
+        // A name with a line break couldn't be read back, so it isn't kept.
+        for name in self
+            .personal_off
+            .iter()
+            .filter(|n| !n.contains(['\n', '\r']))
+        {
+            text.push_str(&format!("personal_off = {name}\n"));
+        }
         text
     }
 
@@ -299,6 +364,10 @@ pub enum Choice {
     TurnOff { pack_id: String },
     /// Start this pack's script again, on its `DATA` index.
     TurnOn { pack_id: String, pack_idx: u16 },
+    /// Start the personal pack with this entry name in the folder. It has
+    /// no `DATA` index: nothing it does reaches the zone. A personal pack
+    /// stops as any pack does ([`Choice::TurnOff`]).
+    PersonalOn { entry: String },
     /// Play or silence this pack's sounds.
     Mute { pack_id: String, muted: bool },
     /// Let this pack take a letter as its menu key, or not; a running pack
@@ -353,6 +422,11 @@ pub struct PackList {
     zone: String,
     /// The Console page (O), when it is open.
     pub console: Option<crate::game::pack_console::ConsolePage>,
+    /// In a session with a zone, not offline: personal packs then run only
+    /// under the zone's grant.
+    in_session: bool,
+    /// The `personal_packs` scope this session's zone granted, if any.
+    granted: Option<Scope>,
 }
 
 impl PackList {
@@ -373,8 +447,33 @@ impl PackList {
         }
     }
 
+    /// The row a running pack id names: the zone's or a `--pack` pack's,
+    /// else the personal pack running under it. A personal pack the zone
+    /// doesn't run may share the id, and is never the one meant.
     fn row_mut(&mut self, pack_id: &str) -> Option<&mut Row> {
-        self.rows.iter_mut().find(|r| r.pack_id == pack_id)
+        let i = self.row_index(pack_id)?;
+        self.rows.get_mut(i)
+    }
+
+    fn row_index(&self, pack_id: &str) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|r| r.pack_id == pack_id && r.entry.is_none())
+            .or_else(|| {
+                self.rows.iter().position(|r| {
+                    r.pack_id == pack_id
+                        && r.entry.is_some()
+                        && !matches!(r.state, State::NotHere(_) | State::Failed(_))
+                })
+            })
+    }
+
+    /// The zone's (or a `--pack` pack's) row for this pack id, never a
+    /// personal pack's.
+    fn zone_row_mut(&mut self, pack_id: &str) -> Option<&mut Row> {
+        self.rows
+            .iter_mut()
+            .find(|r| r.pack_id == pack_id && r.entry.is_none())
     }
 
     /// The zone's list (`CAPS_ACK`): a row per pack, required first, each
@@ -399,8 +498,9 @@ impl PackList {
                 hud_style: false,
                 has_script: false,
                 signed: false,
+                entry: None,
             };
-            match self.row_mut(&p.pack.id) {
+            match self.zone_row_mut(&p.pack.id) {
                 // The same version listed again after it failed: the session
                 // doesn't fetch a failed archive twice, so the row would sit
                 // at "fetching" for good. It stays failed.
@@ -433,7 +533,9 @@ impl PackList {
     /// the player's own, not the zone's, and a pack with no script has
     /// nothing to hold back.
     fn scripts_allowed(zone_scripts: ZoneScripts, row: &Row) -> bool {
-        row.source == Source::Local || !row.has_script || zone_scripts.allows(row.signed)
+        matches!(row.source, Source::Local | Source::Personal)
+            || !row.has_script
+            || zone_scripts.allows(row.signed)
     }
 
     fn arrived(
@@ -471,6 +573,7 @@ impl PackList {
             hud_style,
             has_script: pack.entry.is_some(),
             signed,
+            entry: None,
         };
         let scripts_held = !Self::scripts_allowed(self.zone_scripts, &row);
         row.state = if unpicked {
@@ -484,7 +587,7 @@ impl PackList {
         } else {
             State::On
         };
-        match self.row_mut(id) {
+        match self.zone_row_mut(id) {
             Some(old) => *old = row,
             None => self.rows.push(row),
         }
@@ -496,6 +599,8 @@ impl PackList {
     pub fn styles(&self) -> Vec<(String, String)> {
         self.rows
             .iter()
+            // The player's own styles aren't offered yet (#624).
+            .filter(|r| r.entry.is_none())
             .filter(|r| r.hud_style && !matches!(r.state, State::Fetching | State::Failed(_)))
             .map(|r| (r.pack_id.clone(), r.name.clone()))
             .collect()
@@ -552,7 +657,10 @@ impl PackList {
         let (hidden, zone_scripts) = (self.cosmetics_hidden, self.zone_scripts);
         let (mut stop, mut start) = (Vec::new(), Vec::new());
         for row in &mut self.rows {
-            if !row.hud_style || matches!(row.state, State::Fetching | State::Failed(_)) {
+            if !row.hud_style
+                || row.entry.is_some()
+                || matches!(row.state, State::Fetching | State::Failed(_))
+            {
                 continue;
             }
             let picked = pick.as_deref() == Some(row.pack_id.as_str());
@@ -602,6 +710,10 @@ impl PackList {
         self.zone_scripts = zone_scripts;
         let mut out = Vec::new();
         for row in &mut self.rows {
+            // The player's own packs: neither setting is about them.
+            if row.entry.is_some() {
+                continue;
+            }
             let running = matches!(row.state, State::On | State::Stopped(_));
             if !running && !matches!(row.state, State::Held | State::ScriptsHeld) {
                 continue;
@@ -679,12 +791,144 @@ impl PackList {
         self.set_switches(hidden, self.zone_scripts)
     }
 
+    /// A personal pack read from the folder, as `name` (its entry name), or
+    /// why it failed its checks. Its state is settled by
+    /// [`Self::settle_personal`]; one that failed stays failed.
+    pub fn personal(&mut self, name: &str, pack: Result<&Pack, String>) {
+        let mut row = Row {
+            pack_id: String::new(),
+            version: String::new(),
+            name: name.to_string(),
+            authors: String::new(),
+            size: 0,
+            required: false,
+            pack_idx: 0,
+            source: Source::Personal,
+            state: State::Off,
+            muted: false,
+            letter_off: false,
+            cosmetic: false,
+            hud_style: false,
+            has_script: false,
+            signed: false,
+            entry: Some(name.to_string()),
+        };
+        match pack {
+            Ok(pack) => {
+                let m = &pack.manifest;
+                row.pack_id = m.pack_id.clone();
+                row.version = m.version.clone();
+                row.name = m.name.clone();
+                row.authors = m.authors.join(", ");
+                row.size = pack.files.values().map(|f| f.len() as u64).sum();
+                row.muted = self.prefs.muted.contains(&m.pack_id);
+                row.letter_off = self.prefs.letters_off.contains(&m.pack_id);
+                row.cosmetic = m.cosmetic;
+                row.hud_style = m.hud_style;
+                row.has_script = pack.entry.is_some();
+                // Not running yet: the settle starts it if it may run.
+                row.state = State::NotHere(personal::Off::ZoneOff);
+            }
+            Err(why) => row.state = State::Failed(why),
+        }
+        match self
+            .rows
+            .iter_mut()
+            .find(|r| r.entry.as_deref() == Some(name))
+        {
+            Some(old) => *old = row,
+            None => self.rows.push(row),
+        }
+    }
+
+    /// Offline (`in_session` false) or in a session, under the scope its
+    /// zone granted (`None`: none, or no `CAPS_ACK` yet). Returns the
+    /// personal packs to stop or start.
+    pub fn set_session(&mut self, in_session: bool, granted: Option<Scope>) -> Vec<Choice> {
+        self.in_session = in_session;
+        self.granted = if in_session { granted } else { None };
+        self.settle_personal()
+    }
+
+    /// Puts every personal pack in step with the player's choices and the
+    /// spec's `personal_packs` rules ([`personal::decide`]), against the
+    /// zone's packs listed now. A pack the player turned off is
+    /// [`State::Off`]; one the rules leave off is [`State::NotHere`]; a HUD
+    /// style that may run waits for the HUD menu ([`State::Style`]).
+    /// Returns the packs to stop, then those to start.
+    pub fn settle_personal(&mut self) -> Vec<Choice> {
+        let zone_ids: Vec<String> = self
+            .rows
+            .iter()
+            // A `--pack` pack counts too: two packs can't run under one id.
+            .filter(|r| r.entry.is_none())
+            .map(|r| r.pack_id.clone())
+            .collect();
+        let candidates: Vec<(String, String, bool)> = self
+            .rows
+            .iter()
+            .filter(|r| r.entry.is_some() && !matches!(r.state, State::Failed(_)))
+            .map(|r| {
+                (
+                    r.entry.clone().unwrap_or_default(),
+                    r.pack_id.clone(),
+                    r.hud_style,
+                )
+            })
+            .collect();
+        let zone_refs: Vec<&str> = zone_ids.iter().map(String::as_str).collect();
+        let list: Vec<Candidate<'_>> = candidates
+            .iter()
+            .map(|(name, id, style)| Candidate {
+                name,
+                pack_id: id,
+                hud_style: *style,
+            })
+            .collect();
+        let decision = personal::decide(self.in_session, self.granted, &zone_refs, &list);
+        let (mut stop, mut start) = (Vec::new(), Vec::new());
+        for row in &mut self.rows {
+            let Some(entry) = row.entry.clone() else {
+                continue;
+            };
+            if matches!(row.state, State::Failed(_)) {
+                continue;
+            }
+            let running = matches!(row.state, State::On | State::Stopped(_));
+            // The player's own "off" shows first: it holds wherever the
+            // pack could run, and turning it on then shows the zone's word.
+            let next = if self.prefs.personal_off.contains(&entry) {
+                State::Off
+            } else if let Some(&off) = decision.off.get(&entry) {
+                State::NotHere(off)
+            } else if row.hud_style {
+                State::Style
+            } else if running {
+                // Running already (or stopped by itself): left as it is.
+                row.state.clone()
+            } else {
+                State::On
+            };
+            let runs = matches!(next, State::On | State::Stopped(_));
+            if running && !runs {
+                stop.push(Choice::TurnOff {
+                    pack_id: row.pack_id.clone(),
+                });
+            } else if !running && runs {
+                start.push(Choice::PersonalOn { entry });
+            }
+            row.state = next;
+        }
+        stop.extend(start);
+        stop
+    }
+
     /// A pack the zone listed is inactive, with the reason to show.
     pub fn failed(&mut self, listing: &AckPack, reason: &str) {
-        if self.row_mut(&listing.pack.id).is_none() {
+        if self.zone_row_mut(&listing.pack.id).is_none() {
             self.listed(std::slice::from_ref(listing));
         }
-        if let Some(row) = self.row_mut(&listing.pack.id) {
+        if let Some(row) = self.zone_row_mut(&listing.pack.id) {
             row.state = State::Failed(reason.to_string());
         }
     }
@@ -771,12 +1015,11 @@ impl PackList {
     /// Whether the player turned this pack off, "Show cosmetics" or "Zone
     /// scripts" holds it (its script) back, or it is a HUD style not picked.
     pub fn is_off(&self, pack_id: &str) -> bool {
-        self.rows.iter().any(|r| {
-            r.pack_id == pack_id
-                && matches!(
-                    r.state,
-                    State::Off | State::Held | State::ScriptsHeld | State::Style
-                )
+        self.row_index(pack_id).is_some_and(|i| {
+            matches!(
+                self.rows[i].state,
+                State::Off | State::Held | State::ScriptsHeld | State::Style
+            )
         })
     }
 
@@ -795,11 +1038,20 @@ impl PackList {
 
     /// The rows in the order the Packs menu draws them: the packs the zone
     /// requires, then the optional ones (`--pack` packs among them), each in
-    /// list order. Up and Down walk this order.
+    /// list order, then the player's own packs ("Your packs") in byte order
+    /// of their entry names. Up and Down walk this order.
     pub fn display_order(&self) -> Vec<usize> {
+        let (personal, others): (Vec<usize>, Vec<usize>) =
+            (0..self.rows.len()).partition(|&i| self.rows[i].entry.is_some());
         let (mut order, optional): (Vec<usize>, Vec<usize>) =
-            (0..self.rows.len()).partition(|&i| self.rows[i].required);
+            others.into_iter().partition(|&i| self.rows[i].required);
         order.extend(optional);
+        let mut personal = personal;
+        personal.sort_by(|&a, &b| {
+            let name = |i: usize| self.rows[i].entry.as_deref().unwrap_or("").as_bytes();
+            name(a).cmp(name(b))
+        });
+        order.extend(personal);
         order
     }
 
@@ -816,6 +1068,15 @@ impl PackList {
         let row = self.rows.get_mut(self.selected)?;
         if !row.switchable() {
             return None;
+        }
+        // A personal pack's choice goes by its entry name, and whether it
+        // then runs is the zone's grant's to say too.
+        if let Some(entry) = row.entry.clone() {
+            if !self.prefs.personal_off.remove(&entry) {
+                self.prefs.personal_off.insert(entry);
+            }
+            self.save();
+            return self.settle_personal().into_iter().next();
         }
         let choice = if row.state == State::Off {
             self.prefs.off.remove(&row.pack_id);
@@ -2060,5 +2321,193 @@ mod tests {
         assert_eq!(list.toggle_selected(), None);
         assert_eq!(list.rows[list.selected].state, State::Held);
         assert!(!list.prefs.off.contains("example.aura"));
+    }
+
+    fn personal_row<'a>(list: &'a PackList, entry: &str) -> &'a super::Row {
+        list.rows
+            .iter()
+            .find(|r| r.entry.as_deref() == Some(entry))
+            .unwrap()
+    }
+
+    fn on(entry: &str) -> Choice {
+        Choice::PersonalOn {
+            entry: entry.into(),
+        }
+    }
+
+    fn off(id: &str) -> Choice {
+        Choice::TurnOff { pack_id: id.into() }
+    }
+
+    /// #580: offline every personal pack the player left on runs; in a
+    /// session none runs until the zone grants them, and then the spec's
+    /// rules say which.
+    #[test]
+    fn personal_packs_run_offline_and_in_a_zone_only_under_its_grant() {
+        use oss_session::personal::{Off, Scope};
+        let mut list = PackList::default();
+        list.personal("waypoints.zip", Ok(&pack("example.waypoints")));
+        list.personal("b-hud", Ok(&style("example.hud")));
+        assert_eq!(list.set_session(false, None), vec![on("waypoints.zip")]);
+        assert_eq!(personal_row(&list, "waypoints.zip").state, State::On);
+        // A style waits for the HUD menu (#624), and the menu can't switch it.
+        assert_eq!(personal_row(&list, "b-hud").state, State::Style);
+        assert!(!personal_row(&list, "b-hud").switchable());
+
+        // A zone with no grant: off, with the reason.
+        assert_eq!(list.set_session(true, None), vec![off("example.waypoints")]);
+        assert_eq!(
+            personal_row(&list, "waypoints.zip").state,
+            State::NotHere(Off::ZoneOff)
+        );
+        assert!(
+            personal_row(&list, "waypoints.zip")
+                .reason()
+                .unwrap()
+                .contains("keeps personal packs off")
+        );
+
+        // Styles only: the plain pack stays off, for its own reason.
+        assert!(list.set_session(true, Some(Scope::HudStyle)).is_empty());
+        assert_eq!(
+            personal_row(&list, "waypoints.zip").state,
+            State::NotHere(Off::NotStyle)
+        );
+        assert_eq!(personal_row(&list, "b-hud").state, State::Style);
+
+        // All: it runs again.
+        assert_eq!(
+            list.set_session(true, Some(Scope::All)),
+            vec![on("waypoints.zip")]
+        );
+        assert_eq!(personal_row(&list, "waypoints.zip").state, State::On);
+    }
+
+    /// #580: a pack the zone lists under the same id runs instead, and the
+    /// first of two personal packs with one id wins, by entry name.
+    #[test]
+    fn a_zone_pack_or_an_earlier_entry_with_the_same_id_keeps_a_personal_pack_off() {
+        use oss_session::personal::{Off, Scope};
+        let mut list = PackList::default();
+        list.personal("b.zip", Ok(&pack("example.radar")));
+        list.personal("a", Ok(&pack("example.radar")));
+        list.personal("c", Ok(&pack("example.lights")));
+        let started = list.set_session(true, Some(Scope::All));
+        assert_eq!(started, vec![on("a"), on("c")]);
+        assert_eq!(
+            personal_row(&list, "b.zip").state,
+            State::NotHere(Off::Duplicate)
+        );
+
+        // The zone adds a pack under c's id: c stops for it.
+        list.listed(&[listing("example.lights", false, 2)]);
+        assert_eq!(list.settle_personal(), vec![off("example.lights")]);
+        assert_eq!(
+            personal_row(&list, "c").state,
+            State::NotHere(Off::ZonePack)
+        );
+        // The zone's row, not c's, answers for the id from now on.
+        assert!(list.ready(
+            &listing("example.lights", false, 2),
+            &pack("example.lights"),
+            false
+        ));
+        let zone_row = list.rows.iter().find(|r| r.entry.is_none()).unwrap();
+        assert_eq!(zone_row.state, State::On);
+        assert_eq!(
+            personal_row(&list, "c").state,
+            State::NotHere(Off::ZonePack)
+        );
+        list.stopped("example.lights", "overran".into());
+        assert_eq!(
+            personal_row(&list, "c").state,
+            State::NotHere(Off::ZonePack)
+        );
+
+        // "Your packs" comes last in the menu, in entry-name byte order.
+        let order: Vec<Option<&str>> = list
+            .display_order()
+            .into_iter()
+            .map(|i| list.rows[i].entry.as_deref())
+            .collect();
+        assert_eq!(order, vec![None, Some("a"), Some("b.zip"), Some("c")]);
+    }
+
+    /// #580: turning a personal pack off is saved by entry name, holds
+    /// where the zone would allow it, and a pack new to the folder starts on.
+    #[test]
+    fn a_personal_pack_turned_off_stays_off_by_entry_name() {
+        let dir = std::env::temp_dir().join(format!("oss-personal-prefs-{}", std::process::id()));
+        let path = dir.join("packs.txt");
+        let _ = std::fs::remove_file(&path);
+
+        let mut first = PackList::default();
+        first.use_prefs(Some(path.clone()));
+        first.personal("my, pack", Ok(&pack("example.waypoints")));
+        assert_eq!(first.set_session(false, None), vec![on("my, pack")]);
+        first.select_first();
+        assert_eq!(first.toggle_selected(), Some(off("example.waypoints")));
+        assert_eq!(personal_row(&first, "my, pack").state, State::Off);
+        assert!(Prefs::load(&path).personal_off.contains("my, pack"));
+        // Not by pack id: a zone pack under that id isn't turned off.
+        assert!(Prefs::load(&path).off.is_empty());
+
+        // The next start: still off, while a new entry starts on.
+        let mut second = PackList::default();
+        second.use_prefs(Some(path.clone()));
+        second.personal("my, pack", Ok(&pack("example.waypoints")));
+        second.personal("new", Ok(&pack("example.new")));
+        assert_eq!(second.set_session(false, None), vec![on("new")]);
+        assert_eq!(personal_row(&second, "my, pack").state, State::Off);
+        // Off in a zone that grants nothing still shows the player's choice,
+        // and turning it on there shows the zone's word instead.
+        second.set_session(true, None);
+        assert_eq!(personal_row(&second, "my, pack").state, State::Off);
+        second.select_first();
+        assert_eq!(second.toggle_selected(), None);
+        assert!(matches!(
+            personal_row(&second, "my, pack").state,
+            State::NotHere(_)
+        ));
+        assert!(Prefs::load(&path).personal_off.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn personal_choices_are_saved_one_entry_name_a_line() {
+        let mut prefs = Prefs::default();
+        prefs.personal_off.insert("a, b.zip".into());
+        prefs.personal_off.insert("hud".into());
+        prefs.personal_off.insert("two\nlines".into());
+        let text = prefs.to_text();
+        assert!(text.contains("personal_off = a, b.zip\n"), "{text}");
+        assert!(!text.contains("two"), "{text}");
+        prefs.personal_off.remove("two\nlines");
+        assert_eq!(Prefs::parse(&text), prefs);
+        assert!(!Prefs::default().to_text().contains("personal"));
+    }
+
+    /// #580: a personal pack that failed its checks is listed, failed, and
+    /// never started; settings switches leave personal packs alone.
+    #[test]
+    fn a_failed_personal_pack_is_listed_and_switches_leave_personal_packs_alone() {
+        let mut list = PackList::default();
+        list.personal("broken.zip", Err("pack.toml is missing".into()));
+        list.personal(
+            "aura",
+            Ok(&{
+                let mut p = pack("example.aura");
+                p.manifest.cosmetic = true;
+                p
+            }),
+        );
+        assert_eq!(list.set_session(false, None), vec![on("aura")]);
+        let broken = personal_row(&list, "broken.zip");
+        assert_eq!(broken.state, State::Failed("pack.toml is missing".into()));
+        assert_eq!(broken.source_text(), "yours");
+        assert!(list.set_cosmetics_hidden(true).is_empty());
+        assert!(list.set_zone_scripts(super::ZoneScripts::Off).is_empty());
+        assert_eq!(personal_row(&list, "aura").state, State::On);
     }
 }

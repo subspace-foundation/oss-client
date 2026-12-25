@@ -12,6 +12,9 @@ keys (`[macros]`, e.g. `Ctrl+F1 = 'help at base`), the accessibility palette and
 scale, the directory servers for the zone browser (`[directory] servers = host:port`), and
 the encryption policy (`[network] security`, `[network] identity`).
 
+`packs.txt` (your Packs menu choices) and the `personal-packs` folder (packs you keep for
+yourself: see [playing.md](playing.md#your-own-packs)) sit beside it too.
+
 `known_servers.txt` and `identities.txt` sit beside it (see [encryption.md](encryption.md)),
 Print Screen saves into a `screenshots` folder there, and maps, LVZ files and zone
 news are cached per server. The key prints the file they just wrote into the chat log,
@@ -33,7 +36,7 @@ picked section's settings on the right.
 |---|---|
 | Video | Pixel scale (or "from display"), fullscreen, vsync, bomb trails, radar view box |
 | Audio | Mute, volume, a level for each kind of sound (weapons, interface, voice, engine, pack sounds), engine pitch |
-| Accessibility | Colour palette, interface size, animated banners, banners in chat, banners over ships |
+| Accessibility | Colour palette, interface size, animated banners, banners in chat, banners over ships, staff markers (the zone's staff tagged M, S or Z in the player list; `[display] staff_markers`, on by default) |
 | Keys | The keys for every action: Change, Add or Clear each one, or restore Continuum's defaults |
 | Gamepad | The button for every action: Change or Clear each one, or restore the default layout |
 | Macros | Keys that send a line of chat: add one, type its line, or remove it |

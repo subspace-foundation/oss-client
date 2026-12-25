@@ -199,6 +199,8 @@ pub struct Sandbox {
     preview: Option<web_time::Instant>,
     /// The Packs menu: every pack, its state, and the player's choices.
     pack_list: PackList,
+    /// The player's personal packs read from the folder, by entry name.
+    personal_packs: Vec<(String, oss_session::pack::Pack)>,
     /// The arena settings window (`?quickfix`), while it is up.
     arena_settings: Option<crate::game::arena_settings::ArenaSettingsUi>,
     /// The banner editor (Esc+B), while it is up.
@@ -731,6 +733,7 @@ impl Sandbox {
             pack_host: Packs::default(),
             pack_reserved: packs::always_reserved(),
             pack_list: PackList::default(),
+            personal_packs: Vec::new(),
             arena_settings: None,
             banner_editor: None,
             hud_edit: Default::default(),
@@ -3051,6 +3054,11 @@ impl Sandbox {
                     let styles = self.pack_list.new_zone(zone.as_deref());
                     self.apply_switches(styles);
                     self.pack_list.listed(&packs);
+                    // The player's own packs run as far as the grant goes,
+                    // and none under the id of a pack the zone lists.
+                    let scope = oss_session::personal::Scope::granted(&grant.caps.personal_packs);
+                    let personal = self.pack_list.set_session(true, scope);
+                    self.apply_switches(personal);
                     self.pack_batch.since.get_or_insert(self.clock);
                     // A list saved from the last visit, for packs that start.
                     self.pack_commands();
@@ -3060,6 +3068,9 @@ impl Sandbox {
                 SessionEvent::PacksAdded { packs } => {
                     log::info!("zone extensions: {} pack(s) added", packs.len());
                     self.pack_list.listed(&packs);
+                    // A personal pack under an added pack's id stops.
+                    let personal = self.pack_list.settle_personal();
+                    self.apply_switches(personal);
                     self.pack_batch.since.get_or_insert(self.clock);
                 }
                 SessionEvent::Commands => self.pack_commands(),
