@@ -1,0 +1,499 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "extension-packet",
+  "spec_version": "0.19.0",
+  "description": "LEVEL_FILE (0.19.0): the graphics files a client wears after arena entries and live swaps, with and without level_file_swap.",
+  "cases": [
+    {
+      "id": "level-files-swap",
+      "description": "A swap in the current stay, the zone's first for the file: the client wears it.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {}
+          },
+          {
+            "frame": "40012000ffff9000000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ab6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b4473847000000434f4e5401000000434f4e54210000000000000026000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad55148cb2c2a2e0171b301d63f0c6f",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-swap-replaces",
+      "description": "A swap replaces the file of that name that the client got on entry.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "d28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac4"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-remove",
+      "description": "A removal takes the file away: back to the stock sheets and the map's own object images.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff2500000100000001000000021a7a6c6766782d376530623835613433653634356365622e6c767a",
+            "via": "datagram"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {},
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-not-granted",
+      "description": "Without level_file_swap every LEVEL_FILE is ignored: the client wears what it got on entry.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": false,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          },
+          {
+            "frame": "40012000ffff2500000100000002000000021a7a6c6766782d376530623835613433653634356365622e6c767a",
+            "via": "datagram"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-before-entry",
+      "description": "A frame before the first entry changes nothing.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "frame": "40012000ffff9000000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ab6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b4473847000000434f4e5401000000434f4e54210000000000000026000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad55148cb2c2a2e0171b301d63f0c6f",
+            "via": "sized"
+          },
+          {
+            "enter": {}
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {},
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-old-stay",
+      "description": "A swap sent in the client's first stay, overtaken by its second entry, is dropped.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {}
+          },
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-overtaken",
+      "description": "A removal with seq 2 overtakes the swap with seq 1, as a datagram may overtake a sized transfer: the older swap is dropped.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff2500000100000002000000021a7a6c6766782d376530623835613433653634356365622e6c767a",
+            "via": "datagram"
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {},
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-same-seq",
+      "description": "A frame whose seq is not greater than the one applied is dropped, even a different file.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {}
+          },
+          {
+            "frame": "40012000ffff9000000100000003000000011a7a6c6766782d376530623835613433653634356365622e6c767ab6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b4473847000000434f4e5401000000434f4e54210000000000000026000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad55148cb2c2a2e0171b301d63f0c6f",
+            "via": "sized"
+          },
+          {
+            "frame": "40012000ffff9100000100000003000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-same-file",
+      "description": "A swap of the file the client already holds changes nothing and keeps its seq, so an older one after it is dropped.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff9000000100000002000000011a7a6c6766782d376530623835613433653634356365622e6c767ab6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b4473847000000434f4e5401000000434f4e54210000000000000026000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad55148cb2c2a2e0171b301d63f0c6f",
+            "via": "sized"
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-bad-hash",
+      "description": "A file whose SHA-256 is not the frame's is refused and logged; the client keeps what it had.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff9100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767a000000000000000000000000000000000000000000000000000000000000000048000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+          },
+          "log": 1
+        }
+      }
+    },
+    {
+      "id": "level-files-bad-level-file",
+      "description": "A file that fails the level file check is refused and logged; the client keeps what it had.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff5100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767a92cc438bc872637836659166bc7dbf77a338413651b55a1ca6858315a9ee903608000000434f4e5400000000",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+          },
+          "log": 1
+        }
+      }
+    },
+    {
+      "id": "level-files-refused-then-newer",
+      "description": "A refused swap keeps no seq: a newer one after it is worn.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {}
+          },
+          {
+            "frame": "40012000ffff5100000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767a92cc438bc872637836659166bc7dbf77a338413651b55a1ca6858315a9ee903608000000434f4e5400000000",
+            "via": "sized"
+          },
+          {
+            "frame": "40012000ffff9100000100000002000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "d28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac4"
+          },
+          "log": 1
+        }
+      }
+    },
+    {
+      "id": "level-files-remove-unknown",
+      "description": "A removal of a file the client does not hold changes nothing but its seq: an older swap after it is dropped.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {}
+          },
+          {
+            "frame": "40012000ffff2500000100000002000000021a7a6c6766782d376530623835613433653634356365622e6c767a",
+            "via": "datagram"
+          },
+          {
+            "frame": "40012000ffff9000000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ab6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b4473847000000434f4e5401000000434f4e54210000000000000026000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad55148cb2c2a2e0171b301d63f0c6f",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {},
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-two-files",
+      "description": "Each file has its own seq: the beacon's seq 1 is worn after the flag's seq 4.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {}
+          },
+          {
+            "frame": "40012000ffff9000000100000004000000011a7a6c6766782d376530623835613433653634356365622e6c767ab6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b4473847000000434f4e5401000000434f4e54210000000000000026000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad55148cb2c2a2e0171b301d63f0c6f",
+            "via": "sized"
+          },
+          {
+            "frame": "40012000ffffce00000100000001000000011a7a6c6766782d393936303230323931623338656461342e6c767a5241ca0f42089492bf71a1160bd325e0bea797d35577f93f2f89ac19c22e4dee85000000434f4e5402000000434f4e5417000000000000001f000000626561636f6e2e706e670078dacbcc2b4bcd2b494d51484a4d4ccecf5328c84c2e292d4a05006c1e0902434f4e54200000000000000028000000626561636f6e2e6f626a0078dacbcc2b4bcd2b494d51c84d2c50c84fca4a4d2e5130373030d051c8c84c4949cd0300be170af2",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738",
+            "zlgfx-996020291b38eda4.lvz": "5241ca0f42089492bf71a1160bd325e0bea797d35577f93f2f89ac19c22e4dee"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-new-stay",
+      "description": "Each entry starts the seqs again: in the second stay seq 1 is worn, though seq 3 was applied in the first.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {}
+          },
+          {
+            "frame": "40012000ffff9000000100000003000000011a7a6c6766782d376530623835613433653634356365622e6c767ab6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b4473847000000434f4e5401000000434f4e54210000000000000026000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad55148cb2c2a2e0171b301d63f0c6f",
+            "via": "sized"
+          },
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40012000ffff9100000200000001000000011a7a6c6766782d376530623835613433653634356365622e6c767ad28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac448000000434f4e5401000000434f4e54220000000000000027000000666c61672e706e670078dacbcc2b4bcd2b494d5148cb494c5728c84c2e292d4ad551284e4dcecf4b01f1b301e2d50cc3",
+            "via": "sized"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "d28ced471569c0ccf06a836510442169eb4e86c6b00f443aa32d582869cf3ac4"
+          },
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-oversize-datagram",
+      "description": "A swap larger than the frame limit sent as a datagram does not decode and changes nothing.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {}
+          },
+          {
+            "frame": "40012000fffff502000100000001000000011a7a6c6766782d376530623835613433653634356365622e6c767aa19d694ae8872570df54c3860128c71b2914f279cb20fed24c8b0f6290a788fdac020000434f4e5401000000434f4e5480020000000000008b020000666c61672e706e670078da0180027ffd6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459adbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d986084fed08b978af4d7d196a7446a86b58009e636b611db16211b65a9aadff29c5e52d9c508c502347344d8c07ad91cbd6068afc75ff6292f062a09ca381c89e71e77b9a9ae9e30b0dbdb6f510a264ef9de781501d7b6b92ae89eb059c5ab743db67586e98fad27da0b9968bc039a1ef34c939b9b8e523a8bef89d478608c5ecf6ca358758f6d27e6cf45272937977a748fd88391db679ceda7dc7bf1f005ee879beead77994cf573341ec17b58bbf7eb34d2711c993c1d976b128b3188dc1829a2b4c342f5433ebe591a1da77e013d1b72475562d48578dca8b84bac6651c3cb901ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546be7cf46a078fed4fafd0b5e3aff144802b853f8ae459a4f0c14add3314b7cc3a6ef6cbd2161eaea7943ce8693b9824d23d1793ffb1c0fca05b600d3899b44c9779d1e0e2d9459d06523ad13e28a4093c2316baafe7aec5b25f30eba2e113599c44d7b3ef7300acf70c892d8327db8272f54434adbc61a4e130a563cb59a0d0f47dc0e9c3658a1a3ed1ec94274d8b19925c93e1abb7ddba294923ad9bde30f8cb8c555eab45d08845ae9f10d452a99bfcb06f74a50b988fe7e48dd323789b88ee34a64a107f0cb32536e5bce6c98c393db21cca7f4ea187ba8c4dca8b51d4ea80af299791cddd3d6664f6670842812ef6053eb6501bd6282a476bbbf3ee91e750cab897fbdedfa502b2d839b6a56100887dccdc507555c282e59589e06300a62e28aea41c3",
+            "via": "datagram"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {},
+          "log": 0
+        }
+      }
+    },
+    {
+      "id": "level-files-other-message",
+      "description": "A frame that is not a LEVEL_FILE changes nothing.",
+      "section": "level_file-s2c-0x20",
+      "op": "level_files",
+      "input": {
+        "granted": true,
+        "steps": [
+          {
+            "enter": {
+              "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+            }
+          },
+          {
+            "frame": "40011f00ffff0a00000102000500032a0001",
+            "via": "datagram"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "files": {
+            "zlgfx-7e0b85a43e645ceb.lvz": "b6f31e5f2c1d95d55582acefef9f34720d47c35a3074837ea1c86cb350b44738"
+          },
+          "log": 0
+        }
+      }
+    }
+  ]
+}

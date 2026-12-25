@@ -8,7 +8,7 @@
 //! server toggles them (S2C `0x35`). A display time hides the object again after that
 //! many tenths of a second.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use oss_assets::{Image, decode_image};
 use oss_formats::{Clv1Reference, Lvz as LvzFile, ObjectLayout, ObjectSection};
@@ -33,6 +33,41 @@ const MAX_OBJECTS: usize = 65_536;
 
 /// Number of layers, `BELOW_ALL` (0) to `TOP_MOST` (7).
 pub const LAYERS: u8 = 8;
+
+/// What the server did to map objects in this arena stay (S2C `0x35` and
+/// `0x36`), by object number, whether or not a file holds that object yet.
+/// A live swap of a level file rebuilds the objects from their files, and
+/// [`Lvz::replay`] then puts the server's state back; an object a swapped
+/// file brings for the first time takes what the server already did to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ObjectLog {
+    /// The last toggle of each object.
+    toggles: BTreeMap<u16, bool>,
+    /// The changes to each object still in force, oldest first: a change
+    /// drops the older ones whose fields it sets again, so there are at most
+    /// as many as there are field combinations.
+    changes: BTreeMap<u16, Vec<ObjectChange>>,
+}
+
+impl ObjectLog {
+    /// The server showed (`true`) or hid an object.
+    pub fn toggle(&mut self, id: u16, on: bool) {
+        self.toggles.insert(id, on);
+    }
+
+    /// The server changed an object's fields.
+    pub fn change(&mut self, c: &ObjectChange) {
+        let kept = self.changes.entry(c.data.id()).or_default();
+        kept.retain(|old| old.mask & !c.mask != 0);
+        kept.push(*c);
+    }
+
+    /// A new arena stay: the server has done nothing yet.
+    pub fn clear(&mut self) {
+        self.toggles.clear();
+        self.changes.clear();
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LvzImage {
@@ -517,6 +552,20 @@ impl Lvz {
         }
     }
 
+    /// Wears the server's last word on each object it touched in this stay
+    /// ([`ObjectLog`]), as after a live swap rebuilt the arena's objects from
+    /// their files. An object the server never touched keeps its file's state.
+    pub fn replay(&mut self, log: &ObjectLog, clock: f32) {
+        for changes in log.changes.values() {
+            for c in changes {
+                self.change(c);
+            }
+        }
+        for (&id, &on) in &log.toggles {
+            self.toggle(id, on, clock);
+        }
+    }
+
     /// Shows the objects tied to an event (`mode::KILL` when you kill someone,
     /// `mode::DEATH` when you die).
     pub fn trigger(&mut self, event_mode: u8, clock: f32) {
@@ -968,6 +1017,75 @@ mod tests {
         // One frame wider than any texture can't be shown.
         let huge = Image::filled(5000, 4, [0; 4]).unwrap();
         assert!(fit_sheet(huge, 1, 1, 0).is_none());
+    }
+
+    /// After a live swap the objects are rebuilt from their files and the
+    /// server's last word on each is put back; one it never touched keeps the
+    /// file's state, and one no file held when the server touched it takes
+    /// that when a file brings it.
+    #[test]
+    fn a_rebuild_keeps_what_the_server_did_to_each_object() {
+        let mut log = ObjectLog::default();
+        let mut lvz = Lvz::default();
+        lvz.add_file("t.lvz", &lvz_bytes(), 0.0).unwrap();
+        let file_shows: Vec<u16> = lvz.shown().map(|o| o.id).collect();
+        // object 9 shown, object 7 moved, object 42 (in no file yet) shown
+        for (id, on) in [(9, true), (42, true)] {
+            lvz.toggle(id, on, 1.0);
+            log.toggle(id, on);
+        }
+        let moved = ObjectChange {
+            mask: object_change::POSITION,
+            data: ObjectData::map(7, 100, 200),
+        };
+        lvz.change(&moved);
+        log.change(&moved);
+        // a later change of the same field wins; an earlier one of another
+        // field stays
+        let mut on_top = ObjectData::map(7, 0, 0);
+        on_top.layer = layer::TOP_MOST;
+        let layered = ObjectChange {
+            mask: object_change::LAYER,
+            data: on_top,
+        };
+        log.change(&layered);
+        let moved_again = ObjectChange {
+            mask: object_change::POSITION,
+            data: ObjectData::map(7, 300, 400),
+        };
+        log.change(&moved_again);
+        assert_eq!(log.changes[&7], [layered, moved_again]);
+
+        // the swap: the old file again plus a new one holding object 42
+        let mut late = ObjectData::screen(42, 0, 0, 0, 0);
+        late.set_mode(mode::SERVER_CONTROLLED);
+        let extra = LvzFile {
+            sections: vec![Section::objects(&ObjectSection {
+                version: *b"CLV2",
+                objects: vec![late],
+                images: vec![],
+            })],
+        }
+        .to_bytes();
+        lvz.clear();
+        lvz.add_file("t.lvz", &lvz_bytes(), 5.0).unwrap();
+        lvz.add_file("extra.lvz", &extra, 5.0).unwrap();
+        lvz.replay(&log, 5.0);
+        let mut shown: Vec<u16> = lvz.shown().map(|o| o.id).collect();
+        shown.sort_unstable();
+        let mut want = file_shows.clone();
+        want.extend([9, 42]);
+        want.sort_unstable();
+        want.dedup();
+        assert_eq!(shown, want);
+        let o = lvz.objects.iter().find(|o| o.id == 7).unwrap();
+        assert_eq!((o.x, o.y, o.layer), (300, 400, layer::TOP_MOST));
+        // a new stay forgets it all
+        log.clear();
+        lvz.clear();
+        lvz.add_file("t.lvz", &lvz_bytes(), 9.0).unwrap();
+        lvz.replay(&log, 9.0);
+        assert_eq!(lvz.shown().map(|o| o.id).collect::<Vec<_>>(), file_shows);
     }
 
     #[test]

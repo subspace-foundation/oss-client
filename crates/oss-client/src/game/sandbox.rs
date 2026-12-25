@@ -30,7 +30,7 @@ use super::chat::{self, ChatContext, ChatLog, ChatPlayer, Line, Message};
 use super::flags::{Flags, Toucher};
 use super::hud::{self, RadarCache};
 use super::input::{Action, InputState, PadButton, Stroke};
-use super::lvz::{Lvz, Objects, ScreenRefs};
+use super::lvz::{Lvz, ObjectLog, Objects, ScreenRefs};
 use super::online::Online;
 use super::pack_list::PackList;
 use super::packs::{self, Packs};
@@ -148,6 +148,9 @@ pub struct Sandbox {
     /// Where each HUD part is this frame (see [`hud::Layout`]).
     pub(super) hud_layout: hud::Layout,
     pub(super) lvz: Lvz,
+    /// What the server did to map objects in this arena stay, put back after
+    /// a live swap rebuilds them ([`Sandbox::wear_level_files`]).
+    object_log: ObjectLog,
     /// Packs ready to use: downloaded from the zone or loaded with `--pack`.
     /// Their scripts run in `pack_host`.
     pub(super) packs: Vec<oss_session::pack::Pack>,
@@ -708,6 +711,7 @@ impl Sandbox {
             statbox_layout: None,
             hud_layout: hud::Layout::default(),
             lvz: Lvz::default(),
+            object_log: ObjectLog::default(),
             packs: Vec::new(),
             pack_sheets: std::collections::HashMap::new(),
             pack_sheets_changed: false,
@@ -2593,6 +2597,16 @@ impl Sandbox {
             .map(|n| std::mem::take(&mut n.files))
             .unwrap_or_default();
         for (name, data) in files {
+            // A live swap in this arena decided this file before its entry
+            // copy arrived: the swap is worn already.
+            if self
+                .net
+                .as_ref()
+                .is_some_and(|n| n.session.level_files().decided(&name))
+            {
+                log::info!("{name}: entry copy dropped, a live swap is worn");
+                continue;
+            }
             self.load_lvz(&name, &data);
         }
         if self.catching_up() {
@@ -2945,13 +2959,16 @@ impl Sandbox {
                 SessionEvent::ObjectsToggled(toggles) => {
                     for (id, on) in toggles {
                         self.lvz.toggle(id, on, self.clock);
+                        self.object_log.toggle(id, on);
                     }
                 }
                 SessionEvent::ObjectsChanged(changes) => {
                     for c in &changes {
                         self.lvz.change(c);
+                        self.object_log.change(c);
                     }
                 }
+                SessionEvent::LevelFilesChanged => self.wear_level_files(),
                 SessionEvent::GreenTaken { pid, x, y, prize } => {
                     self.world.remove_green_at(x as u16, y as u16);
                     // `Ship:PrizeShareLimit`: a teammate's green is shared with every
@@ -3633,6 +3650,7 @@ impl Sandbox {
         self.world.clear_bricks();
         self.brick_count = 0;
         self.lvz.clear();
+        self.object_log.clear();
         self.flags = Flags::new(Vec::new());
         self.flag_deadline = None;
         self.balls = Balls::default();
@@ -3856,6 +3874,32 @@ impl Sandbox {
         }
         self.pack_batch.off += 1;
         self.pack_batch.since.get_or_insert(self.clock);
+    }
+
+    /// A live swap or removal (`LEVEL_FILE`) changed the arena's level files:
+    /// the objects, images and sheet replacements are rebuilt from the
+    /// session's list, in order, and the server's last word on each object
+    /// in this stay is put back. Entry copies still waiting to load are in
+    /// that list already (the session notes each one it reports), so they
+    /// are dropped here. A swapped file is never cached: it reaches the game
+    /// only through this list, and the next entry takes the arena's files
+    /// from the zone again.
+    fn wear_level_files(&mut self) {
+        let Some(net) = self.net.as_mut() else { return };
+        net.files.clear();
+        let files: Vec<(String, Vec<u8>)> = net
+            .session
+            .level_files()
+            .files()
+            .iter()
+            .map(|f| (f.name.clone(), f.data.clone()))
+            .collect();
+        log::info!("live swap: wearing {} level file(s) again", files.len());
+        self.lvz.clear();
+        for (name, data) in &files {
+            self.load_lvz(name, data);
+        }
+        self.lvz.replay(&self.object_log, self.clock);
     }
 
     pub fn load_lvz(&mut self, name: &str, data: &[u8]) {
@@ -6511,5 +6555,272 @@ mod hidden_tests {
         }
         assert_ne!(s.ship_roll(me), 0, "your ship rolls");
         assert_eq!(s.ship_roll(8), 0, "another ship stays level");
+    }
+}
+
+/// A live swap (`LEVEL_FILE`) through a real session: the zone grants
+/// `level_file_swap`, the player enters, the server shows an object no file
+/// holds yet, then swaps in a graphics file that brings it, then removes the
+/// file.
+#[cfg(test)]
+mod level_file_swap_tests {
+    use oss_formats::{Lvz as LvzFile, ObjectSection, Section};
+    use oss_proto::ObjectData;
+    use oss_proto::common::ObjectToggle;
+    use oss_proto::ext::{
+        self, Capabilities, CapsAck, Frame, LevelFile, LevelFileAction, Message, Via,
+    };
+    use oss_proto::objects::mode;
+    use oss_proto::s2c::{
+        EnteringArena, LoginResponse, MapFile, MapFilename, PlayerId, ToggleObjects,
+    };
+    use oss_proto::{C2SPacket, FixedStr, Packet, checksum};
+
+    use super::Sandbox;
+    use crate::game::input::InputState;
+
+    const NAME: &str = "zlgfx-0123456789abcdef.lvz";
+
+    /// A zone that logs the player in and answers the extension handshake,
+    /// granting `level_file_swap` only when `grant` is set.
+    struct Zone {
+        server: oss_net::Server<u8>,
+        grant: bool,
+    }
+
+    impl Zone {
+        fn new(grant: bool) -> Self {
+            let mut server = oss_net::Server::new(oss_net::Config::server());
+            server.add_acceptor(Box::new(oss_net::VieAcceptor::default()));
+            Zone { server, grant }
+        }
+
+        fn send(&mut self, packet: &impl Packet) {
+            let mut out = Vec::new();
+            packet.encode(&mut out);
+            self.server.send(&0, &out, true);
+        }
+
+        fn send_frame(&mut self, m: LevelFile) {
+            let f = Frame::control(Message::LevelFile(m))
+                .encode(Via::DATAGRAM)
+                .unwrap();
+            self.server.send(&0, &f, true);
+        }
+
+        fn handle(&mut self, pkt: &[u8]) {
+            if pkt.first() == Some(&ext::TYPE) {
+                if let Ok(Frame {
+                    message: Message::Caps(_),
+                    ..
+                }) = Frame::decode(pkt, Via::DATAGRAM)
+                {
+                    let ack = Frame::control(Message::CapsAck(CapsAck {
+                        ext_protocol: ext::PROTO,
+                        caps: Capabilities {
+                            level_file_swap: self.grant,
+                            ..Capabilities::default()
+                        },
+                        packs: Vec::new(),
+                    }))
+                    .encode(Via::DATAGRAM)
+                    .unwrap();
+                    self.server.send(&0, &ack, true);
+                }
+                return;
+            }
+            if let Ok(C2SPacket::Login(_) | C2SPacket::ContLogin(_)) = C2SPacket::decode(pkt) {
+                self.send(&LoginResponse {
+                    code: 0,
+                    server_version: 134,
+                    ..Default::default()
+                });
+            }
+        }
+    }
+
+    fn pump(s: &mut Sandbox, zone: &mut Zone, now: &mut u64, ms: u64) {
+        let session = &mut s.net.as_mut().unwrap().session;
+        let end = *now + ms;
+        while *now < end {
+            *now += 10;
+            session.tick(*now);
+            session.flush(*now);
+            zone.server.tick(*now);
+            while let Some(d) = session.poll_transmit() {
+                zone.server.handle_datagram(*now, 0, &d);
+            }
+            while let Some((_, e)) = zone.server.poll_event() {
+                if let oss_net::Event::Packet(p) = e {
+                    zone.handle(&p);
+                }
+            }
+            while let Some((_, d)) = zone.server.poll_transmit() {
+                session.handle_datagram(*now, &d);
+            }
+        }
+    }
+
+    /// A graphics file holding one server-controlled screen object, 42.
+    fn graphics_file() -> Vec<u8> {
+        let mut obj = ObjectData::screen(42, 0, 0, 0, 0);
+        obj.set_mode(mode::SERVER_CONTROLLED);
+        LvzFile {
+            sections: vec![Section::objects(&ObjectSection {
+                version: *b"CLV2",
+                objects: vec![obj],
+                images: vec![],
+            })],
+        }
+        .to_bytes()
+    }
+
+    fn swap(seq: u32, file: Vec<u8>) -> LevelFile {
+        LevelFile {
+            version: 0,
+            stay: 1,
+            seq,
+            name: NAME.into(),
+            action: LevelFileAction::Swap {
+                sha256: oss_session::level_files::sha256(&file),
+                file,
+            },
+        }
+    }
+
+    fn remove(seq: u32) -> LevelFile {
+        LevelFile {
+            version: 0,
+            stay: 1,
+            seq,
+            name: NAME.into(),
+            action: LevelFileAction::Remove,
+        }
+    }
+
+    /// Logged in to `zone` and entered its arena, the server having shown
+    /// object 42 before any file holds it.
+    fn entered(zone: &mut Zone, now: &mut u64) -> (Sandbox, InputState) {
+        let mut s = Sandbox::for_test();
+        let cfg = oss_session::SessionConfig {
+            name: "tester".into(),
+            ..Default::default()
+        };
+        s.net = Some(crate::game::online::Online::detached(
+            oss_session::Session::new(cfg, 0, 1),
+        ));
+        pump(&mut s, zone, now, 2_000);
+        zone.send(&PlayerId {
+            pid: 3,
+            arena: None,
+        });
+        zone.send(&EnteringArena {});
+        zone.send(&ToggleObjects {
+            toggles: vec![ObjectToggle::new(42, true)],
+        });
+        pump(&mut s, zone, now, 500);
+        let mut input = InputState::default();
+        s.update(&mut input);
+        assert!(s.lvz.objects.is_empty(), "no level file yet");
+        (s, input)
+    }
+
+    fn shown(s: &Sandbox) -> Vec<u16> {
+        s.lvz.shown().map(|o| o.id).collect()
+    }
+
+    #[test]
+    fn a_swap_is_worn_with_the_servers_object_state_and_a_removal_takes_it_away() {
+        let mut zone = Zone::new(true);
+        let mut now = 0;
+        let (mut s, mut input) = entered(&mut zone, &mut now);
+        assert!(s.net.as_ref().unwrap().session.level_file_swap());
+        assert!(oss_session::level_files::level_ok(&graphics_file()));
+
+        zone.send_frame(swap(1, graphics_file()));
+        pump(&mut s, &mut zone, &mut now, 500);
+        s.update(&mut input);
+        assert_eq!(s.lvz.objects.len(), 1, "the swapped file is worn");
+        assert_eq!(
+            shown(&s),
+            [42],
+            "the object the server showed before any file held it is shown"
+        );
+        // the zone's entry copy of the same file reaches the game afterwards,
+        // as a download that ends late does: the swap stays worn
+        s.net
+            .as_mut()
+            .unwrap()
+            .files
+            .push((NAME.into(), graphics_file()));
+        s.update(&mut input);
+        assert_eq!(s.lvz.objects.len(), 1, "the entry copy is not added");
+
+        // a file that fails the level file check is refused: the worn file
+        // stays
+        zone.send_frame(swap(2, b"not a level file".to_vec()));
+        pump(&mut s, &mut zone, &mut now, 500);
+        s.update(&mut input);
+        assert_eq!(shown(&s), [42]);
+        assert_eq!(s.net.as_ref().unwrap().session.level_files().refused(), 1);
+
+        zone.send_frame(remove(3));
+        pump(&mut s, &mut zone, &mut now, 500);
+        s.update(&mut input);
+        assert!(s.lvz.objects.is_empty(), "the removal takes the file away");
+    }
+
+    /// An entry level file still waiting to load when a swap lands is loaded
+    /// once, by the rebuild, not again from the waiting queue.
+    #[test]
+    fn an_entry_file_waiting_when_a_swap_lands_is_loaded_once() {
+        let mut zone = Zone::new(true);
+        let mut now = 0;
+        let (mut s, mut input) = entered(&mut zone, &mut now);
+        let other = LvzFile {
+            sections: vec![Section::objects(&ObjectSection {
+                version: *b"CLV2",
+                objects: vec![ObjectData::map(7, 100, 100)],
+                images: vec![],
+            })],
+        }
+        .to_bytes();
+        let entry = |name: &str, sum: u32| MapFile {
+            name: FixedStr::new(name.as_bytes()),
+            checksum: sum,
+            size: 1,
+        };
+        zone.send(&MapFilename::Files(vec![
+            entry("arena.lvl", 1),
+            entry("other.lvz", checksum::crc32(&other)),
+        ]));
+        pump(&mut s, &mut zone, &mut now, 500);
+        // the entry copy is accepted, and the swap lands before the game
+        // has loaded it
+        assert!(
+            s.net
+                .as_mut()
+                .unwrap()
+                .session
+                .use_cached_file("other.lvz", &other)
+        );
+        zone.send_frame(swap(1, graphics_file()));
+        pump(&mut s, &mut zone, &mut now, 500);
+        s.update(&mut input);
+        let mut ids: Vec<u16> = s.lvz.objects.iter().map(|o| o.id).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, [7, 42], "each file loaded once");
+    }
+
+    #[test]
+    fn without_the_grant_a_swap_is_ignored() {
+        let mut zone = Zone::new(false);
+        let mut now = 0;
+        let (mut s, mut input) = entered(&mut zone, &mut now);
+        assert!(!s.net.as_ref().unwrap().session.level_file_swap());
+        zone.send_frame(swap(1, graphics_file()));
+        pump(&mut s, &mut zone, &mut now, 500);
+        s.update(&mut input);
+        assert!(s.lvz.objects.is_empty());
     }
 }

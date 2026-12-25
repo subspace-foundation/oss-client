@@ -1,0 +1,428 @@
+//! The arena's level files and their live swaps (`LEVEL_FILE`, the spec's
+//! `extension-packet` page, since 0.19.0).
+//!
+//! [`LevelFiles`] keeps the level files of the arena the player is in, in
+//! the order they came: the ones listed on entry, then any a swap added. A
+//! zone that granted `level_file_swap` may rebuild or remove one of them
+//! while the player stays; [`LevelFiles::apply`] decides what a frame does,
+//! as the page's "What a client does" says, and the front end wears the new
+//! list when it says [`Applied::Changed`].
+//!
+//! A stay is counted as the zone counts it: by the core `0x02` (entering
+//! arena) packets received in the session. A frame for another stay, one
+//! that arrives between a new arena's player id and its `0x02`, and one
+//! whose `seq` is not above the file's kept `seq` change nothing.
+//!
+//! [`level_ok`] is the zone link's level file check (the `zone-link` page,
+//! "Files"), which a swapped file must pass. oss-pack runs the same check on
+//! a bundle's arena files.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use flate2::{Decompress, FlushDecompress, Status};
+use oss_proto::ext::{LevelFile, LevelFileAction};
+use sha2::{Digest, Sha256};
+
+/// One of the arena's level files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldFile {
+    /// The name the zone gave it.
+    pub name: String,
+    /// The SHA-256 of `data`.
+    pub sha256: [u8; 32],
+    /// The file.
+    pub data: Vec<u8>,
+}
+
+/// What a `LEVEL_FILE` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Applied {
+    /// Nothing: another stay, an older `seq`, the file already held, or the
+    /// removal of a file not held.
+    Unchanged,
+    /// The swapped file failed a check and was not worn; `reason` says which.
+    /// The file's `seq` is not kept.
+    Refused {
+        /// The file's name.
+        name: String,
+        /// What was wrong with it.
+        reason: &'static str,
+    },
+    /// The arena's level files changed: wear [`LevelFiles::files`].
+    Changed,
+}
+
+/// The arena's level files and what live swaps have done to them.
+#[derive(Debug, Clone, Default)]
+pub struct LevelFiles {
+    /// Core `0x02` packets received in the session.
+    stay: u32,
+    /// Between an arena's `0x02` and the next arena's player id.
+    in_stay: bool,
+    /// The greatest `seq` applied for each file in this stay.
+    seqs: BTreeMap<String, u32>,
+    /// The arena's level files, in the order they came.
+    files: Vec<HeldFile>,
+    /// Files a swap or removal has decided in this arena: a copy of one
+    /// that the entry download brings afterwards is not used.
+    decided: BTreeSet<String>,
+    /// Swaps refused since the session began.
+    refused: u32,
+}
+
+impl LevelFiles {
+    /// No arena yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A new arena's player id: the old arena's files are gone, and no frame
+    /// applies until this arena's `0x02`.
+    pub fn leave(&mut self) {
+        self.in_stay = false;
+        self.files.clear();
+        self.decided.clear();
+        self.seqs.clear();
+    }
+
+    /// The core `0x02` (entering arena) packet: the next stay begins, with
+    /// no `seq` kept.
+    pub fn entered(&mut self) {
+        self.stay = self.stay.wrapping_add(1);
+        self.in_stay = true;
+        self.seqs.clear();
+    }
+
+    /// One of the arena's listed level files arrived, cached or downloaded.
+    /// Returns `false`, keeping nothing, when a swap or removal in this arena
+    /// has already decided that file: the swap wins.
+    pub fn entry_file(&mut self, name: &str, data: &[u8]) -> bool {
+        self.entry_file_hashed(name, sha256(data), data.to_vec())
+    }
+
+    /// As [`LevelFiles::entry_file`], with the file's SHA-256 given.
+    pub fn entry_file_hashed(&mut self, name: &str, sha256: [u8; 32], data: Vec<u8>) -> bool {
+        if self.decided.contains(name) {
+            return false;
+        }
+        let file = HeldFile {
+            name: name.to_owned(),
+            sha256,
+            data,
+        };
+        match self.files.iter_mut().find(|f| f.name == name) {
+            Some(f) => *f = file,
+            None => self.files.push(file),
+        }
+        true
+    }
+
+    /// Whether a swap or removal in this arena decided the file `name`.
+    pub fn decided(&self, name: &str) -> bool {
+        self.decided.contains(name)
+    }
+
+    /// Applies a decoded `LEVEL_FILE`. Only call it when the zone granted
+    /// `level_file_swap`: without the grant every frame is ignored.
+    pub fn apply(&mut self, m: &LevelFile) -> Applied {
+        if !self.in_stay || m.stay != self.stay {
+            return Applied::Unchanged;
+        }
+        if self.seqs.get(&m.name).is_some_and(|&kept| m.seq <= kept) {
+            return Applied::Unchanged;
+        }
+        let held = self.files.iter().position(|f| f.name == m.name);
+        match &m.action {
+            LevelFileAction::Swap { sha256: want, file } => {
+                if held.is_some_and(|i| self.files[i].sha256 == *want) {
+                    self.seqs.insert(m.name.clone(), m.seq);
+                    return Applied::Unchanged;
+                }
+                let reason = if sha256(file) != *want {
+                    Some("its SHA-256 is not the one the zone sent")
+                } else if !level_ok(file) {
+                    Some("it fails the level file check")
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    self.refused = self.refused.saturating_add(1);
+                    return Applied::Refused {
+                        name: m.name.clone(),
+                        reason,
+                    };
+                }
+                self.seqs.insert(m.name.clone(), m.seq);
+                self.decided.insert(m.name.clone());
+                let new = HeldFile {
+                    name: m.name.clone(),
+                    sha256: *want,
+                    data: file.clone(),
+                };
+                match held {
+                    Some(i) => self.files[i] = new,
+                    None => self.files.push(new),
+                }
+                Applied::Changed
+            }
+            LevelFileAction::Remove => {
+                self.seqs.insert(m.name.clone(), m.seq);
+                self.decided.insert(m.name.clone());
+                match held {
+                    Some(i) => {
+                        self.files.remove(i);
+                        Applied::Changed
+                    }
+                    None => Applied::Unchanged,
+                }
+            }
+        }
+    }
+
+    /// The arena's level files, in the order to load them.
+    pub fn files(&self) -> &[HeldFile] {
+        &self.files
+    }
+
+    /// Swaps refused since the session began.
+    pub fn refused(&self) -> u32 {
+        self.refused
+    }
+
+    /// The current stay: core `0x02` packets received in the session.
+    pub fn stay(&self) -> u32 {
+        self.stay
+    }
+}
+
+/// The SHA-256 of `data`, as a `LEVEL_FILE` swap carries it.
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    Sha256::digest(data).into()
+}
+
+/// The most all of a level file's sections may unpack to: 16 MiB.
+const LEVEL_UNPACKED_MAX: u64 = 16 * 1024 * 1024;
+
+fn u32_at(data: &[u8], at: usize) -> Option<u32> {
+    let b = data.get(at..at.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+/// One level file section from its headers: its unpacked length and its
+/// packed bytes.
+struct Section<'a> {
+    unpacked: u32,
+    packed: &'a [u8],
+}
+
+/// Whether `data` passes the zone link's level file check: rules 1 to 5 from
+/// the headers alone, then each section unpacked, never past its own length.
+pub fn level_ok(data: &[u8]) -> bool {
+    level_sections(data).is_some_and(|sections| {
+        sections
+            .iter()
+            .all(|s| zlib_exact(s.packed, u64::from(s.unpacked)))
+    })
+}
+
+/// The sections of a level file whose headers pass rules 1 to 5.
+fn level_sections(data: &[u8]) -> Option<Vec<Section<'_>>> {
+    if !data.starts_with(b"CONT") {
+        return None;
+    }
+    let count = u32_at(data, 4)?;
+    if !(1..=1024).contains(&count) {
+        return None;
+    }
+    let mut at = 8usize;
+    let mut total = 0u64;
+    let mut out = Vec::new();
+    for _ in 0..count {
+        if data.get(at..at.checked_add(4)?)? != b"CONT" {
+            return None;
+        }
+        let unpacked = u32_at(data, at + 4)?;
+        let packed_len = u32_at(data, at + 12)? as usize;
+        let name_at = at + 16;
+        let rest = data.get(name_at..)?;
+        let nul = rest.iter().take(256).position(|&b| b == 0)?;
+        let name = &rest[..nul];
+        if name
+            .iter()
+            .any(|&b| b < 0x20 || b == b'/' || b == b'\\' || b == b':')
+            || name == b"."
+            || name == b".."
+        {
+            return None;
+        }
+        let body_at = name_at + nul + 1;
+        let packed = data.get(body_at..body_at.checked_add(packed_len)?)?;
+        total += u64::from(unpacked);
+        if total > LEVEL_UNPACKED_MAX {
+            return None;
+        }
+        out.push(Section { unpacked, packed });
+        at = body_at + packed_len;
+    }
+    (at == data.len()).then_some(out)
+}
+
+/// Whether `packed` is one complete zlib stream, all of it, that unpacks to
+/// exactly `want` bytes. Unpacking stops as soon as it gives more.
+fn zlib_exact(packed: &[u8], want: u64) -> bool {
+    let mut d = Decompress::new(true);
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        let (inn, out) = (d.total_in(), d.total_out());
+        let Some(input) = usize::try_from(inn).ok().and_then(|i| packed.get(i..)) else {
+            return false;
+        };
+        // never more than one byte past `want`, so unpacking stops as soon
+        // as the stream gives more than its length
+        let room = (want + 1).saturating_sub(out).min(buf.len() as u64) as usize;
+        let status = match d.decompress(input, &mut buf[..room], FlushDecompress::None) {
+            Ok(s) => s,
+            Err(_) => return false,
+        };
+        if d.total_out() > want {
+            return false;
+        }
+        match status {
+            Status::StreamEnd => {
+                return d.total_out() == want && d.total_in() == packed.len() as u64;
+            }
+            _ if d.total_in() == inn && d.total_out() == out => return false,
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    const NAME: &str = "zlgfx-0123456789abcdef.lvz";
+
+    /// A level file with one invented section that passes the check.
+    fn level(art: &[u8]) -> Vec<u8> {
+        let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        e.write_all(art).unwrap();
+        let packed = e.finish().unwrap();
+        let mut out = b"CONT".to_vec();
+        out.extend(1u32.to_le_bytes());
+        out.extend(b"CONT");
+        out.extend((art.len() as u32).to_le_bytes());
+        out.extend(0u32.to_le_bytes());
+        out.extend((packed.len() as u32).to_le_bytes());
+        out.extend(b"a.bm2\0");
+        out.extend(packed);
+        out
+    }
+
+    fn swap(stay: u32, seq: u32, file: &[u8]) -> LevelFile {
+        LevelFile {
+            version: 0,
+            stay,
+            seq,
+            name: NAME.into(),
+            action: LevelFileAction::Swap {
+                sha256: sha256(file),
+                file: file.to_vec(),
+            },
+        }
+    }
+
+    fn remove(stay: u32, seq: u32) -> LevelFile {
+        LevelFile {
+            version: 0,
+            stay,
+            seq,
+            name: NAME.into(),
+            action: LevelFileAction::Remove,
+        }
+    }
+
+    #[test]
+    fn the_check_takes_a_good_level_file_only() {
+        let good = level(b"invented art");
+        assert!(level_ok(&good));
+        let mut trailing = good.clone();
+        trailing.push(0);
+        assert!(!level_ok(&trailing));
+        assert!(!level_ok(b"CONT"));
+    }
+
+    #[test]
+    fn a_frame_between_a_new_arenas_id_and_its_entry_changes_nothing() {
+        let mut lf = LevelFiles::new();
+        lf.entered();
+        // the new arena's player id: the old stay is over and the new one
+        // not begun, so a late frame of the old stay is not applied to the
+        // new arena's files
+        lf.leave();
+        assert_eq!(lf.apply(&swap(1, 1, &level(b"old"))), Applied::Unchanged);
+        assert!(lf.files().is_empty());
+        lf.entered();
+        assert_eq!(lf.apply(&swap(1, 1, &level(b"old"))), Applied::Unchanged);
+        assert_eq!(lf.apply(&swap(2, 1, &level(b"new"))), Applied::Changed);
+        assert_eq!(lf.files().len(), 1);
+    }
+
+    #[test]
+    fn a_swap_wins_over_the_entry_download_that_ends_after_it() {
+        let mut lf = LevelFiles::new();
+        lf.leave();
+        assert!(lf.entry_file("other.lvz", &level(b"other")));
+        lf.entered();
+        let swapped = level(b"swapped");
+        assert_eq!(lf.apply(&swap(1, 1, &swapped)), Applied::Changed);
+        assert!(lf.decided(NAME));
+        // the download of the zone's entry copy finishes afterwards
+        assert!(!lf.entry_file(NAME, &level(b"entry copy")));
+        let names: Vec<_> = lf.files().iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["other.lvz", NAME]);
+        assert_eq!(lf.files()[1].data, swapped);
+        // the next arena takes its files from the zone again
+        lf.leave();
+        assert!(!lf.decided(NAME));
+        assert!(lf.entry_file(NAME, &level(b"entry copy")));
+    }
+
+    #[test]
+    fn a_removal_wins_over_the_entry_download_too() {
+        let mut lf = LevelFiles::new();
+        lf.leave();
+        lf.entered();
+        assert_eq!(lf.apply(&remove(1, 1)), Applied::Unchanged);
+        assert!(!lf.entry_file(NAME, &level(b"entry copy")));
+        assert!(lf.files().is_empty());
+    }
+
+    #[test]
+    fn a_swap_keeps_the_files_order_and_a_refusal_says_why() {
+        let mut lf = LevelFiles::new();
+        lf.leave();
+        lf.entry_file(NAME, &level(b"first"));
+        lf.entry_file("after.lvz", &level(b"after"));
+        lf.entered();
+        assert_eq!(lf.apply(&swap(1, 1, &level(b"rebuilt"))), Applied::Changed);
+        let names: Vec<_> = lf.files().iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, [NAME, "after.lvz"], "replaced in place");
+        let mut bad = swap(1, 2, &level(b"next"));
+        if let LevelFileAction::Swap { file, .. } = &mut bad.action {
+            file.push(0);
+        }
+        assert!(matches!(
+            lf.apply(&bad),
+            Applied::Refused { reason, .. } if reason.contains("SHA-256")
+        ));
+        let not_level = b"not a level file".to_vec();
+        assert!(matches!(
+            lf.apply(&swap(1, 2, &not_level)),
+            Applied::Refused { reason, .. } if reason.contains("level file check")
+        ));
+        assert_eq!(lf.refused(), 2);
+        assert_eq!(lf.files()[0].data, level(b"rebuilt"));
+    }
+}
