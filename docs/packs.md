@@ -628,6 +628,48 @@ end
   what you draw.
 - **A pack that stops** gives back every slot it took and removes its panels.
 
+### From the manifest
+
+A pack can ask for slots and add panels in `manifest.toml` too, so a pack of
+art and a manifest, with no script, can move the radar or add a panel
+(pack-format "HUD slots and panels"):
+
+```toml
+[[hud_slot]]
+name = "radar"
+place = { anchor = "tl", dx = 4, dy = 40 }
+size = { side = 120 }
+
+[[hud_slot]]
+name = "items"
+row = true
+
+[[hud_panel]]
+name = "score"
+w = 160
+h = 24
+place = { anchor = "tc", dy = 32 }
+frame = "box"
+```
+
+- **Each `[[hud_slot]]` is an `oss.hud_take(name, how)`** with the same
+  fields, and each `[[hud_panel]]` an `oss.hud_panel(name, spec)`. The
+  client makes them when the pack starts, slots first, in the manifest's
+  order, and before your script runs. Your `on_load` finds them made, and
+  can read, change or release them. A reload makes them again, from the new
+  manifest, before the new version runs.
+- **They rank as your pack does**, whatever its `api_version`, with or
+  without a script.
+- **A bad entry is skipped; the others still apply.** The pack stays valid.
+  The client writes each skipped entry to the Packs menu's Console page,
+  and `oss-pack validate` and `oss-pack pack` print it as a warning, with
+  what does apply:
+
+  ```text
+    HUD slots: radar
+    warning: hud_slot.2.name: hud_slot 2 name "minimap" is not a HUD slot. [hud_slot_unknown] The pack stays valid; the client skips this entry.
+  ```
+
 ## Sound and music (API 2)
 
 An API 2 pack can shape its sounds and play music. The player's levels always come

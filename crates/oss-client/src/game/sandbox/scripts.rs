@@ -798,6 +798,17 @@ impl Sandbox {
 
     /// Feeds the packs this frame's state, then runs their ticks and timers.
     pub(super) fn tick_packs(&mut self, dt: f32) {
+        // What the zone requires ranks first on the HUD slot board, for a
+        // pack with no script too (#606), so this comes before the early
+        // return.
+        let required = self
+            .pack_list
+            .rows
+            .iter()
+            .filter(|r| r.required)
+            .map(|r| r.pack_id.clone())
+            .collect();
+        self.pack_host.set_required(required);
         if !self.pack_host.any() {
             return;
         }
@@ -852,14 +863,6 @@ impl Sandbox {
         }
         self.pack_host.set_chat_open(!self.chat.input.is_empty());
         let arena = self.pack_arena_name();
-        let required = self
-            .pack_list
-            .rows
-            .iter()
-            .filter(|r| r.required)
-            .map(|r| r.pack_id.clone())
-            .collect();
-        self.pack_host.set_required(required);
         let out = self.pack_host.tick(
             dt as f64,
             me,
@@ -2492,5 +2495,64 @@ function on_draw_hud(ui) ui.list('l', 10, 40, 180, 100, rows) end",
             [(me, true), (enemy, true)],
             "X-radar shows it"
         );
+    }
+
+    /// A pack the zone requires ranks first on the HUD slot board even when
+    /// no pack runs a script (#606): of two packs of art that both move the
+    /// radar, the required one has it, though it started second.
+    #[test]
+    fn a_required_pack_with_no_script_outranks_an_earlier_one() {
+        use crate::game::pack_list::{Row, Source, State};
+        use oss_sandbox::hud_slots::{Classic, Rect, Seen, Slot};
+
+        let art = |id: &str, anchor: &str| {
+            let dir =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/voice-menu");
+            let mut pack = oss_session::pack::load_local(&dir).expect("a pack to start from");
+            let text = format!(
+                "pack_id = \"{id}\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"{id}\"\n\
+                 description = \"Art.\"\n[[hud_slot]]\nname = \"radar\"\nplace = {{ anchor = \"{anchor}\" }}\n"
+            );
+            pack.manifest = oss_session::pack::validate_manifest(&text, 2, u8::MAX).unwrap();
+            pack.entry = None;
+            pack.files.clear();
+            pack
+        };
+        let row = |id: &str, pack_idx: u16, required: bool| Row {
+            pack_id: id.into(),
+            version: "1.0.0".into(),
+            name: id.into(),
+            authors: String::new(),
+            size: 0,
+            required,
+            pack_idx,
+            source: Source::Downloaded,
+            state: State::On,
+            muted: false,
+            letter_off: false,
+            cosmetic: false,
+            has_script: false,
+            signed: false,
+        };
+
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let mut classic = Classic {
+            screen: (640, 480),
+            ..Classic::default()
+        };
+        classic.rects[Slot::Radar as usize] = Rect::new(526, 366, 114, 114);
+        s.pack_host
+            .hud_board()
+            .set_view(classic, &Default::default());
+        s.pack_list.rows = vec![row("test.first", 1, false), row("test.zone", 2, true)];
+        s.pack_host
+            .start(&art("test.first", "tl"), 1, Default::default());
+        s.pack_host
+            .start(&art("test.zone", "bl"), 2, Default::default());
+        assert!(!s.pack_host.any(), "no script runs");
+        s.tick_packs(1.0 / 60.0);
+        let board = s.pack_host.hud_board();
+        assert_eq!(board.slot("test.zone", "radar").unwrap().by, Seen::You);
+        assert_eq!(board.slot("test.first", "radar").unwrap().by, Seen::Pack);
     }
 }

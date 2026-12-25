@@ -1,0 +1,2467 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "pack-format",
+  "spec_version": "0.13.0",
+  "description": "Reading [[hud_slot]] and [[hud_panel]]: the entries that apply, and the message for each that is skipped.",
+  "cases": [
+    {
+      "id": "slots-and-panels",
+      "description": "The manifest example: the radar moved and resized, the items turned into a row, and a boxed score panel.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "name": "radar",
+            "place": {
+              "anchor": "tl",
+              "dx": 4,
+              "dy": 40
+            },
+            "size": {
+              "side": 120
+            }
+          },
+          {
+            "name": "items",
+            "row": true
+          }
+        ],
+        "hud_panel": [
+          {
+            "name": "score",
+            "w": 160,
+            "h": 24,
+            "place": {
+              "anchor": "tc",
+              "dy": 32
+            },
+            "frame": "box"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [
+            {
+              "name": "radar",
+              "draw": "classic",
+              "place": {
+                "anchor": "tl",
+                "dx": 4,
+                "dy": 40
+              },
+              "size": {
+                "side": 120
+              },
+              "row": false
+            },
+            {
+              "name": "items",
+              "draw": "classic",
+              "place": null,
+              "size": {},
+              "row": true
+            }
+          ],
+          "panels": [
+            {
+              "name": "score",
+              "w": 160,
+              "h": 24,
+              "min_w": 160,
+              "min_h": 24,
+              "max_w": 160,
+              "max_h": 24,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 32
+              },
+              "frame": "box"
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "none",
+      "description": "A manifest with neither table gives nothing and no problem.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": null,
+        "hud_panel": null
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "defaults",
+      "description": "Only the required fields: draw classic, no place, no size, no row; a panel's range defaults to its size and its frame to none.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "name": "chat"
+          }
+        ],
+        "hud_panel": [
+          {
+            "name": "flags",
+            "w": 64,
+            "h": 16,
+            "place": {
+              "anchor": "br"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [
+            {
+              "name": "chat",
+              "draw": "classic",
+              "place": null,
+              "size": {},
+              "row": false
+            }
+          ],
+          "panels": [
+            {
+              "name": "flags",
+              "w": 64,
+              "h": 16,
+              "min_w": 64,
+              "min_h": 16,
+              "max_w": 64,
+              "max_h": 16,
+              "place": {
+                "anchor": "br",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            }
+          ],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "size-fields-of-the-slot",
+      "description": "size keeps only the fields the slot has, as given: a value outside the range is kept within it by the client, not refused here.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "name": "energy_bar",
+            "size": {
+              "half": 999,
+              "side": 80
+            }
+          },
+          {
+            "name": "chat",
+            "size": {
+              "lines": 4,
+              "width": 10,
+              "half": 100
+            }
+          },
+          {
+            "name": "status",
+            "size": {
+              "half": 100
+            }
+          }
+        ],
+        "hud_panel": null
+      },
+      "expect": {
+        "ok": {
+          "slots": [
+            {
+              "name": "energy_bar",
+              "draw": "classic",
+              "place": null,
+              "size": {
+                "half": 999
+              },
+              "row": false
+            },
+            {
+              "name": "chat",
+              "draw": "classic",
+              "place": null,
+              "size": {
+                "lines": 4,
+                "width": 10
+              },
+              "row": false
+            },
+            {
+              "name": "status",
+              "draw": "classic",
+              "place": null,
+              "size": {},
+              "row": false
+            }
+          ],
+          "panels": [],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "row-ignored-elsewhere",
+      "description": "row is ignored on a slot other than items or weapons.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "name": "radar",
+            "row": true
+          },
+          {
+            "name": "weapons",
+            "row": true
+          }
+        ],
+        "hud_panel": null
+      },
+      "expect": {
+        "ok": {
+          "slots": [
+            {
+              "name": "radar",
+              "draw": "classic",
+              "place": null,
+              "size": {},
+              "row": false
+            },
+            {
+              "name": "weapons",
+              "draw": "classic",
+              "place": null,
+              "size": {},
+              "row": true
+            }
+          ],
+          "panels": [],
+          "problems": []
+        }
+      }
+    },
+    {
+      "id": "bad-entry-skipped",
+      "description": "Each entry is checked on its own: a bad one is skipped and the others apply.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "name": "radar",
+            "draw": "mine"
+          },
+          {
+            "name": "chat",
+            "draw": "hidden"
+          }
+        ],
+        "hud_panel": [
+          {
+            "name": "score",
+            "w": 5000,
+            "h": 24,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "clock",
+            "w": 48,
+            "h": 16,
+            "place": {
+              "anchor": "tr"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [
+            {
+              "name": "chat",
+              "draw": "hidden",
+              "place": null,
+              "size": {},
+              "row": false
+            }
+          ],
+          "panels": [
+            {
+              "name": "clock",
+              "w": 48,
+              "h": 16,
+              "min_w": 48,
+              "min_h": 16,
+              "max_w": 48,
+              "max_h": 16,
+              "place": {
+                "anchor": "tr",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            }
+          ],
+          "problems": [
+            {
+              "code": "hud_slot_value",
+              "where": "hud_slot.1.draw",
+              "message": "hud_slot 1 draw is not valid."
+            },
+            {
+              "code": "hud_panel_value",
+              "where": "hud_panel.1.w",
+              "message": "hud_panel 1 w is not valid."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "unknown-slot",
+      "description": "A name not in the slot table is hud_slot_unknown, a panel's name included.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "name": "minimap"
+          },
+          {
+            "name": "example.ctf:score"
+          }
+        ],
+        "hud_panel": null
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [],
+          "problems": [
+            {
+              "code": "hud_slot_unknown",
+              "where": "hud_slot.1.name",
+              "message": "hud_slot 1 name \"minimap\" is not a HUD slot."
+            },
+            {
+              "code": "hud_slot_unknown",
+              "where": "hud_slot.2.name",
+              "message": "hud_slot 2 name \"example.ctf:score\" is not a HUD slot."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "slot-missing-name",
+      "description": "An entry without a name is hud_slot_missing.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "draw": "own"
+          }
+        ],
+        "hud_panel": null
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [],
+          "problems": [
+            {
+              "code": "hud_slot_missing",
+              "where": "hud_slot.1.name",
+              "message": "hud_slot 1 is missing the field \"name\"."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "slot-values",
+      "description": "Each field of the wrong type or outside its values is hud_slot_value, naming the field: a name that is not text, a bad anchor (named place), a dx past 1000, a size that is not a table, a text size value, a row that is not a boolean.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "name": 7
+          },
+          {
+            "name": "radar",
+            "place": {
+              "anchor": "top"
+            }
+          },
+          {
+            "name": "radar",
+            "place": {
+              "anchor": "tl",
+              "dx": 1001
+            }
+          },
+          {
+            "name": "radar",
+            "size": 120
+          },
+          {
+            "name": "radar",
+            "size": {
+              "side": "big"
+            }
+          },
+          {
+            "name": "items",
+            "row": "yes"
+          }
+        ],
+        "hud_panel": null
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [],
+          "problems": [
+            {
+              "code": "hud_slot_value",
+              "where": "hud_slot.1.name",
+              "message": "hud_slot 1 name is not valid."
+            },
+            {
+              "code": "hud_slot_value",
+              "where": "hud_slot.2.place",
+              "message": "hud_slot 2 place is not valid."
+            },
+            {
+              "code": "hud_slot_value",
+              "where": "hud_slot.3.place",
+              "message": "hud_slot 3 place is not valid."
+            },
+            {
+              "code": "hud_slot_value",
+              "where": "hud_slot.4.size",
+              "message": "hud_slot 4 size is not valid."
+            },
+            {
+              "code": "hud_slot_value",
+              "where": "hud_slot.5.size",
+              "message": "hud_slot 5 size is not valid."
+            },
+            {
+              "code": "hud_slot_value",
+              "where": "hud_slot.6.row",
+              "message": "hud_slot 6 row is not valid."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "slot-first-problem",
+      "description": "Fields are checked in the order of the table: a bad draw is reported before a bad place.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "name": "radar",
+            "draw": 1,
+            "place": {
+              "anchor": "nowhere"
+            }
+          }
+        ],
+        "hud_panel": null
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [],
+          "problems": [
+            {
+              "code": "hud_slot_value",
+              "where": "hud_slot.1.draw",
+              "message": "hud_slot 1 draw is not valid."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "slot-duplicate",
+      "description": "A second entry for a slot is hud_slot_duplicate, and the first applies.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "name": "radar",
+            "draw": "hidden"
+          },
+          {
+            "name": "radar",
+            "draw": "own"
+          }
+        ],
+        "hud_panel": null
+      },
+      "expect": {
+        "ok": {
+          "slots": [
+            {
+              "name": "radar",
+              "draw": "hidden",
+              "place": null,
+              "size": {},
+              "row": false
+            }
+          ],
+          "panels": [],
+          "problems": [
+            {
+              "code": "hud_slot_duplicate",
+              "where": "hud_slot.2.name",
+              "message": "hud_slot 2 name \"radar\" is already used by an earlier entry."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "slot-duplicate-of-skipped",
+      "description": "An entry that was skipped does not take its slot: a later valid entry for it applies.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "name": "radar",
+            "draw": "mine"
+          },
+          {
+            "name": "radar",
+            "draw": "own"
+          }
+        ],
+        "hud_panel": null
+      },
+      "expect": {
+        "ok": {
+          "slots": [
+            {
+              "name": "radar",
+              "draw": "own",
+              "place": null,
+              "size": {},
+              "row": false
+            }
+          ],
+          "panels": [],
+          "problems": [
+            {
+              "code": "hud_slot_value",
+              "where": "hud_slot.1.draw",
+              "message": "hud_slot 1 draw is not valid."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "not-a-list",
+      "description": "A hud_slot or hud_panel that is not a list of tables is _type, and none of its entries applies.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": {
+          "name": "radar"
+        },
+        "hud_panel": [
+          {
+            "name": "score",
+            "w": 64,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          "clock"
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [],
+          "problems": [
+            {
+              "code": "hud_slot_type",
+              "where": "hud_slot",
+              "message": "hud_slot must be a list of tables."
+            },
+            {
+              "code": "hud_panel_type",
+              "where": "hud_panel",
+              "message": "hud_panel must be a list of tables."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "panel-missing",
+      "description": "Every required field is checked for before any value: a panel without w and place reports w, the first missing in table order, even with a bad name.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": null,
+        "hud_panel": [
+          {
+            "name": "Bad Name",
+            "h": 16
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [],
+          "problems": [
+            {
+              "code": "hud_panel_missing",
+              "where": "hud_panel.1.w",
+              "message": "hud_panel 1 is missing the field \"w\"."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "panel-names",
+      "description": "A panel name is 1-32 of a-z, 0-9 and _, and not a slot's name; one that is not text is hud_panel_value.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": null,
+        "hud_panel": [
+          {
+            "name": "Score",
+            "w": 64,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "",
+            "w": 64,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "w": 64,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "radar",
+            "w": 64,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": 3,
+            "w": 64,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "w": 64,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [
+            {
+              "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "w": 64,
+              "h": 16,
+              "min_w": 64,
+              "min_h": 16,
+              "max_w": 64,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            }
+          ],
+          "problems": [
+            {
+              "code": "hud_panel_name",
+              "where": "hud_panel.1.name",
+              "message": "hud_panel 1 name \"Score\" is not valid: use lowercase letters, digits or \"_\" (at most 32), and not the name of a HUD slot."
+            },
+            {
+              "code": "hud_panel_name",
+              "where": "hud_panel.2.name",
+              "message": "hud_panel 2 name \"\" is not valid: use lowercase letters, digits or \"_\" (at most 32), and not the name of a HUD slot."
+            },
+            {
+              "code": "hud_panel_name",
+              "where": "hud_panel.3.name",
+              "message": "hud_panel 3 name \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\" is not valid: use lowercase letters, digits or \"_\" (at most 32), and not the name of a HUD slot."
+            },
+            {
+              "code": "hud_panel_name",
+              "where": "hud_panel.4.name",
+              "message": "hud_panel 4 name \"radar\" is not valid: use lowercase letters, digits or \"_\" (at most 32), and not the name of a HUD slot."
+            },
+            {
+              "code": "hud_panel_value",
+              "where": "hud_panel.5.name",
+              "message": "hud_panel 5 name is not valid."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "panel-sizes",
+      "description": "w and h are integers from 8 to 1000; 8 and 1000 apply.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": null,
+        "hud_panel": [
+          {
+            "name": "p1",
+            "w": 7,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p2",
+            "w": 64,
+            "h": 1001,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p3",
+            "w": 64.5,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p4",
+            "w": 8,
+            "h": 1000,
+            "place": {
+              "anchor": "tc"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [
+            {
+              "name": "p4",
+              "w": 8,
+              "h": 1000,
+              "min_w": 8,
+              "min_h": 1000,
+              "max_w": 8,
+              "max_h": 1000,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            }
+          ],
+          "problems": [
+            {
+              "code": "hud_panel_value",
+              "where": "hud_panel.1.w",
+              "message": "hud_panel 1 w is not valid."
+            },
+            {
+              "code": "hud_panel_value",
+              "where": "hud_panel.2.h",
+              "message": "hud_panel 2 h is not valid."
+            },
+            {
+              "code": "hud_panel_value",
+              "where": "hud_panel.3.w",
+              "message": "hud_panel 3 w is not valid."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "panel-range",
+      "description": "Each min is at most the size and each max at least it; equal is allowed.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": null,
+        "hud_panel": [
+          {
+            "name": "p1",
+            "w": 64,
+            "h": 16,
+            "min_w": 65,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p2",
+            "w": 64,
+            "h": 16,
+            "max_h": 15,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p3",
+            "w": 64,
+            "h": 16,
+            "min_w": 32,
+            "min_h": 16,
+            "max_w": 128,
+            "max_h": 64,
+            "place": {
+              "anchor": "tc"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [
+            {
+              "name": "p3",
+              "w": 64,
+              "h": 16,
+              "min_w": 32,
+              "min_h": 16,
+              "max_w": 128,
+              "max_h": 64,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            }
+          ],
+          "problems": [
+            {
+              "code": "hud_panel_value",
+              "where": "hud_panel.1.min_w",
+              "message": "hud_panel 1 min_w is not valid."
+            },
+            {
+              "code": "hud_panel_value",
+              "where": "hud_panel.2.max_h",
+              "message": "hud_panel 2 max_h is not valid."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "panel-place-and-frame",
+      "description": "A bad place or frame is hud_panel_value.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": null,
+        "hud_panel": [
+          {
+            "name": "p1",
+            "w": 64,
+            "h": 16,
+            "place": {
+              "anchor": "tc",
+              "dy": -1001
+            }
+          },
+          {
+            "name": "p2",
+            "w": 64,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            },
+            "frame": "glow"
+          },
+          {
+            "name": "p3",
+            "w": 64,
+            "h": 16,
+            "place": {
+              "anchor": "ml",
+              "dx": -1000,
+              "dy": 1000
+            },
+            "frame": "none"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [
+            {
+              "name": "p3",
+              "w": 64,
+              "h": 16,
+              "min_w": 64,
+              "min_h": 16,
+              "max_w": 64,
+              "max_h": 16,
+              "place": {
+                "anchor": "ml",
+                "dx": -1000,
+                "dy": 1000
+              },
+              "frame": "none"
+            }
+          ],
+          "problems": [
+            {
+              "code": "hud_panel_value",
+              "where": "hud_panel.1.place",
+              "message": "hud_panel 1 place is not valid."
+            },
+            {
+              "code": "hud_panel_value",
+              "where": "hud_panel.2.frame",
+              "message": "hud_panel 2 frame is not valid."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "panel-duplicate",
+      "description": "A panel name an earlier entry used is hud_panel_duplicate.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": null,
+        "hud_panel": [
+          {
+            "name": "score",
+            "w": 64,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "score",
+            "w": 32,
+            "h": 16,
+            "place": {
+              "anchor": "bc"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [
+            {
+              "name": "score",
+              "w": 64,
+              "h": 16,
+              "min_w": 64,
+              "min_h": 16,
+              "max_w": 64,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            }
+          ],
+          "problems": [
+            {
+              "code": "hud_panel_duplicate",
+              "where": "hud_panel.2.name",
+              "message": "hud_panel 2 name \"score\" is already used by an earlier entry."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "panel-count",
+      "description": "A pack has at most 16 panels: the entries after the 16th that applied are hud_panel_count; a skipped entry does not count.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": null,
+        "hud_panel": [
+          {
+            "name": "bad",
+            "w": 1,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p1",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p2",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p3",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p4",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p5",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p6",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p7",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p8",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p9",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p10",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p11",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p12",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p13",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p14",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p15",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p16",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p17",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p18",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [
+            {
+              "name": "p1",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p2",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p3",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p4",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p5",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p6",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p7",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p8",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p9",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p10",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p11",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p12",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p13",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p14",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p15",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p16",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            }
+          ],
+          "problems": [
+            {
+              "code": "hud_panel_value",
+              "where": "hud_panel.1.w",
+              "message": "hud_panel 1 w is not valid."
+            },
+            {
+              "code": "hud_panel_count",
+              "where": "hud_panel.18",
+              "message": "hud_panel 18 would be more than the 16 panels a pack may have."
+            },
+            {
+              "code": "hud_panel_count",
+              "where": "hud_panel.19",
+              "message": "hud_panel 19 would be more than the 16 panels a pack may have."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "size-values-checked-first",
+      "description": "Every size value must be an integer, even one the slot does not have, before the fields the slot lacks are dropped; row is not a size field.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "name": "status",
+            "size": {
+              "half": "wide"
+            }
+          },
+          {
+            "name": "items",
+            "size": {
+              "row": true
+            }
+          },
+          {
+            "name": "chat",
+            "size": {
+              "lines": 4,
+              "half": 2
+            }
+          }
+        ],
+        "hud_panel": null
+      },
+      "expect": {
+        "ok": {
+          "slots": [
+            {
+              "name": "chat",
+              "draw": "classic",
+              "place": null,
+              "size": {
+                "lines": 4
+              },
+              "row": false
+            }
+          ],
+          "panels": [],
+          "problems": [
+            {
+              "code": "hud_slot_value",
+              "where": "hud_slot.1.size",
+              "message": "hud_slot 1 size is not valid."
+            },
+            {
+              "code": "hud_slot_value",
+              "where": "hud_slot.2.size",
+              "message": "hud_slot 2 size is not valid."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "place-anchor-required",
+      "description": "A place needs its anchor; members a look anchor does not define are ignored.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": [
+          {
+            "name": "radar",
+            "place": {
+              "dx": 4
+            }
+          },
+          {
+            "name": "chat",
+            "place": {
+              "anchor": "bl",
+              "dy": -8,
+              "depth": 3
+            }
+          }
+        ],
+        "hud_panel": null
+      },
+      "expect": {
+        "ok": {
+          "slots": [
+            {
+              "name": "chat",
+              "draw": "classic",
+              "place": {
+                "anchor": "bl",
+                "dx": 0,
+                "dy": -8
+              },
+              "size": {},
+              "row": false
+            }
+          ],
+          "panels": [],
+          "problems": [
+            {
+              "code": "hud_slot_value",
+              "where": "hud_slot.1.place",
+              "message": "hud_slot 1 place is not valid."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "duplicate-before-count",
+      "description": "Past 16 panels, a duplicate name is hud_panel_duplicate, not hud_panel_count: the duplicate check comes first.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": null,
+        "hud_panel": [
+          {
+            "name": "p1",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p2",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p3",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p4",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p5",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p6",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p7",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p8",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p9",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p10",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p11",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p12",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p13",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p14",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p15",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p16",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p3",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p17",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [
+            {
+              "name": "p1",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p2",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p3",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p4",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p5",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p6",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p7",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p8",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p9",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p10",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p11",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p12",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p13",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p14",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p15",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p16",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            }
+          ],
+          "problems": [
+            {
+              "code": "hud_panel_duplicate",
+              "where": "hud_panel.17.name",
+              "message": "hud_panel 17 name \"p3\" is already used by an earlier entry."
+            },
+            {
+              "code": "hud_panel_count",
+              "where": "hud_panel.18",
+              "message": "hud_panel 18 would be more than the 16 panels a pack may have."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "count-after-other-rules",
+      "description": "Past 16 panels, an entry that breaks another rule is reported for that rule.",
+      "section": "hud-slots-and-panels",
+      "op": "load_hud",
+      "input": {
+        "hud_slot": null,
+        "hud_panel": [
+          {
+            "name": "p1",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p2",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p3",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p4",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p5",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p6",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p7",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p8",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p9",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p10",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p11",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p12",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p13",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p14",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p15",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p16",
+            "w": 16,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          },
+          {
+            "name": "p17",
+            "w": 2,
+            "h": 16,
+            "place": {
+              "anchor": "tc"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "slots": [],
+          "panels": [
+            {
+              "name": "p1",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p2",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p3",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p4",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p5",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p6",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p7",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p8",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p9",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p10",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p11",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p12",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p13",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p14",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p15",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            },
+            {
+              "name": "p16",
+              "w": 16,
+              "h": 16,
+              "min_w": 16,
+              "min_h": 16,
+              "max_w": 16,
+              "max_h": 16,
+              "place": {
+                "anchor": "tc",
+                "dx": 0,
+                "dy": 0
+              },
+              "frame": "none"
+            }
+          ],
+          "problems": [
+            {
+              "code": "hud_panel_value",
+              "where": "hud_panel.17.w",
+              "message": "hud_panel 17 w is not valid."
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
