@@ -22,6 +22,9 @@ use sha2::{Digest, Sha256};
 
 use crate::store::{BlobStore, FolderStore, Stored};
 
+mod hud_manifest;
+pub use hud_manifest::{HudDecl, load_hud};
+
 /// The pack script API this client implements: 2, API 1 plus the graphics
 /// of `lua-client-api` "Graphics (API 2)". A pack asks for 1 or 2.
 pub const API_VERSION: u8 = 2;
@@ -111,6 +114,10 @@ pub struct Manifest {
     /// bad entry doesn't make the pack invalid;
     /// [`crate::stock_sheets::resolve`] checks it.
     pub stock_sheets: crate::stock_sheets::StockSheetsDecl,
+    /// `[[hud_slot]]` and `[[hud_panel]]` (pack-format 0.13.0): requests
+    /// made for the pack when it starts, before its `on_load`. A bad entry
+    /// is skipped with a problem and doesn't make the pack invalid.
+    pub hud: HudDecl,
 }
 
 /// One of a pack's named, ready-made layouts (pack-format 0.4.0 "Layouts").
@@ -519,7 +526,6 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
     }
     let (layouts, layout_problem) = load_layouts(doc.get("layout"));
     Ok(Manifest {
-        pack_id,
         version,
         api_version,
         name,
@@ -540,6 +546,8 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
         banners: crate::banner_pack::decls(doc.as_table()),
         look: crate::look::LookDecl::from_manifest(doc.as_table()),
         stock_sheets: crate::stock_sheets::StockSheetsDecl::from_manifest(doc.as_table()),
+        hud: load_hud(doc.as_table(), &pack_id),
+        pack_id,
     })
 }
 

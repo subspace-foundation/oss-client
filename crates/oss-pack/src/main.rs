@@ -488,6 +488,9 @@ fn validate(args: &[String]) -> Result<ExitCode, Usage> {
             for note in layout_notes(&pack.manifest) {
                 println!("  {note}");
             }
+            for note in hud_notes(&pack.manifest) {
+                println!("  {note}");
+            }
             if let Some(sha) = pack.archive_sha256 {
                 println!(
                     "  identity (the zip's SHA-256): {}",
@@ -503,6 +506,30 @@ fn validate(args: &[String]) -> Result<ExitCode, Usage> {
         }
         Err(p) => Ok(fail(&p)),
     }
+}
+
+/// What `[[hud_slot]]` and `[[hud_panel]]` (pack-format 0.13.0) ask for, and
+/// a warning for each entry the client skips: a bad entry leaves the pack
+/// valid, and its other entries still apply.
+fn hud_notes(m: &oss_session::pack::Manifest) -> Vec<String> {
+    let mut out = Vec::new();
+    let hud = &m.hud;
+    if !hud.slots.is_empty() {
+        let names: Vec<&str> = hud.slots.iter().map(|(s, _)| s.name()).collect();
+        out.push(format!("HUD slots: {}", names.join(", ")));
+    }
+    if !hud.panels.is_empty() {
+        let names: Vec<&str> = hud.panels.iter().map(|p| p.name.as_str()).collect();
+        out.push(format!("HUD panels: {}", names.join(", ")));
+    }
+    for p in &hud.problems {
+        let at = p.at.as_deref().unwrap_or("hud_slot");
+        out.push(format!(
+            "warning: {at}: {} [{}] The pack stays valid; the client skips this entry.",
+            p.message, p.code
+        ));
+    }
+    out
 }
 
 /// What `[[layout]]` (pack-format 0.4.0) offers, or why it offers nothing: a
@@ -566,6 +593,9 @@ fn pack(args: &[String]) -> Result<ExitCode, Usage> {
         println!("Left out hidden {s}.");
     }
     for note in layout_notes(&packed.pack.manifest) {
+        println!("  {note}");
+    }
+    for note in hud_notes(&packed.pack.manifest) {
         println!("  {note}");
     }
     println!(

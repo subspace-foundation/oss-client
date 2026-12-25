@@ -1040,6 +1040,7 @@ mod tests {
                 banners: Vec::new(),
                 look: Default::default(),
                 stock_sheets: Default::default(),
+                hud: Default::default(),
             },
             entry: Some("scripts/main.lua".into()),
             files,

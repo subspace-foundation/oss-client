@@ -280,6 +280,21 @@ pub struct Panel {
     pub boxed: bool,
 }
 
+/// Requests made for a pack before its script runs: its manifest's
+/// `[[hud_slot]]` and `[[hud_panel]]` (pack-format "HUD slots and panels"),
+/// each table an `oss.hud_take` or `oss.hud_panel` call, the slots first.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Requests {
+    pub slots: Vec<(Slot, How)>,
+    pub panels: Vec<Panel>,
+}
+
+impl Requests {
+    pub fn is_empty(&self) -> bool {
+        self.slots.is_empty() && self.panels.is_empty()
+    }
+}
+
 impl Panel {
     /// The slot name, `<pack id>:<name>`.
     pub fn key(&self) -> String {
@@ -1027,6 +1042,22 @@ impl Board {
             b.settle();
         }
         had
+    }
+
+    /// Makes `requests` for `pack`, in order: each slot as
+    /// [`Board::take`], then each panel as [`Board::panel`], given to
+    /// `pack`. They are requests like the script's own, which can read,
+    /// change or release them.
+    pub fn apply(&self, pack: &str, requests: &Requests) {
+        for (slot, how) in &requests.slots {
+            self.take(pack, *slot, *how);
+        }
+        for p in &requests.panels {
+            self.panel(Panel {
+                pack: pack.to_string(),
+                ..p.clone()
+            });
+        }
     }
 
     /// `oss.hud_panel`: adds the panel, or changes the pack's panel of that
