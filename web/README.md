@@ -104,9 +104,11 @@ game.set_look('{"banner": "neon"}');    // look values to try
   replaces the values tried before, and `{}` goes back to the defaults. The packs take them as
   they take the zone's `look.` keys: `on_look(changed)` hears the keys that changed,
   `oss.look()` returns the resolved values, a variant setting switches `oss.variant_path`, and a
-  reloaded pack keeps them. A key that is not one of a pack's settings, or a value that is not
-  valid for it, is dropped as a bad zone value is: the setting keeps its default. Text that is
-  not a JSON object throws. Builds before it don't have it: `typeof game.set_look === "function"`.
+  reloaded pack keeps them. They arrive as a zone's pack settings do, so each call also runs the
+  packs' `on_settings`, and `oss.settings()` holds the `look.<key>` entries tried (after `{}`, it
+  is an empty table). A key that is not one of a pack's settings, or a value that is not valid
+  for it (a string with a lone surrogate escape included), is dropped as a bad zone value is: the
+  setting keeps its default. Text that is not a JSON object throws. Builds before it don't have it: `typeof game.set_look === "function"`.
 - **`globalThis.ossPreviewLook(json)`**, if the page defines it, gets the result of each
   `set_look` once the game's next frame has run: a JSON array, one object per previewed pack, of
   `pack_id` and `dropped` (the keys it dropped, `[]` when none).

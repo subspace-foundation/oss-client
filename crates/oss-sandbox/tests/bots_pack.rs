@@ -1000,3 +1000,220 @@ fn a_refused_match_size_shows_its_reason() {
         r.texts
     );
 }
+
+/// A 0.5.0 `LIST` with `flags`, the bots `names` (each as [`bot`] has it, on
+/// team 1), the last `fill` of them the zone's fill bots, and `sizes` as
+/// `(team, size)`; every bot at the arena's skill and human senses.
+fn list5(flags: u8, names: &[&str], fill: u8, sizes: &[(u16, u8)]) -> Vec<u8> {
+    let mut out = vec![LIST, flags, 8, names.len() as u8];
+    for n in names {
+        out.extend(bot(n));
+    }
+    out.push(sizes.len() as u8);
+    for (team, size) in sizes {
+        out.extend(team.to_le_bytes());
+        out.push(*size);
+    }
+    out.extend(std::iter::repeat_n(0, names.len().div_ceil(2)));
+    out.extend([0, 0, fill]);
+    out
+}
+
+const FILL_TEAMS: u8 = 0b1001;
+
+/// oss-client#608: the zone's fill bots are listed as the zone's, with no
+/// Set or Remove, the arrows pass them by, and the count is of the bots
+/// players added.
+#[test]
+fn fill_bots_show_as_the_zones_and_cannot_be_changed() {
+    let mut r = open_with(&list5(FILL_TEAMS, &["Ann", "Bo", "Bot1", "Bot2"], 2, &[]));
+    assert!(r.row("Bot1").contains("t1    zone "), "{}", r.row("Bot1"));
+    assert!(r.row("Ann").contains("t1    5    "), "{}", r.row("Ann"));
+    assert!(r.shows("zone: the zone's own bot"), "{:?}", r.texts);
+    assert!(r.shows("2 of 8 bots, 2 of the zone's"), "{:?}", r.texts);
+    assert!(r.buttons.contains(&"rm:Ann".to_string()), "{:?}", r.buttons);
+    for id in ["set:Bot1", "rm:Bot1", "set:Bot2", "rm:Bot2"] {
+        assert!(!r.buttons.iter().any(|b| b == id), "{id}: {:?}", r.buttons);
+    }
+    // The arrows go round Ann and Bo only.
+    r.keys(&["Down", "Down", "Down"]);
+    assert!(r.row("Bo").starts_with("+>"), "{:?}", r.texts);
+    r.key("Delete");
+    assert!(r.shows("Remove Bo from this arena?"), "{:?}", r.texts);
+    r.key("N");
+    r.key("X");
+    assert!(r.shows("Remove all 2 bots players added?"), "{:?}", r.texts);
+    r.key("N");
+
+    // Only fill bots: nothing to pick, change or remove.
+    r.ext(&list5(FILL_TEAMS, &["Bot1"], 1, &[]));
+    assert!(r.shows("0 of 8 bots, 1 of the zone's"), "{:?}", r.texts);
+    assert!(!r.row("Bot1").starts_with("+>"), "{}", r.row("Bot1"));
+    assert!(
+        !r.labels.iter().any(|l| l.contains("Remove all")),
+        "{:?}",
+        r.labels
+    );
+    r.keys(&["Enter", "Delete", "X"]);
+    assert!(
+        r.shows("Bots in Arena One"),
+        "still the list: {:?}",
+        r.texts
+    );
+    assert!(r.sent().is_empty());
+
+    // A list without the fill byte has none.
+    r.ext(&list(&["Ann", "Bot1"], &[]));
+    assert!(!r.shows("zone: the zone's own"), "{:?}", r.texts);
+    assert!(r.shows("2 of 8 bots"), "{:?}", r.texts);
+}
+
+/// The team-size text says the zone fills the team when the arena fills
+/// teams, and otherwise that the size only caps it, counting only the bots
+/// players added.
+#[test]
+fn team_size_text_says_whether_the_zone_fills_the_team() {
+    let mut r = open_with(&list5(
+        FILL_TEAMS,
+        &["Ann", "Bot1", "Bot2"],
+        2,
+        &[(1, 3), (2, 2)],
+    ));
+    assert!(
+        r.shows("Team 1, size 3: 1 bot, the zone fills the rest"),
+        "{:?}",
+        r.texts
+    );
+    assert!(
+        r.shows("Team 2, size 2: the zone fills it"),
+        "{:?}",
+        r.texts
+    );
+    r.key("M");
+    assert!(r.shows("The zone fills places still"), "{:?}", r.texts);
+    assert!(!r.shows("The zone adds no bots"), "{:?}", r.texts);
+    r.key("Esc");
+
+    r.ext(&list5(0b0001, &["Ann"], 0, &[(1, 3), (2, 2)]));
+    assert!(
+        r.shows("Team 1, size 3: 1 bot, fewer than its size"),
+        "{:?}",
+        r.texts
+    );
+    assert!(r.shows("Team 2, size 2: no bots"), "{:?}", r.texts);
+    r.key("M");
+    assert!(r.shows("The zone adds no bots"), "{:?}", r.texts);
+    assert!(!r.shows("The zone fills places"), "{:?}", r.texts);
+}
+
+/// The bots page's `LIST` decode vectors (0.5.0), each read by the pack:
+/// one the page calls malformed leaves the window showing the last good
+/// list; any other shows each bot's row, each team size, the count and
+/// whether the player may manage, as the vector expects.
+#[test]
+fn the_pack_reads_the_pages_list_vectors() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/bots/messages.json");
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(doc["spec_version"], "0.5.0");
+    let hex = |s: &str| -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let pad = |s: &str, n: usize| format!("{s:<n$.n$}");
+    let ships = [
+        "Warbird",
+        "Javelin",
+        "Spider",
+        "Leviathan",
+        "Terrier",
+        "Weasel",
+        "Lancaster",
+        "Shark",
+    ];
+    let baseline = list(&["Baseline"], &[]);
+    let mut r = open_with(&baseline);
+    let mut ran = 0;
+    for case in doc["cases"].as_array().unwrap() {
+        let id = case["id"].as_str().unwrap();
+        if case["op"] != "decode"
+            || !id.starts_with("decode-list")
+            || id.starts_with("decode-list-req")
+        {
+            continue;
+        }
+        ran += 1;
+        r.ext(&baseline);
+        assert!(r.shows("Baseline"), "{id}: {:?}", r.texts);
+        r.ext(&hex(case["input"]["payload_hex"].as_str().unwrap()));
+        let Some(ok) = case["expect"].get("ok") else {
+            assert!(r.shows("Baseline"), "{id}: dropped whole: {:?}", r.texts);
+            continue;
+        };
+        let manage = ok["manage"].as_bool().unwrap();
+        let bots = ok["bots"].as_array().unwrap();
+        let fill = bots.iter().filter(|b| b["fill"] == true).count();
+        let own = bots.len() - fill;
+        let mut sel = true;
+        for b in bots {
+            let is_fill = b["fill"] == true;
+            let mark = match b["state"].as_str().unwrap() {
+                "joining" => '>',
+                "playing" => '+',
+                "leaving" => '<',
+                _ => '-',
+            };
+            let picked = manage && !is_fill && std::mem::take(&mut sel);
+            let skill = match b["skill"].as_str().unwrap_or("default") {
+                "default" => "arena",
+                s => s,
+            };
+            let prio = if is_fill {
+                "zone".to_string()
+            } else {
+                b["priority"].to_string()
+            };
+            let mut row = format!(
+                "{mark}{} {}{}{}{}{}",
+                if picked { '>' } else { ' ' },
+                pad(b["name"].as_str().unwrap(), 21),
+                pad(b["behaviour"].as_str().unwrap(), 7),
+                pad(ships[b["ship"].as_u64().unwrap() as usize - 1], 10),
+                pad(&format!("t{}", b["team"]), 6),
+                pad(&prio, 5),
+            );
+            match b["senses"].as_str() {
+                Some(senses) => row.push_str(&format!("{}{senses}", pad(skill, 7))),
+                None => row.push_str(skill),
+            }
+            assert!(
+                r.texts.contains(&row),
+                "{id}: no row {row:?} in {:?}",
+                r.texts
+            );
+            let name = b["name"].as_str().unwrap();
+            let has_buttons = r.buttons.contains(&format!("rm:{name}"));
+            assert_eq!(has_buttons, manage && !is_fill, "{id}: {row}");
+        }
+        assert!(!r.shows("Baseline"), "{id}: {:?}", r.texts);
+        for m in ok["matches"].as_array().unwrap() {
+            let line = format!("Team {}, size {}: ", m["team"], m["size"]);
+            assert!(
+                r.texts.iter().any(|t| t.starts_with(&line)),
+                "{id}: {line:?} {:?}",
+                r.texts
+            );
+        }
+        let mut count = format!("{own} of {} bots", ok["max"]);
+        if fill > 0 {
+            count.push_str(&format!(", {fill} of the zone's"));
+        }
+        if !manage {
+            count.push_str("  (view only)");
+        }
+        assert!(r.texts.contains(&count), "{id}: {count:?} {:?}", r.texts);
+        assert_eq!(r.shows("zone: the zone's own"), fill > 0, "{id}");
+    }
+    assert!(ran >= 46, "{ran} cases");
+}

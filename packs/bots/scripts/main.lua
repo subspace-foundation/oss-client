@@ -1,5 +1,5 @@
 -- foundation.bots: a window to see and run the arena's bots (spec page
--- bots, 0.4.0).
+-- bots, 0.5.0).
 --
 -- B opens it (when the chat line is empty; F7 or F6 when the pack may not
 -- have a letter), and B closes it. Esc closes it too while the window holds
@@ -24,11 +24,20 @@
 --
 -- A team size (the page's match size) limits how many of a team's bots
 -- join its pilots: they fill the places its pilots leave, highest priority
--- first, and the rest wait out of the arena. The zone adds no bots for a
--- size. The window cannot count a team's pilots (it sees only the players
--- the client draws), so it says only what holds whatever their number: how
--- the team's bots compare with its size, and so at most how many play
--- (2.4.2).
+-- first, and the rest wait out of the arena. In an arena that fills teams
+-- (0.5.0, LIST's fill_teams flag) the zone also adds bots of its own, fill
+-- bots, for places still empty, and takes them away as pilots come;
+-- otherwise the size only caps the team. The window cannot count a team's
+-- pilots (it sees only the players the client draws), so it says only what
+-- holds whatever their number: how the team's bots compare with its size,
+-- and so at most how many play (2.4.2), and whether the zone fills the
+-- rest (2.5.0).
+--
+-- The zone's fill bots (2.5.0) are listed last, with "zone" for their
+-- priority. Only the zone changes them, so they have no Set or Remove, the
+-- list's arrows pass them by, and Remove all leaves them. The count of bots
+-- is of those players added, against the arena's limit, which leaves fill
+-- bots out: they give way, so Add is never held back for them.
 --
 -- 2.3.0, from the keyboard alone (lua-client-api 0.17.0's editing capture:
 -- Enter, Delete and the arrows):
@@ -126,6 +135,9 @@ local manage, max, bots, matches, loaded = false, 0, {}, {}, false
 -- From a 0.4.0 LIST: the arena's default senses, whether it allows machine,
 -- and whether the zone sent each bot's senses.
 local machine_default, no_machine, senses_shown = false, false, false
+-- From a 0.5.0 LIST: whether the arena fills teams, and how many of the last
+-- entries are the zone's fill bots.
+local fill_teams, fill = false, 0
 -- A route is its waypoints in tiles, { x, y }, with `sq` the square's name
 -- for one typed as a square.
 local draft = { ship = 1, does = 2, team = '0', prio = 5, skill = 0, senses = 0, name = '', route = {}, region = '' }
@@ -151,6 +163,12 @@ local function u16(n)
   return string.char(n % 256, math.floor(n / 256) % 256)
 end
 
+-- The bots players added: the list less the zone's fill bots, which come
+-- last.
+local function own()
+  return #bots - fill
+end
+
 local function name_field(s, i)
   local n = s:byte(i)
   if not n then return nil, i end
@@ -163,18 +181,22 @@ end
 -- its bots alone, as the page's who_plays places them: at most `size` of
 -- them play (fewer while pilots take places), whatever the states in the
 -- last LIST say (a bot due back still shows waiting for a few seconds).
+-- Only the bots players added count; in an arena that fills teams the zone
+-- fills the places they and the pilots leave (2.5.0).
 local function size_said(team, size)
   local n = 0
   for _, b in ipairs(bots) do
-    if b.team == team then n = n + 1 end
+    if b.team == team and not b.fill then n = n + 1 end
   end
   local bots_ = n .. (n == 1 and ' bot' or ' bots')
-  if n == 0 then
-    return 'no bots'
-  elseif n > size then
+  if n > size then
     return bots_ .. ', at most ' .. size .. (size == 1 and ' plays' or ' play')
-  elseif n == size then
+  elseif n == size and n > 0 then
     return bots_ .. ', as many as its size'
+  elseif fill_teams then
+    return n == 0 and 'the zone fills it' or (bots_ .. ', the zone fills the rest')
+  elseif n == 0 then
+    return 'no bots'
   end
   return bots_ .. ', fewer than its size'
 end
@@ -220,7 +242,7 @@ local function read_list(p)
   -- 0.3.0: the skills, four bits a bot, after the match sizes. A zone that
   -- sends none (0.2.0) has every bot at the arena's level.
   i = i + 1 + n * 3
-  local shown = false
+  local shown, f = false, 0
   if count > 0 and #p >= i then
     if #p < i + math.floor((count - 1) / 2) then return end
     for k = 1, count do
@@ -239,16 +261,25 @@ local function read_list(p)
         list[k].senses = math.floor(bits / 2 ^ (k - 1)) % 2 == 1 and 2 or 1
       end
       shown = true
+      -- 0.5.0: how many of the last entries are the zone's fill bots, in a
+      -- byte after the senses. More than the list holds breaks the rules.
+      i = i + 2
+      if #p >= i then
+        f = p:byte(i)
+        if f > count then return end
+        for k = count - f + 1, count do list[k].fill = true end
+      end
     end
   end
   manage, max, bots, matches, loaded = flags % 2 == 1, m, list, sizes, true
+  fill_teams, fill = math.floor(flags / 8) % 2 == 1, f
   machine_default, no_machine, senses_shown = math.floor(flags / 2) % 2 == 1, math.floor(flags / 4) % 2 == 1, shown
   if no_machine then
     if draft.senses == 2 then draft.senses = 0 end
     if setting.senses == 2 then setting.senses = setting.was end
   end
   if not manage and view ~= 'list' then view, editing = 'list', nil end
-  if sel > #bots then sel = math.max(1, #bots) end
+  if sel > own() then sel = math.max(1, own()) end
 end
 
 local ANSWERS = {
@@ -315,6 +346,7 @@ end
 function on_arena_leave()
   open, held, view, editing = false, false, 'list', nil
   manage, max, bots, matches, loaded = false, 0, {}, {}, false
+  fill_teams, fill = false, 0
 end
 
 function on_tick(dt)
@@ -528,14 +560,14 @@ local function act(a)
     match.size = ''
   elseif a:sub(1, 4) == 'set:' then
     for _, b in ipairs(bots) do
-      if b.name == a:sub(5) then
+      if b.name == a:sub(5) and not b.fill then
         setting = { name = b.name, team = tostring(b.team), prio = b.prio, skill = b.skill, senses = b.senses,
           was = b.senses }
         view, editing, at = 'set', nil, 1
       end
     end
   elseif a == 'all' then
-    if #bots > 0 then view = 'confirm' end
+    if own() > 0 then view = 'confirm' end
   elseif a == 'yes' then
     oss.send(string.char(REMOVE_ALL_REQ))
     view = 'list'
@@ -758,7 +790,7 @@ local function typed(k)
   if k == 'Up' or k == 'Down' then
     local d = k == 'Up' and -1 or 1
     if view == 'list' then
-      if #bots > 0 then sel = (sel - 1 + d) % #bots + 1 end
+      if own() > 0 then sel = (sel - 1 + d) % own() + 1 end
     else
       local n = #fields()
       if n > 0 then
@@ -774,7 +806,7 @@ local function typed(k)
   end
   if k == 'Delete' then
     if view == 'list' then
-      if manage and bots[sel] then removing, view = bots[sel].name, 'remove' end
+      if manage and bots[sel] and not bots[sel].fill then removing, view = bots[sel].name, 'remove' end
     elseif TEXT[focused()] then
       -- Clears the field, as typing it afresh.
       if editing ~= focused() then begin(focused(), false) end
@@ -1027,14 +1059,20 @@ local function lines()
     push('')
     push("Size S limits how many of team T's bots join its pilots:", 'green')
     push('they fill the places pilots leave, by priority, and the', 'green')
-    push('rest wait out of the arena. The zone adds no bots: A adds', 'green')
-    push('them. S 0 removes the size.', 'green')
+    if fill_teams then
+      push('rest wait out of the arena. The zone fills places still', 'green')
+      push('empty with bots of its own, and takes them away as pilots', 'green')
+      push('come. S 0 removes the size.', 'green')
+    else
+      push('rest wait out of the arena. The zone adds no bots: A adds', 'green')
+      push('them. S 0 removes the size.', 'green')
+    end
     return out
   end
   if view == 'confirm' then
     push('-= Are you sure? =-', 'green')
     push('')
-    push('Remove all ' .. #bots .. ' bots from this arena?', 'white')
+    push('Remove all ' .. own() .. (own() == 1 and ' bot' or ' bots') .. ' players added?', 'white')
     return out
   end
   if view == 'remove' then
@@ -1050,7 +1088,7 @@ local function lines()
   else
     push('-= Bots in ' .. arena .. ' =-', 'green')
   end
-  push('   ' .. pad('Name', 21) .. pad('Does', 7) .. pad('Ship', 10) .. pad('Team', 6) .. pad('Pri', 4)
+  push('   ' .. pad('Name', 21) .. pad('Does', 7) .. pad('Ship', 10) .. pad('Team', 6) .. pad('Pri', 5)
     .. (senses_shown and pad('Skill', 7) .. 'Senses' or 'Skill'), 'green')
   if not loaded then
     push('   Loading...', 'yellow')
@@ -1061,9 +1099,16 @@ local function lines()
   for i, b in ipairs(bots) do
     seen[b.state] = true
     -- The arrows' bot is marked > after its state mark.
-    push(MARKS[b.state] .. (manage and i == sel and '>' or ' ') .. ' ' .. pad(b.name, 21) .. pad(b.does, 7) .. pad(SHIPS[b.ship], 10)
-      .. pad('t' .. b.team, 6) .. pad(b.prio, 4)
-      .. (senses_shown and pad(SKILLS[b.skill], 7) .. SENSES[b.senses] or SKILLS[b.skill]), b.state == 'playing' and 'white' or 'yellow', manage and b.name or nil)
+    -- A fill bot shows "zone" for its priority, in blue, with no buttons.
+    local color = b.fill and 'blue' or (b.state == 'playing' and 'white' or 'yellow')
+    push(MARKS[b.state] .. (manage and i == sel and not b.fill and '>' or ' ') .. ' ' .. pad(b.name, 21) .. pad(b.does, 7) .. pad(SHIPS[b.ship], 10)
+      .. pad('t' .. b.team, 6) .. pad(b.fill and 'zone' or b.prio, 5)
+      .. (senses_shown and pad(SKILLS[b.skill], 7) .. SENSES[b.senses] or SKILLS[b.skill]), color,
+      manage and not b.fill and b.name or nil)
+  end
+  if fill > 0 then
+    push("zone: the zone's own bot. It gives way to pilots and to bots", 'blue')
+    push('      players add, and only the zone changes it.', 'blue')
   end
   -- What the marks of bots not playing mean, in words.
   for _, st in ipairs({ 'joining', 'leaving', 'waiting' }) do
@@ -1074,7 +1119,7 @@ local function lines()
     for _, m in ipairs(matches) do push(size_line(m.team, m.size), 'green') end
   end
   push('')
-  push((loaded and (#bots .. ' of ' .. max .. ' bots') or '') ..
+  push((loaded and (own() .. ' of ' .. max .. ' bots' .. (fill > 0 and (', ' .. fill .. " of the zone's") or '')) or '') ..
     (loaded and not manage and '  (view only)' or ''), 'green')
   return out
 end
@@ -1116,7 +1161,12 @@ local function keys()
     return { { 'Y Yes', 'rm_yes' }, { 'N No', 'back' } }
   end
   if manage then
-    return { { 'A Add a bot', 'add' }, { 'M Team sizes', 'match' }, { 'X Remove all', 'all' }, { esc('Close'), 'close' } }
+    local k = { { 'A Add a bot', 'add' }, { 'M Team sizes', 'match' } }
+    -- Remove all leaves the zone's fill bots, so it is offered only for bots
+    -- players added.
+    if own() > 0 then k[#k + 1] = { 'X Remove all', 'all' } end
+    k[#k + 1] = { esc('Close'), 'close' }
+    return k
   end
   return { { esc('Close'), 'close' } }
 end
@@ -1131,7 +1181,7 @@ local function hint()
   if editing then return 'Enter keep  Esc undo  Backspace erase  Del clear' end
   if view == 'confirm' or view == 'remove' then return 'Y or Enter yes  N or Esc no' end
   if view == 'list' then
-    if manage and #bots > 0 then return 'Up/Down pick  Enter set  Del remove  Esc close' end
+    if manage and own() > 0 then return 'Up/Down pick  Enter set  Del remove  Esc close' end
     return 'Esc close'
   end
   local f = focused()
@@ -1154,7 +1204,7 @@ function on_draw_hud(ui)
   local w = tw + 12
   local rm_w = ui.text_width('Remove') + 8
   local set_w = ui.text_width('Set') + 8
-  local has_rm = manage and view == 'list' and #bots > 0
+  local has_rm = manage and view == 'list' and own() > 0
   if has_rm then w = w + rm_w + set_w + 8 end
   local bh = LINE_H + 4
   -- The foot buttons, in as many rows as the window's width needs.
