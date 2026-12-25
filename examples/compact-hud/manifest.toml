@@ -1,0 +1,20 @@
+pack_id = "foundation.compact-hud"
+version = "1.0.0"
+api_version = 2
+name = "Compact HUD"
+description = "A HUD style: the radar and chat at the bottom left, items and weapons as rows along the bottom, the player list and energy number at the top right, and an energy bar of its own. A starting point for authors of styles."
+authors = ["Open SubSpace contributors"]
+license = "GPL-2.0-or-later"
+cosmetic = true
+hud_style = true
+
+# Its own frame for the energy bar, original art made by
+# scripts/example-compact-hud.py. A style replaces only HUD sheets. The
+# client draws this frame when it draws the bar: while the player has pinned
+# the bar, for example, rather than this style drawing it.
+[stock_sheets]
+hlthbar = "assets/img/hlthbar.png"
+
+[files]
+"assets/img/hlthbar.png" = "95ceabc3fe5de479ffc614ce89d50d17583ff2ce93bb36aee5877ffaf2f1fcd6"
+"scripts/main.lua" = "eae8ebe5372feed30c262b174bc53692f2aa5d1136f461f78055e878e69348d1"
