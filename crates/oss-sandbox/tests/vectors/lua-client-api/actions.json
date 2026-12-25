@@ -1,0 +1,6215 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.19.1",
+  "description": "Pack actions in the player's key map (0.19.0): oss.action, oss.remove_action, oss.action_key, the action and rebind events, binding a suggested key, and the player winning a key.",
+  "cases": [
+    {
+      "id": "action-declare",
+      "description": "A pack declares an action with a free suggested key: it is bound to it, and oss.action returns true.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_load() print(tostring(oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}))); print(tostring(oss.action_key('cap.bank'))) end",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              },
+              {
+                "print": "true"
+              },
+              {
+                "print": "F6"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "action-fire",
+      "description": "Pressing the action's key calls on_ui_event with kind action; a key no action holds delivers nothing.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end",
+        "steps": [
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F7"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.bank"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-rebind",
+      "description": "The player rebinds the action: on_ui_event says so, the old key no longer fires it and the new one does.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end",
+        "steps": [
+          {
+            "game": "rebind",
+            "data": {
+              "id": "cap.bank",
+              "key": "F7"
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F7"
+            }
+          },
+          {
+            "call": "show",
+            "args": [
+              "cap.bank"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "rebind cap.bank F7"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.bank"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "F7"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-rebind-refused",
+      "description": "A key the client refuses packs cannot hold an action: the rebind delivers nothing and the action keeps its key.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end",
+        "steps": [
+          {
+            "game": "rebind",
+            "data": {
+              "id": "cap.bank",
+              "key": "Up"
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "Up"
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.bank"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-rebind-taken",
+      "description": "The client never gives one key to two holders: a rebind to a key another holder has delivers nothing.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ],
+          "keys_taken": [
+            "F5"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end",
+        "steps": [
+          {
+            "game": "rebind",
+            "data": {
+              "id": "cap.bank",
+              "key": "F5"
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F5"
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.bank"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-unbind",
+      "description": "The player unbinds the action: on_ui_event says so with no key, and nothing fires it.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end",
+        "steps": [
+          {
+            "game": "rebind",
+            "data": {
+              "id": "cap.bank",
+              "key": null
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          },
+          {
+            "call": "show",
+            "args": [
+              "cap.bank"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "rebind cap.bank"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "nil"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-suggestion-taken",
+      "description": "A suggested key another holder has stays with it: the action is unbound.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ],
+          "keys_taken": [
+            "F5"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F5'}); show('cap.bank') end",
+        "steps": [
+          {
+            "game": "press",
+            "data": {
+              "key": "F5"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": null
+                }
+              },
+              {
+                "print": "nil"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-suggestion-refused",
+      "description": "A suggested key bind_key refuses, here a letter that types in chat, is never bound: the action is unbound.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'A'}); show('cap.bank') end",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": null
+                }
+              },
+              {
+                "print": "nil"
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative",
+        "security"
+      ]
+    },
+    {
+      "id": "action-suggestion-own-key",
+      "description": "A key the pack holds with bind_key is taken too.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.bind_key('F6'); oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}); show('cap.bank') end",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": null
+                }
+              },
+              {
+                "print": "nil"
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-suggestion-other-action",
+      "description": "Two actions suggesting one key: the first gets it, the second is unbound.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}); oss.action('cap.dump', {label = 'Dump Capacitor', key = 'F6'}) end",
+        "steps": [
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              },
+              {
+                "action": {
+                  "id": "cap.dump",
+                  "label": "Dump Capacitor",
+                  "group": null,
+                  "key": null
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.bank"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-saved-wins",
+      "description": "The player's saved binding wins over the suggestion.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ],
+          "action_keys": {
+            "cap.bank": "F9"
+          }
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}); show('cap.bank') end",
+        "steps": [
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F9"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F9"
+                }
+              },
+              {
+                "print": "F9"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.bank"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-saved-unbound-wins",
+      "description": "A saved unbinding wins too: the suggestion is not used.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ],
+          "action_keys": {
+            "cap.bank": null
+          }
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}); show('cap.bank') end",
+        "steps": [
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": null
+                }
+              },
+              {
+                "print": "nil"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-remove",
+      "description": "A removed action no longer fires; removing it again returns false.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end\nfunction drop() print(tostring(oss.remove_action('cap.bank'))); print(tostring(oss.remove_action('cap.bank'))) end",
+        "steps": [
+          {
+            "call": "drop",
+            "args": []
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          },
+          {
+            "call": "show",
+            "args": [
+              "cap.bank"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "remove_action": {
+                    "id": "cap.bank"
+                  }
+                },
+                {
+                  "print": "true"
+                },
+                {
+                  "print": "false"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "nil"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-declare-again",
+      "description": "An action removed and declared again keeps the player's binding, not the suggestion.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end\nfunction again() oss.remove_action('cap.bank'); oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end",
+        "steps": [
+          {
+            "game": "rebind",
+            "data": {
+              "id": "cap.bank",
+              "key": "F7"
+            }
+          },
+          {
+            "call": "again",
+            "args": []
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F7"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "rebind cap.bank F7"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "remove_action": {
+                    "id": "cap.bank"
+                  }
+                },
+                {
+                  "action": {
+                    "id": "cap.bank",
+                    "label": "Use Capacitor Bank",
+                    "group": "Abilities",
+                    "key": "F7"
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.bank"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-saved-key-now-taken",
+      "description": "A saved binding whose key another action holds now leaves the action unbound this time, and stays saved: once the key is free, declaring it again binds it there.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}); oss.remove_action('cap.bank'); oss.action('cap.dump', {label = 'Dump Capacitor', key = 'F6'}); oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}); show('cap.bank') end\nfunction free() oss.remove_action('cap.dump'); oss.remove_action('cap.bank'); oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}); show('cap.bank') end",
+        "steps": [
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          },
+          {
+            "call": "free",
+            "args": []
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "cap.bank"
+                }
+              },
+              {
+                "action": {
+                  "id": "cap.dump",
+                  "label": "Dump Capacitor",
+                  "group": null,
+                  "key": "F6"
+                }
+              },
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": null
+                }
+              },
+              {
+                "print": "nil"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.dump"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "remove_action": {
+                    "id": "cap.dump"
+                  }
+                },
+                {
+                  "remove_action": {
+                    "id": "cap.bank"
+                  }
+                },
+                {
+                  "action": {
+                    "id": "cap.bank",
+                    "label": "Use Capacitor Bank",
+                    "group": "Abilities",
+                    "key": "F6"
+                  }
+                },
+                {
+                  "print": "F6"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.bank"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-key-refused-to-bind-key",
+      "description": "bind_key and bind_menu_key return false for a key an action holds: a pack cannot take a key from an action.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}); print(tostring(oss.bind_key('F6'))); print(tostring(oss.bind_menu_key('F6'))) end",
+        "steps": [
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              },
+              {
+                "print": "false"
+              },
+              {
+                "print": "false"
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.bank"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-key-taken-by-player",
+      "description": "The player binds a game key onto the action's key: the player wins, the action is unbound and told so, and its saved binding becomes unbound.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end\nfunction again() oss.remove_action('cap.bank'); oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}); show('cap.bank') end",
+        "steps": [
+          {
+            "game": "key_taken",
+            "data": {
+              "key": "F6"
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          },
+          {
+            "call": "show",
+            "args": [
+              "cap.bank"
+            ]
+          },
+          {
+            "call": "again",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "rebind cap.bank"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "nil"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "remove_action": {
+                    "id": "cap.bank"
+                  }
+                },
+                {
+                  "action": {
+                    "id": "cap.bank",
+                    "label": "Use Capacitor Bank",
+                    "group": "Abilities",
+                    "key": null
+                  }
+                },
+                {
+                  "print": "nil"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-rebind-onto-other-action",
+      "description": "The player binds the action to a key another of the pack's actions holds: the player wins, the other is unbound and told first, then the one that took the key.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}); oss.action('cap.dump', {label = 'Dump Capacitor', key = 'F7'}) end",
+        "steps": [
+          {
+            "game": "rebind",
+            "data": {
+              "id": "cap.bank",
+              "key": "F7"
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F7"
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          },
+          {
+            "call": "show",
+            "args": [
+              "cap.dump"
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              },
+              {
+                "action": {
+                  "id": "cap.dump",
+                  "label": "Dump Capacitor",
+                  "group": null,
+                  "key": "F7"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "rebind cap.dump"
+                },
+                {
+                  "print": "rebind cap.bank F7"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.bank"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "nil"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-press-allows-chat-input",
+      "description": "An action press is delivered as a press of a bound key: the pack may call oss.chat_input during it.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end\nfunction on_ui_event(ev) if ev.kind == 'action' then oss.chat_input(':pal:') end end",
+        "steps": [
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "chat_input": {
+                    "text": ":pal:"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-press-allows-capture",
+      "description": "The pack may take the key capture during an action press.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end\nfunction on_ui_event(ev) if ev.kind == 'action' then print(tostring(oss.capture_keys())) end end",
+        "steps": [
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "capture_keys": {}
+                },
+                {
+                  "print": "true"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-press-allows-focus",
+      "description": "After an action press the next on_draw_hud may give a field focus.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ],
+          "api_version": 2
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end\nfunction on_draw_hud(ui) ui.input('i', 0, 0, 50, '', { focus = true }) end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          },
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "input",
+                    "id": "i",
+                    "x": 0,
+                    "y": 0,
+                    "w": 50,
+                    "text": "",
+                    "max": 256,
+                    "placeholder": null,
+                    "focused": false,
+                    "style": {}
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.bank"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "input",
+                    "id": "i",
+                    "x": 0,
+                    "y": 0,
+                    "w": 50,
+                    "text": "",
+                    "max": 256,
+                    "placeholder": null,
+                    "focused": true,
+                    "style": {}
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-field-focus",
+      "description": "No action event while a text field has focus, as for the game's own keys.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ],
+          "api_version": 2
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end\nfunction on_draw_hud(ui) ui.input('i', 0, 0, 50, '') end",
+        "steps": [
+          {
+            "call": "on_draw_hud",
+            "args": [
+              {
+                "ui": {
+                  "width": 1280,
+                  "height": 800,
+                  "scale": 2
+                }
+              }
+            ]
+          },
+          {
+            "game": "focus",
+            "data": {
+              "id": "i"
+            }
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "ui": {
+                    "op": "input",
+                    "id": "i",
+                    "x": 0,
+                    "y": 0,
+                    "w": 50,
+                    "text": "",
+                    "max": 256,
+                    "placeholder": null,
+                    "focused": false,
+                    "style": {}
+                  }
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "focus i"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-reload",
+      "description": "A reloaded pack's actions are no longer declared and their keys are free.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end",
+        "steps": [
+          {
+            "reload": "function on_load() print(tostring(oss.bind_key('F6'))) end"
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "true"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-update",
+      "description": "Declaring an action again updates its label and group and keeps its key.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}); print(tostring(oss.action('cap.bank', {label = 'Bank', key = 'F8'}))) end",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              },
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Bank",
+                  "group": null,
+                  "key": "F6"
+                }
+              },
+              {
+                "print": "true"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "action-update-unbound",
+      "description": "Declaring an unbound action again keeps it unbound, whatever it suggests now; the new suggestion is used when it is next declared with no saved binding.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ],
+          "keys_taken": [
+            "F5"
+          ]
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F5'}) end\nfunction update() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F7'}); show('cap.bank') end\nfunction again() oss.remove_action('cap.bank'); oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F7'}); show('cap.bank') end",
+        "steps": [
+          {
+            "call": "update",
+            "args": []
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F7"
+            }
+          },
+          {
+            "call": "again",
+            "args": []
+          },
+          {
+            "game": "press",
+            "data": {
+              "key": "F7"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": null
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": [
+                {
+                  "action": {
+                    "id": "cap.bank",
+                    "label": "Use Capacitor Bank",
+                    "group": "Abilities",
+                    "key": null
+                  }
+                },
+                {
+                  "print": "nil"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "remove_action": {
+                    "id": "cap.bank"
+                  }
+                },
+                {
+                  "action": {
+                    "id": "cap.bank",
+                    "label": "Use Capacitor Bank",
+                    "group": "Abilities",
+                    "key": "F7"
+                  }
+                },
+                {
+                  "print": "F7"
+                }
+              ]
+            },
+            {
+              "values": [],
+              "effects": [
+                {
+                  "print": "action cap.bank"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "action-not-declared",
+      "description": "action_key is nil for an id never declared, and remove_action is false.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_load() print(tostring(oss.action_key('cap.none'))); print(tostring(oss.remove_action('cap.none'))) end",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "nil"
+              },
+              {
+                "print": "false"
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-chat-open",
+      "description": "No action event while the chat line is open, as for the game's own keys.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ],
+          "api_version": 2,
+          "chat_open": true
+        },
+        "source": "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. (ev.key and (' ' .. ev.key) or '')) end\nfunction show(id) print(tostring(oss.action_key(id))) end\nfunction on_load() oss.action('cap.bank', {label = 'Use Capacitor Bank', group = 'Abilities', key = 'F6'}) end",
+        "steps": [
+          {
+            "game": "press",
+            "data": {
+              "key": "F6"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "cap.bank",
+                  "label": "Use Capacitor Bank",
+                  "group": "Abilities",
+                  "key": "F6"
+                }
+              }
+            ]
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-bad-arguments",
+      "description": "Bad arguments return false and declare nothing: an id not of 1-32 lower-case letters, digits, _ . -; a missing, empty or 41-character label; a 25-character group; a key name not in the key table; a label or group with a control character; a label that is not UTF-8.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_load()\n  print(tostring(oss.action('Cap', {label = 'X'})))\n  print(tostring(oss.action('', {label = 'X'})))\n  print(tostring(oss.action('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', {label = 'X'})))\n  print(tostring(oss.action('a b', {label = 'X'})))\n  print(tostring(oss.action('ok', {})))\n  print(tostring(oss.action('ok', {label = ''})))\n  print(tostring(oss.action('ok', {label = 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'})))\n  print(tostring(oss.action('ok', {label = 'X', group = 'ggggggggggggggggggggggggg'})))\n  print(tostring(oss.action('ok', {label = 'X', key = 'NotAKey'})))\n  print(tostring(oss.action('ok', {label = 'a\\nb'})))\n  print(tostring(oss.action('ok', {label = 'X', group = 'g\\tg'})))\n  print(tostring(oss.action('ok', {label = '\\255'})))\n  print(tostring(oss.action_key('ok')))\nend",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "print": "false"
+              },
+              {
+                "print": "false"
+              },
+              {
+                "print": "false"
+              },
+              {
+                "print": "false"
+              },
+              {
+                "print": "false"
+              },
+              {
+                "print": "false"
+              },
+              {
+                "print": "false"
+              },
+              {
+                "print": "false"
+              },
+              {
+                "print": "false"
+              },
+              {
+                "print": "false"
+              },
+              {
+                "print": "false"
+              },
+              {
+                "print": "false"
+              },
+              {
+                "print": "nil"
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-wrong-type",
+      "description": "As in every function, a wrong argument type is a runtime error: an id that is not a string.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_load() oss.action(7, {label = 'X'}) end",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-wrong-type-opts",
+      "description": "Options that are not a table are a runtime error too.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_load() oss.action('ok', 'X') end",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "error": "runtime"
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-wrong-type-field",
+      "description": "A field of opts, or the id of remove_action or action_key, of the wrong type is a runtime error, not false.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function g() oss.action('ok', {label = 'X', group = {}}) end\nfunction l() oss.action('ok', {label = 5}) end\nfunction k() oss.action('ok', {label = 'X', key = 6}) end\nfunction r() oss.remove_action(true) end\nfunction q() oss.action_key(7) end",
+        "steps": [
+          {
+            "call": "g",
+            "args": []
+          },
+          {
+            "call": "l",
+            "args": []
+          },
+          {
+            "call": "k",
+            "args": []
+          },
+          {
+            "call": "r",
+            "args": []
+          },
+          {
+            "call": "q",
+            "args": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            },
+            {
+              "error": "runtime"
+            }
+          ]
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-limit",
+      "description": "A pack has at most 32 actions declared at once: the 33rd is false, and a removed one does not count.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "function on_load()\n  for i = 1, 32 do oss.action('a' .. i, {label = 'A' .. i}) end\n  print(tostring(oss.action('a33', {label = 'A33'})))\n  print(tostring(oss.action('a1', {label = 'One'})))\n  oss.remove_action('a2')\n  print(tostring(oss.action('a33', {label = 'A33'})))\nend",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "a1",
+                  "label": "A1",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a2",
+                  "label": "A2",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a3",
+                  "label": "A3",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a4",
+                  "label": "A4",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a5",
+                  "label": "A5",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a6",
+                  "label": "A6",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a7",
+                  "label": "A7",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a8",
+                  "label": "A8",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a9",
+                  "label": "A9",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a10",
+                  "label": "A10",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a11",
+                  "label": "A11",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a12",
+                  "label": "A12",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a13",
+                  "label": "A13",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a14",
+                  "label": "A14",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a15",
+                  "label": "A15",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a16",
+                  "label": "A16",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a17",
+                  "label": "A17",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a18",
+                  "label": "A18",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a19",
+                  "label": "A19",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a20",
+                  "label": "A20",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a21",
+                  "label": "A21",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a22",
+                  "label": "A22",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a23",
+                  "label": "A23",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a24",
+                  "label": "A24",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a25",
+                  "label": "A25",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a26",
+                  "label": "A26",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a27",
+                  "label": "A27",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a28",
+                  "label": "A28",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a29",
+                  "label": "A29",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a30",
+                  "label": "A30",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a31",
+                  "label": "A31",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "action": {
+                  "id": "a32",
+                  "label": "A32",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "print": "false"
+              },
+              {
+                "action": {
+                  "id": "a1",
+                  "label": "One",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "print": "true"
+              },
+              {
+                "remove_action": {
+                  "id": "a2"
+                }
+              },
+              {
+                "action": {
+                  "id": "a33",
+                  "label": "A33",
+                  "group": null,
+                  "key": null
+                }
+              },
+              {
+                "print": "true"
+              }
+            ]
+          },
+          "steps": []
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "action-binding-cap",
+      "description": "At most 64 saved bindings a pack in a zone (0.19.1): declaring an action, again included, counts as using its binding; a declared action's binding is never dropped; the one dropped is the undeclared action's declared longest ago.",
+      "section": "actions",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "host": {
+          "pack_idx": 3,
+          "me": {
+            "pid": 5,
+            "name": "Pilot Five",
+            "ship": 2,
+            "freq": 0,
+            "x": 8192,
+            "y": 8192
+          },
+          "visible_players": [
+            {
+              "pid": 5,
+              "name": "Pilot Five",
+              "ship": 2,
+              "freq": 0,
+              "x": 8192,
+              "y": 8192
+            },
+            {
+              "pid": 7,
+              "name": "Pilot Seven",
+              "ship": 0,
+              "freq": 1,
+              "x": 8300,
+              "y": 8150
+            }
+          ],
+          "arena_name": "0",
+          "sounds": [],
+          "reserved_keys": [
+            "Up",
+            "Down",
+            "Left",
+            "Right",
+            "Ctrl",
+            "Tab",
+            "Enter",
+            "Esc",
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "H",
+            "I",
+            "J",
+            "K",
+            "L",
+            "M",
+            "N",
+            "O",
+            "P",
+            "Q",
+            "R",
+            "S",
+            "T",
+            "U",
+            "V",
+            "W",
+            "X",
+            "Y",
+            "Z",
+            "0",
+            "1",
+            "2",
+            "3",
+            "4",
+            "5",
+            "6",
+            "7",
+            "8",
+            "9",
+            "Space",
+            "Numpad 0",
+            "Numpad 1",
+            "Numpad 2",
+            "Numpad 3",
+            "Numpad 4",
+            "Numpad 5",
+            "Numpad 6",
+            "Numpad 7",
+            "Numpad 8",
+            "Numpad 9",
+            "Numpad +",
+            "Numpad -",
+            "Numpad *",
+            "Numpad /"
+          ]
+        },
+        "source": "local function add(id, key) oss.action(id, {label = 'A', key = key}); oss.remove_action(id) end\nfunction on_load()\n  oss.action('keep', {label = 'K', key = 'F1'})\n  add('old', 'F3'); add('renewed', 'F4')\n  for i = 1, 61 do add('a' .. i, 'F2') end\n  oss.action('renewed', {label = 'A'}); oss.remove_action('renewed')\n  add('a62', 'F2'); add('a63', 'F2')\n  for _, id in ipairs({'a2', 'renewed', 'a1', 'old'}) do\n    local key = ({renewed = 'F6', a1 = 'F8'})[id] or 'F7'\n    oss.action(id, {label = 'A', key = key})\n    print(id .. ' ' .. tostring(oss.action_key(id)))\n  end\n  oss.remove_action('keep'); oss.action('keep', {label = 'K', key = 'F9'})\n  print('keep ' .. tostring(oss.action_key('keep')))\nend",
+        "steps": []
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": [
+              {
+                "action": {
+                  "id": "keep",
+                  "label": "K",
+                  "group": null,
+                  "key": "F1"
+                }
+              },
+              {
+                "action": {
+                  "id": "old",
+                  "label": "A",
+                  "group": null,
+                  "key": "F3"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "old"
+                }
+              },
+              {
+                "action": {
+                  "id": "renewed",
+                  "label": "A",
+                  "group": null,
+                  "key": "F4"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "renewed"
+                }
+              },
+              {
+                "action": {
+                  "id": "a1",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a1"
+                }
+              },
+              {
+                "action": {
+                  "id": "a2",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a2"
+                }
+              },
+              {
+                "action": {
+                  "id": "a3",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a3"
+                }
+              },
+              {
+                "action": {
+                  "id": "a4",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a4"
+                }
+              },
+              {
+                "action": {
+                  "id": "a5",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a5"
+                }
+              },
+              {
+                "action": {
+                  "id": "a6",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a6"
+                }
+              },
+              {
+                "action": {
+                  "id": "a7",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a7"
+                }
+              },
+              {
+                "action": {
+                  "id": "a8",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a8"
+                }
+              },
+              {
+                "action": {
+                  "id": "a9",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a9"
+                }
+              },
+              {
+                "action": {
+                  "id": "a10",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a10"
+                }
+              },
+              {
+                "action": {
+                  "id": "a11",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a11"
+                }
+              },
+              {
+                "action": {
+                  "id": "a12",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a12"
+                }
+              },
+              {
+                "action": {
+                  "id": "a13",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a13"
+                }
+              },
+              {
+                "action": {
+                  "id": "a14",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a14"
+                }
+              },
+              {
+                "action": {
+                  "id": "a15",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a15"
+                }
+              },
+              {
+                "action": {
+                  "id": "a16",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a16"
+                }
+              },
+              {
+                "action": {
+                  "id": "a17",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a17"
+                }
+              },
+              {
+                "action": {
+                  "id": "a18",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a18"
+                }
+              },
+              {
+                "action": {
+                  "id": "a19",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a19"
+                }
+              },
+              {
+                "action": {
+                  "id": "a20",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a20"
+                }
+              },
+              {
+                "action": {
+                  "id": "a21",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a21"
+                }
+              },
+              {
+                "action": {
+                  "id": "a22",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a22"
+                }
+              },
+              {
+                "action": {
+                  "id": "a23",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a23"
+                }
+              },
+              {
+                "action": {
+                  "id": "a24",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a24"
+                }
+              },
+              {
+                "action": {
+                  "id": "a25",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a25"
+                }
+              },
+              {
+                "action": {
+                  "id": "a26",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a26"
+                }
+              },
+              {
+                "action": {
+                  "id": "a27",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a27"
+                }
+              },
+              {
+                "action": {
+                  "id": "a28",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a28"
+                }
+              },
+              {
+                "action": {
+                  "id": "a29",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a29"
+                }
+              },
+              {
+                "action": {
+                  "id": "a30",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a30"
+                }
+              },
+              {
+                "action": {
+                  "id": "a31",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a31"
+                }
+              },
+              {
+                "action": {
+                  "id": "a32",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a32"
+                }
+              },
+              {
+                "action": {
+                  "id": "a33",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a33"
+                }
+              },
+              {
+                "action": {
+                  "id": "a34",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a34"
+                }
+              },
+              {
+                "action": {
+                  "id": "a35",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a35"
+                }
+              },
+              {
+                "action": {
+                  "id": "a36",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a36"
+                }
+              },
+              {
+                "action": {
+                  "id": "a37",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a37"
+                }
+              },
+              {
+                "action": {
+                  "id": "a38",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a38"
+                }
+              },
+              {
+                "action": {
+                  "id": "a39",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a39"
+                }
+              },
+              {
+                "action": {
+                  "id": "a40",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a40"
+                }
+              },
+              {
+                "action": {
+                  "id": "a41",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a41"
+                }
+              },
+              {
+                "action": {
+                  "id": "a42",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a42"
+                }
+              },
+              {
+                "action": {
+                  "id": "a43",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a43"
+                }
+              },
+              {
+                "action": {
+                  "id": "a44",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a44"
+                }
+              },
+              {
+                "action": {
+                  "id": "a45",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a45"
+                }
+              },
+              {
+                "action": {
+                  "id": "a46",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a46"
+                }
+              },
+              {
+                "action": {
+                  "id": "a47",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a47"
+                }
+              },
+              {
+                "action": {
+                  "id": "a48",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a48"
+                }
+              },
+              {
+                "action": {
+                  "id": "a49",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a49"
+                }
+              },
+              {
+                "action": {
+                  "id": "a50",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a50"
+                }
+              },
+              {
+                "action": {
+                  "id": "a51",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a51"
+                }
+              },
+              {
+                "action": {
+                  "id": "a52",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a52"
+                }
+              },
+              {
+                "action": {
+                  "id": "a53",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a53"
+                }
+              },
+              {
+                "action": {
+                  "id": "a54",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a54"
+                }
+              },
+              {
+                "action": {
+                  "id": "a55",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a55"
+                }
+              },
+              {
+                "action": {
+                  "id": "a56",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a56"
+                }
+              },
+              {
+                "action": {
+                  "id": "a57",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a57"
+                }
+              },
+              {
+                "action": {
+                  "id": "a58",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a58"
+                }
+              },
+              {
+                "action": {
+                  "id": "a59",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a59"
+                }
+              },
+              {
+                "action": {
+                  "id": "a60",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a60"
+                }
+              },
+              {
+                "action": {
+                  "id": "a61",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a61"
+                }
+              },
+              {
+                "action": {
+                  "id": "renewed",
+                  "label": "A",
+                  "group": null,
+                  "key": "F4"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "renewed"
+                }
+              },
+              {
+                "action": {
+                  "id": "a62",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a62"
+                }
+              },
+              {
+                "action": {
+                  "id": "a63",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "remove_action": {
+                  "id": "a63"
+                }
+              },
+              {
+                "action": {
+                  "id": "a2",
+                  "label": "A",
+                  "group": null,
+                  "key": "F2"
+                }
+              },
+              {
+                "print": "a2 F2"
+              },
+              {
+                "action": {
+                  "id": "renewed",
+                  "label": "A",
+                  "group": null,
+                  "key": "F4"
+                }
+              },
+              {
+                "print": "renewed F4"
+              },
+              {
+                "action": {
+                  "id": "a1",
+                  "label": "A",
+                  "group": null,
+                  "key": "F8"
+                }
+              },
+              {
+                "print": "a1 F8"
+              },
+              {
+                "action": {
+                  "id": "old",
+                  "label": "A",
+                  "group": null,
+                  "key": "F7"
+                }
+              },
+              {
+                "print": "old F7"
+              },
+              {
+                "remove_action": {
+                  "id": "keep"
+                }
+              },
+              {
+                "action": {
+                  "id": "keep",
+                  "label": "K",
+                  "group": null,
+                  "key": "F1"
+                }
+              },
+              {
+                "print": "keep F1"
+              }
+            ]
+          },
+          "steps": []
+        }
+      }
+    }
+  ]
+}

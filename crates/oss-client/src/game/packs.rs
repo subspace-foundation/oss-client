@@ -35,6 +35,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use oss_sandbox::actions::{self, Bindings};
+
 use super::look_page;
 use super::pack_fx::{self, Fx, Look};
 use super::pack_ui::{self, Paints};
@@ -326,15 +328,16 @@ const ROW_ICON: (f32, f32) = (22.0, 24.0);
 /// counting: the pack's own clock may be up to a tick behind, so a row that
 /// is the same row as before (same place in the call order, icon and id)
 /// keeps the earlier of its two deadlines, and one that has ended stays
-/// ended. `old` are the rows of the run `elapsed` seconds before.
+/// ended: kept at 0 left, which draws as no cooldown, so that every later
+/// move still finds it ended. `old` are the rows of the run `elapsed`
+/// seconds before.
 fn keep_countdowns(rows: &mut [Row], old: &[Row], elapsed: f64) {
     for (row, was) in rows.iter_mut().zip(old) {
         if row.icon != was.icon || row.id != was.id {
             continue;
         }
         if let (Some(now), Some(before)) = (row.cooldown, was.cooldown) {
-            let left = before - elapsed;
-            row.cooldown = (left > 0.0).then_some(now.min(left));
+            row.cooldown = Some(now.min((before - elapsed).max(0.0)));
         }
     }
 }
@@ -452,6 +455,9 @@ pub(super) struct Packs {
     /// The HUD's slot board, shared by every pack (lua-client-api, "HUD
     /// slots"): the client lays its HUD out from it.
     board: Board,
+    /// The keys every running pack holds, shared by every pack
+    /// (lua-client-api 0.19.0, "Actions"): no key has two holders.
+    keys: actions::Board,
     /// [`Board::changes`] at the last HUD draw: slots that moved make HUD
     /// hooks due, as the screen changing does.
     board_seen: u64,
@@ -570,6 +576,7 @@ impl Default for Packs {
             screen_size: [None; pack_fx::LAYERS],
             hud_refs_seen: 0,
             board: Board::default(),
+            keys: actions::Board::default(),
             board_seen: 0,
             required: BTreeSet::new(),
             commands: Vec::new(),
@@ -700,6 +707,7 @@ impl Packs {
                 .collect(),
             no_letter_menu_key: !letter_key,
             windows: self.read_places(&pack.manifest.pack_id),
+            bindings: self.read_bindings(&pack.manifest.pack_id),
             ..Default::default()
         });
         // The manifest's requests are made as it joins, before its script.
@@ -711,6 +719,7 @@ impl Packs {
             pack_idx,
             self.rank(&pack.manifest.pack_id),
         );
+        api.join_keys(&self.keys, &pack.manifest.pack_id);
         let now = self.now();
         let (script, outcome) = Script::load(
             api.clone(),
@@ -794,6 +803,7 @@ impl Packs {
             let o = p.script.unload(now);
             p.take(&o, now, &mut out, &mut self.console);
             self.board.leave(&p.pack_id);
+            self.keys.leave(&p.pack_id);
             out.push(Request::StopAudio {
                 pack: p.pack_id.clone(),
             });
@@ -831,7 +841,8 @@ impl Packs {
     }
 
     /// Where a pack's file of `kind` (`dat` saved data, `windows` window
-    /// places, `look` look overrides) for the current zone is kept: a
+    /// places, `look` look overrides, `keys` action bindings) for the
+    /// current zone is kept: a
     /// store and a key in it. On the desktop, `<data_root>/<zone>/pack-<id>.<kind>`;
     /// otherwise `<zone> pack-<id>.<kind>` in [`Packs::data_store`].
     fn data_blob(&self, pack_id: &str, kind: &str) -> Option<(Arc<dyn BlobStore>, String)> {
@@ -1038,6 +1049,15 @@ impl Packs {
     /// Writes a pack's saved data if `oss.save` changed it, at most every
     /// [`SAVE_EVERY`] unless `now`.
     fn write_saved(&mut self, p: &mut Running, now: bool) {
+        // The player's action bindings change seldom: kept at once.
+        if let Some(b) = p.api.take_bindings() {
+            let text = b.to_text();
+            self.write_blob(
+                &p.pack_id,
+                "keys",
+                (!text.is_empty()).then_some(text.as_bytes()),
+            );
+        }
         if let Some(store) = p.api.take_saved() {
             p.unsaved = Some(store);
         }
@@ -1051,6 +1071,14 @@ impl Packs {
         self.sizes.remove(&p.pack_id);
         let bytes = (!store.is_empty()).then(|| store.to_bytes());
         self.write_blob(&p.pack_id, "dat", bytes.as_deref());
+    }
+
+    /// The player's saved action bindings for a pack in the current zone.
+    fn read_bindings(&self, pack_id: &str) -> Bindings {
+        self.read_blob(pack_id, "keys", MAX_KEPT)
+            .and_then(|d| String::from_utf8(d).ok())
+            .map(|t| Bindings::from_text(&t))
+            .unwrap_or_default()
     }
 
     /// Plays or silences one pack's sounds, now and after it is started
@@ -1127,6 +1155,7 @@ impl Packs {
             };
             p.api
                 .join_hud(&self.board, &p.pack_id, p.api.pack_idx(), rank);
+            p.api.join_keys(&self.keys, &p.pack_id);
         }
         p.api.set_hud_requests(pack.manifest.hud.requests());
         match p.script.try_reload(source, Some(pack.files.clone()), now) {
@@ -1302,6 +1331,19 @@ impl Packs {
                 s.reserved_keys.clone_from(reserved);
                 s.walls.clone_from(&self.walls);
             });
+            // A key the player gave a game control is the game's now: an
+            // action on it becomes unbound (lua-client-api 0.19.0).
+            let lost: Vec<String> = p
+                .api
+                .actions()
+                .iter()
+                .filter_map(|(_, a)| a.key.clone())
+                .filter(|k| reserved.contains(k))
+                .collect();
+            for key in lost {
+                let o = p.script.key_taken(&key, now);
+                p.take(&o, now, &mut out, &mut self.console);
+            }
             // A tick of a pack without `on_tick`, with no timer due, calls
             // nothing: its draw hooks are due only if they read what the
             // tick changed.
@@ -1375,6 +1417,7 @@ impl Packs {
         for p in &self.list {
             if !p.script.is_running() {
                 self.board.leave(&p.pack_id);
+                self.keys.leave(&p.pack_id);
             }
         }
         for e in self.board.take_events() {
@@ -1431,6 +1474,93 @@ impl Packs {
             self.capture_key_at = now;
         }
         (taken, out)
+    }
+
+    /// The player pressed `name` (lua-client-api 0.19.0): the pack whose
+    /// action is bound to it is told, as the player's own input, unless the
+    /// chat line is open or a field has focus. Returns whether an action
+    /// holds the key: no other holder gets it then.
+    pub fn press(&mut self, name: &str) -> (bool, Vec<Request>) {
+        let now = self.now();
+        let mut out = Vec::new();
+        let Some((pack, _)) = self.keys.action_on(name) else {
+            return (false, out);
+        };
+        let held = self.capture_held();
+        self.mark_capture_elsewhere();
+        // The chat line and the fields as they are now, not at the last
+        // HUD draw.
+        let (chat_open, focus_elsewhere) = (
+            self.chat_open,
+            self.list
+                .iter()
+                .any(|p| p.pack_id != pack && p.api.focused().is_some()),
+        );
+        let Some(p) = self
+            .list
+            .iter_mut()
+            .find(|p| p.pack_id == pack && p.script.is_running())
+        else {
+            return (false, out);
+        };
+        p.api.update(|s| {
+            s.chat_open = chat_open;
+            s.focus_elsewhere = focus_elsewhere;
+        });
+        let o = p.script.press(name, now);
+        p.take(&o, now, &mut out, &mut self.console);
+        // A capture the press started starts its idle time.
+        if !held && self.capture_held() {
+            self.capture_key_at = now;
+        }
+        (true, out)
+    }
+
+    /// Every running pack's declared actions, in load order, with the
+    /// pack's id and name: what the client's key map lists.
+    #[cfg_attr(
+        not(all(test, feature = "scripts")),
+        expect(dead_code, reason = "the Esc menu's key map (#437) lists them")
+    )]
+    pub fn actions(&self) -> Vec<(String, String, actions::Actions)> {
+        self.list
+            .iter()
+            .filter(|p| p.script.is_running())
+            .map(|p| (p.pack_id.clone(), p.name.clone(), p.api.actions()))
+            .filter(|(_, _, a)| !a.is_empty())
+            .collect()
+    }
+
+    /// The player binds the action `id` of the pack `pack_id` to `key`, or
+    /// unbinds it (`None`), in the client's key map (lua-client-api 0.19.0).
+    /// The player wins over another pack's action on `key`, which becomes
+    /// unbound first. A key the client refuses for an action, or one a pack
+    /// holds with `oss.bind_key` or as a menu key, changes nothing: the
+    /// player frees it first.
+    #[cfg_attr(
+        not(all(test, feature = "scripts")),
+        expect(dead_code, reason = "the Esc menu's key map (#437) calls it")
+    )]
+    pub fn rebind_action(&mut self, pack_id: &str, id: &str, key: Option<&str>) -> Vec<Request> {
+        let now = self.now();
+        let mut out = Vec::new();
+        let Some(i) = self.list.iter().position(|p| {
+            p.pack_id == pack_id && p.script.is_running() && p.api.actions().declared(id)
+        }) else {
+            return out;
+        };
+        if let Some(k) = key
+            && let Some((other, _)) = self.keys.action_on(k)
+            && other != pack_id
+            && let Some(o) = self.list.iter_mut().find(|p| p.pack_id == other)
+        {
+            let r = o.script.key_taken(k, now);
+            o.take(&r, now, &mut out, &mut self.console);
+        }
+        let p = &mut self.list[i];
+        let o = p.script.rebind(id, key, now);
+        p.take(&o, now, &mut out, &mut self.console);
+        out
     }
 
     /// Whether a running pack holds the key capture.
@@ -1946,6 +2076,7 @@ impl Packs {
         self.flush_saved();
         for p in &self.list {
             self.board.leave(&p.pack_id);
+            self.keys.leave(&p.pack_id);
         }
         for id in std::mem::take(&mut self.hud_only) {
             self.board.leave(&id);
@@ -8273,17 +8404,260 @@ end",
         let c = cooldowns(&packs);
         assert!(near(c[0], 6.0) && near(c[1], 6.0), "{c:?}");
 
-        // Seven more on, they have ended: a move doesn't bring them back.
+        // Seven more on, they have ended: a move doesn't bring them back,
+        // and neither does the next one.
         later(&mut packs, 7.0);
         set_item_frame(at(0.0), item_art());
         packs.draw_hooks(Layer::Hud, SCREEN);
-        assert_eq!(cooldowns(&packs), [None, None]);
+        assert_eq!(cooldowns(&packs), [Some(0.0), Some(0.0)]);
+        later(&mut packs, 2.0);
+        set_item_frame(at(300.0), item_art());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        assert_eq!(cooldowns(&packs), [Some(0.0), Some(0.0)]);
+        // An ended row draws as one with no cooldown: not dimmed.
+        let column = at(300.0);
+        let (placed, _) = item_rows::item_rows(&column, 0, &packs.list[0].item_rows, 0.0);
+        assert!(
+            placed.iter().all(|p| p.is_some_and(|p| !p.dim)),
+            "{placed:?}"
+        );
 
         // A run for another reason (a hook call, an event) takes the pack's
         // value: a new cooldown.
         packs.list[0].redraw = [true; super::pack_fx::LAYERS];
         packs.draw_hooks(Layer::Hud, SCREEN);
         assert_eq!(cooldowns(&packs), [Some(10.0), Some(10.0)]);
+    }
+
+    /// What a pack's `on_ui_event` prints for the action events.
+    const TELL: &str =
+        "function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id .. ' ' .. tostring(ev.key)) end\n";
+
+    /// A pack action (lua-client-api 0.19.0): a press fires it, the key map
+    /// lists and rebinds it, and the player's binding is kept per zone and
+    /// pack across a client restart, winning over the suggestion.
+    #[test]
+    fn a_pack_action_fires_rebinds_and_keeps_its_key_across_a_restart() {
+        let root = std::env::temp_dir().join(format!("oss-pack-actions-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src = format!(
+            "{TELL}function on_load() oss.action('cap.bank', {{label = 'Use Capacitor Bank', group = 'Abilities', key = 'F9'}}); print('key ' .. tostring(oss.action_key('cap.bank'))) end"
+        );
+        let fresh = || {
+            let mut packs = Packs::default();
+            packs.set_data_root(Some(root.clone()));
+            packs.set_zone(Some("zone.test:5000"));
+            packs
+        };
+        let last = |packs: &Packs| packs.console_text().last().cloned().unwrap_or_default();
+
+        let mut packs = fresh();
+        packs.start(&script_pack(&src), 3, reserved());
+        assert!(last(&packs).ends_with("key F9"), "{:?}", last(&packs));
+        assert!(packs.press("F9").0);
+        assert!(
+            last(&packs).ends_with("action cap.bank nil"),
+            "{:?}",
+            last(&packs)
+        );
+        assert!(!packs.press("F10").0, "no action holds F10");
+        assert!(
+            !packs.key("F9", true).0,
+            "an action's key is not a bound key"
+        );
+
+        // Nothing fires while the chat line is open.
+        let lines = packs.console_text().len();
+        packs.set_chat_open(true);
+        packs.press("F9");
+        assert_eq!(packs.console_text().len(), lines);
+        packs.set_chat_open(false);
+
+        // The key map lists it under its pack, and rebinds it.
+        let listed = packs.actions();
+        assert_eq!(listed.len(), 1);
+        let (id, name, actions) = &listed[0];
+        assert_eq!((id.as_str(), name.as_str()), ("test.script", "Test"));
+        let a = actions.get("cap.bank").expect("declared");
+        assert_eq!(
+            (a.label.as_str(), a.group.as_deref(), a.key.as_deref()),
+            ("Use Capacitor Bank", Some("Abilities"), Some("F9"))
+        );
+        packs.rebind_action("test.script", "cap.bank", Some("F10"));
+        assert!(
+            last(&packs).ends_with("rebind cap.bank F10"),
+            "{:?}",
+            last(&packs)
+        );
+        // The game's key is refused: nothing changes.
+        let lines = packs.console_text().len();
+        packs.rebind_action("test.script", "cap.bank", Some("F3"));
+        assert_eq!(packs.console_text().len(), lines);
+        assert!(!packs.press("F9").0);
+        packs.press("F10");
+        assert!(last(&packs).ends_with("action cap.bank nil"));
+        packs.stop("test.script");
+        let file = root.join("zone.test_5000").join("pack-test.script.keys");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "cap.bank F10\n");
+
+        // After a restart the player's key wins over the suggestion.
+        drop(packs);
+        let mut packs = fresh();
+        packs.start(&script_pack(&src), 3, reserved());
+        assert!(last(&packs).ends_with("key F10"), "{:?}", last(&packs));
+        // Unbound by the player: kept so too.
+        packs.rebind_action("test.script", "cap.bank", None);
+        assert!(last(&packs).ends_with("rebind cap.bank nil"));
+        packs.flush_saved();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "cap.bank\n");
+        // In another zone the pack has none of them.
+        packs.stop("test.script");
+        packs.set_zone(Some("zone.other:5000"));
+        packs.start(&script_pack(&src), 3, reserved());
+        assert!(last(&packs).ends_with("key F9"), "{:?}", last(&packs));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// No key has two holders across packs (lua-client-api 0.19.0): an
+    /// action takes no key another pack holds, no pack's `bind_key` or
+    /// `bind_menu_key` takes another pack's action key, and the player's
+    /// rebind wins over another pack's action, which is told first.
+    #[test]
+    fn no_key_has_two_holders_across_packs() {
+        let named = |id: &str, src: &str| {
+            let mut p = script_pack(src);
+            p.manifest.pack_id = id.into();
+            p
+        };
+        let mut packs = Packs::default();
+        packs.start(
+            &named(
+                "test.keys",
+                "function on_load() print('bind ' .. tostring(oss.bind_key('F10'))) end",
+            ),
+            1,
+            reserved(),
+        );
+        packs.start(
+            &named(
+                "test.first",
+                &format!(
+                    "{TELL}function on_load() oss.action('a', {{label = 'A', key = 'F9'}}); oss.action('b', {{label = 'B', key = 'F10'}}); print('first ' .. tostring(oss.action_key('a')) .. ' ' .. tostring(oss.action_key('b'))) end"
+                ),
+            ),
+            2,
+            reserved(),
+        );
+        packs.start(
+            &named(
+                "test.second",
+                &format!(
+                    "{TELL}function on_load() oss.action('x', {{label = 'X', key = 'F9'}}); print('second ' .. tostring(oss.action_key('x')) .. ' ' .. tostring(oss.bind_key('F9')) .. ' ' .. tostring(oss.bind_menu_key('F9'))) end"
+                ),
+            ),
+            3,
+            reserved(),
+        );
+        let text = packs.console_text();
+        assert!(text.iter().any(|l| l.ends_with("bind true")), "{text:?}");
+        assert!(text.iter().any(|l| l.ends_with("first F9 nil")), "{text:?}");
+        assert!(
+            text.iter().any(|l| l.ends_with("second nil false false")),
+            "{text:?}"
+        );
+
+        // The player puts the second pack's action on F9: the first pack's
+        // loses it, and is told first.
+        let before = packs.console_text().len();
+        packs.rebind_action("test.second", "x", Some("F9"));
+        let said = packs.console_text()[before..].to_vec();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].ends_with("rebind a nil"), "{said:?}");
+        assert!(said[1].ends_with("rebind x F9"), "{said:?}");
+        packs.press("F9");
+        assert!(
+            packs
+                .console_text()
+                .last()
+                .unwrap()
+                .ends_with("action x nil")
+        );
+
+        // A key a pack holds with bind_key stays its: the player frees it
+        // first.
+        let before = packs.console_text().len();
+        packs.rebind_action("test.second", "x", Some("F10"));
+        assert_eq!(packs.console_text().len(), before);
+
+        // A pack that stops frees its actions' keys.
+        packs.stop("test.second");
+        assert!(!packs.press("F9").0);
+        packs.rebind_action("test.first", "a", Some("F9"));
+        assert!(
+            packs
+                .console_text()
+                .last()
+                .unwrap()
+                .ends_with("rebind a F9")
+        );
+    }
+
+    /// An action a pack removes frees its key for the other packs at once:
+    /// another pack's action may take it.
+    #[test]
+    fn a_removed_action_frees_its_key_for_other_packs() {
+        let named = |id: &str, src: &str| {
+            let mut p = script_pack(src);
+            p.manifest.pack_id = id.into();
+            p
+        };
+        let mut packs = Packs::default();
+        packs.start(
+            &named(
+                "test.first",
+                "function on_load() oss.action('a', {label = 'A', key = 'F9'}) end\n\
+                 function on_ext() oss.remove_action('a') end",
+            ),
+            2,
+            reserved(),
+        );
+        packs.start(
+            &named(
+                "test.second",
+                "local function show() print('x ' .. tostring(oss.action_key('x'))) end\n\
+                 function on_load() oss.action('x', {label = 'X', key = 'F9'}); show() end\n\
+                 function on_ext() oss.remove_action('x'); oss.action('x', {label = 'X', key = 'F9'}); show() end",
+            ),
+            3,
+            reserved(),
+        );
+        let last = |packs: &Packs| packs.console_text().last().cloned().unwrap_or_default();
+        assert!(last(&packs).ends_with("x nil"), "{:?}", last(&packs));
+        packs.ext(2, b"");
+        packs.ext(3, b"");
+        assert!(last(&packs).ends_with("x F9"), "{:?}", last(&packs));
+        assert!(packs.press("F9").0, "the second pack's action holds it");
+    }
+
+    /// The player gives a game control an action's key: the game has it,
+    /// and the action is unbound and told.
+    #[test]
+    fn a_game_key_moved_onto_an_action_s_key_unbinds_it() {
+        let src = format!(
+            "{TELL}function on_load() oss.action('cap.bank', {{label = 'Use', key = 'F9'}}) end"
+        );
+        let mut packs = Packs::default();
+        packs.start(&script_pack(&src), 3, reserved());
+        assert!(packs.press("F9").0);
+        let mut game = reserved();
+        game.insert("F9".into());
+        packs.tick(1.0, None, &[], Shown::default(), None, &game);
+        let text = packs.console_text();
+        assert!(
+            text.iter().any(|l| l.ends_with("rebind cap.bank nil")),
+            "{text:?}"
+        );
+        assert!(!packs.press("F9").0);
     }
 
     #[test]

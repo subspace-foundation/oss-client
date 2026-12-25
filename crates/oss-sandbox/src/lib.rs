@@ -18,6 +18,7 @@
 //! assert_eq!(out.result.unwrap(), vec![Value::Number(5.0)]);
 //! ```
 
+pub mod actions;
 pub mod client;
 pub mod graphics;
 #[cfg(feature = "lua")]
@@ -369,6 +370,16 @@ pub enum Effect {
     Burst(Box<graphics::Burst>),
     /// `oss.chat_input`: put this text in the player's chat line, unsent.
     ChatInput(String),
+    /// `oss.action` (lua-client-api 0.19.0) declared or updated an action;
+    /// `key` is the key it is bound to after the call.
+    Action {
+        id: String,
+        label: String,
+        group: Option<String>,
+        key: Option<String>,
+    },
+    /// `oss.remove_action` removed a declared action.
+    RemoveAction(String),
     /// `oss.capture_keys`: the pack now holds the keys that type, and with
     /// `edit` Enter, Delete and the arrows too (lua-client-api 0.17.0): taken,
     /// widened or narrowed.

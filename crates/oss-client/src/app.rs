@@ -1826,7 +1826,7 @@ impl App {
                     game.update(&mut self.input);
                 } else {
                     // The world keeps running; your ship idles while the screen is open.
-                    let mut idle = InputState::new(Default::default());
+                    let mut idle = idle_input(&self.input);
                     game.update(&mut idle);
                 }
                 if settle_game(&mut self.options, &mut self.banner_held, game) {
@@ -2377,6 +2377,14 @@ fn pack_prefs_path(o: &Options) -> Option<PathBuf> {
 }
 
 /// `known_servers.txt` beside the settings file, for OpenSec keys.
+/// The input the game runs on while one of the client's screens (Settings,
+/// the zone list) is open: nothing held, so the ship idles, but the player's
+/// own bindings. The keys packs may not bind are worked out from them, so an
+/// action on a key the player freed of its game control keeps it.
+pub(crate) fn idle_input(input: &InputState) -> InputState {
+    InputState::new(input.bindings.clone())
+}
+
 fn known_servers_path(o: &Options) -> Option<PathBuf> {
     o.settings_path
         .as_deref()
