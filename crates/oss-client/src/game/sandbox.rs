@@ -312,8 +312,10 @@ pub struct Sandbox {
     /// The lighting pack the last atlas rebuild was asked for, whether or not
     /// the rebuild worked: a failed rebuild is not retried every frame.
     lit_wanted: Option<(String, [u8; 32])>,
-    /// The packs the last atlas rebuild was asked to take stock sheets from
-    /// (see [`PackList::sheet_packs`]): ids and content hashes, in order.
+    /// The packs the last atlas rebuild was asked to take stock sheets from:
+    /// the zone packs ([`PackList::sheet_packs`]) in order, then the
+    /// player's HUD style ([`PackList::style_sheet_pack`]), each with
+    /// whether it is the style, its id and its content hash.
     sheets_wanted: Vec<(bool, String, [u8; 32])>,
     /// The ignored stock sheet entries already named to the player: pack,
     /// content hash, sheet and code. Each is named once.
@@ -3199,8 +3201,9 @@ impl Sandbox {
         }
     }
 
-    /// Rebuilds the atlas with the replacement sheets: the LVZ's, and over them
-    /// the running zone packs' stock sheets (pack-format "Stock sheets"). If
+    /// Rebuilds the atlas with the replacement sheets: the LVZ's, over them
+    /// the running zone packs' stock sheets, and over all of them the HUD
+    /// style's HUD sheets (pack-format "Stock sheets"). If
     /// the packs' sheets don't fit the atlas, it is built without them; on
     /// any other failure the current art stays.
     fn rebuild_art(&mut self, r: &mut Renderer) {
@@ -3245,8 +3248,9 @@ impl Sandbox {
     }
 
     /// The sheets to draw in place of the stock ones: the LVZ's, with the
-    /// running zone packs' stock sheets over them (see
-    /// [`art::stock_overrides`]), and the pack entries that are ignored.
+    /// running zone packs' stock sheets over them and the HUD style's HUD
+    /// sheets ahead of both (see [`art::stock_overrides`]), and the pack
+    /// entries that are ignored.
     fn sheet_overrides(
         &self,
     ) -> (
