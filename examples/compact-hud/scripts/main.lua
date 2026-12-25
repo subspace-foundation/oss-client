@@ -111,61 +111,77 @@ end
 -- The energy bar's least half width: the slot's own least.
 local BAR_HALF_MIN = 80
 
+-- Whether the style has `slot` where it put it: shown, and its own. A slot
+-- the player pinned, or another pack holds, may be anywhere (the classic
+-- column, the top of the screen), so nothing is placed against it.
+---@param slot oss.HudSlot?
+---@return boolean
+local function mine(slot)
+  return slot ~= nil and slot.shown and slot.by == 'you'
+end
+
 -- The places that hang off another slot: the chat on the radar, the weapons
 -- on the items, the energy number beside the player list, and the status
--- lines and the effects under the list. A slot that is not shown takes no
--- room.
+-- lines and the effects under the list. Each follows the other slot only
+-- while that one is the style's (`mine`); otherwise it takes the corner or
+-- the bottom edge itself.
 ---@param ui oss.Draw
 local function follow(ui)
   local items = ui.slot('items')
   local over = MARGIN
-  if items and items.shown then over = ui.height - items.y + MARGIN end
+  if items and mine(items) then over = ui.height - items.y + MARGIN end
   ask('weapons', { place = { anchor = 'bc', dy = -over }, row = true })
 
   -- The chat sits on the radar while the radar is in this style's corner,
   -- above the line of text over it too (the clock and the map square, at
   -- `ui.ref('radar_text')`). It also stays above the two rows, since a
   -- long chat line runs past the chat's own width: so when another owner
-  -- has moved the radar away, the chat moves down only that far.
+  -- has moved the radar away, the chat moves down only that far. Rows the
+  -- style does not hold are not its rows, and do not move the chat.
   local top = ui.height
   local radar = ui.slot('radar')
-  if radar and radar.shown and radar.by == 'you' then
+  if radar and mine(radar) then
     top = radar.y
     local _, text_y = ui.ref('radar_text')
     if text_y and text_y < top then top = text_y end
   end
   for _, row in ipairs({ ui.slot('items'), ui.slot('weapons') }) do
-    if row.shown and row.y < top then top = row.y end
+    if mine(row) and row.y < top then top = row.y end
   end
   ask('chat', { place = { anchor = 'bl', dx = MARGIN, dy = -(ui.height - top + MARGIN) } })
 
-  -- Beside the list, the number leaves the bar, which stays centred, the
-  -- room up to it: the bar's half width is that room, at most the slot's
-  -- 240. Where that is less than the bar's least, as on a narrow screen,
-  -- the number goes under the list and the bar keeps its own width.
+  -- The bar stays centred, and its half width is the room the top right
+  -- leaves it, at most the slot's 240. Beside the list, the number takes
+  -- some of that room; where what is left is less than the bar's least, as
+  -- on a narrow screen, the number goes under the list, and the bar has
+  -- the room up to the list.
   local list = ui.slot('stat_box')
   local number = ui.slot('energy_number')
   local left, below = MARGIN, MARGIN
-  if list and list.shown then
+  if list and mine(list) then
     left = ui.width - list.x + MARGIN
     below = list.y + list.h + MARGIN
   end
-  local half = nil
+  local centre = math.floor(ui.width / 2)
+  local beside = false
+  local half = (ui.width - left) - MARGIN - centre
   if number then
-    local room = (ui.width - left - number.w) - MARGIN - math.floor(ui.width / 2)
+    local room = half - number.w
     if room >= BAR_HALF_MIN then
-      half = math.min(240, room)
-    else
-      left = MARGIN
+      beside, half = true, room
     end
   end
-  if half then
+  half = math.max(BAR_HALF_MIN, math.min(240, half))
+  if beside then
     ask('energy_number', { place = top_right(left, MARGIN) })
+    -- With the list somewhere else, the number has the corner, and the
+    -- lines below go under it.
+    if number and number.shown then below = math.max(below, MARGIN + number.h + MARGIN) end
   else
     ask('energy_number', { place = top_right(MARGIN, below) })
     if number and number.shown then below = below + number.h + MARGIN end
   end
-  ask('energy_bar', { draw = 'own', size = half and { half = half } or nil })
+  ask('energy_bar', { draw = 'own', size = { half = half } })
   ask('status', { place = top_right(MARGIN, below) })
   local status = ui.slot('status')
   if status and status.shown then below = status.y + status.h + MARGIN end
@@ -178,10 +194,12 @@ end
 ---@param ui oss.Draw
 local function bar(ui)
   local s = ui.slot('energy_bar')
-  if not (s and s.shown and s.by == 'you') then return end
+  if not (s and mine(s)) then return end
   local me = oss.me()
   if not (me and me.energy) then return end
-  if me.ship ~= ship then ship, peak = me.ship, 0 end
+  -- A new ship, or a death, starts the count again: the energy after
+  -- respawning is the ship's full energy.
+  if me.ship ~= ship or me.alive == false then ship, peak = me.ship, 0 end
   peak = math.max(peak, me.energy)
   local frac = peak > 0 and math.min(1, me.energy / peak) or 0
 

@@ -30,7 +30,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Matchmaking](matchmaking) | `example.matchmaking` | 0.2.0 | `0544f2ae3f05a151a0e29cb41eeba787b75eb5d2d769fd452e3042d6ea32e50c` |
 | [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `fb8658ad1ef5c1a74c06852a9ec959df9d80179600860073bd6df56599ccec27` |
 | [HUD Panels](hud-panels) | `example.hud-panels` | 1.0.0 | `08b7f9fbfc500fd1534a81a08f65535909ec12e9da5186f5a012b03b48719b01` |
-| [Compact HUD](compact-hud) | `foundation.compact-hud` | 1.0.0 | `c7c507f17c0eb6a748bf2e2b8ffbe98874b1dfe6a00c44ad562ab9e9c2dcf35b` |
+| [Compact HUD](compact-hud) | `foundation.compact-hud` | 1.0.0 | `8c72c8db90c1cad00fc533614ee5c390dc5c1815e3b3ac2aff51cd7c5031b130` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -372,13 +372,18 @@ nothing is copied. They need a client that supports API 2.
 - **Compact HUD** (API 2): a HUD *style*, and a starting point for one. With the HUD slots
   API it puts the radar at the bottom left with the chat above it, the items and the
   weapons as rows along the bottom, and the player list at the top right with the energy
-  number beside it and the status lines and timed effects under it. It draws the energy
+  number beside it and the status lines and timed effects under it. A slot that follows
+  another (the weapons on the items, the chat on the radar, the number on the list) follows
+  it only while the style holds it, so a part the player moved, or a zone pack holds,
+  leaves the rest where they were. It draws the energy
   bar itself: twenty segments in the bar's slot, green over half, yellow over a quarter
   and red under, with the number under them. When it loses the bar it draws nothing
   there; when it loses the radar it says once, in its log, why. Its own frame for the bar
   replaces the stock `hlthbar` sheet, made by
   [scripts/example-compact-hud.py](../scripts/example-compact-hud.py). See
-  [How to make a HUD style](#how-to-make-a-hud-style).
+  [How to make a HUD style](#how-to-make-a-hud-style). Screenshots: on its own
+  ([compact-hud-alone.png](screenshots/compact-hud-alone.png)), and with another pack
+  holding the radar ([compact-hud-radar-held.png](screenshots/compact-hud-radar-held.png)).
 
 All twenty-five are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
 Name Effects, Escort HUD, Orbital Exchange, Matchmaking and NPC HUD need nothing from a zone but to be offered (Zone Commands shows an empty list without command

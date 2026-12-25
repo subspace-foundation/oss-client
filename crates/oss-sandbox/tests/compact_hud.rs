@@ -9,26 +9,35 @@ use std::path::Path;
 
 use oss_sandbox::client::{ClientApi, ClientState, Player, Screen, publish_hud_refs};
 use oss_sandbox::hud_slots::{
-    Board, Classic, Rank, Rect, Seen, Slot, State, energy_half_width, refs, resolve,
+    Anchor, Board, Classic, Pin, Place, Rank, Rect, Seen, Slot, State, energy_half_width, refs,
+    resolve,
 };
 use oss_sandbox::{DrawOp, Effect, Layer, Limits, Script};
 
 const PACK: &str = "foundation.compact-hud";
 
-/// The classic HUD on a `w` x `h` screen: each part where the client puts
-/// it, its size as on a 640 x 480 screen.
+/// The classic HUD on a `w` x `h` screen, as the client's `hud::classic`
+/// gives it for a ship with four-digit energy, the list open and a chat of
+/// four lines up to 64 columns wide.
 fn classic(w: i32, h: i32) -> Classic {
+    // The item and weapon columns: 7 and 6 icons, 25 apart, 26 wide.
+    let icons_top = ((h as f32 * 0.57 + 1.0 - 100.0).floor() - 20.0) as i32;
+    // The small radar: a sixth of the width, in steps of 4, 6 from the edges.
+    let radar = (w / 6) / 4 * 4;
     let mut rects = [Rect::default(); 10];
     for (slot, r) in [
-        (Slot::EnergyBar, Rect::new(w / 2 - 120, 4, 240, 24)),
-        (Slot::EnergyNumber, Rect::new(w - 80, 4, 76, 16)),
-        (Slot::Effects, Rect::new(w - 80, 24, 76, 32)),
-        (Slot::Status, Rect::new(w - 120, 60, 116, 40)),
-        (Slot::Items, Rect::new(0, h / 2 - 60, 32, 120)),
-        (Slot::Weapons, Rect::new(w - 32, h / 2 - 60, 32, 120)),
-        (Slot::Radar, Rect::new(w - 114, h - 114, 114, 114)),
+        (Slot::EnergyBar, Rect::new(w / 2 - 120, 0, 240, 28)),
+        (Slot::EnergyNumber, Rect::new(w - 64, 0, 64, 24)),
+        (Slot::Effects, Rect::new(w - 154, 77, 154, 92)),
+        (Slot::Status, Rect::new(w - 132, 26, 128, 36)),
+        (Slot::Items, Rect::new(0, icons_top, 26, 175)),
+        (Slot::Weapons, Rect::new(w - 26, icons_top, 26, 150)),
+        (
+            Slot::Radar,
+            Rect::new(w - radar - 6, h - radar - 6, radar, radar),
+        ),
         (Slot::StatBox, Rect::new(0, 0, 160, 100)),
-        (Slot::Chat, Rect::new(0, h - 80, 400, 64)),
+        (Slot::Chat, Rect::new(0, h - 84, 516.min(w - 8), 80)),
         (
             Slot::CentreNote,
             Rect::new(w / 2 - 100, h / 2 - 40, 200, 16),
@@ -49,6 +58,8 @@ fn classic(w: i32, h: i32) -> Classic {
 struct Run {
     board: Board,
     classic: Classic,
+    /// The player's pins, as the client gives the board each frame.
+    state: State,
     script: Script<ClientApi>,
     screen: Screen,
     prints: Vec<String>,
@@ -57,6 +68,26 @@ struct Run {
 impl Run {
     fn new(w: i32, h: i32) -> Run {
         Run::with(w, h, |_| {})
+    }
+
+    /// As [`Run::new`], with the player's pins on the board.
+    fn pinned(w: i32, h: i32, pins: &[(&str, Anchor, i32, i32)]) -> Run {
+        let state = State {
+            pins: pins
+                .iter()
+                .map(|&(name, anchor, dx, dy)| {
+                    let pin = Pin {
+                        place: Some(Place { anchor, dx, dy }),
+                        ..Pin::default()
+                    };
+                    (name.to_string(), pin)
+                })
+                .collect(),
+            ..State::default()
+        };
+        let mut run = Run::with(w, h, |board| board.set_view(classic(w, h), &state));
+        run.state = state;
+        run
     }
 
     /// As [`Run::new`], with `before` run on the board before the style
@@ -91,6 +122,7 @@ impl Run {
         let mut run = Run {
             board,
             classic: classic(w, h),
+            state: State::default(),
             script,
             screen: Screen::new(w as f64, h as f64, 1.0),
             prints: Vec::new(),
@@ -123,6 +155,7 @@ impl Run {
     /// One HUD frame, as the client draws it: the style's calls, then the
     /// draw. Gives what it drew.
     fn frame(&mut self) -> Vec<DrawOp> {
+        self.board.set_view(self.classic, &self.state);
         self.deliver();
         // `ui.ref`'s points, as the client publishes them from the board.
         let resolved = resolve(&self.classic, &self.board.state());
@@ -174,6 +207,15 @@ impl Run {
             }
         });
     }
+
+    /// The player dies (`alive` false) or respawns (true).
+    fn set_alive(&mut self, alive: bool) {
+        self.script.api().update(|s| {
+            if let Some(me) = s.me.as_mut() {
+                me.alive = Some(alive);
+            }
+        });
+    }
 }
 
 const ALL: [Slot; 10] = [
@@ -193,7 +235,7 @@ const ALL: [Slot; 10] = [
 /// one, and no two shown slots overlap.
 #[test]
 fn it_puts_every_slot_in_its_place() {
-    for (w, h) in [(1280, 800), (640, 480)] {
+    for (w, h) in [(1280, 800), (640, 480), (600, 600)] {
         let mut run = Run::new(w, h);
         run.settle();
         let at = |s| run.slot(s);
@@ -221,7 +263,7 @@ fn it_puts_every_slot_in_its_place() {
         assert_eq!((list.x + list.w, list.y), (w - 4, 4), "player list, {size}");
         // The energy number beside the list where the bar has room, under
         // it where it has not; the status lines and the effects under them.
-        if w == 1280 {
+        if w >= 640 {
             assert_eq!(
                 (number.x + number.w, number.y),
                 (list.x - 4, 4),
@@ -401,4 +443,126 @@ fn without_the_radar_the_chat_stays_above_the_rows() {
     let (chat, weapons) = (run.slot(Slot::Chat), run.slot(Slot::Weapons));
     assert_eq!(run.view(Slot::Radar).by, Seen::Pack);
     assert_eq!((chat.x, chat.y + chat.h), (4, weapons.y - 4));
+}
+
+/// The bottom of `r`.
+fn bottom(r: Rect) -> i32 {
+    r.y + r.h
+}
+
+/// The player pinned the items to the top of the screen: they are not the
+/// style's row any more, so the weapons keep the bottom edge and the chat
+/// stays on the radar, rather than following the items up.
+#[test]
+fn pinned_items_leave_the_weapons_and_the_chat_at_the_bottom() {
+    let (w, h) = (1280, 800);
+    let mut run = Run::pinned(w, h, &[("items", Anchor::TC, 0, 40)]);
+    run.settle();
+    let (items, weapons) = (run.slot(Slot::Items), run.slot(Slot::Weapons));
+    let (radar, chat) = (run.slot(Slot::Radar), run.slot(Slot::Chat));
+    assert_eq!(run.view(Slot::Items).by, Seen::Player);
+    assert!(items.y < h / 2, "the items are where the player put them");
+    assert_eq!(bottom(weapons), h - 4, "weapons at the bottom");
+    assert_eq!(weapons.x, (w - weapons.w) / 2, "weapons centred");
+    assert_eq!(
+        (chat.x, bottom(chat)),
+        (4, radar.y - 16 - 4),
+        "chat on the radar"
+    );
+}
+
+/// A pack the zone requires holds the items as the classic column, half way
+/// down the left edge: the weapons do not climb on top of it, and the chat
+/// does not move up to it.
+#[test]
+fn zone_held_items_leave_the_weapons_and_the_chat_at_the_bottom() {
+    let (w, h) = (1280, 800);
+    let mut run = Run::with(w, h, |b| {
+        b.join("zone.items", 0, Rank::Required);
+        b.take("zone.items", Slot::Items, Default::default());
+    });
+    run.settle();
+    let (items, weapons) = (run.slot(Slot::Items), run.slot(Slot::Weapons));
+    let (radar, chat) = (run.slot(Slot::Radar), run.slot(Slot::Chat));
+    assert_eq!(run.view(Slot::Items).by, Seen::Pack);
+    assert!(items.h > items.w, "the classic column");
+    assert_eq!(bottom(weapons), h - 4, "weapons at the bottom");
+    assert_eq!(
+        (chat.x, bottom(chat)),
+        (4, radar.y - 16 - 4),
+        "chat on the radar"
+    );
+}
+
+/// The player pinned the player list to the left: the energy number, the
+/// status lines and the effects keep the top right corner, stacked, rather
+/// than following the list.
+#[test]
+fn a_pinned_list_leaves_the_corner_to_the_rest() {
+    let (w, h) = (1280, 800);
+    let mut run = Run::pinned(w, h, &[("stat_box", Anchor::ML, 4, 0)]);
+    run.settle();
+    let at = |s| run.slot(s);
+    let (list, number) = (at(Slot::StatBox), at(Slot::EnergyNumber));
+    let (status, effects, bar) = (at(Slot::Status), at(Slot::Effects), at(Slot::EnergyBar));
+    assert_eq!(run.view(Slot::StatBox).by, Seen::Player);
+    assert!(list.x < w / 2, "the list is where the player put it");
+    assert_eq!((number.x + number.w, number.y), (w - 4, 4), "number");
+    assert_eq!(
+        (status.x + status.w, status.y),
+        (w - 4, bottom(number) + 4),
+        "status"
+    );
+    assert_eq!(
+        (effects.x + effects.w, effects.y),
+        (w - 4, bottom(status) + 4),
+        "effects"
+    );
+    assert!(
+        bar.x + bar.w <= number.x - 4,
+        "the bar leaves the number room"
+    );
+    for (i, a) in [
+        Slot::EnergyBar,
+        Slot::EnergyNumber,
+        Slot::Status,
+        Slot::Effects,
+        Slot::StatBox,
+    ]
+    .iter()
+    .enumerate()
+    {
+        for b in &[
+            Slot::EnergyBar,
+            Slot::EnergyNumber,
+            Slot::Status,
+            Slot::Effects,
+            Slot::StatBox,
+        ][i + 1..]
+        {
+            assert!(
+                !at(*a).overlaps(&at(*b)),
+                "{} and {} overlap",
+                a.name(),
+                b.name()
+            );
+        }
+    }
+}
+
+/// The share is of the most energy seen since the ship changed or the
+/// player died: after a respawn into a ship with less full energy (a ship
+/// upgrade lost, say), the full bar is the new full energy.
+#[test]
+fn a_death_starts_the_count_again() {
+    let mut run = Run::new(1280, 800);
+    run.settle();
+    let lit = |ops: &[DrawOp]| bar_ops(ops).0.iter().filter(|r| r.4).count();
+    assert_eq!(lit(&run.frame()), 20, "full at 1000");
+    run.set_alive(false);
+    run.set_energy(0);
+    run.frame();
+    run.set_alive(true);
+    run.set_energy(800);
+    assert_eq!(lit(&run.frame()), 20, "full again at 800 after the respawn");
 }
