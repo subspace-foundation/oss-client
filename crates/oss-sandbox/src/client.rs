@@ -4343,7 +4343,7 @@ impl Script<ClientApi> {
         drop(i);
         if changed {
             self.call("on_settings", &[], now_ms)
-        } else if ended {
+        } else if ended && self.gets("on_configured") {
             self.call(
                 "on_configured",
                 &[Value::Bool(false), Value::str("unavailable")],

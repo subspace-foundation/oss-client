@@ -635,6 +635,20 @@ impl PackList {
         self.settle_styles()
     }
 
+    /// The zone this game is in, at `address` (`None` offline), as the
+    /// game enters an arena: a zone with no extensions sends no grant, and
+    /// a redirect moves the game, so the HUD styles follow the pick here
+    /// too. Returns the styles to stop or start; none if the zone is the
+    /// same.
+    pub fn in_zone(&mut self, address: Option<&str>) -> Vec<Choice> {
+        let zone = address.unwrap_or("offline");
+        if self.zone_key() == zone {
+            return Vec::new();
+        }
+        self.zone = zone.to_string();
+        self.settle_styles()
+    }
+
     /// The line to show the player, once per zone, when "Zone scripts" holds
     /// back at least one of the zone's packs; `None` otherwise, or when it was
     /// shown already.
@@ -688,12 +702,15 @@ impl PackList {
     /// The packs whose `[stock_sheets]` replace stock sheets (pack-format
     /// "Stock sheets"): of the packs loaded and enabled, those with the
     /// table, in the zone's order. A cosmetic pack held back by "Show
-    /// cosmetics" is not enabled, so its replacements aren't drawn.
+    /// cosmetics" is not enabled, so its replacements aren't drawn. A HUD
+    /// style's replace nothing here: it may replace HUD sheets only, in its
+    /// own step, which #621 adds.
     pub fn sheet_packs<'a>(&self, packs: &'a [Pack]) -> Vec<&'a Pack> {
         let mut found: Vec<(u16, &'a Pack)> = self
             .rows
             .iter()
             .filter(|r| matches!(r.state, State::On | State::Stopped(_) | State::ScriptsHeld))
+            .filter(|r| !r.hud_style)
             .filter_map(|r| {
                 let pack = packs.iter().find(|p| {
                     p.manifest.pack_id == r.pack_id && p.manifest.stock_sheets.is_present()
@@ -1357,6 +1374,68 @@ mod tests {
             "no change"
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// #623 re-check: a picked style's `[stock_sheets]` replace nothing
+    /// among the zone packs' sheets, running, stopped or held back by "Zone
+    /// scripts". #621 gives a style its own step, for HUD sheets only.
+    #[test]
+    fn a_styles_stock_sheets_are_not_a_zone_packs() {
+        let mut list = PackList::default();
+        let mut sheet_style = with_sheets(style("example.big-hud"));
+        sheet_style.manifest.stock_sheets = oss_session::stock_sheets::StockSheetsDecl::Table(
+            [
+                ("ships".to_string(), Some("assets/s.png".to_string())),
+                ("bombs".to_string(), Some("assets/b.png".to_string())),
+            ]
+            .into(),
+        );
+        let packs = [sheet_style, with_sheets(pack("example.zone"))];
+        let l = listing("example.big-hud", false, 1);
+        list.listed(std::slice::from_ref(&l));
+        list.ready(&l, &packs[0], false);
+        list.pick_style(Some("example.big-hud".into()));
+        assert_eq!(list.rows[0].state, State::On);
+        list.local(&packs[1], 5);
+        let ids = |list: &PackList| -> Vec<String> {
+            list.sheet_packs(&packs)
+                .iter()
+                .map(|p| p.manifest.pack_id.clone())
+                .collect()
+        };
+        assert_eq!(ids(&list), ["example.zone"]);
+        list.stopped("example.big-hud", "it used too much time".into());
+        assert_eq!(ids(&list), ["example.zone"]);
+        list.restarted("example.big-hud");
+        list.set_zone_scripts(crate::config::ZoneScripts::Off);
+        assert_eq!(list.rows[0].state, State::ScriptsHeld);
+        assert_eq!(ids(&list), ["example.zone"]);
+    }
+
+    /// #623 re-check: entering an arena in a zone that sent no extension
+    /// grant (or after a redirect) puts the styles in step with that zone's
+    /// pick; entering again in the same zone changes nothing.
+    #[test]
+    fn entering_a_zone_without_extensions_follows_its_pick() {
+        let mut list = PackList::default();
+        list.local(&style("example.mine"), 9);
+        list.pick_style(Some("example.mine".into()));
+        assert_eq!(list.rows[0].state, State::On, "picked offline");
+        assert_eq!(
+            list.in_zone(Some("plain.example:5000")),
+            [Choice::TurnOff {
+                pack_id: "example.mine".into()
+            }]
+        );
+        assert!(list.in_zone(Some("plain.example:5000")).is_empty());
+        assert_eq!(list.rows[0].state, State::Style);
+        assert_eq!(
+            list.in_zone(None),
+            [Choice::TurnOn {
+                pack_id: "example.mine".into(),
+                pack_idx: 9
+            }]
+        );
     }
 
     /// #623 review: a picked style with `[lighting]` never lights the zone.

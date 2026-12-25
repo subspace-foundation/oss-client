@@ -2636,6 +2636,11 @@ impl Sandbox {
                 SessionEvent::EnteredArena { pid } => {
                     self.banners.clear();
                     self.leave_arena(pid);
+                    // A zone with no extensions sends no grant: the HUD
+                    // styles follow this zone's pick from here.
+                    let zone = self.zone_address().map(String::from);
+                    let styles = self.pack_list.in_zone(zone.as_deref());
+                    self.apply_switches(styles);
                 }
                 SessionEvent::BannerOptions(o) => {
                     self.banners.set_zone(banner_seq::ZoneOptions {
@@ -5667,6 +5672,63 @@ mod tests {
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
         s.cosmetics.hidden = true;
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
+    }
+
+    /// #623 re-check: the player's HUD style with ships and bombs entries
+    /// replaces neither: the art keeps the LVZ's bombs and no ships.
+    #[test]
+    fn a_picked_styles_stock_sheets_replace_nothing() {
+        use oss_session::stock_sheets::StockSheetsDecl;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let mut s = super::Sandbox::for_test();
+        s.load_local_pack(&examples.join("name-fx"));
+        let png = |w: u32, h: u32| {
+            let img = oss_assets::Image::filled(w, h, [200, 0, 0, 255]).unwrap();
+            let mut png = Vec::new();
+            let mut enc = png::Encoder::new(&mut png, w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&img.rgba)
+                .unwrap();
+            png
+        };
+        let pack = s
+            .packs
+            .iter_mut()
+            .find(|p| p.manifest.pack_id == "foundation.name-fx")
+            .expect("the example");
+        pack.manifest.hud_style = true;
+        pack.files
+            .insert("assets/sheets/bombs.png".into(), png(160, 208));
+        pack.files
+            .insert("assets/sheets/ships.png".into(), png(360, 1152));
+        pack.manifest.stock_sheets = StockSheetsDecl::Table(
+            [
+                (
+                    "bombs".to_string(),
+                    Some("assets/sheets/bombs.png".to_string()),
+                ),
+                (
+                    "ships".to_string(),
+                    Some("assets/sheets/ships.png".to_string()),
+                ),
+            ]
+            .into(),
+        );
+        let pack = pack.clone();
+        // It arrives as a style, and the player picks it.
+        s.pack_list.local(&pack, super::scripts::LOCAL_PACK_IDX);
+        let choices = s.pack_list.pick_style(Some("foundation.name-fx".into()));
+        s.apply_switches(choices);
+        assert_eq!(s.pack_list.rows[0].state, crate::game::pack_list::State::On);
+        s.lvz.art_overrides.insert(
+            "bombs".into(),
+            oss_assets::Image::filled(160, 208, [0, 0, 200, 255]).unwrap(),
+        );
+        let (sheets, _) = s.sheet_overrides();
+        assert_eq!(sheets["bombs"].pixel(0, 0).unwrap(), [0, 0, 200, 255]);
+        assert!(!sheets.contains_key("ships"));
     }
 
     /// A zone pack's stock sheets (here a `--pack`, which runs like one)
