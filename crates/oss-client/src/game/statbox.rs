@@ -66,6 +66,9 @@ pub struct Entry {
     pub wins: i16,
     pub losses: i16,
     pub flags: i16,
+    /// The zone's staff tag beside the name (`M`, `S` or `Z`), only as the
+    /// zone sent it (`STAFF_LEVELS`) and while staff markers are on.
+    pub staff: Option<char>,
 }
 
 impl Entry {
@@ -159,14 +162,20 @@ impl Layout {
         if let Some(m) = marker {
             self.markers.push((BORDER, y + 3.0, m));
         }
-        let name: String = e.name.chars().take(NAME_CHARS).collect();
-        self.text(
-            BORDER + MARKER_WIDTH + 2.0,
-            y,
-            Align::Left,
-            row_color(same_freq),
-            name,
-        );
+        // a staff tag takes the name column's last two places, a space and
+        // the letter, so the column (and the banners after it) keep their place
+        let room = if e.staff.is_some() {
+            NAME_CHARS - 2
+        } else {
+            NAME_CHARS
+        };
+        let name: String = e.name.chars().take(room).collect();
+        let x = BORDER + MARKER_WIDTH + 2.0;
+        let after = (name.chars().count() + 1) as f32 * 8.0;
+        self.text(x, y, Align::Left, row_color(same_freq), name);
+        if let Some(tag) = e.staff {
+            self.text(x + after, y, Align::Left, color::GREEN, tag.to_string());
+        }
     }
 }
 
@@ -1033,6 +1042,86 @@ mod tests {
                 ..StatBox::default()
             };
             assert!(sb.layout(1, &ps).unwrap().banners.is_empty(), "{view:?}");
+        }
+    }
+
+    /// A staff tag sits beside the name, in every view that lists names, and
+    /// takes the column's last two places so a long name is cut for it and
+    /// nothing after the column moves. A player with no tag is drawn as
+    /// before, and a list with no staff has no tag at all.
+    #[test]
+    fn staff_tags_beside_names_in_every_view() {
+        let staff = |mut e: Entry, t| {
+            e.staff = Some(t);
+            e
+        };
+        let ps = vec![
+            staff(p(1, "me", 0, 5, 0, 0), 'Z'),
+            p(2, "ann", 1, 9, 0, 0),
+            staff(p(3, "averylongname", 1, 1, 0, 0), 'M'),
+        ];
+        let plain: Vec<Entry> = ps
+            .iter()
+            .cloned()
+            .map(|e| Entry { staff: None, ..e })
+            .collect();
+        for view in [
+            View::Names,
+            View::Points,
+            View::PointSort,
+            View::TeamSort,
+            View::Full,
+        ] {
+            let mut sb = StatBox {
+                view,
+                ..StatBox::default()
+            };
+            sb.set_rows(10);
+            let l = sb.layout(1, &ps).unwrap();
+            let at = |s: &str| {
+                l.texts
+                    .iter()
+                    .find(|t| t.text == s)
+                    .unwrap_or_else(|| panic!("{view:?}: no {s:?}"))
+            };
+            let me = at("me");
+            let z = at("Z");
+            assert_eq!(
+                (z.y, z.x),
+                (me.y, me.x + 3.0 * 8.0),
+                "{view:?}: Z one space after \"me\""
+            );
+            assert_eq!(z.color, color::GREEN);
+            let long = at("averylongn");
+            assert_eq!(
+                at("M").x,
+                long.x + 11.0 * 8.0,
+                "{view:?}: the cut name, a space, M"
+            );
+            assert!(
+                at("M").x + 8.0 <= long.x + NAME_CHARS as f32 * 8.0,
+                "{view:?}: within the column"
+            );
+            assert!(
+                !l.texts.iter().any(|t| t.text == "S"),
+                "{view:?}: ann has no tag"
+            );
+            let untagged = sb.layout(1, &plain).unwrap();
+            assert!(
+                untagged
+                    .texts
+                    .iter()
+                    .all(|t| !["M", "Z"].contains(&t.text.as_str())),
+                "{view:?}"
+            );
+            assert!(
+                untagged.texts.iter().any(|t| t.text == "averylongnam"),
+                "{view:?}: whole 12 without a tag"
+            );
+            assert_eq!(
+                l.banners, untagged.banners,
+                "{view:?}: banners keep their place"
+            );
         }
     }
 

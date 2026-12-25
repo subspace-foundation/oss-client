@@ -374,6 +374,9 @@ pub struct Display {
     pub chat_banners: bool,
     /// "Banners over ships", within what the arena allows.
     pub ship_banners: bool,
+    /// "Staff markers": the zone's staff tagged M, S or Z in the player
+    /// list, as the zone sends them (`STAFF_LEVELS`).
+    pub staff_markers: bool,
 }
 
 /// Where kill notices are shown: `?kill` steps from the chat area to the
@@ -429,6 +432,7 @@ impl Default for Display {
             animate_banners: None,
             chat_banners: true,
             ship_banners: true,
+            staff_markers: true,
         }
     }
 }
@@ -686,6 +690,7 @@ impl Config {
                 }
                 ("display", "chat_banners") => flag(value).map(|b| c.display.chat_banners = b),
                 ("display", "ship_banners") => flag(value).map(|b| c.display.ship_banners = b),
+                ("display", "staff_markers") => flag(value).map(|b| c.display.staff_markers = b),
                 ("hud", "packs_change_hud") => flag(value).map(|b| c.hud.packs_on = b),
                 ("hud", "boxed") => flag(value).map(|b| c.hud.boxed = b),
                 ("hud", pin) if pin.starts_with("pin.") => {
@@ -893,7 +898,8 @@ impl Config {
              kill_messages = {}  ; chat, center or off: where kill notices go (?kill)\n\
              animate_banners = {} ; true, false, or system: follow the system's reduced motion\n\
              chat_banners = {}   ; players' banners before their names in chat\n\
-             ship_banners = {}   ; players' banners after their name tags\n\n",
+             ship_banners = {}   ; players' banners after their name tags\n\
+             staff_markers = {}  ; the zone's staff tagged M, S or Z in the player list\n\n",
             self.display.name_tags,
             self.display.radar,
             self.display.messages,
@@ -906,7 +912,8 @@ impl Config {
                 .animate_banners
                 .map_or("system".to_string(), |b| b.to_string()),
             self.display.chat_banners,
-            self.display.ship_banners
+            self.display.ship_banners,
+            self.display.staff_markers
         );
         s += &self.hud.to_text();
         s += &format!(
@@ -1328,6 +1335,7 @@ mod tests {
                 animate_banners: Some(false),
                 chat_banners: false,
                 ship_banners: true,
+                staff_markers: false,
             },
             lighting: LightingCaps {
                 light: 70,
