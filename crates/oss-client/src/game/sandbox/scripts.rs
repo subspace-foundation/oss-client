@@ -481,9 +481,9 @@ impl Sandbox {
                 if taken {
                     continue;
                 }
-                // A pack action's key; none fires while the menu has the
-                // keys (lua-client-api 0.19.0).
-                if !self.menu {
+                // A pack action's key; none fires while one of the client's
+                // menus, pages or prompts has the keys (lua-client-api 0.19.0).
+                if !self.client_menu_open() && self.link_prompt.is_none() {
                     let (taken, out) = self.pack_host.press(&name);
                     self.pack_requests(out);
                     if taken {
@@ -2600,11 +2600,82 @@ mod action_keys {
                 .iter()
                 .any(|l| l.ends_with("action go"))
         };
-        s.menu = true;
-        assert_eq!(s.route_pack_keys(f9()).len(), 1, "the menu keeps it");
-        assert!(!fired(&s));
-        s.menu = false;
+        // Each of the client's menus, pages and prompts that takes the keys
+        // keeps it: it goes on as any key, and nothing fires.
+        type Open = fn(&mut Sandbox, bool);
+        let opens: [(&str, Open); 7] = [
+            ("the menu", |s, on| s.menu = on),
+            ("help", |s, on| s.help_open = on),
+            ("the pack list", |s, on| s.pack_list.open = on),
+            ("the news", |s, on| s.news_open = on),
+            ("the arena settings", |s, on| {
+                s.arena_settings = on.then(|| {
+                    crate::game::arena_settings::ArenaSettingsUi::new("0", "", Vec::new())
+                });
+            }),
+            ("the banner editor", |s, on| {
+                s.banner_editor = on.then(|| {
+                    crate::game::banner_editor::BannerEditor::new(&[[0; 3]; 256], None, 16)
+                });
+            }),
+            ("the link prompt", |s, on| {
+                s.link_prompt = on.then(|| "https://example.org".to_string());
+            }),
+        ];
+        for (name, open) in opens {
+            open(&mut s, true);
+            assert_eq!(s.route_pack_keys(f9()).len(), 1, "{name} keeps it");
+            assert!(!fired(&s), "{name}");
+            open(&mut s, false);
+        }
         assert!(s.route_pack_keys(f9()).is_empty(), "the action takes it");
         assert!(fired(&s), "{:?}", s.pack_host.console_text());
+    }
+
+    /// While Settings is up the game runs on an idle input with the player's
+    /// own bindings: an action on a key the player freed of its game control
+    /// (Rocket moved off F3) keeps it, and its saved binding stays.
+    #[test]
+    fn an_action_on_a_key_the_player_freed_survives_the_settings_screen() {
+        use crate::game::input::{Action, Binding, InputState, Mods};
+        use crate::game::packs::Shown;
+
+        let mut input = InputState::new(Default::default());
+        input.bindings.set(
+            Action::Rocket,
+            vec![Binding {
+                key: KeyCode::F12,
+                mods: Mods::Any,
+            }],
+        );
+        let mut s = Sandbox::for_test();
+        s.update_pack_reserved(&input);
+        assert!(!s.pack_reserved.contains("F3"), "the player freed F3");
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/voice-menu");
+        let mut pack = oss_session::pack::load_local(&dir).expect("the example pack loads");
+        pack.manifest.pack_id = "test.action".into();
+        pack.files = BTreeMap::from([(
+            "scripts/main.lua".to_string(),
+            b"function on_load() oss.action('go', {label = 'Go', key = 'F3'}) end".to_vec(),
+        )]);
+        pack.entry = Some("scripts/main.lua".into());
+        let reserved = s.pack_reserved.clone();
+        s.pack_host.start(&pack, 3, reserved);
+        let key = |s: &Sandbox| {
+            s.pack_host.actions()[0]
+                .2
+                .get("go")
+                .and_then(|a| a.key.clone())
+        };
+        assert_eq!(key(&s).as_deref(), Some("F3"));
+
+        // Settings opens: the frames run on the idle input.
+        s.update_pack_reserved(&crate::app::idle_input(&input));
+        let reserved = s.pack_reserved.clone();
+        s.pack_host
+            .tick(1.0, None, &[], Shown::default(), None, &reserved);
+        assert!(!reserved.contains("F3"));
+        assert_eq!(key(&s).as_deref(), Some("F3"), "the action keeps F3");
     }
 }

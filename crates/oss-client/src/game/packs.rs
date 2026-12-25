@@ -8602,6 +8602,43 @@ end",
         );
     }
 
+    /// An action a pack removes frees its key for the other packs at once:
+    /// another pack's action may take it.
+    #[test]
+    fn a_removed_action_frees_its_key_for_other_packs() {
+        let named = |id: &str, src: &str| {
+            let mut p = script_pack(src);
+            p.manifest.pack_id = id.into();
+            p
+        };
+        let mut packs = Packs::default();
+        packs.start(
+            &named(
+                "test.first",
+                "function on_load() oss.action('a', {label = 'A', key = 'F9'}) end\n\
+                 function on_ext() oss.remove_action('a') end",
+            ),
+            2,
+            reserved(),
+        );
+        packs.start(
+            &named(
+                "test.second",
+                "local function show() print('x ' .. tostring(oss.action_key('x'))) end\n\
+                 function on_load() oss.action('x', {label = 'X', key = 'F9'}); show() end\n\
+                 function on_ext() oss.remove_action('x'); oss.action('x', {label = 'X', key = 'F9'}); show() end",
+            ),
+            3,
+            reserved(),
+        );
+        let last = |packs: &Packs| packs.console_text().last().cloned().unwrap_or_default();
+        assert!(last(&packs).ends_with("x nil"), "{:?}", last(&packs));
+        packs.ext(2, b"");
+        packs.ext(3, b"");
+        assert!(last(&packs).ends_with("x F9"), "{:?}", last(&packs));
+        assert!(packs.press("F9").0, "the second pack's action holds it");
+    }
+
     /// The player gives a game control an action's key: the game has it,
     /// and the action is unbound and told.
     #[test]
