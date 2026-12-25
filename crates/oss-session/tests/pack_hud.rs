@@ -150,3 +150,36 @@ fn bad_hud_tables_never_make_a_pack_invalid() {
     let m = pack::validate_manifest(BASE, 2, u8::MAX).unwrap();
     assert_eq!(m.hud, HudDecl::default());
 }
+
+/// Each `[[hud_panel]]` is an `oss.hud_panel` call, so its resize range has
+/// that call's bounds: a min or max outside 8 to 1000 skips the entry.
+#[test]
+fn a_panel_resize_range_outside_8_to_1000_skips_the_entry() {
+    let panel = |extra: &str| {
+        format!(
+            "{BASE}[[hud_panel]]\nname = \"score\"\nw = 160\nh = 24\nplace = {{ anchor = \"tc\" }}\n{extra}"
+        )
+    };
+    for (extra, field) in [
+        ("min_w = 4\n", "min_w"),
+        ("min_h = 0\n", "min_h"),
+        ("max_w = 1001\n", "max_w"),
+        ("max_h = 5000\n", "max_h"),
+    ] {
+        let m = pack::validate_manifest(&panel(extra), 2, u8::MAX).expect(extra);
+        assert!(m.hud.panels.is_empty(), "{extra}");
+        let p = &m.hud.problems[0];
+        assert_eq!(p.code, "hud_panel_value", "{extra}");
+        assert_eq!(
+            p.at.as_deref(),
+            Some(&*format!("hud_panel.1.{field}")),
+            "{extra}"
+        );
+    }
+    let m = pack::validate_manifest(&panel("min_w = 8\nmax_h = 1000\n"), 2, u8::MAX).unwrap();
+    assert_eq!(
+        (m.hud.panels[0].min.0, m.hud.panels[0].max.1),
+        (8, 1000),
+        "the ends"
+    );
+}

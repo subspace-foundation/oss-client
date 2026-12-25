@@ -265,11 +265,13 @@ fn panel(
             .ok_or_else(|| bad(f))
     };
     let (w, h) = (dim("w")?, dim("h")?);
-    // Each min at most the size, each max at least it; each the size when
-    // it is not given.
+    // Each min at most the size, each max at least it, and all within
+    // 8..=1000 as `oss.hud_panel` has them; each the size when it is not
+    // given.
     let bound = |f: &str, size: i32, min: bool| match t.get(f) {
         None => Ok(size),
         Some(v) => int_item(v)
+            .filter(|n| (8..=1000).contains(n))
             .filter(|n| if min { *n <= size } else { *n >= size })
             .ok_or_else(|| bad(f)),
     };
