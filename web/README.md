@@ -70,6 +70,7 @@ await init({ module_or_path: new URL("pkg/oss_client_bg.wasm", import.meta.url) 
 globalThis.ossPreviewStats = (json) => console.log(JSON.parse(json)); // optional
 game.start_preview(zipBytes, "solo");   // a Uint8Array; the scene "solo" is the built-in map
 game.reload_pack(newZipBytes);          // later: swap in a new version
+game.reload_pack_quiet(newZipBytes);    // the same, saying nothing on success
 game.fire("kill.mine", "");             // a preview event for the pack's hooks
 ```
 
@@ -80,6 +81,10 @@ game.fire("kill.mine", "");             // a preview event for the pack's hooks
 - **`reload_pack(pack)`** swaps in a new version of the pack, as `--pack-watch` does. If the new
   version fails its checks or its script, the running one stays and the packs' console says why. A
   zip with another pack id runs beside the first.
+- **`reload_pack_quiet(pack)`** is `reload_pack`, but a reload that succeeds puts nothing in the
+  packs' console, which the game shows over the top of the screen: for a page that reloads on
+  every edit and doesn't want the HUD covered. A failed reload still says why. Builds before it
+  don't have it, so a page tests for it: `typeof game.reload_pack_quiet === "function"`.
 - **`fire(kind, arg)`** sends preview events to the packs' hooks:
   - `kill.mine`: the player kills a rival;
   - `death`: a rival kills the player;
@@ -102,7 +107,10 @@ them kept defines that bridge before it starts the game.
   - `area` (the most it drew in one frame, in screens; the cap is 4; always 0 for an API 1 pack,
     which has no area budget);
   - `sounds` started, script `errors`, and `overruns` (calls that ran out of time or memory);
-  - `disabled` (why it stopped, or `null`).
+  - `disabled` (why it stopped, or `null`);
+  - `music` (the times it started or stopped music in that second);
+  - `last_sound` (the pack path of the last sound it started, such as `"sounds/chime.wav"`, kept
+    across seconds and reloads, or `null`). Builds before them don't send these two.
 
 A pack that fails its checks or its script is reported in the game's packs console, not to the
 page: `start_preview` and `reload_pack` return before the game looks at it. The preview needs the

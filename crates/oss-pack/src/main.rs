@@ -16,12 +16,13 @@ Usage:
   oss-pack pack <dir> [-o <file.zip>]
   oss-pack pack sign <pack.zip> (--key <file> | --key-env <VAR>) [-o <file.pack.sig>]
   oss-pack pack verify <pack.zip> [--sig <file>] --trust <key> [--trust <key>]...
+  oss-pack pack verify <bundle.feature.zip> --trust <key> [--trust <key>]...
   oss-pack stubs <dir> [--server]
   oss-pack run <dir|zip> [--key <secs>:<key>]... [--ext <secs>:<hex>]... [--me <x,y,ship,freq>]
                 [--player <name,x,y,ship,freq>]... [--arena <name>] [--duration <secs>]
   oss-pack run <dir|zip> --server <host:port> [--key <secs>:<key>]... [--duration <secs>]
                          [--name <name>] [-- <oss-bot options>]
-  oss-pack feature build <dir> [--pack <dir|zip>] [-o <out>] [--key <file> | --key-env <VAR>]
+  oss-pack feature build <dir> [--pack <dir|zip> [--pack-sig <file>]] [-o <out>] [--key <file> | --key-env <VAR>]
   oss-pack feature check <bundle> [--sig <file>] [--trust <key>]...
   oss-pack feature sign <bundle> (--key <file> | --key-env <VAR>) [-o <file.sig>]
   oss-pack feature keygen <file>
@@ -90,11 +91,14 @@ const HELP_PACK: &str = "\
 Usage: oss-pack pack <dir> [-o <file.zip>]
   oss-pack pack sign <pack.zip> (--key <file> | --key-env <VAR>) [-o <file.pack.sig>]
   oss-pack pack verify <pack.zip> [--sig <file>] --trust <key> [--trust <key>]...
+  oss-pack pack verify <bundle.feature.zip> --trust <key> [--trust <key>]...
 
 sign writes <pack_id>-<version>.pack.sig beside the zip using a feature
 signing key. verify checks that file (or --sig) against the --trust public
-keys (64 hex digits each). To pack a folder named sign or verify, write it
-as ./sign or ./verify.
+keys (64 hex digits each). Given a feature bundle (a .feature.zip),
+verify checks the pack signature the bundle carries,
+pack/<pack_id>-<version>.pack.sig, against the pack in it. To pack a folder
+named sign or verify, write it as ./sign or ./verify.
 
 Packing a folder writes the pack's zip, ready to put in a zone's packs/ folder:
 
@@ -196,7 +200,7 @@ not valid.";
 
 const HELP_FEATURE: &str = "\
 Usage:
-  oss-pack feature build <dir> [--pack <dir|zip>] [-o <out>] [--key <file> | --key-env <VAR>]
+  oss-pack feature build <dir> [--pack <dir|zip> [--pack-sig <file>]] [-o <out>] [--key <file> | --key-env <VAR>]
   oss-pack feature check <bundle> [--sig <file>] [--trust <key>]...
   oss-pack feature sign <bundle> (--key <file> | --key-env <VAR>) [-o <file.sig>]
   oss-pack feature keygen <file>
@@ -216,6 +220,7 @@ build   Makes <id>-<version>.feature.zip from a feature folder:
           npcs/, loot/, quests/, places.toml, rewards.toml, spawners.toml
                                   an NPC pack's files (kind = \"npcs\")
           arena/                  a mode's map (.lvl) and level files (.lvz)
+          graphics/               graphics slots' stock pictures (.png, .bmp)
           README.md, CHANGELOG.md, media/   shown by a catalogue
 
         --pack gives the pack, as a folder (packed as `oss-pack pack` packs
@@ -227,6 +232,13 @@ build   Makes <id>-<version>.feature.zip from a feature folder:
         it in (default: the current folder). With a key, it signs the bundle
         as `sign` does.
 
+        --pack-sig puts the pack's own signature into the bundle, unchanged,
+        as pack/<pack_id>-<version>.pack.sig, so that it travels with the
+        bundle to the zones that install it. It must be this pack's
+        signature by the key it names (as `pack sign` writes it), or nothing
+        is written: [bad_signature_file] or [bad_signature]. Which keys to
+        trust stays the client's choice.
+
 check   Runs the spec's checks on a bundle, in the spec's order, and reports
         the first problem with the spec's code in brackets: the archive, the
         layout, feature.toml, server/module.toml against the module manifest
@@ -236,14 +248,19 @@ check   Runs the spec's checks on a bundle, in the spec's order, and reports
         or --trust (which reads <bundle>.sig beside a .feature.zip), it checks
         the signature too: against the --trust keys (64 hex digits, any
         case), or, with none, only that it is a valid signature by the key it
-        names.
+        names. A bundle carrying its pack's signature shows it, and whether it
+        verifies, as a zone would check it; it never makes a bundle invalid
+        (`oss-pack pack verify <bundle> --trust <key>` checks it against keys
+        you trust).
 
 sign    Writes the detached signature <id>-<version>.feature.sig beside the
         bundle (or at -o): an Ed25519 signature of the bundle's SHA-256, so
         signing never changes the bundle. Zones install only bundles signed
         by a key in their [Features] Keys. A bundle with a pack also gets
         the pack's own signature, <pack_id>-<version>.pack.sig, beside the
-        bundle's (the same key, over the pack archive's SHA-256).
+        bundle's (the same key, over the pack archive's SHA-256). A bundle
+        that carries its pack's signature gets that file beside it instead,
+        byte for byte, never one by this key (none if it does not verify).
 
 keygen  Makes a new secret key in <file>, readable only by you (it never
         replaces a file), and prints its public key: the one zones trust.
@@ -674,6 +691,7 @@ fn sign_to(
     refuse_clobber(out, keep)?;
     let sig = oss_pack::sign::sign(&bundle.archive_sha256, secret);
     let mut names = out.display().to_string();
+    let mut carried = None;
     if let Some(pack) = &bundle.pack {
         let path = pack_sig_path(&pack.path, out).map_err(|e| {
             eprintln!("error: {e}");
@@ -683,23 +701,58 @@ fn sign_to(
             eprintln!("error: the bundle and pack signatures need different paths");
             return Err(ExitCode::FAILURE);
         }
-        refuse_clobber(&path, keep)?;
-        let pack_sig = oss_pack::sign::sign_pack(&pack.archive_sha256, secret);
-        write_or_fail(&path, pack_sig.as_bytes(), "the pack signature")?;
-        names.push_str(&format!(" and {}", path.display()));
+        // A bundle that carries its pack's signature (feature-bundle 0.13.0)
+        // keeps that signer's file: beside it goes the same file, byte for
+        // byte, never one signed with this key, so a signer's .pack.sig given
+        // to --pack-sig is never written over with another.
+        match bundle.pack_signature() {
+            oss_pack::feature::PackSignature::None => {
+                refuse_clobber(&path, keep)?;
+                let pack_sig = oss_pack::sign::sign_pack(&pack.archive_sha256, secret);
+                write_or_fail(&path, pack_sig.as_bytes(), "the pack signature")?;
+                names.push_str(&format!(" and {}", path.display()));
+            }
+            oss_pack::feature::PackSignature::Verified { text, key } => {
+                if std::fs::read(&path).ok().as_deref() != Some(text.as_bytes()) {
+                    refuse_clobber(&path, keep)?;
+                    write_or_fail(&path, text.as_bytes(), "the pack signature")?;
+                }
+                carried = Some(format!(
+                    "Beside it: {}, the pack signature the bundle carries (key {}).",
+                    path.display(),
+                    oss_session::pack::hex(&key)
+                ));
+            }
+            oss_pack::feature::PackSignature::Fails(bad) => {
+                carried = Some(format!(
+                    "No pack signature written: the one the bundle carries does not verify ({} [{}]).",
+                    bad.message, bad.code
+                ));
+            }
+        }
     }
     write_or_fail(out, sig.as_bytes(), "the signature")?;
     println!(
         "Signed: {names} (key {}).",
         oss_session::pack::hex(&oss_pack::sign::public_key(secret))
     );
+    if let Some(c) = carried {
+        println!("{c}");
+    }
     Ok(())
 }
 
 fn feature_build(args: &[String]) -> Result<ExitCode, Usage> {
     let (plain, flags) = split(
         args,
-        &["--pack", "-o", "--output", "--key", "--key-env"],
+        &[
+            "--pack",
+            "--pack-sig",
+            "-o",
+            "--output",
+            "--key",
+            "--key-env",
+        ],
         HELP_FEATURE,
     )?;
     let [dir] = plain.as_slice() else {
@@ -725,48 +778,67 @@ fn feature_build(args: &[String]) -> Result<ExitCode, Usage> {
     };
     let dir = PathBuf::from(dir);
     let pack = flag(&["--pack"]);
-    let built = match oss_pack::feature_dir::build(&dir, pack.as_deref()) {
+    let pack_sig = flag(&["--pack-sig"]);
+    if pack_sig.is_some() && pack.is_none() {
+        return Err(Usage(
+            "--pack-sig needs --pack: it is the signature of that pack".into(),
+            HELP_FEATURE,
+        ));
+    }
+    let built = match oss_pack::feature_dir::build_with(&dir, pack.as_deref(), pack_sig.as_deref())
+    {
         Ok(b) => b,
         Err(p) => return Ok(fail(&p)),
     };
     let out =
         oss_pack::feature_dir::output_path(flag(&["-o", "--output"]).as_deref(), &built.bundle);
-    // Signing: neither the bundle nor its signatures may land on the key
-    // file or on a pack zip given with --pack, nor on each other. Checked
-    // before anything is written, the bundle included. Writing over an
-    // earlier build of the same bundle is a rebuild, and allowed.
+    // The bundle may not land on a pack zip given with --pack, nor on the
+    // pack signature given with --pack-sig; signing, it and its signatures
+    // may not land on the key file either, nor on each other. Checked before
+    // anything is written, the bundle included. Writing over an earlier build
+    // of the same bundle is a rebuild, and allowed. The pack signature beside
+    // a bundle that carries one is the carried file, byte for byte, so it may
+    // be the --pack-sig input itself (sign_to leaves an identical file alone).
+    let mut keep: Vec<PathBuf> = pack.iter().filter(|p| p.is_file()).cloned().collect();
+    let pack_sig_input: Vec<PathBuf> = pack_sig.iter().filter(|p| p.is_file()).cloned().collect();
+    let mut outs = vec![out.clone()];
+    let mut pack_out = None;
     if secret.is_some() {
-        let mut keep: Vec<PathBuf> = key_file(&flags).into_iter().collect();
-        if let Some(p) = pack.as_ref().filter(|p| p.is_file()) {
-            keep.push(p.clone());
-        }
+        keep.extend(key_file(&flags));
         let sig = oss_pack::feature_dir::sig_path(&out);
-        let mut outs = vec![out.clone(), sig.clone()];
         if let Some(pack) = &built.bundle.pack {
             match pack_sig_path(&pack.path, &sig) {
-                Ok(path) => outs.push(path),
+                Ok(path) => {
+                    pack_out = Some(path.clone());
+                    outs.push(path);
+                }
                 Err(e) => {
                     eprintln!("error: {e}");
                     return Ok(ExitCode::FAILURE);
                 }
             }
         }
-        for o in &outs {
-            if let Err(c) = refuse_clobber(o, &keep) {
-                return Ok(c);
-            }
+        outs.insert(1, sig);
+    }
+    for o in &outs {
+        let mut kept = keep.clone();
+        if pack_out.as_ref() != Some(o) {
+            kept.extend(pack_sig_input.iter().cloned());
         }
-        for (i, a) in outs.iter().enumerate() {
-            if let Some(b) = outs[i + 1..].iter().find(|b| same_path(a, b)) {
-                return Ok(fail(&Problem {
-                    file: a.display().to_string(),
-                    message: format!(
-                        "Not written: {} goes there too, and one would replace the other.",
-                        b.display()
-                    ),
-                    hint: Some("Give -o a different file.".into()),
-                }));
-            }
+        if let Err(c) = refuse_clobber(o, &kept) {
+            return Ok(c);
+        }
+    }
+    for (i, a) in outs.iter().enumerate() {
+        if let Some(b) = outs[i + 1..].iter().find(|b| same_path(a, b)) {
+            return Ok(fail(&Problem {
+                file: a.display().to_string(),
+                message: format!(
+                    "Not written: {} goes there too, and one would replace the other.",
+                    b.display()
+                ),
+                hint: Some("Give -o a different file.".into()),
+            }));
         }
     }
     if built.feature_toml_changed {
@@ -817,6 +889,17 @@ fn print_bundle(b: &oss_pack::feature::Bundle) {
             p.path,
             oss_session::pack::hex(&p.archive_sha256)
         );
+    }
+    match (b.pack_signature(), b.feature.pack_sig_path()) {
+        (oss_pack::feature::PackSignature::Verified { key, .. }, Some(at)) => println!(
+            "  pack signature {at}, by key {} (it verifies; trusting that key is the client's choice)",
+            oss_session::pack::hex(&key)
+        ),
+        (oss_pack::feature::PackSignature::Fails(bad), Some(at)) => println!(
+            "  pack signature {at} does not verify: {} [{}]. A zone installs the pack as unsigned.",
+            bad.message, bad.code
+        ),
+        _ => {}
     }
     if let Some(n) = &b.npc_pack {
         println!(
@@ -885,7 +968,7 @@ fn trusted_keys(flags: &[(String, String)], help: &'static str) -> Result<Vec<[u
 fn check_signature(
     sig: &Path,
     sha: &[u8; 32],
-    mut trusted: Vec<[u8; 32]>,
+    trusted: Vec<[u8; 32]>,
     pack: bool,
 ) -> Result<ExitCode, Usage> {
     let text = match std::fs::read(sig) {
@@ -898,8 +981,19 @@ fn check_signature(
             }));
         }
     };
+    check_signature_text(&sig.display().to_string(), &text, sha, trusted, pack)
+}
+
+/// [`check_signature`] of a signature file's text; `shown` is where it is.
+fn check_signature_text(
+    shown: &str,
+    text: &[u8],
+    sha: &[u8; 32],
+    mut trusted: Vec<[u8; 32]>,
+    pack: bool,
+) -> Result<ExitCode, Usage> {
     let only_own = !pack && trusted.is_empty();
-    if only_own && let Ok((k, _)) = oss_pack::sign::parse_file(&text) {
+    if only_own && let Ok((k, _)) = oss_pack::sign::parse_file(text) {
         trusted.push(k);
     }
     let verify = if pack {
@@ -907,7 +1001,7 @@ fn check_signature(
     } else {
         oss_pack::sign::verify
     };
-    match verify(sha, &text, &trusted) {
+    match verify(sha, text, &trusted) {
         Ok(k) if only_own => {
             println!(
                 "  signed by {} (a valid signature; give --trust to say whose keys to accept)",
@@ -920,7 +1014,7 @@ fn check_signature(
             Ok(ExitCode::SUCCESS)
         }
         Err(b) => Ok(fail(&Problem {
-            file: sig.display().to_string(),
+            file: shown.to_string(),
             message: format!("{} [{}]", b.message, b.code),
             hint: None,
         })),
@@ -937,6 +1031,43 @@ fn pack_verify(args: &[String]) -> Result<ExitCode, Usage> {
         return Err(Usage("pack verify needs --trust <key>".into(), HELP_PACK));
     }
     let path = Path::new(path);
+    // a feature bundle: the pack signature it carries (feature-bundle 0.13.0)
+    if path.to_string_lossy().ends_with(".feature.zip") {
+        if flags.iter().any(|(f, _)| f == "--sig") {
+            return Err(Usage(
+                "pack verify of a bundle checks the pack signature it carries; --sig is for a pack zip"
+                    .into(),
+                HELP_PACK,
+            ));
+        }
+        let bundle = match oss_pack::feature_dir::check_file(path) {
+            Ok(b) => b,
+            Err(p) => return Ok(fail(&p)),
+        };
+        let (Some(pack), Some(at)) = (&bundle.pack, bundle.feature.pack_sig_path()) else {
+            return Ok(fail(&Problem {
+                file: path.display().to_string(),
+                message: "The bundle has no pack, so it carries no pack signature.".into(),
+                hint: None,
+            }));
+        };
+        let Some(text) = bundle.files.get(&at) else {
+            return Ok(fail(&Problem {
+                file: path.display().to_string(),
+                message: format!("The bundle carries no pack signature ({at})."),
+                hint: Some(
+                    "`oss-pack feature build --pack <zip> --pack-sig <file>` puts one in.".into(),
+                ),
+            }));
+        };
+        return check_signature_text(
+            &format!("{}:{at}", path.display()),
+            text,
+            &pack.archive_sha256,
+            trusted,
+            true,
+        );
+    }
     let (sha, default) = match oss_pack::feature_dir::pack_identity(path) {
         Ok(p) => p,
         Err(p) => return Ok(fail(&p)),

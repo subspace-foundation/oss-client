@@ -337,6 +337,9 @@ struct Running {
     told_disabled: bool,
     /// What it cost since the last [`Packs::take_stats`], for the preview.
     tally: Tally,
+    /// The pack path of the last sound it started, for the preview; kept
+    /// across reloads.
+    last_sound: Option<String>,
     /// The player muted it in the Packs menu: its sounds are not played.
     muted: bool,
     /// Saved data not yet written to disk, and when it was last written.
@@ -664,6 +667,7 @@ impl Packs {
             gone: Default::default(),
             told_disabled: false,
             tally: Tally::default(),
+            last_sound: None,
             muted: self.muted.contains(&pack.manifest.pack_id),
             unsaved: None,
             written: None,
@@ -1002,6 +1006,17 @@ impl Packs {
     /// running with its old files and the error goes to the console. A pack
     /// that was stopped (it failed to load, or overran) starts again.
     pub fn reload(&mut self, pack: &Pack) -> Vec<Request> {
+        self.reload_with(pack, false)
+    }
+
+    /// [`Packs::reload`], but a reload that succeeds tells the console
+    /// nothing (the browser preview's `reload_pack_quiet`: the console would
+    /// cover the HUD being checked). A failed one still says why.
+    pub fn reload_quiet(&mut self, pack: &Pack) -> Vec<Request> {
+        self.reload_with(pack, true)
+    }
+
+    fn reload_with(&mut self, pack: &Pack, quiet: bool) -> Vec<Request> {
         let now = self.now();
         let mut out = Vec::new();
         let Some(p) = self
@@ -1074,12 +1089,14 @@ impl Packs {
                     false
                 });
                 log::info!("[{id}] reloaded version {}", pack.manifest.version);
-                self.console.push(
-                    &p.name,
-                    &format!("reloaded version {}", pack.manifest.version),
-                    false,
-                    now,
-                );
+                if !quiet {
+                    self.console.push(
+                        &p.name,
+                        &format!("reloaded version {}", pack.manifest.version),
+                        false,
+                        now,
+                    );
+                }
                 p.take(&o, now, &mut out, &mut self.console);
             }
             Err(o) => {
@@ -1891,6 +1908,8 @@ impl Packs {
                     particles,
                     area: t.area,
                     sounds: t.sounds,
+                    music: t.music,
+                    last_sound: p.last_sound.clone(),
                     errors: t.errors,
                     overruns: t.overruns,
                     disabled: (!p.script.is_running()).then(|| p.why_stopped()),
@@ -2545,6 +2564,8 @@ fn line_runs(a: (f32, f32), b: (f32, f32), view: (f32, f32)) -> Vec<(f32, f32, f
 #[derive(Debug, Default)]
 struct Tally {
     sounds: u32,
+    /// Music started or stopped.
+    music: u32,
     errors: u32,
     overruns: u32,
     /// The most area drawn in one frame, in screens.
@@ -2586,6 +2607,7 @@ impl Running {
                     opts,
                 } if !failed_hard && !self.muted => {
                     self.tally.sounds += 1;
+                    self.last_sound = Some(asset.clone());
                     out.push(Request::Sound {
                         pack: self.pack_id.clone(),
                         key: sound_key(&self.pack_id, self.generation, asset),
@@ -2603,6 +2625,7 @@ impl Running {
                 }),
                 // A muted pack starts no music, but may stop its own.
                 Effect::Music(m) if !failed_hard && (!self.muted || m.asset.is_none()) => {
+                    self.tally.music += 1;
                     out.push(Request::Music {
                         pack: self.pack_id.clone(),
                         track: m.asset.as_ref().map(|a| Track {
@@ -3049,6 +3072,83 @@ end",
         // The pack keeps its index; its sounds get a fresh cache key.
         assert_eq!(packs.list[0].api.pack_idx(), 3);
         assert_eq!(packs.list[0].generation, 1);
+    }
+
+    /// The preview's quiet reload swaps the new version in and tells the
+    /// console nothing; a failed one still says why.
+    #[test]
+    fn a_quiet_reload_tells_the_console_nothing_unless_it_fails() {
+        let mut packs = Packs::default();
+        packs.start(&script_pack(&MENU.replace("TITLE", "Voice")), 3, reserved());
+        packs.reload_quiet(&script_pack(&MENU.replace("TITLE", "Voices")));
+        assert_eq!(hud_text(&mut packs), ["Voices"]);
+        assert!(
+            packs.console_text().is_empty(),
+            "{:?}",
+            packs.console_text()
+        );
+        assert!(!packs.is_console_visible());
+        assert_eq!(packs.list[0].generation, 1);
+
+        let broken = format!("{}\nfunction oops(", MENU.replace("TITLE", "Broken"));
+        packs.reload_quiet(&script_pack(&broken));
+        assert_eq!(hud_text(&mut packs), ["Voices"]);
+        let console = packs.console_text();
+        assert!(
+            console.iter().any(|l| l.contains("reload failed")),
+            "{console:?}"
+        );
+        assert!(
+            console.iter().any(|l| l.contains("main:2")),
+            "the error names its line: {console:?}"
+        );
+    }
+
+    /// The preview's stats count music started and stopped in the window,
+    /// and name the last sound a pack started, across a reload too.
+    #[test]
+    fn the_stats_count_music_and_name_the_last_sound() {
+        let mut packs = Packs::default();
+        let src = "local n = 0
+function on_tick()
+  n = n + 1
+  if n == 1 then oss.sound('sounds/chime.wav'); oss.music('sounds/m.ogg', { loop = true }) end
+  if n == 2 then oss.sound('sounds/bell.wav'); oss.music(nil) end
+end";
+        let mut pack = script_pack(src);
+        pack.manifest.api_version = 2;
+        for f in ["sounds/chime.wav", "sounds/bell.wav", "sounds/m.ogg"] {
+            pack.files.insert(f.into(), vec![0; 64]);
+        }
+        packs.start(&pack, 0, reserved());
+        let tick =
+            |packs: &mut Packs| packs.tick(1.0, None, &[], Shown::default(), None, &reserved());
+        let stats = packs.take_stats();
+        assert_eq!((stats[0].music, stats[0].last_sound.as_deref()), (0, None));
+        tick(&mut packs);
+        tick(&mut packs);
+        let stats = packs.take_stats();
+        assert_eq!(stats[0].music, 2, "a start and a stop");
+        assert_eq!(stats[0].sounds, 2);
+        assert_eq!(stats[0].last_sound.as_deref(), Some("sounds/bell.wav"));
+        // a new window counts afresh, and the last sound stays named
+        let stats = packs.take_stats();
+        assert_eq!(stats[0].music, 0);
+        assert_eq!(stats[0].last_sound.as_deref(), Some("sounds/bell.wav"));
+        // across a reload: still named, then the new version's
+        let mut next = script_pack("function on_tick() oss.sound('sounds/chime.wav') end");
+        next.manifest.api_version = 2;
+        next.files.insert("sounds/chime.wav".into(), vec![0; 64]);
+        packs.reload_quiet(&next);
+        assert_eq!(
+            packs.take_stats()[0].last_sound.as_deref(),
+            Some("sounds/bell.wav")
+        );
+        tick(&mut packs);
+        assert_eq!(
+            packs.take_stats()[0].last_sound.as_deref(),
+            Some("sounds/chime.wav")
+        );
     }
 
     /// A syntax error in the new version goes to the console, with its line,

@@ -41,6 +41,18 @@ files written before 0.9.0 have no `kind`, `banners` or `npc_pack` in their
 results; as the page says, `tests/feature_vectors.rs` compares a missing
 `kind` and `npc_pack` as `null` and a missing `banners` as `[]`.
 
+`pack-signature.json` and the sixteen `fixtures/ps-*` fixtures from
+subspace-extensions `6b9c719` (the feature-bundle page at 0.13.0): a bundle
+carrying its pack's signature, `pack/<pack_id>-<version>.pack.sig`, its layout
+check and the `pack_signature` operation.
+
+Every vector file and fixture again from subspace-extensions `54a80df` (the
+feature-bundle page at 0.13.3), so all of them match that commit:
+`graphics.json` and the twenty-nine `fixtures/gs-*` fixtures (0.12.0 graphics
+slots, the vectors at 0.13.3), and the newer `look.json`, `npc.json` and
+`signature.json` with the nine fixtures they add. The files unchanged there
+are as described above.
+
 `archive_file` names in the vectors (`feature-bundle/<name>.feature.zip`)
 resolve to `fixtures/<name>.feature.zip` here. All of it is synthetic test
 data made for the spec, and every key in `signature.json` is an invented test

@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "feature-bundle",
-  "spec_version": "0.8.0",
+  "spec_version": "0.11.1",
   "description": "[owner] settings that name a pack's look settings (look.<key>), checked against the pack.",
   "cases": [
     {
@@ -87,6 +87,26 @@
           "code": "owner_mismatch",
           "where": "owner.settings",
           "message": "[owner] settings \"look.trail\" does not fit the module: the pack has no such look setting."
+        }
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "look-owner-setting-refused",
+      "description": "A pack whose [[setting]] the pack format refused (its banner setting's from names no variant set): the pack still passes step 13.2, with no look settings, so the look. key is owner_mismatch.",
+      "section": "owner",
+      "op": "check_feature",
+      "input": {
+        "archive_file": "feature-bundle/look-owner-setting-refused.feature.zip"
+      },
+      "expect": {
+        "ok": {
+          "valid": false,
+          "code": "owner_mismatch",
+          "where": "owner.settings",
+          "message": "[owner] settings \"look.Banner\" does not fit the module: the pack has no such look setting."
         }
       },
       "tags": [

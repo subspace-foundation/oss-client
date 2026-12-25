@@ -339,7 +339,9 @@ key you did not trust, `[bad_signature]` for a signature that is not this zip's,
 
 A feature bundle that holds a pack signs that pack too: `feature sign`, and `feature build
 --key`, write its `.pack.sig` beside the bundle's signature ([Making a feature
-bundle](feature-bundles.md#sign-it)).
+bundle](feature-bundles.md#sign-it)). A bundle can also carry the pack's signature inside
+it, built with `feature build --pack-sig`, and `pack verify <bundle.feature.zip> --trust
+<key>` checks that one ([Carry the pack's signature](feature-bundles.md#carry-the-packs-signature)).
 
 ## Kills and chat
 

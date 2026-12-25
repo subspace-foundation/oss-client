@@ -165,12 +165,13 @@ impl Sandbox {
             return;
         }
         w.hash = Some(pack.content_hash);
-        self.swap_in_pack(pack);
+        self.swap_in_pack(pack, false);
     }
 
     /// Swaps `pack` in for the running version of the same pack id, or
-    /// starts it if there is none.
-    fn swap_in_pack(&mut self, pack: oss_session::pack::Pack) {
+    /// starts it if there is none. A `quiet` reload that succeeds tells the
+    /// packs' console nothing.
+    fn swap_in_pack(&mut self, pack: oss_session::pack::Pack, quiet: bool) {
         let id = pack.manifest.pack_id.clone();
         match self.packs.iter_mut().find(|p| p.manifest.pack_id == id) {
             Some(old) => *old = pack.clone(),
@@ -181,7 +182,11 @@ impl Sandbox {
             return;
         }
         if self.pack_host.has(&id) {
-            let out = self.pack_host.reload(&pack);
+            let out = if quiet {
+                self.pack_host.reload_quiet(&pack)
+            } else {
+                self.pack_host.reload(&pack)
+            };
             self.pack_requests(out);
             if self.pack_host.any_running(&id) {
                 self.pack_list.restarted(&id);
@@ -203,7 +208,8 @@ impl Sandbox {
         let Some(last) = self.preview else { return };
         for command in preview::take() {
             match command {
-                preview::Command::Pack(bytes) => self.preview_pack(&bytes),
+                preview::Command::Pack(bytes) => self.preview_pack(&bytes, false),
+                preview::Command::QuietPack(bytes) => self.preview_pack(&bytes, true),
                 preview::Command::Fire(fired) => {
                     let me = self
                         .world
@@ -225,8 +231,9 @@ impl Sandbox {
     }
 
     /// A pack's zip from the preview's page, checked like a downloaded one.
-    /// A pack that fails its checks leaves the running version alone.
-    fn preview_pack(&mut self, bytes: &[u8]) {
+    /// A pack that fails its checks leaves the running version alone. A
+    /// `quiet` reload that succeeds tells the packs' console nothing.
+    fn preview_pack(&mut self, bytes: &[u8], quiet: bool) {
         use oss_session::pack::{API_VERSION, validate_archive};
         let pack = match validate_archive(bytes, API_VERSION, oss_proto::ext::PROTO) {
             Ok(pack) => pack,
@@ -240,7 +247,7 @@ impl Sandbox {
         if !self.packs.iter().any(|p| p.manifest.pack_id == id) {
             self.pack_list.local(&pack, LOCAL_PACK_IDX);
         }
-        self.swap_in_pack(pack);
+        self.swap_in_pack(pack, quiet);
     }
 
     /// The player is in an arena whose map is in: packs hear

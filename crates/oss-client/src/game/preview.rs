@@ -1,5 +1,5 @@
 //! Offline pack preview for a web page: the browser build's `start_preview`,
-//! `reload_pack` and `fire` (see `web/README.md`). The page hands over a pack's
+//! `reload_pack`, `reload_pack_quiet` and `fire` (see `web/README.md`). The page hands over a pack's
 //! zip and preview events. They wait here until the sandbox's next frame takes
 //! them, and once a second the sandbox reports what its packs cost.
 //!
@@ -17,6 +17,9 @@ pub enum Command {
     /// if it is not. A pack that fails its checks or its script leaves the
     /// running version alone, and the error goes to the packs' console.
     Pack(Vec<u8>),
+    /// [`Command::Pack`], but a reload that succeeds tells the packs'
+    /// console nothing (`reload_pack_quiet`). A failed one still says why.
+    QuietPack(Vec<u8>),
     /// A preview event for the packs' hooks.
     Fire(Fired),
 }
@@ -155,6 +158,11 @@ pub struct Stat {
     pub area: f64,
     /// Sounds it started.
     pub sounds: u32,
+    /// Times it started or stopped music.
+    pub music: u32,
+    /// The pack path of the last sound it started (`sounds/chime.wav`), in
+    /// this window or before, across reloads too.
+    pub last_sound: Option<String>,
     /// Script errors.
     pub errors: u32,
     /// Calls that ran out of time or memory.
@@ -184,7 +192,7 @@ pub fn json(stats: &[Stat]) -> String {
         .iter()
         .map(|s| {
             format!(
-                "{{\"pack_id\":{},\"draws\":{},\"keyed\":{},\"particles\":{},\"area\":{:.3},\"sounds\":{},\"errors\":{},\"overruns\":{},\"disabled\":{}}}",
+                "{{\"pack_id\":{},\"draws\":{},\"keyed\":{},\"particles\":{},\"area\":{:.3},\"sounds\":{},\"errors\":{},\"overruns\":{},\"disabled\":{},\"music\":{},\"last_sound\":{}}}",
                 json_string(&s.pack_id),
                 s.draws,
                 s.keyed,
@@ -194,6 +202,8 @@ pub fn json(stats: &[Stat]) -> String {
                 s.errors,
                 s.overruns,
                 s.disabled.as_deref().map_or("null".to_string(), json_string),
+                s.music,
+                s.last_sound.as_deref().map_or("null".to_string(), json_string),
             )
         })
         .collect();
@@ -279,9 +289,14 @@ mod tests {
         // The queue is global: this test is its only user in the test binary.
         push(Command::Fire(Fired::Death));
         push(Command::Pack(vec![1, 2]));
+        push(Command::QuietPack(vec![3]));
         assert_eq!(
             take(),
-            vec![Command::Fire(Fired::Death), Command::Pack(vec![1, 2])]
+            vec![
+                Command::Fire(Fired::Death),
+                Command::Pack(vec![1, 2]),
+                Command::QuietPack(vec![3])
+            ]
         );
         assert!(take().is_empty());
     }
@@ -293,11 +308,13 @@ mod tests {
             draws: 3,
             area: 0.25,
             disabled: Some("it used too much time".into()),
+            music: 2,
+            last_sound: Some("sounds/chime.wav".into()),
             ..Stat::default()
         };
         assert_eq!(
             json(&[s, Stat::default()]),
-            "[{\"pack_id\":\"a.\\\"b\\\"\",\"draws\":3,\"keyed\":0,\"particles\":0,\"area\":0.250,\"sounds\":0,\"errors\":0,\"overruns\":0,\"disabled\":\"it used too much time\"},{\"pack_id\":\"\",\"draws\":0,\"keyed\":0,\"particles\":0,\"area\":0.000,\"sounds\":0,\"errors\":0,\"overruns\":0,\"disabled\":null}]"
+            "[{\"pack_id\":\"a.\\\"b\\\"\",\"draws\":3,\"keyed\":0,\"particles\":0,\"area\":0.250,\"sounds\":0,\"errors\":0,\"overruns\":0,\"disabled\":\"it used too much time\",\"music\":2,\"last_sound\":\"sounds/chime.wav\"},{\"pack_id\":\"\",\"draws\":0,\"keyed\":0,\"particles\":0,\"area\":0.000,\"sounds\":0,\"errors\":0,\"overruns\":0,\"disabled\":null,\"music\":0,\"last_sound\":null}]"
         );
     }
 }
