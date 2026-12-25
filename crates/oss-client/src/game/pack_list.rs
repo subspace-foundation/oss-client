@@ -712,8 +712,8 @@ impl PackList {
     /// "Stock sheets"): of the packs loaded and enabled, those with the
     /// table, in the zone's order. A cosmetic pack held back by "Show
     /// cosmetics" is not enabled, so its replacements aren't drawn. A HUD
-    /// style's replace nothing here: it may replace HUD sheets only, in its
-    /// own step, which #621 adds.
+    /// style isn't one of them: it has its own step, ahead of them
+    /// ([`Self::style_sheet_pack`]), for HUD sheets only.
     pub fn sheet_packs<'a>(&self, packs: &'a [Pack]) -> Vec<&'a Pack> {
         let mut found: Vec<(u16, &'a Pack)> = self
             .rows
@@ -729,6 +729,25 @@ impl PackList {
             .collect();
         found.sort_by_key(|(idx, _)| *idx);
         found.into_iter().map(|(_, pack)| pack).collect()
+    }
+
+    /// The player's HUD style, if it runs and has `[stock_sheets]`: its HUD
+    /// sheets come ahead of every other source (pack-format "Which
+    /// replacement is drawn"). As for a zone pack, a stopped script or one
+    /// "Zone scripts" holds back keeps its graphics, and a cosmetic style
+    /// held back by "Show cosmetics" has none.
+    pub fn style_sheet_pack<'a>(&self, packs: &'a [Pack]) -> Option<&'a Pack> {
+        let id = self.picked_style()?;
+        let row = self.rows.iter().find(|r| r.pack_id == id)?;
+        if !matches!(
+            row.state,
+            State::On | State::Stopped(_) | State::ScriptsHeld
+        ) {
+            return None;
+        }
+        packs
+            .iter()
+            .find(|p| p.manifest.pack_id == id && p.manifest.stock_sheets.is_present())
     }
 
     /// A running pack's script stopped by itself (it overran, or failed).
@@ -1385,9 +1404,55 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// #627: the picked style gives its stock sheets while it runs, its
+    /// script stopped or held back by "Zone scripts" included; no pick, and
+    /// a cosmetic style "Show cosmetics" holds back, give none.
+    #[test]
+    fn the_picked_style_gives_its_stock_sheets_while_it_runs() {
+        let mut list = PackList::default();
+        let mut shy = with_sheets(style("example.shy"));
+        shy.manifest.cosmetic = true;
+        let packs = [
+            with_sheets(style("example.big-hud")),
+            with_sheets(style("example.other")),
+            shy,
+        ];
+        let ls = [
+            listing("example.big-hud", false, 1),
+            listing("example.other", false, 2),
+            listing("example.shy", false, 3),
+        ];
+        list.listed(&ls);
+        for (l, p) in ls.iter().zip(&packs) {
+            list.ready(l, p, false);
+        }
+        let id = |list: &PackList| {
+            list.style_sheet_pack(&packs)
+                .map(|p| p.manifest.pack_id.clone())
+        };
+        assert_eq!(id(&list), None, "no pick");
+        list.pick_style(Some("example.big-hud".into()));
+        assert_eq!(id(&list).as_deref(), Some("example.big-hud"));
+        list.stopped("example.big-hud", "it used too much time".into());
+        assert_eq!(id(&list).as_deref(), Some("example.big-hud"), "stopped");
+        list.pick_style(Some("example.other".into()));
+        assert_eq!(id(&list).as_deref(), Some("example.other"));
+        list.pick_style(Some("example.shy".into()));
+        assert_eq!(id(&list).as_deref(), Some("example.shy"));
+        list.set_cosmetics_hidden(true);
+        assert_eq!(id(&list), None, "held back by Show cosmetics");
+        list.set_cosmetics_hidden(false);
+        list.pick_style(Some("example.other".into()));
+        list.set_zone_scripts(crate::config::ZoneScripts::Off);
+        assert_eq!(list.rows[1].state, State::ScriptsHeld);
+        assert_eq!(id(&list).as_deref(), Some("example.other"), "scripts held");
+        list.pick_style(None);
+        assert_eq!(id(&list), None, "none picked");
+    }
+
     /// #623 re-check: a picked style's `[stock_sheets]` replace nothing
     /// among the zone packs' sheets, running, stopped or held back by "Zone
-    /// scripts". #621 gives a style its own step, for HUD sheets only.
+    /// scripts". It has its own step, for HUD sheets only (#627).
     #[test]
     fn a_styles_stock_sheets_are_not_a_zone_packs() {
         let mut list = PackList::default();

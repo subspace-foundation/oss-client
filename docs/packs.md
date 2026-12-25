@@ -884,9 +884,11 @@ size. Black is drawn see-through, as in the stock images. An entry that breaks a
 left out, and the player is told which pack, which sheet and why. The pack and its other
 entries still work.
 
-For each sheet the client draws the first of these that replaces it: a running pack the
-zone offered, the first in the zone's order, then the zone's level files, then the stock
-image. A ship comes from the first of these that replaces its own sheet or `ships`, and is
+For each sheet the client draws the first of these that replaces it: the player's HUD
+style, then a running pack the zone offered, the first in the zone's order, then the zone's
+level files, then the stock image. A HUD style replaces HUD sheets only (`hlthbar`,
+`engyfont`, `icons`, `icondoor`, `led`, `radarh` and `radarv`). Its entry for any other
+sheet is left out, and the player is told. A ship comes from the first of these that replaces its own sheet or `ships`, and is
 drawn level, with no roll frames, since the stock roll images match only the stock art.
 A pack whose only job is new graphics should say `cosmetic = true`: its graphics then go
 away while Show cosmetics is off. Nothing is sent to the zone, and other players keep
