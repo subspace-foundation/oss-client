@@ -386,6 +386,19 @@ pub fn hud_refs_changes() -> u64 {
     HUD_REFS_CHANGES.get()
 }
 
+thread_local! {
+    static ITEM_COLUMN: std::cell::Cell<Option<(crate::item_rows::Column, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Publish the item column the next HUD hook's `ui.item_row` calls place
+/// their rows in, and how many rows earlier packs drew in it this frame.
+/// The client publishes it before each pack's HUD hook; unpublished, every
+/// `ui.item_row` returns `nil`.
+pub fn publish_item_column(column: crate::item_rows::Column, rows_before: usize) {
+    ITEM_COLUMN.set(Some((column, rows_before)));
+}
+
 #[cfg(feature = "lua")]
 fn hud_ref(screen: Screen, name: LuaValue) -> mlua::Result<MultiValue> {
     const NAMES: [&str; 12] = [
@@ -764,6 +777,8 @@ struct Inner {
     draw: Option<(u64, u32)>,
     /// The keys drawn in this hook call (API 2).
     keys: BTreeSet<String>,
+    /// The `ui.item_row` calls in this hook call.
+    item_rows: usize,
     /// The screen of the draw hook running now.
     screen: Option<Screen>,
     generation: u64,
@@ -2420,6 +2435,7 @@ fn draw_context(
         i.draw = Some((i.generation, 0));
         i.screen = Some(screen);
         i.keys.clear();
+        i.item_rows = 0;
         (i.generation, i.state.graphics())
     };
     let key = match layer {
@@ -2718,6 +2734,37 @@ fn context_maker(
             })?,
         )?;
     }
+    if api2 && layer == Layer::Hud {
+        let (inner, host) = (inner.clone(), host.clone());
+        ctx.raw_set(
+            "item_row",
+            lua.create_function(move |_, mut args: MultiValue| {
+                count_draw(&inner, generation_of(&mut args))?;
+                let row = item_row(&args, &inner.borrow().state.images)?;
+                let n = {
+                    let mut i = inner.borrow_mut();
+                    i.item_rows += 1;
+                    i.item_rows - 1
+                };
+                let at = ITEM_COLUMN
+                    .get()
+                    .and_then(|(column, before)| column.place(before + n));
+                host.effect(Effect::ItemRow(Box::new(crate::item_rows::Row {
+                    returned: at,
+                    ..row
+                })));
+                Ok(match at {
+                    Some(r) => MultiValue::from_vec(vec![
+                        lua_number(r.x),
+                        lua_number(r.y),
+                        lua_number(r.w),
+                        lua_number(r.h),
+                    ]),
+                    None => MultiValue::from_vec(vec![LuaValue::Nil]),
+                })
+            })?,
+        )?;
+    }
     if layer == Layer::Hud {
         let check = live.clone();
         ctx.raw_set(
@@ -2773,6 +2820,67 @@ fn context_maker(
     .set_name("=drawing context")
     .set_environment(lua.create_table()?)
     .call((names, fns))
+}
+
+#[cfg(feature = "lua")]
+/// `ui.item_row(icon, opts?)`'s arguments, checked whether or not a row
+/// would be drawn: the row asked for, not yet placed.
+fn item_row(
+    args: &MultiValue,
+    images: &BTreeMap<String, (u32, u32)>,
+) -> mlua::Result<crate::item_rows::Row> {
+    let LuaValue::String(icon) = arg(args, 0) else {
+        return Err(mlua::Error::runtime(
+            "ui.item_row: the icon must be a string",
+        ));
+    };
+    let icon = icon.to_string_lossy().to_string();
+    if !images.contains_key(&icon) {
+        return Err(mlua::Error::runtime(format!(
+            "ui.item_row: {icon} is not one of the pack's images"
+        )));
+    }
+    let t = match arg(args, 1) {
+        LuaValue::Nil => None,
+        LuaValue::Table(t) => Some(t),
+        _ => return Err(mlua::Error::runtime("ui.item_row: opts must be a table")),
+    };
+    let (mut count, mut cooldown, mut id) = (None, None, None);
+    if let Some(t) = t {
+        count = opt_whole(
+            &t,
+            "count",
+            "ui.item_row: opts.count",
+            0,
+            crate::item_rows::MAX_COUNT as i32,
+        )?
+        .map(|n| n as u32);
+        cooldown = match t.raw_get::<LuaValue>("cooldown")? {
+            LuaValue::Nil => None,
+            v @ (LuaValue::Integer(_) | LuaValue::Number(_)) => {
+                let n = number(&v, "ui.item_row: opts.cooldown")?;
+                if !(n.is_finite() && n > 0.0) {
+                    return Err(bad("ui.item_row: opts.cooldown", "a number greater than 0"));
+                }
+                Some(n)
+            }
+            _ => return Err(bad("ui.item_row: opts.cooldown", "a number greater than 0")),
+        };
+        id = match t.raw_get::<LuaValue>("id")? {
+            LuaValue::Nil => None,
+            LuaValue::String(s) if (1..=64).contains(&s.as_bytes().len()) => {
+                Some(s.to_string_lossy().to_string())
+            }
+            _ => return Err(bad("ui.item_row: opts.id", "a string of 1 to 64 bytes")),
+        };
+    }
+    Ok(crate::item_rows::Row {
+        icon,
+        count,
+        cooldown,
+        id,
+        returned: None,
+    })
 }
 
 #[cfg(feature = "lua")]

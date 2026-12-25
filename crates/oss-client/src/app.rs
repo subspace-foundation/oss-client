@@ -174,6 +174,9 @@ pub struct Options {
     pub scale: Option<u32>,
     pub vsync: bool,
     pub fullscreen: bool,
+    /// The window's size in screen pixels (`--window`); `None` is 1280x800
+    /// at the display's scale.
+    pub window: Option<(u32, u32)>,
     /// Save a frame to this file after a short warm-up, then exit.
     pub screenshot: Option<PathBuf>,
     /// Seconds after start to take the screenshot.
@@ -1010,6 +1013,10 @@ impl ApplicationHandler<AppEvent> for App {
                 .with_append(true)
                 .with_prevent_default(true)
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((w, h)) = self.options.window {
+            attrs = attrs.with_inner_size(winit::dpi::PhysicalSize::new(w, h));
+        }
         if self.options.fullscreen {
             attrs = attrs.with_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
         }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the original exchange UI textures, equipment plates and audio:
-every image and sound of the Orbital Exchange pack (examples/shop/assets/
-and examples/shop/sounds/).
+every image and sound of the Orbital Exchange pack (examples/shop/assets/,
+its icons/, and examples/shop/sounds/).
 
 Everything is drawn procedurally (gradients, polygons, synthesized tones):
 no image-generation model is used and nothing is copied. The script was
@@ -175,6 +175,20 @@ plate("button", 248, 68, (27, 44, 46), (16, 28, 33), (48, 77, 74))
 plate("active", 248, 68, (38, 69, 60), (19, 42, 39), (95, 171, 139))
 plate("detail", 320, 294, (20, 40, 40), (10, 21, 28), (63, 101, 93))
 atlas("equipment", 14, 128, lambda i: equipment(i, COLORS[i]))
+# Each item's picture on its own, for an item row (`ui.item_row` draws a whole
+# image): the same drawing as its equipment cell, at 48 pixels, named by the
+# item key it is for (kit.ART in scripts/kit.lua, in cell order).
+KEYS = ["patch-kit", "cell", "charger", "reactor", "nozzle", "frame", "gyro",
+        "barrel", "payload", "repel", "rocket", "decoy", "wall-kit", "jump-coil"]
+(ROOT / "assets" / "icons").mkdir(exist_ok=True)
+for i, key in enumerate(KEYS):
+    equipment(i, COLORS[i]).resize((48, 48), Image.Resampling.LANCZOS).save(
+        ROOT / "assets" / "icons" / (key + ".png"))
+# And a plain badge for an ability with no picture: a mint diamond.
+badge = Image.new("RGBA", (48 * 3, 48 * 3))
+ImageDraw.Draw(badge).polygon([(72, 12), (132, 72), (72, 132), (12, 72)],
+                               fill=(54, 120, 100), outline=(138, 239, 199), width=9)
+badge.resize((48, 48), Image.Resampling.LANCZOS).save(ROOT / "assets" / "icons" / "ability.png")
 atlas("hulls", 8, 112, hull)
 flare = Image.new("RGBA", (160, 70))
 for y in range(70):

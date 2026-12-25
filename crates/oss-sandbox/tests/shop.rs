@@ -25,9 +25,12 @@ fn example() -> PathBuf {
 fn files() -> BTreeMap<String, Vec<u8>> {
     let dir = example();
     let mut files = BTreeMap::new();
-    for sub in ["scripts", "assets", "sounds"] {
+    for sub in ["scripts", "assets", "assets/icons", "sounds"] {
         for e in std::fs::read_dir(dir.join(sub)).unwrap() {
             let path = e.unwrap().path();
+            if path.is_dir() {
+                continue;
+            }
             let name = path.file_name().unwrap().to_str().unwrap().to_string();
             files.insert(format!("{sub}/{name}"), std::fs::read(&path).unwrap());
         }
@@ -366,6 +369,11 @@ struct Run {
     screen: (f64, f64),
     ui_scale: f64,
     hud_runs: usize,
+    /// The last HUD run's item rows (`ui.item_row`), in call order.
+    rows: Vec<oss_sandbox::item_rows::Row>,
+    /// Where the client's item column ends (`ui.ref("specials_bottom")`,
+    /// its bottom right corner); `None` is where the client lays it out.
+    specials_bottom: Option<(f32, f32)>,
 }
 
 /// One `ui.image` of a HUD run: the asset, `x, y, w, h`, and its `src`.
@@ -466,6 +474,8 @@ impl Run {
             screen: (1024.0, 768.0),
             ui_scale: 1.0,
             hud_runs: 0,
+            rows: Vec::new(),
+            specials_bottom: None,
         };
         run.take(&load);
         run
@@ -506,6 +516,9 @@ impl Run {
         let (left, _, bottom) = weapon_column(w, h);
         let mut refs = [(0.0, 0.0); 12];
         refs[6] = ((w / 2.0).floor() as f32, 28.0);
+        refs[5] = self
+            .specials_bottom
+            .unwrap_or((26.0, item_column_bottom(h) as f32));
         refs[9] = (0.0, radar_text_top(w, h).0 as f32);
         refs[11] = (left as f32, bottom as f32);
         oss_sandbox::client::publish_hud_refs(refs, 240.0);
@@ -524,6 +537,14 @@ impl Run {
         self.text_boxes.clear();
         self.labels.clear();
         self.panels = 0;
+        self.rows = o
+            .effects
+            .iter()
+            .filter_map(|e| match e {
+                Effect::ItemRow(row) => Some((**row).clone()),
+                _ => None,
+            })
+            .collect();
         for e in &o.effects {
             if let Effect::Draw { op, style, .. } = e {
                 match op {
@@ -817,8 +838,8 @@ fn a_lost_reply_is_reported() {
 /// An ability: Use on its detail panel in the market sends USE; the button
 /// counts the cooldown down, the chime says when it is ready again, and the
 /// zone's refusal while it cools down is shown. Without the ability held
-/// there is no Use to click. The HUD draws no ability bar (abilities get
-/// the client's own item slots, subspace-extensions#213).
+/// there is no Use to click. On the HUD, abilities are the client's own item
+/// rows (below), so it draws no bar of its own.
 #[test]
 fn an_ability_is_used_and_cools_down() {
     let mut r = in_shop();
@@ -857,6 +878,141 @@ fn an_ability_is_used_and_cools_down() {
     r.sent();
     r.ext(&result(2, 3, 9, 9, "Burst Drive is not ready yet."));
     assert!(r.shows("Ability is cooling down"), "{:?}", r.texts);
+}
+
+/// The held abilities are item rows (lua-client-api 0.20.0), one each, in
+/// the client's item column: the item's own icon (or the pack's ability
+/// badge for an item with no picture), its count, its cooldown in seconds
+/// while it cools down, and a click that uses it, as the window's Use does.
+#[test]
+fn abilities_are_item_rows_that_count_cool_down_and_use() {
+    let mut r = in_shop();
+    assert!(r.rows.is_empty(), "none held: {:?}", r.rows);
+    r.ext(&inventory(1000, 0, &[(9, 2)]));
+    r.run(100);
+    assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
+    let row = &r.rows[0];
+    assert_eq!(row.icon, "assets/icons/ability.png", "no key, no picture");
+    assert_eq!(
+        (row.count, row.cooldown, row.id.as_deref()),
+        (Some(2), None, Some("use:9"))
+    );
+    let o = r
+        .script
+        .ui_event(&UiEvent::Click { id: "use:9".into() }, r.now);
+    r.take(&o);
+    assert_eq!(r.sent(), [vec![0x04, 1, 0, 9, 0]], "a click uses it");
+    r.ext(&result(1, 3, 0, 9, "Used Burst Drive."));
+    r.ext(&cooldown(9, 1500));
+    let left = r.rows[0].cooldown.expect("cooling down");
+    assert!((13.0..=15.0).contains(&left), "{left}");
+    assert_eq!(r.rows[0].count, Some(2), "the count stays");
+    r.run(5000);
+    let later = r.rows[0].cooldown.expect("still cooling down");
+    assert!((left - later - 5.0).abs() < 0.5, "{left} then {later}");
+    r.run(10_000);
+    assert_eq!(r.rows[0].cooldown, None, "ready");
+    // An item with a key has its own icon, the same picture as in the
+    // window.
+    let keyed = catalog_keyed();
+    r.ext(&keyed);
+    r.ext(&inventory(1000, 0, &[(9, 1)]));
+    r.run(100);
+    assert_eq!(r.rows.len(), 1, "{:?}", r.rows);
+    assert_eq!(r.rows[0].icon, "assets/icons/repel.png");
+    assert!(
+        files().contains_key("assets/icons/repel.png"),
+        "the pack carries it"
+    );
+}
+
+/// The bottom of the client's item column on a HUD `h` high, as the client
+/// lays it out (`icons_top` in its game/hud.rs): seven rows of 25 from its
+/// top, at the left edge.
+fn item_column_bottom(h: f64) -> f64 {
+    (h * 0.57 + 1.0 - 100.0).floor() - 20.0 + 7.0 * 25.0
+}
+
+/// On a client without item rows, the abilities are a look-alike in the same
+/// place: under the client's item column (`ui.ref("specials_bottom")`), and
+/// following it when it moves, each with its count, then its seconds left,
+/// and a click that uses it.
+#[test]
+fn without_item_rows_the_abilities_are_a_look_alike_under_the_item_column() {
+    let main = String::from_utf8(files()["scripts/main.lua"].clone()).unwrap();
+    // A client older than 0.20.0: the HUD context has no `item_row`.
+    let older = main
+        + "\nlocal draw_hud = on_draw_hud\n\
+           function on_draw_hud(ui)\n\
+             local old = {}\n\
+             for k, v in pairs(ui) do old[k] = v end\n\
+             old.item_row = nil\n\
+             draw_hud(old)\n\
+           end\n";
+    let mut r = Run::from_source(&older);
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    r.ext(&shop_catalog());
+    r.ext(&inventory(1000, 0, &[(9, 2)]));
+    r.run(100);
+    assert!(r.rows.is_empty(), "{:?}", r.rows);
+    let (x, y) = (0.0, item_column_bottom(r.screen.1));
+    let boxes: Vec<_> = r
+        .button_boxes
+        .iter()
+        .filter(|(id, _)| id == "use:9")
+        .collect();
+    assert_eq!(boxes.len(), 1, "{:?}", r.button_boxes);
+    assert_eq!(boxes[0].1, [x, y, 26.0, 24.0]);
+    // The player moves the column: the rows go with it.
+    r.specials_bottom = Some((300.0, 200.0));
+    r.run(10);
+    let moved: Vec<_> = r
+        .button_boxes
+        .iter()
+        .filter(|(id, _)| id == "use:9")
+        .collect();
+    assert_eq!(moved[0].1, [274.0, 200.0, 26.0, 24.0]);
+    r.specials_bottom = None;
+    r.run(10);
+    assert!(
+        r.text_boxes
+            .iter()
+            .any(|(t, tx, ty, _)| t == "2" && *tx == x + 28.0 && *ty == y + 6.0),
+        "{:?}",
+        r.text_boxes
+    );
+    r.click("use:9");
+    assert_eq!(r.sent(), [vec![0x04, 1, 0, 9, 0]], "a click uses it");
+    r.ext(&result(1, 3, 0, 9, "Used Burst Drive."));
+    r.ext(&cooldown(9, 1500));
+    assert!(
+        r.texts.iter().any(|t| t == "15" || t == "14"),
+        "{:?}",
+        r.texts
+    );
+    // Dead or spectating, the client draws no item column: nor does the
+    // look-alike.
+    let held = |r: &Run| r.button_boxes.iter().any(|(id, _)| id == "use:9");
+    r.script.api().update(|s| {
+        s.me = Some(Player {
+            alive: Some(false),
+            ..me(0)
+        })
+    });
+    r.run(10);
+    assert!(!held(&r), "dead: {:?}", r.button_boxes);
+    r.script.api().update(|s| s.me = Some(me(8)));
+    r.run(10);
+    assert!(!held(&r), "spectating: {:?}", r.button_boxes);
+    r.script.api().update(|s| s.me = Some(me(0)));
+    r.run(10);
+    assert!(held(&r), "back in a ship: {:?}", r.button_boxes);
+}
+
+/// [`shop_catalog`]'s ability with the item key `repel`, one the pack has a
+/// picture for.
+fn catalog_keyed() -> Vec<u8> {
+    keyed(shop_catalog_id(8), &["", "", "", "repel"])
 }
 
 /// The sample catalogue on the server has no abilities: the HUD is the

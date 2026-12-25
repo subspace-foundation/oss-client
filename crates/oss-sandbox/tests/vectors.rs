@@ -9,9 +9,10 @@ use std::path::{Path, PathBuf};
 
 use oss_sandbox::client::{
     BallSeen, ChatKind, ClientApi, ClientState, Command, FlagSeen, GameEvent, Listed, LookSource,
-    PackSettings, Player, Scores, Screen, UiEvent, Walls,
+    PackSettings, Player, Scores, Screen, UiEvent, Walls, publish_item_column,
 };
 use oss_sandbox::graphics::{Motion, Style, hex_text};
+use oss_sandbox::item_rows::{self, Column, Items, Rect as IRect, Row};
 use oss_sandbox::store::{Saved, Store};
 use oss_sandbox::widgets::{Action, Kind, Places, Widget};
 use oss_sandbox::{Api, Common, DrawOp, Effect, Layer, Limits, Outcome, Release, Script, Value};
@@ -101,6 +102,13 @@ fn effect_json(e: &Effect) -> Json {
             json!({ "sound": s })
         }
         Effect::StopSound(key) => json!({ "stop_sound": { "key": key } }),
+        Effect::ItemRow(r) => {
+            let at = r.returned.expect("a drawn row");
+            json!({ "ui": {
+                "op": "item_row", "icon": r.icon, "x": at.x, "y": at.y, "w": at.w, "h": at.h,
+                "count": r.count, "cooldown": r.cooldown, "id": r.id, "style": {},
+            }})
+        }
         Effect::Music(m) => json!({ "music": {
             "asset": m.asset, "volume": m.volume, "loop": m.looped,
             "fade": m.fade, "crossfade": m.crossfade,
@@ -284,7 +292,13 @@ fn style_json(s: &Style) -> Json {
 fn outcome_json(o: &Outcome) -> Json {
     match &o.result {
         Ok(values) => {
-            json!({ "values": values.iter().map(to_json).collect::<Vec<_>>(), "effects": o.effects.iter().map(effect_json).collect::<Vec<_>>() })
+            // An item row that returned nil draws nothing: it is no effect of
+            // the page's.
+            let drawn = o
+                .effects
+                .iter()
+                .filter(|e| !matches!(e, Effect::ItemRow(r) if r.returned.is_none()));
+            json!({ "values": values.iter().map(to_json).collect::<Vec<_>>(), "effects": drawn.map(effect_json).collect::<Vec<_>>() })
         }
         Err(f) => json!({ "error": f.class.as_str() }),
     }
@@ -640,9 +654,115 @@ fn game_event(kind: &str, d: &Json) -> GameEvent {
     }
 }
 
+/// The test host's item column for a HUD context (lua-client-api 0.20.0):
+/// `items` (absent: a zero-height column ending at `specials_bottom`; null:
+/// none), `item_frame`, and `chat` (absent: from `chat_top` to the bottom
+/// right corner, when `refs` gives it). With `rows_before`.
+fn item_column(ui: &Json) -> (Column, usize) {
+    let n = |v: &Json| v.as_f64().unwrap();
+    let frame = match ui["item_frame"].as_array() {
+        Some(f) => (n(&f[0]), n(&f[1])),
+        None => item_rows::DEFAULT_FRAME,
+    };
+    let (width, height) = (n(&ui["width"]), n(&ui["height"]));
+    let refs = &ui["refs"];
+    let items = match &ui["items"] {
+        Json::Null if ui.get("items").is_some() => None,
+        Json::Null => {
+            let sb = &refs["specials_bottom"];
+            let (sx, sy) = (sb[0].as_f64().unwrap_or(0.0), sb[1].as_f64().unwrap_or(0.0));
+            Some(Items {
+                at: IRect {
+                    x: sx - frame.0,
+                    y: sy,
+                    w: frame.0,
+                    h: 0.0,
+                },
+                row: false,
+            })
+        }
+        i => Some(Items {
+            at: IRect {
+                x: n(&i["x"]),
+                y: n(&i["y"]),
+                w: n(&i["w"]),
+                h: n(&i["h"]),
+            },
+            row: i["row"].as_bool().unwrap_or(false),
+        }),
+    };
+    let chat = match &ui["chat"] {
+        Json::Null => refs["chat_top"].as_array().map(|p| {
+            let (x, y) = (n(&p[0]), n(&p[1]));
+            IRect {
+                x,
+                y,
+                w: width - x,
+                h: height - y,
+            }
+        }),
+        c => Some(IRect {
+            x: n(&c["x"]),
+            y: n(&c["y"]),
+            w: n(&c["w"]),
+            h: n(&c["h"]),
+        }),
+    };
+    let before = ui["rows_before"].as_u64().unwrap_or(0) as usize;
+    (
+        Column {
+            width,
+            height,
+            items,
+            frame,
+            chat,
+        },
+        before,
+    )
+}
+
+/// The `item_rows` operation's case: `{ rows, rerun }`.
+fn item_rows_op(input: &Json) -> Json {
+    let (column, before) = item_column(&input["ui"]);
+    let rows: Vec<Row> = input["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| Row {
+            icon: r["icon"].as_str().unwrap().to_string(),
+            count: r["count"].as_u64().map(|c| c as u32),
+            cooldown: r["cooldown"].as_f64(),
+            id: r["id"].as_str().map(String::from),
+            returned: r["returned"].as_array().map(|a| {
+                let n = |i: usize| a[i].as_f64().unwrap();
+                IRect {
+                    x: n(0),
+                    y: n(1),
+                    w: n(2),
+                    h: n(3),
+                }
+            }),
+        })
+        .collect();
+    let (placed, rerun) =
+        item_rows::item_rows(&column, before, &rows, input["elapsed"].as_f64().unwrap());
+    let rows: Vec<Json> = placed
+        .iter()
+        .map(|p| match p {
+            Some(p) => json!({ "x": p.at.x, "y": p.at.y, "w": p.at.w, "h": p.at.h, "dim": p.dim, "tab": p.tab }),
+            None => Json::Null,
+        })
+        .collect();
+    json!({ "rows": rows, "rerun": rerun })
+}
+
 impl Runner for Script<ClientApi> {
     fn call_step(&mut self, name: &str, args: &[Json], now: u64) -> Outcome {
         if let Some(ui) = args.first().and_then(|a| a.get("ui")) {
+            if name == "on_draw_hud" {
+                let (column, before) = item_column(ui);
+                publish_item_column(column, before);
+            }
             let or = |k: &str, d: f64| ui[k].as_f64().unwrap_or(d);
             let screen = Screen {
                 glyph_width: GLYPH_WIDTH.get(),
@@ -802,6 +922,7 @@ fn run_file(rel: &str) -> Vec<String> {
     for case in file["cases"].as_array().unwrap() {
         let input = &case["input"];
         let got = match input["profile"].as_str() {
+            _ if case["op"] == "item_rows" => item_rows_op(input),
             Some("common") => run(Common, input),
             Some("client") => run(client_api(&input["host"]), input),
             p => panic!("profile {p:?}"),
@@ -876,5 +997,6 @@ fn client_pack_api() {
         "lua-client-api/follow.json",
         "lua-client-api/capture-edit.json",
         "lua-client-api/look.json",
+        "lua-client-api/item-rows.json",
     ]);
 }

@@ -36,6 +36,7 @@ pub fn draw(s: &mut Sandbox, c: &Canvas, r: &mut dyn Quads) {
         draw_effects(s, c, r);
     }
     oss_sandbox::client::publish_hud_refs(s.hud_layout.pack_refs(s.screen_refs), half_width);
+    super::packs::set_item_frame(item_column(s, c), item_art(s, c));
     draw_radar(s, c, r);
     draw_messages(s, c, r);
 }
@@ -274,7 +275,94 @@ pub fn box_of(r: Rect, pad: i32) -> Rect {
 
 /// Where an item's count is drawn beside its icon in the column, from the
 /// icon's top left, and the count's size (an `icondoor` frame).
-const ITEM_COUNT_AT: (f32, f32) = (23.0, 5.0);
+pub(super) const ITEM_COUNT_AT: (f32, f32) = (23.0, 5.0);
+/// Where it is drawn in a column turned into a row: inside the icon's own
+/// bottom-right corner, since the next icon is 25 along.
+pub(super) const ROW_COUNT_AT: (f32, f32) = (15.0, 11.0);
+
+/// The client's item frame for pack item rows (lua-client-api 0.20.0): an
+/// icon cell's width, and the column's pitch.
+pub(super) const ITEM_FRAME: (f64, f64) = (ICON_W as f64, ICON_PITCH as f64);
+
+/// The item column pack item rows continue this frame: the `items` slot
+/// while the client draws its own item column (alive, not spectating, the
+/// slot shown and not drawn `own` or `hidden` by its owner), and the shown
+/// chat lines.
+pub(super) fn item_column(s: &Sandbox, c: &Canvas) -> oss_sandbox::item_rows::Column {
+    use oss_sandbox::item_rows::{Column, Items, Rect as Spot};
+    let layout = &s.hud_layout;
+    let spot = |r: Rect| Spot {
+        x: r.x as f64,
+        y: r.y as f64,
+        w: r.w as f64,
+        h: r.h as f64,
+    };
+    let items = (!s.spectating && s.me().is_alive() && layout.drawn(Slot::Items))
+        .then(|| layout.rect(Slot::Items))
+        .flatten()
+        .map(|r| Items {
+            at: spot(r),
+            row: layout.row(Slot::Items),
+        });
+    let chat = layout
+        .shown(Slot::Chat)
+        .then(|| layout.rect(Slot::Chat))
+        .flatten()
+        .map(spot);
+    Column {
+        width: c.view_w as f64,
+        height: c.view_h as f64,
+        items,
+        frame: ITEM_FRAME,
+        chat,
+    }
+}
+
+/// How an item row is drawn while its cooldown runs (the client has no
+/// look of its own for an item it cannot use yet).
+const ITEM_ROW_DIM: f32 = 0.5;
+
+/// An item row's colour: dimmed while its cooldown runs.
+pub(super) fn item_row_tint(at: &oss_sandbox::item_rows::Placed) -> [f32; 4] {
+    [1.0, 1.0, 1.0, if at.dim { ITEM_ROW_DIM } else { 1.0 }]
+}
+
+/// The client's part of an item row placed at `at`: the marker it draws for
+/// an empty item slot, at the row's left, and the count tab, an `icondoor`
+/// frame where it draws its own items' counts (beside the icon in a column,
+/// inside it in a row), capped at frame 10 as theirs are.
+pub(super) fn item_row_frame<Q: Quads + ?Sized>(
+    c: &Canvas,
+    r: &mut Q,
+    art: super::packs::ItemArt,
+    at: &oss_sandbox::item_rows::Placed,
+) {
+    let tint = item_row_tint(at);
+    let (x, y) = (at.at.x as f32, at.at.y as f32);
+    c.ui_tex(r, art.atlas, art.marker, x, y, None, tint);
+    if let Some(n) = at.tab
+        && art.tab.w > 0
+    {
+        let (tx, ty) = if art.row { ROW_COUNT_AT } else { ITEM_COUNT_AT };
+        let tab = art.tab.frame(
+            ITEM_COUNT_SIZE.0 as u32,
+            ITEM_COUNT_SIZE.1 as u32,
+            n.min(10),
+        );
+        c.ui_tex(r, art.atlas, tab, x + tx, y + ty, None, tint);
+    }
+}
+
+/// The art item rows are drawn with: the client's own, as its counted items
+/// are, so replacement graphics change them too.
+fn item_art(s: &Sandbox, c: &Canvas) -> super::packs::ItemArt {
+    super::packs::ItemArt {
+        atlas: c.atlas,
+        marker: s.art.icons.sub(152, 120, 4, 24),
+        tab: s.art.icondoor,
+        row: s.hud_layout.row(Slot::Items),
+    }
+}
 const ITEM_COUNT_SIZE: (i32, i32) = (11, 13);
 
 /// The radar's line, the clock and the map square, for a radar at `radar`
@@ -1779,6 +1867,271 @@ pub fn radar_image(map: &TileMap, dim: u32) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::game::statbox;
+
+    /// The column item rows continue, from the HUD as the sandbox lays it out
+    /// (`item_column`), at the smallest window and a large one: the `items`
+    /// slot's rect while the client draws its own item column, wherever the
+    /// player puts it and turned or not; none while the player is dead or
+    /// spectating, or the slot is hidden or drawn by its owner; and the chat
+    /// lines while they are shown. The art is the client's (`item_art`).
+    #[test]
+    fn item_rows_follow_the_hud_s_own_item_column() {
+        use oss_sandbox::hud_slots::{Claim, Draw, How, Rank};
+        use oss_sandbox::item_rows::Rect as Spot;
+        let spot = |r: Rect| Spot {
+            x: r.x as f64,
+            y: r.y as f64,
+            w: r.w as f64,
+            h: r.h as f64,
+        };
+        let art = Art {
+            icons: Region {
+                x: 0,
+                y: 0,
+                w: 234,
+                h: 144,
+            },
+            icondoor: Region {
+                x: 0,
+                y: 200,
+                w: 132,
+                h: 26,
+            },
+            ..Default::default()
+        };
+        for size in [(640u32, 480u32), (1440, 900)] {
+            let c = Canvas::new(&art, TextureId::for_test(0), size, 1, (0.0, 0.0));
+            let fresh = || {
+                let mut s = crate::game::sandbox::Sandbox::for_test();
+                s.art = art.clone();
+                s
+            };
+            let laid_out = |s: &mut Sandbox| {
+                s.lay_out_frame(&c);
+                item_column(s, &c)
+            };
+            let top = icons_top(&c) as f64;
+
+            // As the client puts it: under nothing, at the left edge.
+            let mut s = fresh();
+            let col = laid_out(&mut s);
+            assert_eq!((col.width, col.height), (size.0 as f64, size.1 as f64));
+            assert_eq!(col.frame, ITEM_FRAME);
+            let items = col.items.expect("drawn");
+            assert_eq!(
+                items.at,
+                Spot {
+                    x: 0.0,
+                    y: top,
+                    w: 26.0,
+                    h: 175.0
+                },
+                "{size:?}"
+            );
+            assert!(!items.row);
+            let chat = s.hud_layout.rect(Slot::Chat).expect("chat");
+            assert_eq!(col.chat, Some(spot(chat)), "{size:?}: the chat lines");
+            let a = item_art(&s, &c);
+            assert_eq!(a.marker, art.icons.sub(152, 120, 4, 24), "the empty slot");
+            assert_eq!((a.tab, a.atlas, a.row), (art.icondoor, c.atlas, false));
+
+            // Moved by the player.
+            let mut s = fresh();
+            s.hud.pins.insert(
+                "items".into(),
+                crate::config::parse_pin("at=tl,300,40").unwrap(),
+            );
+            let items = laid_out(&mut s).items.expect("drawn");
+            assert_eq!(
+                items.at,
+                Spot {
+                    x: 300.0,
+                    y: 40.0,
+                    w: 26.0,
+                    h: 175.0
+                },
+                "{size:?}"
+            );
+
+            // Turned into a row: along, and the art's tab goes inside.
+            let mut s = fresh();
+            s.hud.pins.insert(
+                "items".into(),
+                crate::config::parse_pin("at=bl,0,-80 row").unwrap(),
+            );
+            let items = laid_out(&mut s).items.expect("drawn");
+            assert!(items.row, "{size:?}");
+            assert_eq!((items.at.w, items.at.h), (175.0, 26.0));
+            assert_eq!(items.at, spot(s.hud_layout.rect(Slot::Items).unwrap()));
+            assert!(item_art(&s, &c).row);
+
+            // Dead, then spectating: no column, the chat still there.
+            let mut s = fresh();
+            let i = s.me_index();
+            s.world.ships[i].state = oss_sim::ShipState::Dead { respawn_tick: 0 };
+            let col = laid_out(&mut s);
+            assert!(col.items.is_none() && col.chat.is_some(), "{size:?}: dead");
+            let mut s = fresh();
+            s.spectating = true;
+            assert!(laid_out(&mut s).items.is_none(), "{size:?}: spectating");
+
+            // Hidden by the player.
+            let mut s = fresh();
+            s.hud
+                .pins
+                .insert("items".into(), crate::config::parse_pin("hidden").unwrap());
+            assert!(laid_out(&mut s).items.is_none(), "{size:?}: hidden");
+
+            // Taken by a pack that draws it itself, or hides it; one that
+            // takes it and lets the client draw it keeps the rows.
+            for (draw, kept) in [
+                (Draw::Own, false),
+                (Draw::Hidden, false),
+                (Draw::Classic, true),
+            ] {
+                let mut s = fresh();
+                s.lay_out_frame(&c);
+                let (classic, _) = s.classic_hud(&c);
+                let state = State {
+                    claims: vec![Claim {
+                        pack: "test.items".into(),
+                        rank: Rank::Pack,
+                        slot: Slot::Items,
+                        how: How {
+                            draw,
+                            place: Some(oss_sandbox::hud_slots::Place {
+                                anchor: Anchor::TL,
+                                dx: 200,
+                                dy: 30,
+                            }),
+                            ..How::default()
+                        },
+                    }],
+                    ..State::default()
+                };
+                s.hud_layout = Layout::new(classic, &state);
+                let items = item_column(&s, &c).items;
+                assert_eq!(items.is_some(), kept, "{size:?}: taken, {draw:?}");
+                if kept {
+                    assert_eq!((items.unwrap().at.x, items.unwrap().at.y), (200.0, 30.0));
+                }
+            }
+
+            // The chat lines hidden: no chat to keep clear of.
+            let mut s = fresh();
+            s.hud
+                .pins
+                .insert("chat".into(), crate::config::parse_pin("hidden").unwrap());
+            let col = laid_out(&mut s);
+            assert!(
+                col.chat.is_none() && col.items.is_some(),
+                "{size:?}: chat hidden"
+            );
+        }
+    }
+
+    /// Item rows (oss-client#609) at the smallest window and a large one:
+    /// with the column where the client puts it, the first row is just under
+    /// its seventh item, in the frame the client draws an empty item slot
+    /// with, and the count tab is the frame and place of its own items'
+    /// counts. With the column moved by the player, or turned, they follow.
+    #[test]
+    fn item_rows_continue_the_client_s_item_column_in_its_own_art() {
+        use oss_sandbox::item_rows::{Column, Items, Placed, Rect as Spot};
+        let art = Art {
+            icons: Region {
+                x: 0,
+                y: 0,
+                w: 234,
+                h: 144,
+            },
+            icondoor: Region {
+                x: 0,
+                y: 200,
+                w: 132,
+                h: 26,
+            },
+            ..Default::default()
+        };
+        let empty_left = art.icons.sub(152, 120, 4, 24);
+        for size in [(640, 480), (1440, 900)] {
+            let c = Canvas::new(&art, TextureId::for_test(0), size, 1, (0.0, 0.0));
+            let top = icons_top(&c) as f64;
+            let classic = Spot {
+                x: 0.0,
+                y: top,
+                w: ICON_W as f64,
+                h: (ITEM_ICONS * ICON_PITCH) as f64,
+            };
+            let moved = Spot {
+                x: 500.0,
+                y: 60.0,
+                w: ICON_W as f64,
+                h: (ITEM_ICONS * ICON_PITCH) as f64,
+            };
+            let turned = Spot {
+                x: 100.0,
+                y: 300.0,
+                w: (ITEM_ICONS * ICON_PITCH) as f64,
+                h: ICON_W as f64,
+            };
+            for (items, row, first) in [
+                (classic, false, (0.0, top + 175.0)),
+                (moved, false, (500.0, 235.0)),
+                (turned, true, (275.0, 301.0)),
+            ] {
+                let column = Column {
+                    width: size.0 as f64,
+                    height: size.1 as f64,
+                    items: Some(Items { at: items, row }),
+                    frame: ITEM_FRAME,
+                    chat: None,
+                };
+                let at = column.place(0).expect("on screen");
+                assert_eq!((at.x, at.y), first, "{size:?} {items:?}");
+                let next = column.place(1).unwrap();
+                if row {
+                    assert_eq!((next.x, next.y), (at.x + 26.0, at.y), "touching, along");
+                } else {
+                    assert_eq!((next.x, next.y), (at.x, at.y + 25.0), "touching, down");
+                }
+                let art = super::super::packs::ItemArt {
+                    atlas: c.atlas,
+                    marker: empty_left,
+                    tab: art.icondoor,
+                    row,
+                };
+                for (tab, dim) in [(Some(3), false), (Some(14), true), (None, false)] {
+                    let mut rec = crate::game::view::Recorder::default();
+                    item_row_frame(&c, &mut rec, art, &Placed { at, dim, tab });
+                    let (x, y) = (at.x as f32, at.y as f32);
+                    let alpha = if dim { 0.5 } else { 1.0 };
+                    let marker = &rec.quads[0];
+                    assert_eq!(marker.region, empty_left, "the client's empty slot");
+                    assert_eq!(marker.rect, [x, y, 4.0, 24.0]);
+                    assert_eq!(marker.color, [1.0, 1.0, 1.0, alpha]);
+                    match tab {
+                        Some(n) => {
+                            let q = &rec.quads[1];
+                            let (tx, ty) = if row { ROW_COUNT_AT } else { ITEM_COUNT_AT };
+                            assert_eq!(
+                                q.region,
+                                art.tab.frame(11, 13, n.min(10)),
+                                "its own count frames"
+                            );
+                            assert_eq!(
+                                q.rect,
+                                [x + tx, y + ty, 11.0, 13.0],
+                                "where its own counts go"
+                            );
+                            assert_eq!(q.color[3], alpha);
+                        }
+                        None => assert_eq!(rec.quads.len(), 1, "no tab"),
+                    }
+                }
+            }
+        }
+    }
 
     /// Every view the player list can be in, laid out the way the game lays it out,
     /// each with the right edge the game would publish for it (`statbox_right`).

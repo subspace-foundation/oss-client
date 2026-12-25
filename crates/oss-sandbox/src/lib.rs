@@ -23,6 +23,7 @@ pub mod graphics;
 #[cfg(feature = "lua")]
 mod guards;
 pub mod hud_slots;
+pub mod item_rows;
 pub mod sound;
 pub mod store;
 mod value;
@@ -359,6 +360,11 @@ pub enum Effect {
         op: DrawOp,
         style: Option<Box<graphics::Style>>,
     },
+    /// `ui.item_row` (API 2, the HUD, lua-client-api 0.20.0): a row for the
+    /// client's item column, with what the call returned. A call that
+    /// returned `nil` is here too: it draws nothing, but the client places
+    /// it again in every frame ([`item_rows::item_rows`]).
+    ItemRow(Box<item_rows::Row>),
     /// `oss.burst` (API 2): particles for the client to run.
     Burst(Box<graphics::Burst>),
     /// `oss.chat_input`: put this text in the player's chat line, unsent.

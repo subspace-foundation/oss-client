@@ -10,6 +10,10 @@ local log = {}
 
 function on_load()
   local bound = oss.bind_key('F8') or oss.bind_key('F9')
+  -- Actions (0.19.0)
+  local declared = oss.action('boost', { label = 'Boost', group = 'Abilities', key = 'F10' })
+  local boost_key = oss.action_key('boost')
+  if not declared or boost_key == nil then oss.remove_action('boost') end
   log[#log + 1] = tostring(bound)
   oss.save('runs', (oss.load('runs') or 0) + 1)
   oss.save('note', nil)
@@ -107,6 +111,10 @@ function on_draw_hud(ui)
   end
   local p = ui.slot('example.check:flags')
   if p and p.shown and p.frame == 'box' then ui.text(p.x + 4, p.y + 4, 'Flags') end
+  -- Item rows (0.20.0)
+  local rx, ry, rw, rh = ui.item_row('images/arrow.png', { count = 3, cooldown = 1.5, id = 'boost' })
+  if rx and ry and rw and rh then ui.rect(rx, ry, rw, rh, { color = 'yellow' }) end
+  ui.item_row('images/arrow.png')
 end
 
 ---@param name string
@@ -130,7 +138,11 @@ end
 
 ---@param ev oss.UiEvent
 function on_ui_event(ev)
-  if ev.kind == 'key' and ev.key == 'F8' and ev.down then
+  if ev.kind == 'action' and ev.id == 'boost' then
+    log[#log + 1] = 'boost'
+  elseif ev.kind == 'rebind' then
+    log[#log + 1] = ev.id .. ' ' .. tostring(ev.key)
+  elseif ev.kind == 'key' and ev.key == 'F8' and ev.down then
     oss.sound('sounds/ping.wav')
     oss.sound('sounds/ping.wav', 0.5, 100, 200)
     oss.sound('sounds/ping.wav', { volume = 0.5, x = 100, y = 200, pitch = 1.5, key = 'hum' })
