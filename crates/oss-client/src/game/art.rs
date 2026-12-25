@@ -111,11 +111,13 @@ pub struct SheetPack<'a> {
 }
 
 /// The sheets to draw in place of the stock ones: the LVZ's `lvz`, with the
-/// replacements of `zone_packs` (running, in `CAPS_ACK` order) over them, as
-/// pack-format "Which replacement is drawn" orders them. Keyed like
-/// [`load_with`]'s overrides. Also gives the entries that broke a rule.
+/// replacements of `zone_packs` (running, in `CAPS_ACK` order) over them, and
+/// the player's HUD `style` (while it runs) over those, as pack-format "Which
+/// replacement is drawn" orders them. Keyed like [`load_with`]'s overrides.
+/// Also gives the entries that broke a rule: a style's entry for a sheet
+/// that isn't a HUD sheet is one (`sheet_style`).
 ///
-/// Personal packs and the HUD style come before zone packs; neither is a
+/// Personal packs come between the style and the zone packs; they aren't a
 /// source here yet, and [`oss_session::stock_sheets::resolve`] takes them
 /// when they are. An image the client refuses under the image limits
 /// replaces nothing, and the next source is drawn. One whose pixels don't
@@ -126,6 +128,7 @@ pub struct SheetPack<'a> {
 pub fn stock_overrides(
     lvz: &HashMap<String, Image>,
     zone_packs: &[SheetPack<'_>],
+    style: Option<&SheetPack<'_>>,
 ) -> (
     HashMap<String, Image>,
     Vec<oss_session::stock_sheets::Ignored>,
@@ -135,7 +138,8 @@ pub fn stock_overrides(
 
     let mut decoded: HashMap<(String, String), Image> = HashMap::new();
     let mut images: Vec<BTreeMap<String, Option<(u32, u32)>>> = Vec::new();
-    for pack in zone_packs {
+    // The zone packs' images, then the style's last.
+    for pack in zone_packs.iter().chain(style) {
         let mut sizes: BTreeMap<String, Option<(u32, u32)>> = pack
             .files
             .iter()
@@ -175,8 +179,9 @@ pub fn stock_overrides(
         }
         images.push(sizes);
     }
-    let sources: Vec<Source<'_>> = zone_packs
+    let mut sources: Vec<Source<'_>> = zone_packs
         .iter()
+        .chain(style)
         .zip(&images)
         .map(|(pack, images)| Source {
             source: pack.pack_id,
@@ -184,10 +189,11 @@ pub fn stock_overrides(
             images,
         })
         .collect();
+    let style = style.and_then(|_| sources.pop());
     let zone_files: BTreeSet<String> = lvz.keys().cloned().collect();
     let refused =
         |source: &str, path: &str| !decoded.contains_key(&(source.to_string(), path.to_string()));
-    let chosen = stock_sheets::resolve(&zone_files, &sources, &[], None, refused);
+    let chosen = stock_sheets::resolve(&zone_files, &sources, &[], style.as_ref(), refused);
 
     let mut out = lvz.clone();
     for (sheet, choice) in &chosen.sheets {
@@ -831,6 +837,61 @@ mod tests {
         img.pixel(0, 0).unwrap()[..3] == [255, 0, 0]
     }
 
+    /// #627: the HUD style's HUD sheet beats a zone pack's and the LVZ's;
+    /// its entry for a sheet that isn't a HUD sheet is `sheet_style`, and
+    /// the zone pack's is drawn.
+    #[test]
+    fn the_style_replaces_hud_sheets_only_ahead_of_the_rest() {
+        let blue = |w, h| Image::filled(w, h, [0, 0, 255, 255]).unwrap();
+        let lvz = HashMap::from([
+            ("hlthbar".to_string(), blue(232, 28)),
+            ("bombs".to_string(), blue(160, 208)),
+        ]);
+        let (dz, fz) = sheet_pack(
+            &[("hlthbar", "assets/h.png"), ("bombs", "assets/b.png")],
+            &[
+                ("assets/h.png", png(232, 28, [0, 255, 0])),
+                ("assets/b.png", png(160, 208, [0, 255, 0])),
+            ],
+        );
+        let (ds, fs) = sheet_pack(
+            &[("hlthbar", "assets/h.png"), ("bombs", "assets/b.png")],
+            &[
+                ("assets/h.png", png(232, 28, [255, 0, 0])),
+                ("assets/b.png", png(160, 208, [255, 0, 0])),
+            ],
+        );
+        let zone = [SheetPack {
+            pack_id: "zone.pack",
+            decl: &dz,
+            files: &fz,
+        }];
+        let style = SheetPack {
+            pack_id: "example.style",
+            decl: &ds,
+            files: &fs,
+        };
+        let (out, ignored) = stock_overrides(&lvz, &zone, Some(&style));
+        assert!(red_at_origin(&out["hlthbar"]), "the style's");
+        assert_eq!(
+            out["bombs"].pixel(0, 0).unwrap()[..3],
+            [0, 255, 0],
+            "the zone pack's"
+        );
+        let named: Vec<_> = ignored
+            .iter()
+            .map(|i| (i.source.as_str(), i.sheet.as_deref(), i.code))
+            .collect();
+        assert_eq!(named, [("example.style", Some("bombs"), "sheet_style")]);
+        let (out, ignored) = stock_overrides(&lvz, &zone, None);
+        assert_eq!(
+            out["hlthbar"].pixel(0, 0).unwrap()[..3],
+            [0, 255, 0],
+            "no style"
+        );
+        assert!(ignored.is_empty());
+    }
+
     #[test]
     fn a_zone_pack_beats_the_lvz_and_the_first_pack_wins() {
         let lvz = HashMap::from([
@@ -866,7 +927,7 @@ mod tests {
                 files: &f2,
             },
         ];
-        let (out, ignored) = stock_overrides(&lvz, &packs);
+        let (out, ignored) = stock_overrides(&lvz, &packs, None);
         assert!(ignored.is_empty());
         assert!(
             red_at_origin(&out["bombs"]),
@@ -900,7 +961,7 @@ mod tests {
             decl: &d1,
             files: &f1,
         }];
-        let (out, ignored) = stock_overrides(&lvz, &packs);
+        let (out, ignored) = stock_overrides(&lvz, &packs, None);
         assert_eq!(
             out["bombs"].pixel(0, 0).unwrap()[..3],
             [0, 0, 255],
@@ -937,7 +998,7 @@ mod tests {
             decl: &d,
             files: &f,
         }];
-        let (out, _) = stock_overrides(&lvz, &packs);
+        let (out, _) = stock_overrides(&lvz, &packs, None);
         assert!(red_at_origin(&out["ships"]));
         assert!(out.contains_key("ship2"));
         assert!(
@@ -959,7 +1020,7 @@ mod tests {
             "ship3".to_string(),
             Image::filled(360, 144, [0, 0, 255, 255]).unwrap(),
         )]);
-        let (out, ignored) = stock_overrides(&lvz, &[]);
+        let (out, ignored) = stock_overrides(&lvz, &[], None);
         assert_eq!(out.keys().collect::<Vec<_>>(), ["ship3"]);
         assert!(ignored.is_empty());
     }

@@ -312,7 +312,7 @@ pub struct Sandbox {
     lit_wanted: Option<(String, [u8; 32])>,
     /// The packs the last atlas rebuild was asked to take stock sheets from
     /// (see [`PackList::sheet_packs`]): ids and content hashes, in order.
-    sheets_wanted: Vec<(String, [u8; 32])>,
+    sheets_wanted: Vec<(bool, String, [u8; 32])>,
     /// The ignored stock sheet entries already named to the player: pack,
     /// content hash, sheet and code. Each is named once.
     sheets_reported: std::collections::HashSet<(String, [u8; 32], Option<String>, &'static str)>,
@@ -3242,17 +3242,21 @@ impl Sandbox {
         std::collections::HashMap<String, oss_assets::Image>,
         Vec<oss_session::stock_sheets::Ignored>,
     ) {
+        fn sheet_pack(p: &oss_session::pack::Pack) -> art::SheetPack<'_> {
+            art::SheetPack {
+                pack_id: &p.manifest.pack_id,
+                decl: &p.manifest.stock_sheets,
+                files: &p.files,
+            }
+        }
         let packs: Vec<art::SheetPack<'_>> = self
             .pack_list
             .sheet_packs(&self.packs)
             .into_iter()
-            .map(|p| art::SheetPack {
-                pack_id: &p.manifest.pack_id,
-                decl: &p.manifest.stock_sheets,
-                files: &p.files,
-            })
+            .map(sheet_pack)
             .collect();
-        art::stock_overrides(&self.lvz.art_overrides, &packs)
+        let style = self.pack_list.style_sheet_pack(&self.packs).map(sheet_pack);
+        art::stock_overrides(&self.lvz.art_overrides, &packs, style.as_ref())
     }
 
     /// The chat lines for the ignored entries not named to the player yet:
@@ -3289,14 +3293,17 @@ impl Sandbox {
     }
 
     /// Notes which packs stock sheets come from now (packs starting or
-    /// stopping, "Show cosmetics" included). True when that changed since
-    /// the last call: the atlas needs rebuilding.
+    /// stopping, "Show cosmetics" included, and the HUD style picked). True
+    /// when that changed since the last call: the atlas needs rebuilding.
     fn note_sheet_packs(&mut self) -> bool {
-        let now: Vec<(String, [u8; 32])> = self
+        let style = self.pack_list.style_sheet_pack(&self.packs);
+        let now: Vec<(bool, String, [u8; 32])> = self
             .pack_list
             .sheet_packs(&self.packs)
-            .iter()
-            .map(|p| (p.manifest.pack_id.clone(), p.content_hash))
+            .into_iter()
+            .map(|p| (false, p))
+            .chain(style.map(|p| (true, p)))
+            .map(|(is_style, p)| (is_style, p.manifest.pack_id.clone(), p.content_hash))
             .collect();
         if now == self.sheets_wanted {
             return false;
@@ -5691,10 +5698,12 @@ mod tests {
         assert_eq!(s.ship_frame(0, 0, direction, roll), sheet_frame(&s, 5));
     }
 
-    /// #623 re-check: the player's HUD style with ships and bombs entries
-    /// replaces neither: the art keeps the LVZ's bombs and no ships.
+    /// #627: the player's HUD style replaces HUD sheets only: its
+    /// `hlthbar` is drawn, while its ships and bombs entries are named
+    /// (`sheet_style`) and replace nothing, so the art keeps the LVZ's bombs
+    /// and no ships. Picking none rebuilds the art without it.
     #[test]
-    fn a_picked_styles_stock_sheets_replace_nothing() {
+    fn a_picked_styles_stock_sheets_replace_hud_sheets_only() {
         use oss_session::stock_sheets::StockSheetsDecl;
         let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
         let mut s = super::Sandbox::for_test();
@@ -5720,8 +5729,14 @@ mod tests {
             .insert("assets/sheets/bombs.png".into(), png(160, 208));
         pack.files
             .insert("assets/sheets/ships.png".into(), png(360, 1152));
+        pack.files
+            .insert("assets/sheets/hlthbar.png".into(), png(232, 28));
         pack.manifest.stock_sheets = StockSheetsDecl::Table(
             [
+                (
+                    "hlthbar".to_string(),
+                    Some("assets/sheets/hlthbar.png".to_string()),
+                ),
                 (
                     "bombs".to_string(),
                     Some("assets/sheets/bombs.png".to_string()),
@@ -5743,9 +5758,28 @@ mod tests {
             "bombs".into(),
             oss_assets::Image::filled(160, 208, [0, 0, 200, 255]).unwrap(),
         );
-        let (sheets, _) = s.sheet_overrides();
+        assert!(s.note_sheet_packs(), "the style's sheets");
+        let (sheets, ignored) = s.sheet_overrides();
+        assert_eq!(sheets["hlthbar"].pixel(0, 0).unwrap(), [200, 0, 0, 255]);
         assert_eq!(sheets["bombs"].pixel(0, 0).unwrap(), [0, 0, 200, 255]);
         assert!(!sheets.contains_key("ships"));
+        let mut named: Vec<_> = ignored
+            .iter()
+            .map(|i| (i.sheet.as_deref(), i.code))
+            .collect();
+        named.sort();
+        assert_eq!(
+            named,
+            [
+                (Some("bombs"), "sheet_style"),
+                (Some("ships"), "sheet_style")
+            ]
+        );
+        let choices = s.pack_list.pick_style(None);
+        s.apply_switches(choices);
+        assert!(s.note_sheet_packs(), "no style now");
+        let (sheets, _) = s.sheet_overrides();
+        assert!(!sheets.contains_key("hlthbar"));
     }
 
     /// A zone pack's stock sheets (here a `--pack`, which runs like one)
