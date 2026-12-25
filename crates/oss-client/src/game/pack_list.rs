@@ -1,13 +1,14 @@
 //! What the Packs menu shows and remembers: every pack the zone offered and
 //! every `--pack` loaded, what state each is in and why, and the player's
-//! choices (optional packs turned off, packs muted), which are kept across
-//! connections in `packs.txt` beside the settings file.
+//! choices (optional packs turned off, packs muted, the HUD style picked in
+//! each zone), which are kept across connections in `packs.txt` beside the
+//! settings file.
 //!
 //! Nothing here draws or touches the network, so the rules can be checked
 //! without a window: the sandbox feeds it the session's pack events and
 //! carries out what a choice asks for.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use oss_proto::ext::AckPack;
@@ -55,6 +56,9 @@ pub enum State {
     /// A zone pack whose script "Zone scripts" holds back: its art is drawn,
     /// its script does not run.
     ScriptsHeld,
+    /// A HUD style the player hasn't picked in this zone: it doesn't run
+    /// (pack-format, "HUD styles"). The HUD menu picks one.
+    Style,
     /// Its script stopped by itself; the sentence says why.
     Stopped(String),
     /// Inactive: it never loaded, and the sentence says why (the spec's
@@ -87,6 +91,9 @@ pub struct Row {
     /// The manifest says `cosmetic = true`: "Show cosmetics" off holds it
     /// back, and the zone can't require it.
     pub cosmetic: bool,
+    /// The manifest says `hud_style = true`: it runs only as the style the
+    /// player picks in the HUD menu, and the zone can't require it.
+    pub hud_style: bool,
     /// The pack has a script to run (an entry).
     pub has_script: bool,
     /// Signed by a key this client trusts, with every condition the spec
@@ -98,6 +105,7 @@ impl Row {
     /// Whether the player may turn this pack off (or back on).
     pub fn switchable(&self) -> bool {
         !self.required
+            && !self.hud_style
             && matches!(
                 self.state,
                 State::On | State::Off | State::Stopped(_) | State::ScriptsHeld
@@ -112,6 +120,7 @@ impl Row {
         match &self.state {
             State::Held => "off: Show cosmetics is off (Settings)".into(),
             State::ScriptsHeld => "art only: Zone scripts (Settings)".into(),
+            State::Style => "style: not picked (HUD menu)".into(),
             State::Stopped(why) => format!("stopped: {why}"),
             State::Failed(why) => format!("failed: {why}"),
             _ => self.state_word().into(),
@@ -126,6 +135,7 @@ impl Row {
             State::Off => "off",
             State::Held => "held",
             State::ScriptsHeld => "art only",
+            State::Style => "style",
             State::Stopped(_) => "stopped",
             State::Failed(_) => "failed",
         }
@@ -142,8 +152,15 @@ impl Row {
                 "script held back: not signed by a trusted publisher (Zone scripts, Settings)"
                     .into()
             }),
+            State::Style => {
+                Some("a HUD style, not picked: pick it in the HUD menu (Esc, H)".into())
+            }
             State::Stopped(why) => Some(format!("stopped: {why}")),
             State::Failed(why) => Some(format!("failed: {why}")),
+            // A style that runs says so, as the Packs menu can't switch it.
+            State::On if self.hud_style => {
+                Some("your HUD style here: change it in the HUD menu (Esc, H)".into())
+            }
             _ => None,
         }
     }
@@ -193,11 +210,17 @@ pub struct Prefs {
     /// Packs that may not take a letter key (V, say) to open their menu;
     /// they fall back to a key that does not type.
     pub letters_off: BTreeSet<String>,
+    /// The HUD style picked in each zone, by the zone's address (pack-format
+    /// "HUD styles": the pick is saved for each zone). A zone with none
+    /// picked has no entry.
+    pub styles: BTreeMap<String, String>,
 }
 
 impl Prefs {
-    /// Reads `packs.txt`: `off = a, b` and `muted = c` lines. A missing or
-    /// unreadable file is no choices; a line it doesn't know is skipped.
+    /// Reads `packs.txt`: `off = a, b` and `muted = c` lines, and a
+    /// `style = <zone> <pack id>` line for each zone with a HUD style
+    /// picked. A missing or unreadable file is no choices; a line it doesn't
+    /// know is skipped.
     pub fn parse(text: &str) -> Self {
         let mut p = Prefs::default();
         for line in text.lines() {
@@ -208,7 +231,17 @@ impl Prefs {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            let set = match key.trim().to_ascii_lowercase().as_str() {
+            let key = key.trim().to_ascii_lowercase();
+            if key == "style" {
+                if let Some((zone, id)) = value.trim().split_once(' ')
+                    && !zone.is_empty()
+                    && !id.trim().is_empty()
+                {
+                    p.styles.insert(zone.into(), id.trim().into());
+                }
+                continue;
+            }
+            let set = match key.as_str() {
                 "off" => &mut p.off,
                 "muted" => &mut p.muted,
                 "letters_off" => &mut p.letters_off,
@@ -227,7 +260,7 @@ impl Prefs {
 
     pub fn to_text(&self) -> String {
         let list = |s: &BTreeSet<String>| s.iter().cloned().collect::<Vec<_>>().join(", ");
-        format!(
+        let mut text = format!(
             "; The Packs menu's choices, by pack id. Required packs are never off.\n\
              off = {}\n\
              muted = {}\n\
@@ -235,7 +268,14 @@ impl Prefs {
             list(&self.off),
             list(&self.muted),
             list(&self.letters_off)
-        )
+        );
+        if !self.styles.is_empty() {
+            text.push_str("; The HUD style picked in each zone: style = <zone> <pack id>.\n");
+        }
+        for (zone, id) in &self.styles {
+            text.push_str(&format!("style = {zone} {id}\n"));
+        }
+        text
     }
 
     pub fn load(path: &Path) -> Self {
@@ -309,6 +349,8 @@ pub struct PackList {
     scripts_noticed: bool,
     /// The picked pack's Look page, shown in place of the list (L).
     pub look: Option<crate::game::look_page::LookPage>,
+    /// The zone the HUD style pick is kept for: its address, or `offline`.
+    zone: String,
     /// The Console page (O), when it is open.
     pub console: Option<crate::game::pack_console::ConsolePage>,
 }
@@ -351,6 +393,7 @@ impl PackList {
                 muted: self.prefs.muted.contains(&p.pack.id),
                 letter_off: self.prefs.letters_off.contains(&p.pack.id),
                 cosmetic: false,
+                hud_style: false,
                 has_script: false,
                 signed: false,
             };
@@ -400,9 +443,14 @@ impl PackList {
     ) -> bool {
         let id = &pack.manifest.pack_id;
         let cosmetic = pack.manifest.cosmetic;
-        // A cosmetic pack is always optional (pack-format, "Cosmetic packs").
-        let required = required && !cosmetic;
-        let off = !required && self.prefs.off.contains(id);
+        let hud_style = pack.manifest.hud_style;
+        // A cosmetic pack and a HUD style are always optional (pack-format,
+        // "Cosmetic packs" and "HUD styles").
+        let required = required && !cosmetic && !hud_style;
+        // A style runs only as the player's pick here; the HUD menu, not
+        // the Packs menu, turns it on and off.
+        let unpicked = hud_style && self.picked_style() != Some(id.as_str());
+        let off = !required && !hud_style && self.prefs.off.contains(id);
         let held = cosmetic && self.cosmetics_hidden;
         let mut row = Row {
             pack_id: id.clone(),
@@ -417,11 +465,14 @@ impl PackList {
             muted: self.prefs.muted.contains(id),
             letter_off: self.prefs.letters_off.contains(id),
             cosmetic,
+            hud_style,
             has_script: pack.entry.is_some(),
             signed,
         };
         let scripts_held = !Self::scripts_allowed(self.zone_scripts, &row);
-        row.state = if off {
+        row.state = if unpicked {
+            State::Style
+        } else if off {
             State::Off
         } else if held {
             State::Held
@@ -434,7 +485,79 @@ impl PackList {
             Some(old) => *old = row,
             None => self.rows.push(row),
         }
-        !off && !held && !scripts_held
+        !unpicked && !off && !held && !scripts_held
+    }
+
+    /// The zone's HUD styles, picked or not, in list order: each one's pack
+    /// id and name. A style still coming, or one that failed, isn't offered.
+    pub fn styles(&self) -> Vec<(String, String)> {
+        self.rows
+            .iter()
+            .filter(|r| r.hud_style && !matches!(r.state, State::Fetching | State::Failed(_)))
+            .map(|r| (r.pack_id.clone(), r.name.clone()))
+            .collect()
+    }
+
+    /// The HUD style the player picked for this zone, if any.
+    pub fn picked_style(&self) -> Option<&str> {
+        self.prefs.styles.get(self.zone_key()).map(String::as_str)
+    }
+
+    /// The zone the style pick is kept for: `offline` before any zone.
+    fn zone_key(&self) -> &str {
+        if self.zone.is_empty() {
+            "offline"
+        } else {
+            &self.zone
+        }
+    }
+
+    /// The player picks `pick` as this zone's HUD style, or none, and the
+    /// pick is saved. Returns the packs to stop (the style picked before)
+    /// and start (the new one, unless a setting holds it back).
+    pub fn pick_style(&mut self, pick: Option<String>) -> Vec<Choice> {
+        let mut out = Vec::new();
+        let old = self.picked_style().map(String::from);
+        if old == pick {
+            return out;
+        }
+        let zone = self.zone_key().to_string();
+        match &pick {
+            Some(id) => self.prefs.styles.insert(zone, id.clone()),
+            None => self.prefs.styles.remove(&zone),
+        };
+        self.save();
+        if let Some(row) = old.and_then(|id| self.row_mut(&id))
+            && row.hud_style
+        {
+            let running = matches!(row.state, State::On | State::Stopped(_));
+            if !matches!(row.state, State::Fetching | State::Failed(_)) {
+                row.state = State::Style;
+            }
+            if running {
+                out.push(Choice::TurnOff {
+                    pack_id: row.pack_id.clone(),
+                });
+            }
+        }
+        let (hidden, zone_scripts) = (self.cosmetics_hidden, self.zone_scripts);
+        if let Some(row) = pick.and_then(|id| self.row_mut(&id))
+            && row.hud_style
+            && row.state == State::Style
+        {
+            row.state = if row.cosmetic && hidden {
+                State::Held
+            } else if !Self::scripts_allowed(zone_scripts, row) {
+                State::ScriptsHeld
+            } else {
+                out.push(Choice::TurnOn {
+                    pack_id: row.pack_id.clone(),
+                    pack_idx: row.pack_idx,
+                });
+                State::On
+            };
+        }
+        out
     }
 
     /// "Zone scripts" changed. Holds back the script of every zone pack
@@ -490,10 +613,12 @@ impl PackList {
         out
     }
 
-    /// A new connection to a zone: its scripts may be held back afresh, and
-    /// the player is told again.
-    pub fn new_zone(&mut self) {
+    /// A new connection to a zone, at `address` (`None` offline): its
+    /// scripts may be held back afresh, and the player is told again. Its
+    /// HUD style is the one picked for it.
+    pub fn new_zone(&mut self, address: Option<&str>) {
         self.scripts_noticed = false;
+        self.zone = address.unwrap_or("offline").to_string();
     }
 
     /// The line to show the player, once per zone, when "Zone scripts" holds
@@ -582,11 +707,15 @@ impl PackList {
         }
     }
 
-    /// Whether the player turned this pack off, or "Show cosmetics" or
-    /// "Zone scripts" holds it (its script) back.
+    /// Whether the player turned this pack off, "Show cosmetics" or "Zone
+    /// scripts" holds it (its script) back, or it is a HUD style not picked.
     pub fn is_off(&self, pack_id: &str) -> bool {
         self.rows.iter().any(|r| {
-            r.pack_id == pack_id && matches!(r.state, State::Off | State::Held | State::ScriptsHeld)
+            r.pack_id == pack_id
+                && matches!(
+                    r.state,
+                    State::Off | State::Held | State::ScriptsHeld | State::Style
+                )
         })
     }
 
@@ -986,7 +1115,7 @@ mod tests {
         );
         list.ready(&listing("example.b", false, 2), &pack("example.b"), false);
         assert_eq!(list.scripts_notice(), None, "once");
-        list.new_zone();
+        list.new_zone(None);
         assert!(list.scripts_notice().is_some(), "again in the next zone");
         assert_eq!(
             list.rows[0].reason().unwrap(),
@@ -1032,6 +1161,7 @@ mod tests {
                 requires: Vec::new(),
                 conflicts: Vec::new(),
                 cosmetic: false,
+                hud_style: false,
                 files: None,
                 ship_sheets: Vec::new(),
                 lighting: None,
@@ -1045,6 +1175,161 @@ mod tests {
             entry: Some("scripts/main.lua".into()),
             files,
         }
+    }
+
+    fn style(id: &str) -> Pack {
+        let mut p = pack(id);
+        p.manifest.hud_style = true;
+        p
+    }
+
+    /// #522: a HUD style is never required, runs only as the style the
+    /// player picks in this zone, and the Packs menu can't switch it.
+    #[test]
+    fn a_style_runs_only_as_the_zones_pick_and_is_never_required() {
+        let mut list = PackList::default();
+        list.new_zone(Some("zone.example:5000"));
+        let l = listing("example.big-hud", true, 2);
+        list.listed(std::slice::from_ref(&l));
+        assert!(!list.ready(&l, &style("example.big-hud"), false));
+        let row = &list.rows[0];
+        assert_eq!(row.state, State::Style);
+        assert!(!row.required, "a required style is optional");
+        assert!(!row.switchable());
+        assert!(list.is_off("example.big-hud"));
+        assert_eq!(
+            row.reason().unwrap(),
+            "a HUD style, not picked: pick it in the HUD menu (Esc, H)"
+        );
+        assert_eq!(
+            list.styles(),
+            [(
+                "example.big-hud".to_string(),
+                "The example.big-hud pack".to_string()
+            )]
+        );
+        // Picked: it runs, and still isn't the Packs menu's to switch.
+        assert_eq!(
+            list.pick_style(Some("example.big-hud".into())),
+            [Choice::TurnOn {
+                pack_id: "example.big-hud".into(),
+                pack_idx: 2
+            }]
+        );
+        assert_eq!(list.rows[0].state, State::On);
+        assert!(!list.rows[0].switchable());
+        assert!(!list.is_off("example.big-hud"));
+        list.selected = 0;
+        assert_eq!(list.toggle_selected(), None);
+        assert_eq!(list.picked_style(), Some("example.big-hud"));
+        // Picked again, nothing changes.
+        assert!(list.pick_style(Some("example.big-hud".into())).is_empty());
+        // None picked: it stops.
+        assert_eq!(
+            list.pick_style(None),
+            [Choice::TurnOff {
+                pack_id: "example.big-hud".into()
+            }]
+        );
+        assert_eq!(list.rows[0].state, State::Style);
+        assert_eq!(list.picked_style(), None);
+    }
+
+    /// #522: the pick is the zone's. Another zone has none until the player
+    /// picks one there, and a pack that is not a style is never picked.
+    #[test]
+    fn the_style_pick_is_kept_for_each_zone() {
+        let mut list = PackList::default();
+        list.new_zone(Some("a.example:5000"));
+        let l = listing("example.big-hud", false, 2);
+        list.listed(std::slice::from_ref(&l));
+        list.ready(&l, &style("example.big-hud"), false);
+        list.pick_style(Some("example.big-hud".into()));
+        list.new_zone(Some("b.example:5000"));
+        assert_eq!(list.picked_style(), None);
+        // Arriving in a zone with no pick, the style doesn't start.
+        assert!(!list.ready(&l, &style("example.big-hud"), true));
+        list.new_zone(Some("a.example:5000"));
+        // Back in the first zone, the pick holds and the style starts.
+        assert_eq!(list.picked_style(), Some("example.big-hud"));
+        assert!(list.ready(&l, &style("example.big-hud"), true));
+        assert_eq!(list.rows[0].state, State::On);
+        // A pack that is not a style is never started by a pick.
+        let p = listing("example.plain", false, 3);
+        list.listed(std::slice::from_ref(&p));
+        list.ready(&p, &pack("example.plain"), false);
+        let out = list.pick_style(Some("example.plain".into()));
+        assert_eq!(
+            out,
+            [Choice::TurnOff {
+                pack_id: "example.big-hud".into()
+            }]
+        );
+        assert_eq!(list.rows[1].state, State::On, "the plain pack is as it was");
+        // Offline, before any zone, the pick is kept as offline's.
+        let mut offline = PackList::default();
+        offline.local(&style("example.mine"), 9);
+        offline.pick_style(Some("example.mine".into()));
+        assert_eq!(offline.prefs.styles["offline"], "example.mine");
+    }
+
+    /// #522: from one style to another, the old one stops and the new one
+    /// starts; "Zone scripts" still holds back a picked style's script.
+    #[test]
+    fn picking_another_style_stops_the_first_and_zone_scripts_still_hold() {
+        let mut list = PackList::default();
+        list.new_zone(Some("zone.example:5000"));
+        for (id, idx) in [("example.one", 2), ("example.two", 3)] {
+            let l = listing(id, false, idx);
+            list.listed(std::slice::from_ref(&l));
+            list.ready(&l, &style(id), false);
+        }
+        list.pick_style(Some("example.one".into()));
+        assert_eq!(
+            list.pick_style(Some("example.two".into())),
+            [
+                Choice::TurnOff {
+                    pack_id: "example.one".into()
+                },
+                Choice::TurnOn {
+                    pack_id: "example.two".into(),
+                    pack_idx: 3
+                }
+            ]
+        );
+        assert_eq!(list.rows[0].state, State::Style);
+        assert_eq!(list.rows[1].state, State::On);
+        // Zone scripts off: picking the first holds its script back.
+        list.set_zone_scripts(crate::config::ZoneScripts::Off);
+        assert_eq!(list.rows[1].state, State::ScriptsHeld);
+        let out = list.pick_style(Some("example.one".into()));
+        assert!(out.is_empty(), "nothing runs: {out:?}");
+        assert_eq!(list.rows[0].state, State::ScriptsHeld);
+        assert_eq!(list.rows[1].state, State::Style);
+    }
+
+    /// #522: `packs.txt` keeps a `style = <zone> <pack id>` line for each
+    /// zone with a pick, and skips a broken one.
+    #[test]
+    fn the_style_picks_are_saved_in_packs_txt() {
+        let mut prefs = Prefs::default();
+        prefs
+            .styles
+            .insert("a.example:5000".into(), "example.one".into());
+        prefs.styles.insert("offline".into(), "example.two".into());
+        let text = prefs.to_text();
+        assert!(
+            text.contains("style = a.example:5000 example.one\n"),
+            "{text}"
+        );
+        assert_eq!(Prefs::parse(&text), prefs);
+        let broken =
+            Prefs::parse("style = only-a-zone\nstyle =\nstyle = b.example:5000 example.three\n");
+        assert_eq!(
+            broken.styles,
+            BTreeMap::from([("b.example:5000".to_string(), "example.three".to_string())])
+        );
+        assert!(!Prefs::default().to_text().contains("style"));
     }
 
     fn lit(id: &str) -> Pack {

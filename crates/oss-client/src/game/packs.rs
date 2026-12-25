@@ -464,6 +464,10 @@ pub(super) struct Packs {
     /// The packs the zone requires in this arena: they rank ahead of the
     /// others for a slot.
     required: BTreeSet<String>,
+    /// The HUD style the player picked here, by pack id (lua-client-api
+    /// "HUD styles"): it starts with the HUD part of the API only, and its
+    /// slot requests rank as a style's, after the zone's required packs.
+    style: Option<String>,
     /// The zone's command list, as `oss.commands()` returns it.
     commands: Vec<Command>,
     /// The zone's settings for each `pack_idx` in this arena.
@@ -579,6 +583,7 @@ impl Default for Packs {
             keys: actions::Board::default(),
             board_seen: 0,
             required: BTreeSet::new(),
+            style: None,
             commands: Vec::new(),
             settings: BTreeMap::new(),
             arena: None,
@@ -697,6 +702,7 @@ impl Packs {
             arena_name: self.arena.clone(),
             walls: self.walls.clone(),
             store: self.read_store(&pack.manifest.pack_id),
+            hud_style: self.style.as_deref() == Some(pack.manifest.pack_id.as_str()),
             selected: self.selected,
             files: readable(&pack.files),
             menu_keys_taken: self
@@ -1129,6 +1135,7 @@ impl Packs {
         if self.has(&pack.manifest.pack_id) {
             self.hud_problems(pack);
         }
+        let rank = self.rank(&pack.manifest.pack_id);
         let Some(p) = self
             .list
             .iter_mut()
@@ -1148,11 +1155,6 @@ impl Packs {
         // A pack that stopped left the HUD slot board: it starts again in
         // its place, at its rank, before its new `on_load` asks for slots.
         if !p.script.is_running() {
-            let rank = if self.required.contains(&p.pack_id) {
-                Rank::Required
-            } else {
-                Rank::Pack
-            };
             p.api
                 .join_hud(&self.board, &p.pack_id, p.api.pack_idx(), rank);
             p.api.join_keys(&self.keys, &p.pack_id);
@@ -1384,14 +1386,30 @@ impl Packs {
         &self.board
     }
 
-    /// Where a pack ranks for a slot: ahead of the others if the zone
-    /// requires it here.
+    /// Where a pack ranks for a slot: the player's HUD style ranks as a
+    /// style even if the zone lists it as required (pack-format, "HUD
+    /// styles": a style is always optional); otherwise ahead of the others
+    /// if the zone requires it here.
     fn rank(&self, pack_id: &str) -> Rank {
-        if self.required.contains(pack_id) {
+        if self.style.as_deref() == Some(pack_id) {
+            Rank::Style
+        } else if self.required.contains(pack_id) {
             Rank::Required
         } else {
             Rank::Pack
         }
+    }
+
+    /// The HUD style the player picked here, if any. Set before the style
+    /// starts: it decides the API the style gets and where it ranks.
+    pub fn set_style(&mut self, style: Option<String>) {
+        self.style = style;
+    }
+
+    /// Whether `pack_id` runs as the player's HUD style.
+    #[cfg(test)]
+    pub fn runs_as_style(&self, pack_id: &str) -> bool {
+        self.style.as_deref() == Some(pack_id) && self.is_running(pack_id)
     }
 
     /// The packs the zone requires in this arena. A pack whose rank
@@ -1782,7 +1800,8 @@ impl Packs {
         let held = self.capture_held();
         let mut out = Vec::new();
         for p in self.list.iter_mut().rev() {
-            if !p.script.is_running() {
+            // A HUD style's buttons take no clicks: it gets no `on_ui_event`.
+            if !p.script.is_running() || self.style.as_deref() == Some(p.pack_id.as_str()) {
                 continue;
             }
             if let Some(id) = p
@@ -1823,7 +1842,7 @@ impl Packs {
             let (placed, _) =
                 item_rows::item_rows(&column, before, &p.item_rows, clock - p.rows_at);
             before += placed.iter().flatten().count();
-            if p.script.has_function("on_ui_event") {
+            if p.script.takes_ui_events() {
                 for (row, at) in p.item_rows.iter().zip(&placed) {
                     if let (Some(at), Some(id)) = (at, &row.id) {
                         let a = at.at;
@@ -6039,6 +6058,97 @@ end";
         );
     }
 
+    /// #522: the player's HUD style starts with the HUD part of the API
+    /// only, ranks ahead of the other packs and behind the zone's required
+    /// ones (even when the zone lists the style as required), and its
+    /// buttons take no clicks.
+    #[test]
+    fn the_hud_style_ranks_as_a_style_with_the_hud_api_only() {
+        const TAKES: &str = "heard = ''\n\
+            function on_load()\n\
+              heard = type(oss.send) .. ' ' .. type(oss.bind_key) .. ' ' .. type(oss.hud_take)\n\
+              local ok, why = oss.hud_take('radar')\n\
+              heard = heard .. ' ' .. tostring(ok) .. (why and (' ' .. why) or '')\n\
+            end\n\
+            function on_hud_slot(n, ev)\n\
+              heard = heard .. '; ' .. n .. ' ' .. ev.kind .. (ev.why and (' ' .. ev.why) or '')\n\
+            end\n\
+            function on_ui_event(ev) heard = heard .. '; clicked' end\n\
+            function on_draw_hud(ui) ui.text(0, 0, heard) end";
+        let pack = |id: &str| {
+            let mut pack = named_pack(id, TAKES);
+            pack.manifest.api_version = 2;
+            pack
+        };
+        let me = player(1, 1);
+        let tick = |packs: &mut Packs| {
+            packs.tick(
+                super::TICK_SECS,
+                Some(me.clone()),
+                std::slice::from_ref(&me),
+                Shown::default(),
+                Some("Arena One"),
+                &reserved(),
+            );
+        };
+        let heard = |packs: &mut Packs, id: &str| {
+            packs.draw_hooks(Layer::Hud, SCREEN);
+            let p = packs.list.iter().find(|p| p.pack_id == id).unwrap();
+            match p.hud.first() {
+                Some(DrawOp::Text { text, .. }) => text.clone(),
+                other => panic!("{id}: {other:?}"),
+            }
+        };
+        let mut packs = Packs::default();
+        packs.start(&pack("test.plain"), 1, reserved());
+        assert_eq!(
+            heard(&mut packs, "test.plain"),
+            "function function function true"
+        );
+        // The style starts later, as the style: it has no oss.send nor
+        // oss.bind_key, and takes the radar from the plain pack.
+        packs.set_style(Some("test.style".into()));
+        packs.start(&pack("test.style"), 2, reserved());
+        tick(&mut packs);
+        assert_eq!(heard(&mut packs, "test.style"), "nil nil function true");
+        assert_eq!(
+            heard(&mut packs, "test.plain"),
+            "function function function true; radar lost style"
+        );
+        // The zone requires another pack here, and lists the style too: the
+        // style still ranks as one, behind the required pack.
+        packs.start(&pack("test.zone"), 3, reserved());
+        packs.set_required(BTreeSet::from([
+            "test.zone".to_string(),
+            "test.style".to_string(),
+        ]));
+        tick(&mut packs);
+        assert_eq!(
+            heard(&mut packs, "test.style"),
+            "nil nil function true; radar lost zone_pack"
+        );
+        assert_eq!(
+            heard(&mut packs, "test.zone"),
+            "function function function false style; radar got"
+        );
+        // Its button takes no click, and its on_ui_event never runs.
+        let r = super::Rect::new(0.0, 0.0, 10.0, 10.0);
+        let style = packs
+            .list
+            .iter()
+            .position(|p| p.pack_id == "test.style")
+            .unwrap();
+        packs.list[style].buttons = vec![(r, "b".to_string())];
+        assert!(
+            !packs.click(1.0, 1.0).0,
+            "the style's button took the click"
+        );
+        assert_eq!(
+            heard(&mut packs, "test.style"),
+            "nil nil function true; radar lost zone_pack"
+        );
+    }
+
     /// A pack that failed to load leaves the HUD slot board; reloaded with
     /// a version that works, it joins again and can take slots and add
     /// panels, as a fresh start can (the `--pack-watch` path).
@@ -8685,6 +8795,21 @@ end",
             !packs.click(10.0, 200.0).0,
             "the client's own column is no row"
         );
+    }
+
+    /// #522: the HUD style's item rows take no clicks, even when it
+    /// defines `on_ui_event`, which it never gets.
+    #[test]
+    fn a_hud_styles_item_rows_take_no_clicks() {
+        let mut packs = Packs::default();
+        packs.set_style(Some("test.style".into()));
+        packs.start(&rows_pack("test.style", 2), 0, reserved());
+        set_item_frame(item_column_at(0.0, 100.0, false), item_art());
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        packs.place_item_rows();
+        assert!(packs.list[0].buttons.is_empty(), "its rows are no buttons");
+        assert!(!packs.click(10.0, 305.0).0);
+        assert_eq!(peek(&mut packs, 0, "clicked"), "nil");
     }
 
     #[test]

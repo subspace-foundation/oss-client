@@ -3028,8 +3028,10 @@ impl Sandbox {
                         packs.len()
                     );
                     // A new zone: "Zone scripts" may say once here that it
-                    // holds back this zone's scripts.
-                    self.pack_list.new_zone();
+                    // holds back this zone's scripts, and its HUD style is
+                    // the one picked for it.
+                    let zone = self.zone_address().map(String::from);
+                    self.pack_list.new_zone(zone.as_deref());
                     self.pack_list.listed(&packs);
                     self.pack_batch.since.get_or_insert(self.clock);
                     // A list saved from the last visit, for packs that start.
@@ -3866,6 +3868,8 @@ impl Sandbox {
             log::info!("pack {pack_id} is held back: Show cosmetics is off");
         } else if state == Some(State::ScriptsHeld) {
             log::info!("pack {pack_id}: its script is held back by Zone scripts");
+        } else if state == Some(State::Style) {
+            log::info!("pack {pack_id} is a HUD style not picked in this zone");
         } else {
             log::info!("pack {pack_id} is off, as the player left it");
         }

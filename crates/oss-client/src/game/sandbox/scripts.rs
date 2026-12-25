@@ -482,8 +482,12 @@ impl Sandbox {
                     continue;
                 }
                 // A pack action's key; none fires while one of the client's
-                // menus, pages or prompts has the keys (lua-client-api 0.19.0).
-                if !self.client_menu_open() && self.link_prompt.is_none() {
+                // menus, pages or prompts has the keys (lua-client-api 0.19.0),
+                // the arena list among them (its Page Up and Page Down).
+                if !self.client_menu_open()
+                    && self.link_prompt.is_none()
+                    && self.arena_list.is_none()
+                {
                     let (taken, out) = self.pack_host.press(&name);
                     self.pack_requests(out);
                     if taken {
@@ -2540,6 +2544,7 @@ function on_draw_hud(ui) ui.list('l', 10, 40, 180, 100, rows) end",
             muted: false,
             letter_off: false,
             cosmetic: false,
+            hud_style: false,
             has_script: false,
             signed: false,
         };
@@ -2603,7 +2608,7 @@ mod action_keys {
         // Each of the client's menus, pages and prompts that takes the keys
         // keeps it: it goes on as any key, and nothing fires.
         type Open = fn(&mut Sandbox, bool);
-        let opens: [(&str, Open); 7] = [
+        let opens: [(&str, Open); 8] = [
             ("the menu", |s, on| s.menu = on),
             ("help", |s, on| s.help_open = on),
             ("the pack list", |s, on| s.pack_list.open = on),
@@ -2620,6 +2625,10 @@ mod action_keys {
             }),
             ("the link prompt", |s, on| {
                 s.link_prompt = on.then(|| "https://example.org".to_string());
+            }),
+            ("the arena list", |s, on| {
+                s.arena_list =
+                    on.then(|| crate::game::sandbox::arenas::ArenaList::new(Vec::new(), None));
             }),
         ];
         for (name, open) in opens {
