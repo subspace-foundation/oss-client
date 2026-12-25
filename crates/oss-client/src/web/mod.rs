@@ -113,7 +113,8 @@ pub fn start(name: &str, password: &str, arena: &str) -> Result<(), JsValue> {
 /// The game draws on a canvas it adds to the page and returns at once.
 ///
 /// While it runs, [`reload_pack`] (or [`reload_pack_quiet`]) swaps in a new
-/// version of the pack, [`fire`] sends its hooks preview events, and about
+/// version of the pack, [`fire`] sends its hooks preview events, [`set_look`]
+/// tries look values on it, and about
 /// once a second the page's `globalThis.ossPreviewStats(json)`, if there is
 /// one, gets what each pack cost: a JSON array of `{pack_id, draws, keyed,
 /// particles, area, sounds, errors, overruns, disabled, music, last_sound}`.
@@ -132,6 +133,7 @@ pub fn start_preview(pack: &[u8], scene: &str) -> Result<(), JsValue> {
         }
     }
     crate::preview::set_sink(preview_stats);
+    crate::preview::set_look_sink(preview_look);
     crate::preview::push(crate::preview::Command::Pack(pack.to_vec()));
     let mut options = crate::options(["--sandbox".to_string()].into_iter())
         .map_err(|error| JsValue::from_str(&error))?
@@ -167,8 +169,33 @@ pub fn fire(kind: &str, arg: &str) -> Result<(), JsValue> {
     Ok(())
 }
 
+/// Look values to try on the previewed packs, without rebuilding them:
+/// `json` is an object of setting keys to values in the same text form as
+/// an arena's `look.<key>` settings (`{"team_colors": "#F5D04A;#4AA8F5",
+/// "banner": "neon"}`; a number as written, `true`/`false` as `1`/`0`).
+/// They replace the last ones tried, and `{}` goes back to the defaults.
+/// The packs take them as they take the zone's `look.` keys: `on_look`
+/// hears the keys that changed, `oss.look()` returns the resolved values,
+/// a variant setting switches `oss.variant_path`, and a reloaded pack keeps
+/// them. A key that is not one of a pack's settings, or a value that is
+/// not valid for it, is dropped as a bad zone value is, and once the next
+/// frame has run the page's `globalThis.ossPreviewLook(json)`, if there is
+/// one, gets a JSON array of `{pack_id, dropped}`, `dropped` the keys that
+/// pack dropped. Text that is not a JSON object is an error. A page can
+/// test for it with `typeof set_look === "function"`.
+#[wasm_bindgen]
+pub fn set_look(json: &str) -> Result<(), JsValue> {
+    let values = crate::preview::parse_look(json).map_err(|e| JsValue::from_str(&e))?;
+    crate::preview::push(crate::preview::Command::Look(values));
+    Ok(())
+}
+
 fn preview_stats(json: &str) {
     let _ = js_preview_stats(json.to_string());
+}
+
+fn preview_look(json: &str) {
+    let _ = js_preview_look(json.to_string());
 }
 
 /// Tells the page the game has ended (the player left, or the connection
@@ -207,4 +234,6 @@ extern "C" {
     fn js_loading_stage(stage: String, detail: String, percent: i32) -> Result<(), JsValue>;
     #[wasm_bindgen(js_namespace = globalThis, js_name = ossPreviewStats, catch)]
     fn js_preview_stats(json: String) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_namespace = globalThis, js_name = ossPreviewLook, catch)]
+    fn js_preview_look(json: String) -> Result<(), JsValue>;
 }

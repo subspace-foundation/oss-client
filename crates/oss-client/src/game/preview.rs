@@ -1,14 +1,18 @@
 //! Offline pack preview for a web page: the browser build's `start_preview`,
-//! `reload_pack`, `reload_pack_quiet` and `fire` (see `web/README.md`). The page hands over a pack's
-//! zip and preview events. They wait here until the sandbox's next frame takes
+//! `reload_pack`, `reload_pack_quiet`, `fire` and `set_look` (see
+//! `web/README.md`). The page hands over a pack's zip, preview events and
+//! look values to try. They wait here until the sandbox's next frame takes
 //! them, and once a second the sandbox reports what its packs cost.
 //!
 //! Nothing here is the browser's. The queue and the event names are plain Rust,
 //! so they are tested natively.
 
+use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use oss_sandbox::client::{ChatKind, GameEvent, Player};
+use oss_session::look::{Look, read_value};
 
 /// What the page asked for, in order.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,7 +26,15 @@ pub enum Command {
     QuietPack(Vec<u8>),
     /// A preview event for the packs' hooks.
     Fire(Fired),
+    /// Look values to try (`set_look`), as [`parse_look`] reads them: they
+    /// replace the last ones tried.
+    Look(LookValues),
 }
+
+/// Setting keys to values in an arena's `look.` text form, as `set_look`
+/// gives them. `None` is a value that has no text form (a list or an
+/// object), which every pack drops.
+pub type LookValues = BTreeMap<String, Option<String>>;
 
 /// A preview event, as `fire(kind, arg)` names it.
 #[derive(Debug, Clone, PartialEq)]
@@ -171,6 +183,261 @@ pub struct Stat {
     pub disabled: Option<String>,
 }
 
+/// Reads `set_look(json)`: a JSON object of setting keys to values in an
+/// arena's `look.` text form (`"#F5D04A;#4AA8F5"`, `"neon"`). A number is
+/// taken as written and `true` or `false` as `1` or `0`; `null` leaves the
+/// key out, so it falls back as an unset one does. A list or an object is
+/// kept as `None`, to be dropped and reported. Anything but an object, or
+/// text that is not JSON, is an error.
+pub fn parse_look(json: &str) -> Result<LookValues, String> {
+    let mut r = JsonReader {
+        s: json.as_bytes(),
+        at: 0,
+    };
+    let fields = match r.value(0)? {
+        Json::Object(fields) => fields,
+        _ => return Err("set_look takes a JSON object of setting keys to values".into()),
+    };
+    r.space();
+    if r.at != r.s.len() {
+        return Err(format!("set_look: unexpected text at byte {}", r.at));
+    }
+    let mut out = LookValues::new();
+    for (key, value) in fields {
+        let text = match value {
+            Json::Null => {
+                out.remove(&key);
+                continue;
+            }
+            Json::Text(s) => Some(s),
+            Json::Bool(b) => Some(if b { "1" } else { "0" }.to_string()),
+            Json::Other | Json::Object(_) => None,
+        };
+        out.insert(key, text);
+    }
+    Ok(out)
+}
+
+/// The keys of `values` that `look` drops: not one of its settings, or not
+/// a value of that setting, as a bad `look.` key of an arena is dropped.
+pub fn dropped(look: &Look, values: &LookValues) -> Vec<String> {
+    values
+        .iter()
+        .filter(|(key, text)| {
+            let kept = look
+                .settings
+                .iter()
+                .find(|s| &s.key == *key)
+                .zip(text.as_deref())
+                .and_then(|(s, t)| read_value(s, &look.variants, t));
+            kept.is_none()
+        })
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// The `entries` of the settings a set of tried look values stands for:
+/// `look.<key>` for each value with a text form.
+pub fn look_entries(values: &LookValues) -> BTreeMap<String, Vec<u8>> {
+    values
+        .iter()
+        .filter_map(|(k, v)| Some((format!("look.{k}"), v.as_ref()?.as_bytes().to_vec())))
+        .collect()
+}
+
+static LOOK_REVISION: AtomicU32 = AtomicU32::new(0);
+
+/// A revision for the next tried look's settings, each above the last.
+pub fn next_revision() -> u32 {
+    LOOK_REVISION.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// One JSON value, as [`parse_look`] reads it; nested 32 deep at most.
+enum Json {
+    Null,
+    Bool(bool),
+    /// A string, or a number as written.
+    Text(String),
+    /// A list, or an object that isn't the top one.
+    Other,
+    Object(Vec<(String, Json)>),
+}
+
+struct JsonReader<'a> {
+    s: &'a [u8],
+    at: usize,
+}
+
+impl JsonReader<'_> {
+    fn space(&mut self) {
+        while self.s.get(self.at).is_some_and(|c| c.is_ascii_whitespace()) {
+            self.at += 1;
+        }
+    }
+
+    fn bad(&self) -> String {
+        format!("set_look: not JSON at byte {}", self.at)
+    }
+
+    fn eat(&mut self, c: u8) -> Result<(), String> {
+        self.space();
+        if self.s.get(self.at) == Some(&c) {
+            self.at += 1;
+            Ok(())
+        } else {
+            Err(self.bad())
+        }
+    }
+
+    fn word(&mut self, w: &str, v: Json) -> Result<Json, String> {
+        if self.s[self.at..].starts_with(w.as_bytes()) {
+            self.at += w.len();
+            Ok(v)
+        } else {
+            Err(self.bad())
+        }
+    }
+
+    fn value(&mut self, depth: usize) -> Result<Json, String> {
+        if depth > 32 {
+            return Err("set_look: nested too deeply".into());
+        }
+        self.space();
+        match self.s.get(self.at) {
+            Some(b'{') => {
+                self.at += 1;
+                let mut fields = Vec::new();
+                self.space();
+                if self.s.get(self.at) == Some(&b'}') {
+                    self.at += 1;
+                } else {
+                    loop {
+                        self.space();
+                        let key = self.string()?;
+                        self.eat(b':')?;
+                        fields.push((key, self.value(depth + 1)?));
+                        self.space();
+                        match self.s.get(self.at) {
+                            Some(b',') => self.at += 1,
+                            Some(b'}') => {
+                                self.at += 1;
+                                break;
+                            }
+                            _ => return Err(self.bad()),
+                        }
+                    }
+                }
+                Ok(if depth == 0 {
+                    Json::Object(fields)
+                } else {
+                    Json::Other
+                })
+            }
+            Some(b'[') => {
+                self.at += 1;
+                self.space();
+                if self.s.get(self.at) == Some(&b']') {
+                    self.at += 1;
+                    return Ok(Json::Other);
+                }
+                loop {
+                    self.value(depth + 1)?;
+                    self.space();
+                    match self.s.get(self.at) {
+                        Some(b',') => self.at += 1,
+                        Some(b']') => {
+                            self.at += 1;
+                            return Ok(Json::Other);
+                        }
+                        _ => return Err(self.bad()),
+                    }
+                }
+            }
+            Some(b'"') => self.string().map(Json::Text),
+            Some(b't') => self.word("true", Json::Bool(true)),
+            Some(b'f') => self.word("false", Json::Bool(false)),
+            Some(b'n') => self.word("null", Json::Null),
+            Some(c) if *c == b'-' || c.is_ascii_digit() => {
+                let start = self.at;
+                while self
+                    .s
+                    .get(self.at)
+                    .is_some_and(|c| c.is_ascii_digit() || b"+-.eE".contains(c))
+                {
+                    self.at += 1;
+                }
+                let text = std::str::from_utf8(&self.s[start..self.at]).map_err(|_| self.bad())?;
+                if text.parse::<f64>().is_err() {
+                    return Err(self.bad());
+                }
+                Ok(Json::Text(text.to_string()))
+            }
+            _ => Err(self.bad()),
+        }
+    }
+
+    fn hex4(&mut self) -> Result<u32, String> {
+        let h = self.s.get(self.at..self.at + 4).ok_or_else(|| self.bad())?;
+        let h = std::str::from_utf8(h).map_err(|_| self.bad())?;
+        let n = u32::from_str_radix(h, 16).map_err(|_| self.bad())?;
+        self.at += 4;
+        Ok(n)
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        if self.s.get(self.at) != Some(&b'"') {
+            return Err(self.bad());
+        }
+        self.at += 1;
+        let mut out = Vec::new();
+        loop {
+            match *self.s.get(self.at).ok_or_else(|| self.bad())? {
+                b'"' => {
+                    self.at += 1;
+                    return String::from_utf8(out).map_err(|_| self.bad());
+                }
+                b'\\' => {
+                    self.at += 1;
+                    let c = *self.s.get(self.at).ok_or_else(|| self.bad())?;
+                    self.at += 1;
+                    let ch = match c {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{8}',
+                        b'f' => '\u{c}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'u' => {
+                            let mut n = self.hex4()?;
+                            if (0xD800..0xDC00).contains(&n)
+                                && self.s.get(self.at..self.at + 2) == Some(b"\\u")
+                            {
+                                self.at += 2;
+                                let lo = self.hex4()?;
+                                if !(0xDC00..0xE000).contains(&lo) {
+                                    return Err(self.bad());
+                                }
+                                n = 0x10000 + ((n - 0xD800) << 10) + (lo - 0xDC00);
+                            }
+                            char::from_u32(n).ok_or_else(|| self.bad())?
+                        }
+                        _ => return Err(self.bad()),
+                    };
+                    let mut buf = [0; 4];
+                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                }
+                c if c < 0x20 => return Err(self.bad()),
+                c => {
+                    out.push(c);
+                    self.at += 1;
+                }
+            }
+        }
+    }
+}
+
 fn json_string(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
@@ -210,8 +477,42 @@ pub fn json(stats: &[Stat]) -> String {
     format!("[{}]", items.join(","))
 }
 
+/// What the page gets after a `set_look`: a JSON array of `{pack_id,
+/// dropped}`, one object per previewed pack, `dropped` the keys it dropped.
+pub fn look_json(reports: &[(String, Vec<String>)]) -> String {
+    let items: Vec<String> = reports
+        .iter()
+        .map(|(pack_id, dropped)| {
+            let keys: Vec<String> = dropped.iter().map(|k| json_string(k)).collect();
+            format!(
+                "{{\"pack_id\":{},\"dropped\":[{}]}}",
+                json_string(pack_id),
+                keys.join(",")
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
 type Sink = fn(&str);
 static SINK: Mutex<Option<Sink>> = Mutex::new(None);
+static LOOK_SINK: Mutex<Option<Sink>> = Mutex::new(None);
+
+/// Where a `set_look`'s report goes (the browser build:
+/// `globalThis.ossPreviewLook`).
+pub fn set_look_sink(sink: Sink) {
+    if let Ok(mut s) = LOOK_SINK.lock() {
+        *s = Some(sink);
+    }
+}
+
+/// Hands a `set_look`'s report to its sink, if there is one.
+pub fn report_look(json: &str) {
+    let sink = LOOK_SINK.lock().ok().and_then(|s| *s);
+    if let Some(sink) = sink {
+        sink(json);
+    }
+}
 
 /// Where the stats go (the browser build: `globalThis.ossPreviewStats`).
 pub fn set_sink(sink: Sink) {
@@ -299,6 +600,86 @@ mod tests {
             ]
         );
         assert!(take().is_empty());
+    }
+
+    #[test]
+    fn look_values_are_read_from_a_json_object() {
+        let got = parse_look(
+            r##" { "team_colors": "#000000;#111111", "size": 1.5, "arrows": false,
+                 "list": [1, {"a": "b"}], "gone": null, "esc": "a\"\\\u00e9\ud83d\ude00\n" } "##,
+        )
+        .unwrap();
+        let want: LookValues = [
+            ("team_colors", Some("#000000;#111111")),
+            ("size", Some("1.5")),
+            ("arrows", Some("0")),
+            ("list", None),
+            ("esc", Some("a\"\\\u{e9}\u{1f600}\n")),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.map(str::to_string)))
+        .collect();
+        assert_eq!(got, want);
+        assert_eq!(parse_look("{}"), Ok(LookValues::new()));
+        // A later null takes back an earlier value.
+        assert_eq!(
+            parse_look(r#"{"a": "1", "a": null}"#),
+            Ok(LookValues::new())
+        );
+        assert_eq!(
+            parse_look(r#"{"t": true}"#).unwrap()["t"].as_deref(),
+            Some("1")
+        );
+        for bad in [
+            "",
+            "[]",
+            "\"x\"",
+            "{",
+            "{\"a\"}",
+            "{\"a\": tru}",
+            "{\"a\": 1,}",
+            "{} x",
+            "{\"a\": \"\u{1}\"}",
+            "{\"a\": -}",
+            "{\"a\": \"\\ud800\\u0041\"}",
+            "{\"a\": \"\\uzzzz\"}",
+        ] {
+            assert!(parse_look(bad).is_err(), "{bad:?}");
+        }
+        let deep = format!("{{\"a\":{}1{}}}", "[".repeat(40), "]".repeat(40));
+        assert!(parse_look(&deep).unwrap_err().contains("deeply"));
+        assert!(parse_look("[]").unwrap_err().contains("JSON object"));
+    }
+
+    #[test]
+    fn a_tried_look_drops_unknown_keys_and_bad_values() {
+        let decl = oss_session::look::LookDecl::parse(
+            "[[setting]]\nkey = \"arrows\"\nname = \"Arrows\"\ntype = \"bool\"\ndefault = true\n",
+        )
+        .unwrap();
+        let look = decl.load(std::iter::empty());
+        let values: LookValues = [("arrows", Some("0")), ("speed", Some("3")), ("list", None)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.map(str::to_string)))
+            .collect();
+        assert_eq!(dropped(&look, &values), ["list", "speed"]);
+        let one: LookValues = [("arrows".to_string(), Some("yes".to_string()))].into();
+        assert_eq!(dropped(&look, &one), ["arrows"]);
+        assert_eq!(
+            look_entries(&values),
+            BTreeMap::from([
+                ("look.arrows".to_string(), b"0".to_vec()),
+                ("look.speed".to_string(), b"3".to_vec()),
+            ])
+        );
+        assert!(next_revision() < next_revision());
+        assert_eq!(
+            look_json(&[
+                ("a.b".into(), vec!["x".into(), "y\"".into()]),
+                ("c".into(), vec![])
+            ]),
+            r#"[{"pack_id":"a.b","dropped":["x","y\""]},{"pack_id":"c","dropped":[]}]"#
+        );
     }
 
     #[test]

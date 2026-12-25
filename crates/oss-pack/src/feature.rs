@@ -190,14 +190,14 @@ pub struct GraphicsSlot {
 impl GraphicsSlot {
     /// The size a picture must be, `(width, height, exactly)`: a sheet's own
     /// size exactly, or at most an object's `max_width` by `max_height`.
-    pub fn fits(&self) -> (u32, u32, bool) {
+    /// `None` for a slot that takes no picture: one built by hand with a sheet
+    /// that isn't a stock sheet, or without a sheet and both maxima.
+    /// `parse_feature` never makes one.
+    pub fn fits(&self) -> Option<(u32, u32, bool)> {
         match (&self.sheet, self.max_width, self.max_height) {
-            (Some(s), _, _) => {
-                let (w, h) = oss_session::stock_sheets::sheet_size(s).expect("checked when parsed");
-                (w, h, true)
-            }
-            (None, Some(w), Some(h)) => (w, h, false),
-            _ => unreachable!("a slot has a sheet, or an object with both maxima"),
+            (Some(s), _, _) => oss_session::stock_sheets::sheet_size(s).map(|(w, h)| (w, h, true)),
+            (None, Some(w), Some(h)) => Some((w, h, false)),
+            _ => None,
         }
     }
 }
@@ -1943,7 +1943,7 @@ pub fn picture_size(path: &str, b: &[u8]) -> Option<(u32, u32)> {
 /// Step 16 (feature-bundle 0.12.0), each slot's stock in slot order: its
 /// header (`graphics_image`), then whether it fits the slot (`graphics_size`).
 fn check_stock_pictures(f: &Feature, content: &BTreeMap<String, Vec<u8>>) -> R<()> {
-    for s in &f.graphics_slots {
+    for (n, s) in f.graphics_slots.iter().enumerate() {
         let Some(p) = &s.stock else { continue };
         let Some((w, h)) = picture_size(p, &content[p]) else {
             let t = if p.ends_with(".png") { "PNG" } else { "BMP" };
@@ -1953,7 +1953,12 @@ fn check_stock_pictures(f: &Feature, content: &BTreeMap<String, Vec<u8>>) -> R<(
                 format!("{p} is not a {t} image whose size can be read."),
             ));
         };
-        let (mw, mh, exactly) = s.fits();
+        let Some((mw, mh, exactly)) = s.fits() else {
+            return Err(bad_graphics_slot(
+                &format!("graphics_slot[{}]", n + 1),
+                &s.id,
+            ));
+        };
         let ok = if exactly {
             (w, h) == (mw, mh)
         } else {
@@ -2606,4 +2611,58 @@ pub fn migrate(f: &Feature, from: &str, settings: &BTreeMap<String, String>) -> 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slot(sheet: Option<&str>, max: Option<(u32, u32)>) -> GraphicsSlot {
+        GraphicsSlot {
+            id: "beacon".into(),
+            label: "Beacon".into(),
+            hint: None,
+            sheet: sheet.map(str::to_string),
+            object: sheet.is_none().then_some(7000),
+            max_width: max.map(|m| m.0),
+            max_height: max.map(|m| m.1),
+            stock: None,
+        }
+    }
+
+    /// oss-client#607: a slot built by hand that takes no picture is `None`,
+    /// never a panic.
+    #[test]
+    fn fits_a_hand_built_slot_without_panicking() {
+        assert_eq!(slot(Some("flag"), None).fits(), Some((160, 32, true)));
+        assert_eq!(slot(None, Some((96, 40))).fits(), Some((96, 40, false)));
+        assert_eq!(slot(Some("flags"), None).fits(), None);
+        assert_eq!(slot(None, None).fits(), None);
+        let mut half = slot(None, Some((96, 40)));
+        half.max_height = None;
+        assert_eq!(half.fits(), None);
+    }
+
+    /// A feature built by hand with such a slot is refused when its stock is
+    /// checked, as the slot rule would refuse it in a manifest.
+    #[test]
+    fn checking_a_stock_for_a_slot_that_takes_no_picture_is_refused() {
+        let mut f = parse_feature(
+            "id = \"example.flags\"\nversion = \"1.0.0\"\nname = \"Flags\"\nsummary = \"s\"\nlicense = \"MIT\"\n",
+        )
+        .unwrap();
+        let mut s = slot(Some("flags"), None);
+        s.stock = Some("graphics/flag.png".into());
+        f.graphics_slots.push(s);
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+        png.extend_from_slice(&160u32.to_be_bytes());
+        png.extend_from_slice(&32u32.to_be_bytes());
+        let content = BTreeMap::from([("graphics/flag.png".to_string(), png)]);
+        let e = check_stock_pictures(&f, &content).unwrap_err();
+        assert_eq!(e.code, "bad_graphics_slot");
+        assert_eq!(
+            e.message,
+            "graphics_slot[1] \"beacon\" is not allowed in [[graphics_slot]]."
+        );
+    }
 }
