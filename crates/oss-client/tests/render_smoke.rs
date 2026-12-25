@@ -337,6 +337,18 @@ fn item_rows_continue_the_item_column_at_both_window_sizes() {
     }
 }
 
+/// The item rows' pack loads as `--pack` loads it, so a run that prints no
+/// rows is about the drawing, not a pack the client refused (which it says
+/// only in its chat).
+#[test]
+fn the_item_rows_pack_loads() {
+    let scratch = Scratch::new("item-rows-pack-loads");
+    let pack = scratch.0.join("rows");
+    rows_pack(&pack);
+    let loaded = oss_session::pack::load_local(&pack).expect("the pack loads");
+    assert_eq!(loaded.manifest.pack_id, "test.item-rows");
+}
+
 /// A pack, written to `dir`, whose HUD draws two item rows with a 22 by 24
 /// icon of [`SHIP_COLOUR`] and prints the rects they returned when they
 /// change: `rows x,y,w,h x,y,w,h`, or `nil` for a row not drawn.
@@ -346,7 +358,7 @@ fn rows_pack(dir: &Path) {
 function on_draw_hud(ui)\n\
   local out = {}\n\
   for k = 1, 2 do\n\
-    local x, y, w, h = ui.item_row('icon.png', { count = k })\n\
+    local x, y, w, h = ui.item_row('assets/icon.png', { count = k })\n\
     out[k] = x and (x .. ',' .. y .. ',' .. w .. ',' .. h) or 'nil'\n\
   end\n\
   local line = table.concat(out, ' ')\n\
@@ -362,12 +374,14 @@ end\n";
             .expect("PNG data");
     }
     std::fs::create_dir_all(dir.join("scripts")).expect("pack folder");
+    std::fs::create_dir_all(dir.join("assets")).expect("pack folder");
     std::fs::write(dir.join("scripts/main.lua"), script).expect("script");
-    std::fs::write(dir.join("icon.png"), &icon).expect("icon");
+    std::fs::write(dir.join("assets/icon.png"), &icon).expect("icon");
     let manifest = format!(
         "pack_id = \"test.item-rows\"\nversion = \"1.0.0\"\napi_version = 2\n\
-         name = \"Item rows\"\n\n[files]\n\
-         \"icon.png\" = \"{}\"\n\"scripts/main.lua\" = \"{}\"\n",
+         name = \"Item rows\"\ndescription = \"Two item rows.\"\n\
+         authors = [\"Open SubSpace contributors\"]\nlicense = \"GPL-2.0-or-later\"\n\n[files]\n\
+         \"assets/icon.png\" = \"{}\"\n\"scripts/main.lua\" = \"{}\"\n",
         hex(&sha256(&icon)),
         hex(&sha256(script)),
     );
