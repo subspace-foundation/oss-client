@@ -187,12 +187,14 @@ pub struct Stat {
 /// arena's `look.` text form (`"#F5D04A;#4AA8F5"`, `"neon"`). A number is
 /// taken as written and `true` or `false` as `1` or `0`; `null` leaves the
 /// key out, so it falls back as an unset one does. A list or an object is
-/// kept as `None`, to be dropped and reported. Anything but an object, or
-/// text that is not JSON, is an error.
+/// kept as `None`, to be dropped and reported, and so is a string with a
+/// lone surrogate escape (`"\ud800"`), which is no text at all. Anything but
+/// an object, or text that is not JSON, is an error.
 pub fn parse_look(json: &str) -> Result<LookValues, String> {
     let mut r = JsonReader {
         s: json.as_bytes(),
         at: 0,
+        lone: false,
     };
     let fields = match r.value(0)? {
         Json::Object(fields) => fields,
@@ -266,6 +268,8 @@ enum Json {
 struct JsonReader<'a> {
     s: &'a [u8],
     at: usize,
+    /// The last string read had a lone surrogate escape, read as U+FFFD.
+    lone: bool,
 }
 
 impl JsonReader<'_> {
@@ -353,7 +357,16 @@ impl JsonReader<'_> {
                     }
                 }
             }
-            Some(b'"') => self.string().map(Json::Text),
+            // A value with a lone surrogate is dropped, as a list is; a key
+            // with one keeps U+FFFD in its place, and so names no setting.
+            Some(b'"') => {
+                let text = self.string()?;
+                Ok(if self.lone {
+                    Json::Other
+                } else {
+                    Json::Text(text)
+                })
+            }
             Some(b't') => self.word("true", Json::Bool(true)),
             Some(b'f') => self.word("false", Json::Bool(false)),
             Some(b'n') => self.word("null", Json::Null),
@@ -389,6 +402,7 @@ impl JsonReader<'_> {
             return Err(self.bad());
         }
         self.at += 1;
+        self.lone = false;
         let mut out = Vec::new();
         loop {
             match *self.s.get(self.at).ok_or_else(|| self.bad())? {
@@ -411,17 +425,24 @@ impl JsonReader<'_> {
                         b't' => '\t',
                         b'u' => {
                             let mut n = self.hex4()?;
+                            // A high surrogate takes a low one after it; any
+                            // other escape there is read on its own.
                             if (0xD800..0xDC00).contains(&n)
                                 && self.s.get(self.at..self.at + 2) == Some(b"\\u")
                             {
+                                let back = self.at;
                                 self.at += 2;
                                 let lo = self.hex4()?;
-                                if !(0xDC00..0xE000).contains(&lo) {
-                                    return Err(self.bad());
+                                if (0xDC00..0xE000).contains(&lo) {
+                                    n = 0x10000 + ((n - 0xD800) << 10) + (lo - 0xDC00);
+                                } else {
+                                    self.at = back;
                                 }
-                                n = 0x10000 + ((n - 0xD800) << 10) + (lo - 0xDC00);
                             }
-                            char::from_u32(n).ok_or_else(|| self.bad())?
+                            char::from_u32(n).unwrap_or_else(|| {
+                                self.lone = true;
+                                '\u{fffd}'
+                            })
                         }
                         _ => return Err(self.bad()),
                     };
@@ -641,11 +662,23 @@ mod tests {
             "{} x",
             "{\"a\": \"\u{1}\"}",
             "{\"a\": -}",
-            "{\"a\": \"\\ud800\\u0041\"}",
             "{\"a\": \"\\uzzzz\"}",
+            "{\"a\": \"\\ud800\\uzz\"}",
         ] {
             assert!(parse_look(bad).is_err(), "{bad:?}");
         }
+        // A lone surrogate drops that value, not the call: alone, before
+        // another escape (read on its own), or a low one first.
+        let lone = parse_look(
+            r#"{"a": "\ud800", "b": "x\ud800\u0041", "c": "\udc00\ud800", "d": "ok",
+                "\ud800\u0041k": "1"}"#,
+        )
+        .unwrap();
+        assert_eq!(lone["a"], None);
+        assert_eq!(lone["b"], None);
+        assert_eq!(lone["c"], None);
+        assert_eq!(lone["d"].as_deref(), Some("ok"));
+        assert_eq!(lone["\u{fffd}Ak"].as_deref(), Some("1"), "{lone:?}");
         let deep = format!("{{\"a\":{}1{}}}", "[".repeat(40), "]".repeat(40));
         assert!(parse_look(&deep).unwrap_err().contains("deeply"));
         assert!(parse_look("[]").unwrap_err().contains("JSON object"));
