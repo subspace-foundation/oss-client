@@ -481,6 +481,15 @@ impl Sandbox {
                 if taken {
                     continue;
                 }
+                // A pack action's key; none fires while the menu has the
+                // keys (lua-client-api 0.19.0).
+                if !self.menu {
+                    let (taken, out) = self.pack_host.press(&name);
+                    self.pack_requests(out);
+                    if taken {
+                        continue;
+                    }
+                }
             }
             let digit = name.len() == 1 && name.as_bytes()[0].is_ascii_digit();
             if digit && !self.menu && self.chat.input.is_empty() {
@@ -2554,5 +2563,48 @@ function on_draw_hud(ui) ui.list('l', 10, 40, 180, 100, rows) end",
         let board = s.pack_host.hud_board();
         assert_eq!(board.slot("test.zone", "radar").unwrap().by, Seen::You);
         assert_eq!(board.slot("test.first", "radar").unwrap().by, Seen::Pack);
+    }
+}
+
+#[cfg(all(test, feature = "scripts"))]
+mod action_keys {
+    use std::collections::BTreeMap;
+
+    use winit::keyboard::KeyCode;
+
+    use crate::game::input::Stroke;
+    use crate::game::sandbox::Sandbox;
+
+    /// A pack action's key (lua-client-api 0.19.0) fires the action, but
+    /// not while the menu has the keys: then it goes on as any key.
+    #[test]
+    fn an_action_key_fires_its_action_but_not_with_the_menu_up() {
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/voice-menu");
+        let mut pack = oss_session::pack::load_local(&dir).expect("the example pack loads");
+        pack.manifest.pack_id = "test.action".into();
+        pack.files = BTreeMap::from([(
+            "scripts/main.lua".to_string(),
+            b"function on_load() oss.action('go', {label = 'Go', key = 'F9'}) end\n\
+              function on_ui_event(ev) print(ev.kind .. ' ' .. ev.id) end"
+                .to_vec(),
+        )]);
+        pack.entry = Some("scripts/main.lua".into());
+        let mut s = Sandbox::for_test();
+        let reserved = s.pack_reserved.clone();
+        s.pack_host.start(&pack, 3, reserved);
+        let f9 = || vec![Stroke::press(KeyCode::F9)];
+        let fired = |s: &Sandbox| {
+            s.pack_host
+                .console_text()
+                .iter()
+                .any(|l| l.ends_with("action go"))
+        };
+        s.menu = true;
+        assert_eq!(s.route_pack_keys(f9()).len(), 1, "the menu keeps it");
+        assert!(!fired(&s));
+        s.menu = false;
+        assert!(s.route_pack_keys(f9()).is_empty(), "the action takes it");
+        assert!(fired(&s), "{:?}", s.pack_host.console_text());
     }
 }

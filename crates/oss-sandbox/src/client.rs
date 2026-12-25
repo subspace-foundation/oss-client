@@ -700,6 +700,16 @@ pub struct ClientState {
     /// Another pack holds the key capture: `oss.capture_keys` returns false
     /// and changes nothing. The host sets it before each input it delivers.
     pub capture_elsewhere: bool,
+    /// Keys no action of this pack may be bound to (lua-client-api 0.19.0):
+    /// those other packs hold with `oss.bind_key`, as menu keys or for their
+    /// actions. The game's own keys are the `reserved_keys`.
+    pub keys_taken: BTreeSet<String>,
+    /// Keys other packs' actions hold: `oss.bind_key` and
+    /// `oss.bind_menu_key` refuse them, as they refuse this pack's.
+    pub actions_elsewhere: BTreeSet<String>,
+    /// The player's saved action bindings for this pack in this zone. The
+    /// host keeps them when they change ([`ClientApi::take_bindings`]).
+    pub bindings: crate::actions::Bindings,
 }
 
 impl ClientState {
@@ -743,6 +753,78 @@ pub fn is_edit_key(name: &str) -> bool {
     matches!(name, "Enter" | "Delete" | "Up" | "Down" | "Left" | "Right")
 }
 
+#[cfg_attr(not(feature = "lua"), allow(dead_code))]
+impl Inner {
+    /// Whether an action, of this pack or another, holds `key`: `oss.bind_key`
+    /// and `oss.bind_menu_key` refuse it.
+    fn action_holds(&self, key: &str) -> bool {
+        self.actions.holding(key).is_some()
+            || self.state.actions_elsewhere.contains(key)
+            || self
+                .keys_board
+                .as_ref()
+                .is_some_and(|(b, pack)| b.action_elsewhere(pack, key))
+    }
+
+    /// Whether the client allows `key` for an action of this pack that no
+    /// holder other than an action has: a key `oss.bind_key` would take,
+    /// other packs' keys and the pack's own `bind_key` and menu keys aside.
+    fn allowed_for_action(&self, key: &str) -> bool {
+        is_key_name(key)
+            && !FOCUS_KEYS.contains(&key)
+            && !self.state.reserved_keys.contains(key)
+            && !self.state.keys_taken.contains(key)
+            && !self.bound_keys.contains(key)
+            && !self.menu_keys.contains(key)
+            && !self
+                .keys_board
+                .as_ref()
+                .is_some_and(|(b, pack)| b.held_elsewhere(pack, key))
+    }
+
+    /// Puts what the pack holds on the keys board, if it is on one.
+    fn publish_keys(&self) {
+        let Some((board, pack)) = &self.keys_board else {
+            return;
+        };
+        let held = crate::actions::Held {
+            keys: self.bound_keys.union(&self.menu_keys).cloned().collect(),
+            actions: self
+                .actions
+                .iter()
+                .filter_map(|(id, a)| a.key.clone().map(|k| (k, id.clone())))
+                .collect(),
+        };
+        board.set(pack, held);
+    }
+
+    /// Whether an action being declared may take `key`: one the client
+    /// allows that no other action of the pack holds either.
+    fn free_for_action(&self, key: &str) -> bool {
+        self.allowed_for_action(key) && self.actions.holding(key).is_none()
+    }
+
+    /// Saves the declared action `id`'s key as the player's binding.
+    fn save_binding(&mut self, id: &str) {
+        let Inner { state, actions, .. } = self;
+        let Some(a) = actions.get(id) else {
+            return;
+        };
+        let (key, at) = (a.key.clone(), a.declared_at);
+        state.bindings.save(id, key, at, |x| actions.declared(x));
+    }
+
+    /// Binds the declared action `id` to `key`, or unbinds it, as the
+    /// player's binding.
+    fn set_action_key(&mut self, id: &str, key: Option<String>) {
+        if let Some(a) = self.actions.get_mut(id) {
+            a.key = key;
+            self.save_binding(id);
+            self.publish_keys();
+        }
+    }
+}
+
 impl ClientState {
     /// The selection as a pack sees it: only a player the client shows.
     pub fn shown_selection(&self) -> Option<i64> {
@@ -769,6 +851,11 @@ struct Inner {
     /// ([`ClientApi::set_hud_requests`]).
     hud_requests: crate::hud_slots::Requests,
     bound_keys: BTreeSet<String>,
+    /// The actions the pack has declared now (lua-client-api 0.19.0).
+    actions: crate::actions::Actions,
+    /// The board of every running pack's keys, and the pack's id on it
+    /// ([`ClientApi::join_keys`]).
+    keys_board: Option<(crate::actions::Board, String)>,
     sends: (u64, u32),
     sounds: (u64, u32),
     /// Music changes in the current second (API 2).
@@ -954,6 +1041,32 @@ impl ClientApi {
     /// The keys the pack has bound.
     pub fn bound_keys(&self) -> Vec<String> {
         self.0.borrow().bound_keys.iter().cloned().collect()
+    }
+
+    /// The actions the pack has declared now (lua-client-api 0.19.0).
+    pub fn actions(&self) -> crate::actions::Actions {
+        self.0.borrow().actions.clone()
+    }
+
+    /// Puts the pack on the keys `board` as `pack_id` (lua-client-api
+    /// 0.19.0): its actions then take no key another pack on it holds, and
+    /// its `oss.bind_key` and `oss.bind_menu_key` no key another pack's
+    /// action holds. The host takes it off with [`crate::actions::Board::leave`]
+    /// when it stops.
+    pub fn join_keys(&self, board: &crate::actions::Board, pack_id: &str) {
+        let mut i = self.0.borrow_mut();
+        i.keys_board = Some((board.clone(), pack_id.to_string()));
+        i.publish_keys();
+    }
+
+    /// The player's saved action bindings, if they changed since the host
+    /// last took them: the host keeps them on the player's machine.
+    pub fn take_bindings(&self) -> Option<crate::actions::Bindings> {
+        let mut i = self.0.borrow_mut();
+        i.state
+            .bindings
+            .take_changed()
+            .then(|| i.state.bindings.clone())
     }
 
     /// The keys the pack bound as menu keys (`oss.bind_menu_key`).
@@ -2241,10 +2354,12 @@ impl Api for ClientApi {
                 if !is_key_name(&key)
                     || i.state.reserved_keys.contains(&key)
                     || FOCUS_KEYS.contains(&&*key)
+                    || i.action_holds(&key)
                 {
                     return Ok(false);
                 }
                 i.bound_keys.insert(key);
+                i.publish_keys();
                 Ok(true)
             })?,
         )?;
@@ -2260,7 +2375,7 @@ impl Api for ClientApi {
                 };
                 let key = key.to_string_lossy();
                 let mut i = inner.borrow_mut();
-                let ok = if FOCUS_KEYS.contains(&&*key) {
+                let ok = if FOCUS_KEYS.contains(&&*key) || i.action_holds(&key) {
                     false
                 } else if is_letter_key(&key) {
                     // One letter per pack, never one another pack holds, and
@@ -2273,8 +2388,128 @@ impl Api for ClientApi {
                 };
                 if ok {
                     i.menu_keys.insert(key);
+                    i.publish_keys();
                 }
                 Ok(ok)
+            })?,
+        )?;
+
+        let (inner, h) = (self.0.clone(), host.clone());
+        oss.raw_set(
+            "action",
+            lua.create_function(move |_, (id, opts): (LuaValue, LuaValue)| {
+                use crate::actions::{MAX_ACTIONS, valid_id, valid_text};
+                let LuaValue::String(id) = id else {
+                    return Err(mlua::Error::runtime("oss.action: the id must be a string"));
+                };
+                let LuaValue::Table(opts) = opts else {
+                    return Err(mlua::Error::runtime("oss.action: opts must be a table"));
+                };
+                let field = |name: &str| -> mlua::Result<Option<Vec<u8>>> {
+                    match opts.get::<LuaValue>(name)? {
+                        LuaValue::Nil => Ok(None),
+                        LuaValue::String(s) => Ok(Some(s.as_bytes().to_vec())),
+                        _ => Err(mlua::Error::runtime(format!(
+                            "oss.action: opts.{name} must be a string"
+                        ))),
+                    }
+                };
+                let (label, group, key) = (field("label")?, field("group")?, field("key")?);
+                let id = id.as_bytes().to_vec();
+                // Out of range: false, and nothing declared.
+                let key = match key {
+                    None => None,
+                    Some(k) => match String::from_utf8(k) {
+                        Ok(k) if is_key_name(&k) => Some(k),
+                        _ => return Ok(false),
+                    },
+                };
+                let Some(label) = label.filter(|l| valid_text(l, 40)) else {
+                    return Ok(false);
+                };
+                if !valid_id(&id) || group.as_ref().is_some_and(|g| !valid_text(g, 24)) {
+                    return Ok(false);
+                }
+                let text = |b: Vec<u8>| String::from_utf8(b).unwrap_or_default();
+                let (id, label, group) = (text(id), text(label), group.map(text));
+                let mut i = inner.borrow_mut();
+                if !i.actions.declared(&id) && i.actions.len() >= MAX_ACTIONS {
+                    return Ok(false);
+                }
+                let at = i.state.bindings.declare(&id);
+                let bound = if let Some(a) = i.actions.get_mut(&id) {
+                    // An update keeps the binding, bound or not.
+                    a.label.clone_from(&label);
+                    a.group.clone_from(&group);
+                    a.suggested.clone_from(&key);
+                    a.key.clone()
+                } else {
+                    // The player's saved binding, else the suggestion, else
+                    // none; never a key another holder has.
+                    let saved = i.state.bindings.get(&id).map(|k| k.map(String::from));
+                    let bound = match &saved {
+                        Some(k) => k.clone().filter(|k| i.free_for_action(k)),
+                        None => key.clone().filter(|k| i.free_for_action(k)),
+                    };
+                    i.actions.insert(
+                        id.clone(),
+                        crate::actions::Action {
+                            label: label.clone(),
+                            group: group.clone(),
+                            suggested: key,
+                            key: bound.clone(),
+                            declared_at: at,
+                        },
+                    );
+                    if saved.is_none() && bound.is_some() {
+                        i.save_binding(&id);
+                    }
+                    i.publish_keys();
+                    bound
+                };
+                h.effect(Effect::Action {
+                    id,
+                    label,
+                    group,
+                    key: bound,
+                });
+                Ok(true)
+            })?,
+        )?;
+
+        let (inner, h) = (self.0.clone(), host.clone());
+        oss.raw_set(
+            "remove_action",
+            lua.create_function(move |_, id: LuaValue| {
+                let LuaValue::String(id) = id else {
+                    return Err(mlua::Error::runtime(
+                        "oss.remove_action: the id must be a string",
+                    ));
+                };
+                let id = id.to_string_lossy();
+                let mut i = inner.borrow_mut();
+                if !i.actions.remove(&id) {
+                    return Ok(false);
+                }
+                i.publish_keys();
+                h.effect(Effect::RemoveAction(id));
+                Ok(true)
+            })?,
+        )?;
+
+        let inner = self.0.clone();
+        oss.raw_set(
+            "action_key",
+            lua.create_function(move |_, id: LuaValue| {
+                let LuaValue::String(id) = id else {
+                    return Err(mlua::Error::runtime(
+                        "oss.action_key: the id must be a string",
+                    ));
+                };
+                let i = inner.borrow();
+                Ok(i.actions
+                    .get(&id.to_string_lossy())
+                    .and_then(|a| a.key.clone()))
             })?,
         )?;
 
@@ -2399,6 +2634,8 @@ impl Api for ClientApi {
             board.restore(&pack, new);
         }
         i.bound_keys.clear();
+        i.actions.clear();
+        i.publish_keys();
         i.focus = None;
         i.shown.clear();
         i.grant = false;
@@ -3644,6 +3881,107 @@ impl Script<ClientApi> {
         });
         inner.borrow_mut().input_call = false;
         out
+    }
+
+    /// The player pressed `key` (lua-client-api 0.19.0). If one of the
+    /// pack's actions is bound to it, and the chat line is closed and no
+    /// field has focus, calls `on_ui_event` with `{ kind = "action", id }`
+    /// as the player's own input: `oss.chat_input` and `oss.capture_keys`
+    /// are allowed during it, and the next `on_draw_hud` may give a field
+    /// focus. Otherwise nothing (empty values). The host delivers a press
+    /// only, never its repeats or its release.
+    pub fn press(&mut self, key: &str, now_ms: u64) -> Outcome {
+        let inner = self.api().0.clone();
+        let id = {
+            let mut i = inner.borrow_mut();
+            if i.state.chat_open || i.state.focus_elsewhere || i.focus.is_some() {
+                return Outcome::values(Vec::new());
+            }
+            let Some(id) = i.actions.holding(key).map(String::from) else {
+                return Outcome::values(Vec::new());
+            };
+            i.grant = true;
+            i.input_call = true;
+            id
+        };
+        let out = self.call_with("on_ui_event", now_ms, move |lua| {
+            let t = lua.create_table()?;
+            t.raw_set("kind", "action")?;
+            t.raw_set("id", id)?;
+            Ok(MultiValue::from_vec(vec![LuaValue::Table(t)]))
+        });
+        inner.borrow_mut().input_call = false;
+        out
+    }
+
+    /// The player bound the declared action `id` to `key`, or unbound it
+    /// (`None`), in the client's key map (lua-client-api 0.19.0).
+    ///
+    /// Nothing happens (empty values) for an action not declared, one
+    /// already bound to `key`, or a key the client refuses for an action or
+    /// that a holder other than an action has. Otherwise the player wins:
+    /// another of the pack's actions on `key` becomes unbound and is told
+    /// first, with `{ kind = "rebind", id }`, then the action is bound and
+    /// told with `{ kind = "rebind", id, key }`. Both are saved as the
+    /// player's bindings. For another pack's action on `key`, the host
+    /// calls [`Script::key_taken`] on that pack first.
+    pub fn rebind(&mut self, id: &str, key: Option<&str>, now_ms: u64) -> Outcome {
+        let inner = self.api().0.clone();
+        let lost = {
+            let mut i = inner.borrow_mut();
+            let Some(a) = i.actions.get(id) else {
+                return Outcome::values(Vec::new());
+            };
+            if a.key.as_deref() == key || key.is_some_and(|k| !i.allowed_for_action(k)) {
+                return Outcome::values(Vec::new());
+            }
+            let lost = key.and_then(|k| i.actions.holding(k)).map(String::from);
+            if let Some(l) = &lost {
+                i.set_action_key(l, None);
+            }
+            i.set_action_key(id, key.map(String::from));
+            lost
+        };
+        let mut effects = Vec::new();
+        if let Some(l) = lost {
+            effects = self.rebind_event(&l, None, now_ms).effects;
+        }
+        let mut out = self.rebind_event(id, key, now_ms);
+        effects.append(&mut out.effects);
+        out.effects = effects;
+        out
+    }
+
+    /// The player bound a game key, or another pack's key or action, to
+    /// `key` (lua-client-api 0.19.0). If one of the pack's actions held it,
+    /// that action becomes unbound, saved so, and is told with `{ kind =
+    /// "rebind", id }`; otherwise nothing (empty values). The host keeps
+    /// the key in `reserved_keys` or `keys_taken` from then on.
+    pub fn key_taken(&mut self, key: &str, now_ms: u64) -> Outcome {
+        let lost = {
+            let mut i = self.api().0.borrow_mut();
+            let lost = i.actions.holding(key).map(String::from);
+            if let Some(l) = &lost {
+                i.set_action_key(l, None);
+            }
+            lost
+        };
+        match lost {
+            Some(l) => self.rebind_event(&l, None, now_ms),
+            None => Outcome::values(Vec::new()),
+        }
+    }
+
+    /// Tells the pack its action `id` is now bound to `key`, or unbound.
+    fn rebind_event(&mut self, id: &str, key: Option<&str>, now_ms: u64) -> Outcome {
+        let (id, key) = (id.to_string(), key.map(String::from));
+        self.call_with("on_ui_event", now_ms, move |lua| {
+            let t = lua.create_table()?;
+            t.raw_set("kind", "rebind")?;
+            t.raw_set("id", id)?;
+            t.raw_set("key", key)?;
+            Ok(MultiValue::from_vec(vec![LuaValue::Table(t)]))
+        })
     }
 
     /// The player used one of the widgets the last `on_draw_hud` call drew:

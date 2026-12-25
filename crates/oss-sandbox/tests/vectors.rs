@@ -75,6 +75,13 @@ fn effect_json(e: &Effect) -> Json {
     match e {
         Effect::Print(s) => json!({ "print": s }),
         Effect::ChatInput(text) => json!({ "chat_input": { "text": text } }),
+        Effect::Action {
+            id,
+            label,
+            group,
+            key,
+        } => json!({ "action": { "id": id, "label": label, "group": group, "key": key } }),
+        Effect::RemoveAction(id) => json!({ "remove_action": { "id": id } }),
         Effect::CaptureKeys { edit: false } => json!({ "capture_keys": {} }),
         Effect::CaptureKeys { edit: true } => json!({ "capture_keys": { "edit": true } }),
         Effect::ReleaseKeys => json!({ "release_keys": {} }),
@@ -596,6 +603,15 @@ fn client_api(host: &Json) -> ClientApi {
                 .collect(),
         ),
         chat_open: host["chat_open"].as_bool().unwrap_or(false),
+        keys_taken: strings("keys_taken"),
+        actions_elsewhere: BTreeSet::new(),
+        bindings: oss_sandbox::actions::Bindings::new(
+            host["action_keys"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(id, k)| (id.clone(), k.as_str().map(String::from))),
+        ),
         focus_elsewhere: false,
         capture_elsewhere: false,
     })
@@ -825,6 +841,21 @@ impl Runner for Script<ClientApi> {
         if kind == "settings" {
             return self.settings_arrived(settings(&data["settings"]), now);
         }
+        // Actions (0.19.0): a press, the player's rebind, and a key the
+        // player gave another holder, which keeps it from then on.
+        let key = data["key"].as_str();
+        match kind {
+            "press" => return self.press(key.unwrap(), now),
+            "rebind" => return self.rebind(data["id"].as_str().unwrap(), key, now),
+            "key_taken" => {
+                let key = key.unwrap();
+                self.api().update(|s| {
+                    s.keys_taken.insert(key.to_string());
+                });
+                return self.key_taken(key, now);
+            }
+            _ => {}
+        }
         if kind == "look_override" {
             let key = data["key"].as_str().unwrap().to_string();
             let value = &data["value"];
@@ -998,5 +1029,6 @@ fn client_pack_api() {
         "lua-client-api/capture-edit.json",
         "lua-client-api/look.json",
         "lua-client-api/item-rows.json",
+        "lua-client-api/actions.json",
     ]);
 }

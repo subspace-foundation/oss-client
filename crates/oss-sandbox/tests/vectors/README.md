@@ -44,6 +44,11 @@ editing capture) is from spec commit `3bffac7` (subspace-extensions#212).
 `ui.item_row` and the `item_rows` operation) is from spec commit `66c014b`
 (subspace-extensions#458).
 
+`lua-client-api/actions.json` (the client API page at 0.19.1: pack actions,
+`oss.action`, `oss.remove_action`, `oss.action_key`, the `action` and
+`rebind` events and the 64 saved bindings) is from spec commit `073a146`
+(subspace-extensions#433, after 0.19.0 in #426).
+
 `lua-sandbox/limits.json` (the sandbox page at 0.3.0: the per-second
 instruction budget) is from spec commit `2ded783` (subspace-extensions#99).
 

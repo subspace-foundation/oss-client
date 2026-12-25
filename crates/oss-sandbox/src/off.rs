@@ -124,6 +124,21 @@ impl Script<ClientApi> {
     }
 
     /// `disabled`.
+    pub fn press(&mut self, _key: &str, _now_ms: u64) -> Outcome {
+        self.not_run()
+    }
+
+    /// `disabled`.
+    pub fn rebind(&mut self, _id: &str, _key: Option<&str>, _now_ms: u64) -> Outcome {
+        self.not_run()
+    }
+
+    /// `disabled`.
+    pub fn key_taken(&mut self, _key: &str, _now_ms: u64) -> Outcome {
+        self.not_run()
+    }
+
+    /// `disabled`.
     pub fn ext(&mut self, _payload: &[u8], _now_ms: u64) -> Outcome {
         self.not_run()
     }
