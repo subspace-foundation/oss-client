@@ -157,6 +157,8 @@ enum Row {
     ChatBanners,
     /// "Banners over ships".
     ShipBanners,
+    /// "Staff markers" (spec page `extension-packet`, `STAFF_LEVELS`).
+    StaffMarkers,
     Key(Action),
     RestoreKeys,
     Pad(Action),
@@ -218,6 +220,7 @@ impl Row {
             | Row::AnimateBanners
             | Row::ChatBanners
             | Row::ShipBanners
+            | Row::StaffMarkers
             | Row::Mute => Kind::Toggle,
             Row::Palette | Row::ZoneScripts => Kind::Choice,
             Row::Key(_) | Row::Pad(_) | Row::Macro(_) => Kind::Parts,
@@ -438,6 +441,7 @@ impl SettingsUi {
                 Row::AnimateBanners,
                 Row::ChatBanners,
                 Row::ShipBanners,
+                Row::StaffMarkers,
             ],
             Section::Keys => Action::ALL
                 .into_iter()
@@ -681,6 +685,7 @@ impl SettingsUi {
             }
             Row::ChatBanners => self.cfg.display.chat_banners = !self.cfg.display.chat_banners,
             Row::ShipBanners => self.cfg.display.ship_banners = !self.cfg.display.ship_banners,
+            Row::StaffMarkers => self.cfg.display.staff_markers = !self.cfg.display.staff_markers,
             Row::PackMusicAllowed => {
                 self.cfg.mix.pack_music_allowed = !self.cfg.mix.pack_music_allowed;
             }
@@ -822,6 +827,7 @@ impl SettingsUi {
             Row::AnimateBanners => "Animate banners".into(),
             Row::ChatBanners => "Banners in chat".into(),
             Row::ShipBanners => "Banners over ships".into(),
+            Row::StaffMarkers => "Staff markers".into(),
             Row::Key(a) | Row::Pad(a) => action_title(a),
             Row::Macro(i) => self
                 .cfg
@@ -851,6 +857,7 @@ impl SettingsUi {
             Row::AnimateBanners => on(animate_banners(&self.cfg)),
             Row::ChatBanners => on(self.cfg.display.chat_banners),
             Row::ShipBanners => on(self.cfg.display.ship_banners),
+            Row::StaffMarkers => on(self.cfg.display.staff_markers),
             Row::EnginePitch => on(self.cfg.cosmetics.engine_pitch),
             Row::Mute => on(self.cfg.mute),
             Row::Volume => self.cfg.volume.to_string(),
@@ -963,6 +970,10 @@ impl SettingsUi {
             }
             Row::ShipBanners => {
                 "Players' banners after their names beside ships, where the arena allows it."
+                    .into()
+            }
+            Row::StaffMarkers => {
+                "The zone's staff tagged M (mod), S (smod) or Z (sysop) in the player list, when the zone shows them."
                     .into()
             }
             Row::Key(_) | Row::Pad(_) => format!("{}: {}", self.label(row), self.value(row)),

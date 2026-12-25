@@ -9,6 +9,9 @@ checks the case count.
 - `level-files.json`: the `level_files` operation, the graphics files a client
   wears after arena entries and live swaps (`LEVEL_FILE`), which
   `oss_session::level_files::LevelFiles` implements.
+- `staff-levels.json`: the `staff_levels` operation, the players a client tags
+  as staff in its player list (`STAFF_LEVELS`), run through a real session by
+  `staff_levels_vectors` in `src/lib.rs`'s tests.
 
 The codec's own vectors (`decode.json`, `encode.json` and the rest) run in
 oss-core, beside `oss_proto::ext`.
