@@ -5,12 +5,12 @@
 //! oss-formats reads these formats for a client and a server, and is lenient
 //! where they are (a `.lvl` with an eLVL header or trailing bytes, a `.lvz`
 //! section stored unpacked); the zone link's checks are stricter and differ in
-//! those places, so they are written out here as the page has them.
+//! those places, so they are written out here as the page has them. The
+//! level file check is oss-session's, which a client also runs on a live
+//! swap of an arena's graphics file.
 
-use flate2::{Decompress, FlushDecompress, Status};
-
-/// The most all of a level file's sections may unpack to: 16 MiB.
-const LEVEL_UNPACKED_MAX: u64 = 16 * 1024 * 1024;
+/// Whether `data` passes the zone link's level file check.
+pub use oss_session::level_files::level_ok;
 
 /// Which kind of arena file a name is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,95 +86,6 @@ pub fn map_ok(data: &[u8]) -> bool {
             let v = u32::from_le_bytes(*e);
             (v & 0xFFF) <= 1023 && ((v >> 12) & 0xFFF) <= 1023 && (v >> 24) != 0
         })
-}
-
-/// One level file section from its headers: its unpacked length and its
-/// packed bytes.
-struct Section<'a> {
-    unpacked: u32,
-    packed: &'a [u8],
-}
-
-/// Whether `data` passes the zone link's level file check: rules 1 to 5 from
-/// the headers alone, then each section unpacked, never past its own length.
-pub fn level_ok(data: &[u8]) -> bool {
-    level_sections(data).is_some_and(|sections| {
-        sections
-            .iter()
-            .all(|s| zlib_exact(s.packed, u64::from(s.unpacked)))
-    })
-}
-
-/// The sections of a level file whose headers pass rules 1 to 5.
-fn level_sections(data: &[u8]) -> Option<Vec<Section<'_>>> {
-    if !data.starts_with(b"CONT") {
-        return None;
-    }
-    let count = u32_at(data, 4)?;
-    if !(1..=1024).contains(&count) {
-        return None;
-    }
-    let mut at = 8usize;
-    let mut total = 0u64;
-    let mut out = Vec::new();
-    for _ in 0..count {
-        if data.get(at..at.checked_add(4)?)? != b"CONT" {
-            return None;
-        }
-        let unpacked = u32_at(data, at + 4)?;
-        let packed_len = u32_at(data, at + 12)? as usize;
-        let name_at = at + 16;
-        let rest = data.get(name_at..)?;
-        let nul = rest.iter().take(256).position(|&b| b == 0)?;
-        let name = &rest[..nul];
-        if name
-            .iter()
-            .any(|&b| b < 0x20 || b == b'/' || b == b'\\' || b == b':')
-            || name == b"."
-            || name == b".."
-        {
-            return None;
-        }
-        let body_at = name_at + nul + 1;
-        let packed = data.get(body_at..body_at.checked_add(packed_len)?)?;
-        total += u64::from(unpacked);
-        if total > LEVEL_UNPACKED_MAX {
-            return None;
-        }
-        out.push(Section { unpacked, packed });
-        at = body_at + packed_len;
-    }
-    (at == data.len()).then_some(out)
-}
-
-/// Whether `packed` is one complete zlib stream, all of it, that unpacks to
-/// exactly `want` bytes. Unpacking stops as soon as it gives more.
-fn zlib_exact(packed: &[u8], want: u64) -> bool {
-    let mut d = Decompress::new(true);
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let (inn, out) = (d.total_in(), d.total_out());
-        let Some(input) = usize::try_from(inn).ok().and_then(|i| packed.get(i..)) else {
-            return false;
-        };
-        // never more than one byte past `want`, so unpacking stops as soon
-        // as the stream gives more than its length
-        let room = (want + 1).saturating_sub(out).min(buf.len() as u64) as usize;
-        let status = match d.decompress(input, &mut buf[..room], FlushDecompress::None) {
-            Ok(s) => s,
-            Err(_) => return false,
-        };
-        if d.total_out() > want {
-            return false;
-        }
-        match status {
-            Status::StreamEnd => {
-                return d.total_out() == want && d.total_in() == packed.len() as u64;
-            }
-            _ if d.total_in() == inn && d.total_out() == out => return false,
-            _ => {}
-        }
-    }
 }
 
 #[cfg(test)]

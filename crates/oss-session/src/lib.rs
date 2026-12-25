@@ -13,6 +13,7 @@ pub mod banner_pack;
 pub mod client;
 pub mod commands;
 pub mod directory;
+pub mod level_files;
 pub mod lighting;
 pub mod look;
 pub mod machine;
@@ -325,6 +326,7 @@ impl Default for SessionConfig {
                 pack_settings: true,
                 animated_banners: true,
                 pack_signatures: true,
+                level_file_swap: true,
                 ..ext::Capabilities::default()
             }),
         }
@@ -835,6 +837,10 @@ pub enum SessionEvent {
     /// A ship drawing and collision override (`SHIP_VISUAL`). Only reported
     /// when `ship_visual` was granted.
     ShipVisual(ext::ShipVisual),
+    /// A live swap or removal (`LEVEL_FILE`) changed the arena's level files:
+    /// wear [`Session::level_files`] again, in place of every level file worn
+    /// so far. Only reported when `level_file_swap` was granted.
+    LevelFilesChanged,
     /// Any packet the session doesn't interpret itself.
     Other(Box<S2CPacket>),
 }
@@ -953,6 +959,8 @@ pub struct Session {
     banner_seq_version: u8,
     /// Each player's `SHIP_VISUAL`, kept beside `players`.
     visuals: visual::ShipVisuals,
+    /// The arena's level files and their live swaps (`LEVEL_FILE`).
+    level_files: level_files::LevelFiles,
     buf: Vec<u8>,
     /// Records the session to a replay file.
     recorder: Option<replay::Recorder>,
@@ -1143,6 +1151,7 @@ impl Session {
             banner_seqs: ext::banners::Assembler::default(),
             banner_seq_version: 0,
             visuals: visual::ShipVisuals::default(),
+            level_files: level_files::LevelFiles::new(),
             buf: Vec::with_capacity(512),
             recorder: None,
             playback: false,
@@ -1290,6 +1299,19 @@ impl Session {
     /// The arena's banner options (`BANNER_SEQ` form 3), once they came.
     pub fn banner_options(&self) -> Option<ext::banners::Options> {
         self.banner_seqs.options()
+    }
+
+    /// The arena's level files, in the order to load them, with any live
+    /// swaps (`LEVEL_FILE`) applied.
+    pub fn level_files(&self) -> &level_files::LevelFiles {
+        &self.level_files
+    }
+
+    /// Whether the zone granted `level_file_swap` on this connection.
+    pub fn level_file_swap(&self) -> bool {
+        self.ext_grant
+            .as_ref()
+            .is_some_and(|g| g.grant.caps.level_file_swap)
     }
 
     /// Whether the zone granted `animated_banners` on this connection.
@@ -1881,6 +1903,7 @@ impl Session {
                 self.banners.clear();
                 self.banner_seqs.clear();
                 self.visuals.clear();
+                self.level_files.leave();
                 self.entering_done = false;
                 self.last_position_ticks = None;
                 self.drop_pack_settings();
@@ -1969,6 +1992,8 @@ impl Session {
                 }
                 self.events
                     .push_back(SessionEvent::MapNeeded { name, checksum });
+                self.level_files
+                    .listed(self.files.iter().map(|f| f.name.clone()));
                 if !self.files.is_empty() {
                     self.events
                         .push_back(SessionEvent::FilesListed(self.files.clone()));
@@ -2071,6 +2096,7 @@ impl Session {
                 .events
                 .push_back(SessionEvent::ObjectsChanged(m.changes)),
             S2CPacket::EnteringArena(_) => {
+                self.level_files.entered();
                 self.entering_done = true;
                 self.answer_held_check();
                 self.maybe_playing();
@@ -2430,6 +2456,16 @@ impl Session {
             }
             ext::Message::TileLayer(bytes) if granted.grant.caps.tile_layer => {
                 SessionEvent::TileLayer(bytes)
+            }
+            ext::Message::LevelFile(m) if granted.grant.caps.level_file_swap => {
+                match self.level_files.apply(&m) {
+                    level_files::Applied::Changed => SessionEvent::LevelFilesChanged,
+                    level_files::Applied::Refused { name, reason } => {
+                        log::warn!("live swap of {name} refused: {reason}; keeping what was worn");
+                        return;
+                    }
+                    level_files::Applied::Unchanged => return,
+                }
             }
             ext::Message::ShipVisual(v) if granted.grant.caps.ship_visual => {
                 if !self.visuals.apply(v) {
@@ -3151,6 +3187,7 @@ impl Session {
         if let Some(r) = self.recorder.as_mut() {
             r.file(self.last_now_ms, &name, data);
         }
+        self.note_entry_file(&name, data);
         self.events.push_back(SessionEvent::FileReady {
             name,
             data: data.to_vec(),
@@ -3414,6 +3451,16 @@ impl Session {
         self.events.push_back(SessionEvent::News(text));
     }
 
+    /// A listed level file was accepted. A swap or removal in this arena that
+    /// already decided it wins: the copy is kept out of
+    /// [`Session::level_files`], and the front end skips it
+    /// ([`level_files::LevelFiles::decided`]).
+    fn note_entry_file(&mut self, name: &str, data: &[u8]) {
+        if !self.level_files.entry_file(name, data) {
+            log::info!("{name}: a live swap in this arena already decided it; keeping the swap");
+        }
+    }
+
     /// A listed file arrived. It is used only if its CRC is the one the zone
     /// listed, as the map is: a damaged copy is asked for once more, and a second
     /// one leaves the file out ([`SessionEvent::FileRejected`]). The visit goes
@@ -3432,6 +3479,7 @@ impl Session {
             if let Some(r) = self.recorder.as_mut() {
                 r.file(self.last_now_ms, &file.name, &data);
             }
+            self.note_entry_file(&file.name, &data);
             self.events.push_back(SessionEvent::FileReady {
                 name: file.name.clone(),
                 data,
@@ -6922,9 +6970,10 @@ mod tests {
                 pack_settings: true,
                 animated_banners: true,
                 pack_signatures: true,
+                level_file_swap: true,
                 ..Default::default()
             },
-            "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands, pack_list and pack_settings, which the session implements"
+            "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands, pack_list, pack_settings, animated_banners, pack_signatures and level_file_swap, which the session implements"
         );
         assert!(offer.packs.is_empty());
         s.offer_extensions();

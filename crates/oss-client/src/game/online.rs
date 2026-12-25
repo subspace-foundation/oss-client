@@ -184,7 +184,10 @@ impl fmt::Debug for ServerOptions {
 /// the arena response, were lost the same way, so a layout an arena's owner
 /// picked never reached its HUD (oss-client#374). So until
 /// [`Online::game_started`] these are held, in arrival order, and handed over
-/// first once the game is pumping.
+/// first once the game is pumping. The server's map object toggles and
+/// changes are held the same way, so the first arena's objects get the
+/// server's state. (A live swap of a level file needs no holding: the game
+/// screen starts by wearing the session's level files as they stand.)
 #[derive(Debug, Default)]
 struct HeldForGame {
     started: bool,
@@ -206,6 +209,8 @@ impl HeldForGame {
                 | SessionEvent::ExtData { .. }
                 | SessionEvent::TileLayer(_)
                 | SessionEvent::ShipVisual(_)
+                | SessionEvent::ObjectsToggled(_)
+                | SessionEvent::ObjectsChanged(_)
         );
         if for_the_game && !self.started {
             self.events.push(ev);
