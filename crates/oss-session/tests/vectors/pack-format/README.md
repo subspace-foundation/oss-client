@@ -30,6 +30,10 @@ subspace-extensions#250).
 "Signatures", 0.15.0) is from spec commit `ea12f61`; its archives are the
 `explicit-entry.zip` and `asset-only.zip` fixtures, unchanged.
 
+`hud.json` (the `load_hud` operation: pack-format "HUD slots and panels",
+0.13.0) is from spec commit `31a9d2d`, unchanged at main; `tests/pack_hud.rs`
+runs it.
+
 `archive_file` names in `archive.json` and `signature.json` (`pack-format/<name>.zip`) resolve to
 `fixtures/<name>.zip` here. All of it is synthetic test data made for the spec.
 Refresh by copying the same files again; `tests/pack_vectors.rs` runs every case.

@@ -68,10 +68,12 @@ beside `index.html`) is a working example: pick a pack's zip, then press the eve
 import init, * as game from "./pkg/oss_client.js";
 await init({ module_or_path: new URL("pkg/oss_client_bg.wasm", import.meta.url) });
 globalThis.ossPreviewStats = (json) => console.log(JSON.parse(json)); // optional
+globalThis.ossPreviewLook = (json) => console.log(JSON.parse(json));  // optional
 game.start_preview(zipBytes, "solo");   // a Uint8Array; the scene "solo" is the built-in map
 game.reload_pack(newZipBytes);          // later: swap in a new version
 game.reload_pack_quiet(newZipBytes);    // the same, saying nothing on success
 game.fire("kill.mine", "");             // a preview event for the pack's hooks
+game.set_look('{"banner": "neon"}');    // look values to try
 ```
 
 - **`start_preview(pack, scene)`** starts the sandbox (as `--sandbox` does) and loads the pack the
@@ -93,13 +95,23 @@ game.fire("kill.mine", "");             // a preview event for the pack's hooks
   - `flag_victory` (`arg` `"<freq> <points>"`);
   - `arena` (`arg` the text of an arena message).
 
-The preview keeps nothing between visits. Packs' saved data, window places and look overrides are
-kept in memory for the visit, as in a private window, because the page has no storage bridge
-(`globalThis.ossStorage`, which `play.mjs` defines for the game's own page). A page that wants
-them kept defines that bridge before it starts the game.
-
   The rival and the other player aren't in the arena: they carry only a pid, a name, a ship and a
   freq, and `oss.visible_players()` doesn't list them. An unknown kind throws.
+- **`set_look(json)`** tries look values on the previewed packs without rebuilding them. `json` is
+  an object of setting keys (a pack's `[[setting]]` keys) to values in the same text form as an
+  arena's `look.<key>` settings: `{"team_colors": "#F5D04A;#4AA8F5", "banner": "neon"}`. A number
+  is taken as written, `true` and `false` as `1` and `0`, and `null` leaves the key out. Each call
+  replaces the values tried before, and `{}` goes back to the defaults. The packs take them as
+  they take the zone's `look.` keys: `on_look(changed)` hears the keys that changed,
+  `oss.look()` returns the resolved values, a variant setting switches `oss.variant_path`, and a
+  reloaded pack keeps them. They arrive as a zone's pack settings do, so each call also runs the
+  packs' `on_settings`, and `oss.settings()` holds the `look.<key>` entries tried (after `{}`, it
+  is an empty table). A key that is not one of a pack's settings, or a value that is not valid
+  for it (a string with a lone surrogate escape included), is dropped as a bad zone value is: the
+  setting keeps its default. Text that is not a JSON object throws. Builds before it don't have it: `typeof game.set_look === "function"`.
+- **`globalThis.ossPreviewLook(json)`**, if the page defines it, gets the result of each
+  `set_look` once the game's next frame has run: a JSON array, one object per previewed pack, of
+  `pack_id` and `dropped` (the keys it dropped, `[]` when none).
 - **`globalThis.ossPreviewStats(json)`**, if the page defines it, gets a JSON array about once a
   second, one object per pack:
   - `pack_id`;
@@ -111,6 +123,11 @@ them kept defines that bridge before it starts the game.
   - `music` (the times it started or stopped music in that second);
   - `last_sound` (the pack path of the last sound it started, such as `"sounds/chime.wav"`, kept
     across seconds and reloads, or `null`). Builds before them don't send these two.
+
+The preview keeps nothing between visits. Packs' saved data, window places and look overrides are
+kept in memory for the visit, as in a private window, because the page has no storage bridge
+(`globalThis.ossStorage`, which `play.mjs` defines for the game's own page). A page that wants
+them kept defines that bridge before it starts the game.
 
 A pack that fails its checks or its script is reported in the game's packs console, not to the
 page: `start_preview` and `reload_pack` return before the game looks at it. The preview needs the

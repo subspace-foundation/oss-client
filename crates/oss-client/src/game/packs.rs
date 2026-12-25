@@ -373,6 +373,9 @@ pub(super) struct Packs {
     /// Textures of a reloaded pack's old images, freed at the next render.
     stale: Vec<TextureId>,
     console: Console,
+    /// Packs with no script whose manifest asks for HUD slots or panels:
+    /// they are on the HUD slot board until they stop.
+    hud_only: BTreeSet<String>,
     /// Pack ids the player muted, so a pack started later is muted from its
     /// first call (`on_load` included).
     muted: BTreeSet<String>,
@@ -504,6 +507,7 @@ impl Default for Packs {
             images: HashMap::new(),
             stale: Vec::new(),
             console: Console::default(),
+            hud_only: BTreeSet::new(),
             muted: BTreeSet::new(),
             silenced: Vec::new(),
             tick_due: 0.0,
@@ -584,7 +588,19 @@ impl Packs {
         letter_key: bool,
     ) -> Vec<Request> {
         let name = pack.manifest.name.clone();
+        self.hud_problems(pack);
         let Some(entry) = &pack.entry else {
+            // A pack of art and a manifest still makes its HUD requests.
+            let id = &pack.manifest.pack_id;
+            if pack.manifest.hud.is_empty() {
+                if self.hud_only.remove(id) {
+                    self.board.leave(id);
+                }
+            } else {
+                self.board.join(id, pack_idx, self.rank(id));
+                self.board.apply(id, &pack.manifest.hud.requests());
+                self.hud_only.insert(id.clone());
+            }
             return Vec::new();
         };
         let Some(source) = pack.files.get(entry) else {
@@ -631,6 +647,9 @@ impl Packs {
             windows: self.read_places(&pack.manifest.pack_id),
             ..Default::default()
         });
+        // The manifest's requests are made as it joins, before its script.
+        self.hud_only.remove(&pack.manifest.pack_id);
+        api.set_hud_requests(pack.manifest.hud.requests());
         api.join_hud(
             &self.board,
             &pack.manifest.pack_id,
@@ -708,6 +727,9 @@ impl Packs {
     pub fn stop(&mut self, pack_id: &str) -> Vec<Request> {
         let now = self.now();
         let mut out = Vec::new();
+        if self.hud_only.remove(pack_id) {
+            self.board.leave(pack_id);
+        }
         if let Some(i) = self.list.iter().position(|p| p.pack_id == pack_id) {
             let mut p = self.list.remove(i);
             // Said by the menu instead: this stop is the player's.
@@ -1019,6 +1041,9 @@ impl Packs {
     fn reload_with(&mut self, pack: &Pack, quiet: bool) -> Vec<Request> {
         let now = self.now();
         let mut out = Vec::new();
+        if self.has(&pack.manifest.pack_id) {
+            self.hud_problems(pack);
+        }
         let Some(p) = self
             .list
             .iter_mut()
@@ -1046,6 +1071,7 @@ impl Packs {
             p.api
                 .join_hud(&self.board, &p.pack_id, p.api.pack_idx(), rank);
         }
+        p.api.set_hud_requests(pack.manifest.hud.requests());
         match p.script.try_reload(source, Some(pack.files.clone()), now) {
             Ok(o) => {
                 self.board.settle();
@@ -1126,6 +1152,18 @@ impl Packs {
     /// (`--pack-watch`: the pack's author is at work).
     pub fn show_prints(&mut self, on: bool) {
         self.console.show_prints = on;
+    }
+
+    /// The manifest's `[[hud_slot]]` and `[[hud_panel]]` entries that were
+    /// skipped, for the log and the console, where the pack's author looks:
+    /// the pack runs without them.
+    fn hud_problems(&mut self, pack: &Pack) {
+        let now = self.now();
+        let id = &pack.manifest.pack_id;
+        for p in &pack.manifest.hud.problems {
+            log::warn!("[{id}] {}", p.message);
+            self.console.print(id, &p.message, now);
+        }
     }
 
     /// An error about a pack that is not a script's own (its files could not
@@ -1266,6 +1304,9 @@ impl Packs {
         self.required = required;
         for p in &self.list {
             self.board.set_rank(&p.pack_id, self.rank(&p.pack_id));
+        }
+        for id in &self.hud_only {
+            self.board.set_rank(id, self.rank(id));
         }
     }
 
@@ -1812,6 +1853,9 @@ impl Packs {
         self.flush_saved();
         for p in &self.list {
             self.board.leave(&p.pack_id);
+        }
+        for id in std::mem::take(&mut self.hud_only) {
+            self.board.leave(&id);
         }
         self.list.clear();
         out
@@ -7673,5 +7717,184 @@ end",
             .unwrap();
         assert!(packs.read_store("test.script").is_empty());
         assert_eq!(packs.read_places("test.script"), Default::default());
+    }
+
+    /// The pack `id` with `hud`, TOML of `[[hud_slot]]` and `[[hud_panel]]`,
+    /// as its manifest's HUD entries, and `source` as its script, or no
+    /// script for `None`.
+    fn hud_pack(id: &str, hud: &str, source: Option<&str>) -> Pack {
+        let mut pack = named_pack(id, source.unwrap_or(""));
+        pack.manifest.api_version = 2;
+        let text = format!(
+            "pack_id = \"{id}\"\nversion = \"1.0.0\"\napi_version = 2\nname = \"{id}\"\ndescription = \"A HUD.\"\n{hud}"
+        );
+        pack.manifest.hud = oss_session::pack::validate_manifest(&text, 2, u8::MAX)
+            .expect("a valid manifest")
+            .hud;
+        if source.is_none() {
+            pack.entry = None;
+            pack.files.clear();
+        }
+        pack
+    }
+
+    /// The classic HUD on a 640 x 480 screen, with the radar at the bottom
+    /// right.
+    fn classic() -> oss_sandbox::hud_slots::Classic {
+        use oss_sandbox::hud_slots::{Classic, Rect, Slot};
+        let mut c = Classic {
+            screen: (640, 480),
+            ..Classic::default()
+        };
+        c.rects[Slot::Radar as usize] = Rect::new(526, 366, 114, 114);
+        c
+    }
+
+    const RADAR_TOP_LEFT: &str =
+        "[[hud_slot]]\nname = \"radar\"\nplace = { anchor = \"tl\", dx = 4, dy = 40 }\n";
+
+    /// A pack of art and a manifest (#606): its `[[hud_slot]]` moves the
+    /// radar and its `[[hud_panel]]` adds a boxed panel, with no script at
+    /// all; when it stops they go.
+    #[test]
+    fn a_pack_with_no_script_moves_the_radar_and_adds_a_panel() {
+        use oss_sandbox::hud_slots::{Seen, State};
+        let mut packs = Packs::default();
+        packs.hud_board().set_view(classic(), &State::default());
+        let hud = format!(
+            "{RADAR_TOP_LEFT}[[hud_panel]]\nname = \"score\"\nw = 160\nh = 24\nplace = {{ anchor = \"tc\", dy = 32 }}\nframe = \"box\"\n"
+        );
+        packs.start(&hud_pack("test.art", &hud, None), 1, reserved());
+        assert!(!packs.is_running("test.art"), "no script runs");
+        let board = packs.hud_board();
+        let radar = board.slot("test.art", "radar").unwrap();
+        assert_eq!((radar.rect.x, radar.rect.y), (4, 40));
+        assert_eq!(radar.by, Seen::You);
+        let score = board.slot("test.art", "test.art:score").unwrap();
+        assert!(score.shown);
+        assert_eq!(score.boxed, Some(true));
+        assert_eq!((score.rect.w, score.rect.h, score.rect.y), (160, 24, 32));
+
+        packs.stop("test.art");
+        let radar = packs.hud_board().slot("test.other", "radar").unwrap();
+        assert_eq!((radar.rect.x, radar.by), (526, Seen::Classic), "back home");
+        assert!(
+            packs.hud_board().state().panels.is_empty(),
+            "the panel went"
+        );
+    }
+
+    /// The manifest's requests are made before `on_load`: the script finds
+    /// the radar its own, and can change and release what the manifest
+    /// asked for.
+    #[test]
+    fn a_script_finds_the_manifest_requests_in_on_load() {
+        use oss_sandbox::hud_slots::{Seen, State};
+        // What `on_load` finds: the radar's request (`hud_release` says
+        // whether there was one) and the items' slot already the pack's.
+        const SCRIPT: &str = "heard = ''\n\
+            function on_load()\n\
+              local items = oss.hud_take('items', { row = true, place = { anchor = 'br' } })\n\
+              heard = tostring(oss.hud_release('radar')) .. ' ' .. tostring(items)\n\
+            end\n\
+            function on_draw_hud(ui) ui.text(0, 0, heard) end";
+        let hud = format!("{RADAR_TOP_LEFT}[[hud_slot]]\nname = \"items\"\n");
+        let mut packs = Packs::default();
+        packs.hud_board().set_view(classic(), &State::default());
+        packs.start(&hud_pack("test.both", &hud, Some(SCRIPT)), 1, reserved());
+        assert!(packs.is_running("test.both"));
+        packs.draw_hooks(Layer::Hud, SCREEN);
+        match packs.list[0].hud.first() {
+            Some(DrawOp::Text { text, .. }) => {
+                assert_eq!(text, "true true", "the radar's request was there")
+            }
+            other => panic!("{other:?}"),
+        }
+        let board = packs.hud_board();
+        assert_eq!(
+            board.slot("test.both", "radar").unwrap().by,
+            Seen::Classic,
+            "released in on_load: so it was there"
+        );
+        let state = board.state();
+        let items = state
+            .claims
+            .iter()
+            .find(|c| c.pack == "test.both" && c.slot == oss_sandbox::hud_slots::Slot::Items)
+            .expect("the items request");
+        assert!(items.how.row, "changed by on_load");
+        assert_eq!(
+            items.how.place.map(|p| p.anchor),
+            Some(oss_sandbox::hud_slots::Anchor::BR)
+        );
+    }
+
+    /// A reload starts the new version as the pack starts: with its
+    /// manifest's requests made, the new manifest's.
+    #[test]
+    fn a_reload_makes_the_new_manifest_requests() {
+        use oss_sandbox::hud_slots::{Seen, State};
+        let mut packs = Packs::default();
+        packs.hud_board().set_view(classic(), &State::default());
+        let src = Some("function on_load() end");
+        packs.start(&hud_pack("test.re", RADAR_TOP_LEFT, src), 1, reserved());
+        assert_eq!(
+            packs.hud_board().slot("test.re", "radar").unwrap().by,
+            Seen::You
+        );
+        packs.reload(&hud_pack("test.re", RADAR_TOP_LEFT, src));
+        assert_eq!(
+            packs.hud_board().slot("test.re", "radar").unwrap().by,
+            Seen::You,
+            "kept across the reload"
+        );
+        let chat = "[[hud_slot]]\nname = \"chat\"\ndraw = \"hidden\"\n";
+        packs.reload(&hud_pack("test.re", chat, src));
+        let board = packs.hud_board();
+        assert_eq!(board.slot("test.re", "radar").unwrap().by, Seen::Classic);
+        assert!(!board.slot("test.re", "chat").unwrap().shown, "the new one");
+    }
+
+    /// A bad entry is skipped and said in the console; the others apply.
+    #[test]
+    fn a_bad_hud_entry_is_skipped_and_said() {
+        use oss_sandbox::hud_slots::{Seen, State};
+        let hud = format!("[[hud_slot]]\nname = \"minimap\"\n{RADAR_TOP_LEFT}");
+        let mut packs = Packs::default();
+        packs.hud_board().set_view(classic(), &State::default());
+        packs.start(&hud_pack("test.bad", &hud, None), 1, reserved());
+        assert_eq!(
+            packs.hud_board().slot("test.bad", "radar").unwrap().by,
+            Seen::You
+        );
+        let lines: Vec<String> = packs.console_lines().into_iter().map(|l| l.text).collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("hud_slot 1 name \"minimap\" is not a HUD slot.")),
+            "{lines:?}"
+        );
+    }
+
+    /// A pack with no script ranks as the zone says, as a running one does.
+    #[test]
+    fn a_pack_with_no_script_ranks_as_the_zone_says() {
+        use oss_sandbox::hud_slots::{Seen, State};
+        let mut packs = Packs::default();
+        packs.hud_board().set_view(classic(), &State::default());
+        packs.start(&hud_pack("test.first", RADAR_TOP_LEFT, None), 1, reserved());
+        let br = "[[hud_slot]]\nname = \"radar\"\nplace = { anchor = \"br\" }\n";
+        packs.start(&hud_pack("test.zone", br, None), 2, reserved());
+        assert_eq!(
+            packs.hud_board().slot("test.zone", "radar").unwrap().by,
+            Seen::Pack
+        );
+        packs.set_required(BTreeSet::from(["test.zone".to_string()]));
+        assert_eq!(
+            packs.hud_board().slot("test.zone", "radar").unwrap().by,
+            Seen::You
+        );
+        packs.unload_all();
+        assert!(packs.hud_board().state().claims.is_empty(), "all gone");
     }
 }

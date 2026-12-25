@@ -12,7 +12,8 @@ what `oss-pack pack <folder>` writes, which a zone copies into its `packs/` fold
   behaviour, ship, team, priority and skill, and players the zone lets manage bots can add one
   (ship, behaviour, team, priority, skill, name, and a route or region), change a bot's team,
   priority and skill, set team match sizes, or remove them. Needs a zone running the `bots`
-  module for bots 0.2.0; skills need bots 0.3.0, and senses bots 0.4.0.
+  module for bots 0.2.0; skills need bots 0.3.0, senses bots 0.4.0, and the zone's fill bots
+  bots 0.5.0.
 
 ## voice-menu (`foundation.voice-menu`)
 
@@ -68,7 +69,7 @@ folder of `<code>.mp3` or `<code>.wav` takes the same way.
 
 ## bots (`foundation.bots`)
 
-A window for the arena's bots (spec page `bots`, 0.4.0): B opens it when the chat line is empty
+A window for the arena's bots (spec page `bots`, 0.5.0): B opens it when the chat line is empty
 (F7 or F6 for a pack the zone requires, which may not have a letter), and B closes it. Esc
 closes it too while the window holds the keys; after four idle seconds they go back to the chat
 line, Esc is the client's menu again, and the window's close button names B instead.
@@ -88,9 +89,19 @@ foot line, each one a button too:
 
 A team size (the page's match size) limits how many of a team's bots join its pilots: they fill
 the places its pilots leave, highest priority first, and the rest step aside and wait out of the
-arena. The zone adds no bots for a size. The window cannot count a team's pilots, so it says how
-the team's bots compare with its size ("Team 1, size 1: 2 bots, at most 1 plays", "as many as its
-size", "fewer than its size"), when the zone takes a size and in the list for every team size.
+arena. In an arena that fills teams (bots 0.5.0, the arena's `Bots:FillTeams`) the zone also adds
+bots of its own, fill bots, for places still empty, and takes them away as pilots come; otherwise
+the size only caps the team. The window cannot count a team's pilots, so it says how the bots
+players added compare with its size ("Team 1, size 1: 2 bots, at most 1 plays", "as many as its
+size", "fewer than its size", or where the zone fills teams "1 bot, the zone fills the rest"),
+when the zone takes a size and in the list for every team size.
+
+The zone's fill bots (2.5.0) are listed last, in blue, with `zone` for their priority, and a line
+under the list says what that means. Only the zone changes them: they have no Set or Remove
+buttons, the list's arrows pass them by, and X (Remove all), offered only while there are bots
+players added, leaves them. The count under the list is of the bots players added, against the
+arena's limit, which leaves fill bots out ("3 of 8 bots, 2 of the zone's"); since fill bots give
+way, A is never held back for them.
 
 Every form also works from the arrows (2.3.0, with a client that has lua-client-api 0.17.0's
 editing capture): Up/Down move the `>` marker between fields, Left/Right step a choice (ship,
@@ -143,9 +154,9 @@ click on any key takes them again.
 Offer it in a zone that loads the `bots` module:
 
 ```
-cp packs/bots.zip <zone>/packs/foundation.bots-2.4.2.zip
+cp packs/bots.zip <zone>/packs/foundation.bots-2.5.0.zip
 ```
 
-and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.4.2`. The `[Bots]`
+and in `conf/global.conf`, under `[Packs]`: `Optional = foundation.bots 2.5.0`. The `[Bots]`
 section there sets the bot program, the caps and the burst limit.
 `scripts/bots-e2e.sh` runs it end to end against a local oss-server with real bots.

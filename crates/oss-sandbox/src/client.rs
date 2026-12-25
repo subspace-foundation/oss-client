@@ -752,6 +752,9 @@ struct Inner {
     /// What the new version's main chunk asked for, set aside while the old
     /// version's unload hook runs.
     slots_new: Option<crate::hud_slots::Saved>,
+    /// The requests the pack's manifest makes before its script runs
+    /// ([`ClientApi::set_hud_requests`]).
+    hud_requests: crate::hud_slots::Requests,
     bound_keys: BTreeSet<String>,
     sends: (u64, u32),
     sounds: (u64, u32),
@@ -867,7 +870,17 @@ impl ClientApi {
         rank: crate::hud_slots::Rank,
     ) {
         board.join(pack_id, order, rank);
-        self.0.borrow_mut().slots = Some((board.clone(), pack_id.to_string()));
+        let mut i = self.0.borrow_mut();
+        board.apply(pack_id, &i.hud_requests);
+        i.slots = Some((board.clone(), pack_id.to_string()));
+    }
+
+    /// The requests the pack's manifest makes (its `[[hud_slot]]` and
+    /// `[[hud_panel]]`): made on the board when the pack joins it
+    /// ([`ClientApi::join_hud`]), and again when its script reloads, before
+    /// the new version's main chunk, so its scripts find them there.
+    pub fn set_hud_requests(&self, requests: crate::hud_slots::Requests) {
+        self.0.borrow_mut().hud_requests = requests;
     }
 
     /// Replaces the game state the pack sees.
@@ -2334,7 +2347,13 @@ impl Api for ClientApi {
     // ones replace whatever that hook left.
     fn reloading(&self) {
         let mut i = self.0.borrow_mut();
-        let saved = i.slots.as_ref().map(|(board, pack)| board.forget(pack));
+        let saved = i.slots.as_ref().map(|(board, pack)| {
+            let saved = board.forget(pack);
+            // The new version starts as the pack does: with its manifest's
+            // requests made.
+            board.apply(pack, &i.hud_requests);
+            saved
+        });
         i.slots_saved = saved;
     }
 
