@@ -3031,7 +3031,8 @@ impl Sandbox {
                     // holds back this zone's scripts, and its HUD style is
                     // the one picked for it.
                     let zone = self.zone_address().map(String::from);
-                    self.pack_list.new_zone(zone.as_deref());
+                    let styles = self.pack_list.new_zone(zone.as_deref());
+                    self.apply_switches(styles);
                     self.pack_list.listed(&packs);
                     self.pack_batch.since.get_or_insert(self.clock);
                     // A list saved from the last visit, for packs that start.

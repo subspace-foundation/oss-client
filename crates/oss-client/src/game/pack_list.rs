@@ -357,9 +357,12 @@ pub struct PackList {
 
 impl PackList {
     /// Reads the saved choices from `path` and saves there from now on.
-    pub fn use_prefs(&mut self, path: Option<PathBuf>) {
+    /// Returns the HUD styles to stop or start under the saved picks: a
+    /// `--pack` style that arrived before them waits for its pick.
+    pub fn use_prefs(&mut self, path: Option<PathBuf>) -> Vec<Choice> {
         self.prefs = path.as_deref().map(Prefs::load).unwrap_or_default();
         self.prefs_path = path;
+        self.settle_styles()
     }
 
     fn save(&self) {
@@ -527,37 +530,46 @@ impl PackList {
             None => self.prefs.styles.remove(&zone),
         };
         self.save();
-        if let Some(row) = old.and_then(|id| self.row_mut(&id))
-            && row.hud_style
-        {
-            let running = matches!(row.state, State::On | State::Stopped(_));
-            if !matches!(row.state, State::Fetching | State::Failed(_)) {
-                row.state = State::Style;
-            }
-            if running {
-                out.push(Choice::TurnOff {
-                    pack_id: row.pack_id.clone(),
-                });
-            }
-        }
-        let (hidden, zone_scripts) = (self.cosmetics_hidden, self.zone_scripts);
-        if let Some(row) = pick.and_then(|id| self.row_mut(&id))
-            && row.hud_style
-            && row.state == State::Style
-        {
-            row.state = if row.cosmetic && hidden {
-                State::Held
-            } else if !Self::scripts_allowed(zone_scripts, row) {
-                State::ScriptsHeld
-            } else {
-                out.push(Choice::TurnOn {
-                    pack_id: row.pack_id.clone(),
-                    pack_idx: row.pack_idx,
-                });
-                State::On
-            };
-        }
+        out.extend(self.settle_styles());
         out
+    }
+
+    /// Puts every HUD style that is here in step with this zone's pick: a
+    /// style running that isn't the pick stops, and the pick starts unless
+    /// a setting holds it back. Returns the packs to stop, then those to
+    /// start.
+    fn settle_styles(&mut self) -> Vec<Choice> {
+        let pick = self.picked_style().map(String::from);
+        let (hidden, zone_scripts) = (self.cosmetics_hidden, self.zone_scripts);
+        let (mut stop, mut start) = (Vec::new(), Vec::new());
+        for row in &mut self.rows {
+            if !row.hud_style || matches!(row.state, State::Fetching | State::Failed(_)) {
+                continue;
+            }
+            let picked = pick.as_deref() == Some(row.pack_id.as_str());
+            if !picked {
+                if matches!(row.state, State::On | State::Stopped(_)) {
+                    stop.push(Choice::TurnOff {
+                        pack_id: row.pack_id.clone(),
+                    });
+                }
+                row.state = State::Style;
+            } else if row.state == State::Style {
+                row.state = if row.cosmetic && hidden {
+                    State::Held
+                } else if !Self::scripts_allowed(zone_scripts, row) {
+                    State::ScriptsHeld
+                } else {
+                    start.push(Choice::TurnOn {
+                        pack_id: row.pack_id.clone(),
+                        pack_idx: row.pack_idx,
+                    });
+                    State::On
+                };
+            }
+        }
+        stop.extend(start);
+        stop
     }
 
     /// "Zone scripts" changed. Holds back the script of every zone pack
@@ -615,10 +627,12 @@ impl PackList {
 
     /// A new connection to a zone, at `address` (`None` offline): its
     /// scripts may be held back afresh, and the player is told again. Its
-    /// HUD style is the one picked for it.
-    pub fn new_zone(&mut self, address: Option<&str>) {
+    /// HUD style is the one picked for it: returns the styles already here
+    /// (`--pack` ones) to stop or start under that pick.
+    pub fn new_zone(&mut self, address: Option<&str>) -> Vec<Choice> {
         self.scripts_noticed = false;
         self.zone = address.unwrap_or("offline").to_string();
+        self.settle_styles()
     }
 
     /// The line to show the player, once per zone, when "Zone scripts" holds
@@ -654,11 +668,13 @@ impl PackList {
 
     /// The pack that lights the zone (spec page `lighting`): of the packs
     /// loaded and enabled, the first in the zone's order with a `[lighting]`
-    /// table. A pack whose script stopped is still loaded and enabled.
+    /// table. A pack whose script stopped is still loaded and enabled. A HUD
+    /// style never lights it: a style reaches the player's HUD only.
     pub fn lighting_pack<'a>(&self, packs: &'a [Pack]) -> Option<&'a Pack> {
         self.rows
             .iter()
             .filter(|r| matches!(r.state, State::On | State::Stopped(_) | State::ScriptsHeld))
+            .filter(|r| !r.hud_style)
             .filter_map(|r| {
                 let pack = packs
                     .iter()
@@ -1306,6 +1322,60 @@ mod tests {
         assert!(out.is_empty(), "nothing runs: {out:?}");
         assert_eq!(list.rows[0].state, State::ScriptsHeld);
         assert_eq!(list.rows[1].state, State::Style);
+    }
+
+    /// #623 review: a `--pack` style that arrived offline follows each
+    /// zone's pick as the zone changes, and the saved picks once they are
+    /// read: it stops where it isn't picked and starts where it is.
+    #[test]
+    fn a_local_style_follows_the_pick_as_the_zone_changes() {
+        let mut list = PackList::default();
+        assert!(!list.local(&style("example.mine"), 9), "no pick yet");
+        // The saved picks, read after it arrived: offline's is this style.
+        let path = std::env::temp_dir().join(format!("oss-styles-{}.txt", std::process::id()));
+        std::fs::write(&path, "style = offline example.mine\n").unwrap();
+        let on = Choice::TurnOn {
+            pack_id: "example.mine".into(),
+            pack_idx: 9,
+        };
+        let off = Choice::TurnOff {
+            pack_id: "example.mine".into(),
+        };
+        assert_eq!(
+            list.use_prefs(Some(path.clone())),
+            std::slice::from_ref(&on)
+        );
+        assert_eq!(list.rows[0].state, State::On);
+        // A zone where it isn't picked stops it; one where it is starts it.
+        assert_eq!(list.new_zone(Some("a.example:5000")), [off]);
+        assert_eq!(list.rows[0].state, State::Style);
+        list.pick_style(Some("example.mine".into()));
+        list.new_zone(Some("b.example:5000"));
+        assert_eq!(list.new_zone(Some("a.example:5000")), [on]);
+        assert!(
+            list.new_zone(Some("a.example:5000")).is_empty(),
+            "no change"
+        );
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// #623 review: a picked style with `[lighting]` never lights the zone.
+    #[test]
+    fn a_style_never_lights_the_zone() {
+        let mut list = PackList::default();
+        let mut lit_style = lit("example.big-hud");
+        lit_style.manifest.hud_style = true;
+        let packs = [lit_style, lit("example.zone")];
+        list.local(&packs[0], 1);
+        list.pick_style(Some("example.big-hud".into()));
+        assert_eq!(list.rows[0].state, State::On);
+        assert!(list.lighting_pack(&packs).is_none());
+        list.local(&packs[1], 5);
+        assert_eq!(
+            list.lighting_pack(&packs)
+                .map(|p| p.manifest.pack_id.as_str()),
+            Some("example.zone")
+        );
     }
 
     /// #522: `packs.txt` keeps a `style = <zone> <pack id>` line for each

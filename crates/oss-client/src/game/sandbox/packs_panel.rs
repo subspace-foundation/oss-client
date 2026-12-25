@@ -38,7 +38,9 @@ impl Sandbox {
                 .set_data_store(crate::web::storage::pack_data());
         }
         self.pack_host.set_data_root(data);
-        self.pack_list.use_prefs(path);
+        // A `--pack` HUD style here before the saved picks follows them.
+        let choices = self.pack_list.use_prefs(path);
+        self.apply_switches(choices);
     }
 
     /// The player's client-only effects, from the settings. Turning "Show
@@ -103,7 +105,7 @@ impl Sandbox {
 
     /// Stops and starts the packs a settings change asks for. Returns whether
     /// it asked for any.
-    fn apply_switches(&mut self, choices: Vec<Choice>) -> bool {
+    pub(super) fn apply_switches(&mut self, choices: Vec<Choice>) -> bool {
         let changed = !choices.is_empty();
         for choice in choices {
             match choice {

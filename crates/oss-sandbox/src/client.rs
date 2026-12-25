@@ -712,8 +712,8 @@ pub struct ClientState {
     pub bindings: crate::actions::Bindings,
     /// The pack runs as the player's HUD style (lua-client-api "HUD
     /// styles"): the HUD part of the API only. The functions in
-    /// [`HUD_STYLE_NIL`] and the widgets are `nil`, and `on_draw_world`,
-    /// `on_draw_under`, `on_ext` and `on_ui_event` are never called.
+    /// [`HUD_STYLE_NIL`] and the widgets are `nil`, `oss.burst` draws on
+    /// the HUD only, and only the hooks in [`HUD_STYLE_HOOKS`] are called.
     pub hud_style: bool,
 }
 
@@ -735,9 +735,20 @@ pub const HUD_STYLE_NIL: [&str; 10] = [
     "action_key",
 ];
 
-/// The hooks a HUD style never gets.
-#[cfg(feature = "lua")]
-const HUD_STYLE_HOOKS: [&str; 4] = ["on_draw_world", "on_draw_under", "on_ext", "on_ui_event"];
+/// The only hooks a HUD style gets (lua-client-api "HUD styles"). Every
+/// other one, such as `on_chat`, `on_kill`, `on_ext` or `on_ui_event`, is
+/// never called, whatever the style defines.
+pub const HUD_STYLE_HOOKS: [&str; 9] = [
+    "on_load",
+    "on_unload",
+    "on_arena_enter",
+    "on_arena_leave",
+    "on_tick",
+    "on_draw_hud",
+    "on_hud_slot",
+    "on_look",
+    "on_settings",
+];
 
 impl ClientState {
     /// Whether the pack has API 2's graphics.
@@ -1923,6 +1934,11 @@ impl Api for ClientApi {
                     let Some(b) = burst(&spec, &i.state.images)? else {
                         return Ok(false);
                     };
+                    // A HUD style draws on the HUD only: no world or under
+                    // burst, which would draw over the arena.
+                    if i.state.hud_style && b.layer != Layer::Hud {
+                        return Ok(false);
+                    }
                     let second = h.now_ms() / 1000;
                     if i.bursts.0 != second {
                         i.bursts = (second, 0);
@@ -3816,10 +3832,10 @@ impl Script<ClientApi> {
         self.state.as_ref().map(|s| Host(s.shared.clone()))
     }
 
-    /// Whether the script gets `hook`: a HUD style never gets the hooks in
-    /// [`HUD_STYLE_HOOKS`], whatever it defines.
+    /// Whether the script gets `hook`: a HUD style gets only the hooks in
+    /// [`HUD_STYLE_HOOKS`], whatever else it defines.
     fn gets(&self, hook: &str) -> bool {
-        !(self.api().0.borrow().state.hud_style && HUD_STYLE_HOOKS.contains(&hook))
+        !self.api().0.borrow().state.hud_style || HUD_STYLE_HOOKS.contains(&hook)
     }
 
     /// Whether the script takes `on_ui_event`: it defines it, and isn't a
@@ -4244,7 +4260,7 @@ impl Script<ClientApi> {
             GameEvent::Goal { .. } => "on_goal",
             GameEvent::FlagVictory { .. } => "on_flag_victory",
         };
-        self.call_with(hook, now_ms, move |lua| {
+        self.hook_with(hook, now_ms, move |lua| {
             let t = lua.create_table()?;
             match ev {
                 GameEvent::Kill {
@@ -4352,12 +4368,18 @@ impl Script<ClientApi> {
         } else {
             vec![Value::Bool(false), Value::str(status)]
         };
+        if !self.gets("on_configured") {
+            return Outcome::values(Vec::new());
+        }
         self.call("on_configured", &args, now_ms)
     }
 
     /// Calls `on_commands()`: what `oss.commands()` returns has changed.
     /// The host changes the state first.
     pub fn commands_changed(&mut self, now_ms: u64) -> Outcome {
+        if !self.gets("on_commands") {
+            return Outcome::values(Vec::new());
+        }
         self.call("on_commands", &[], now_ms)
     }
 

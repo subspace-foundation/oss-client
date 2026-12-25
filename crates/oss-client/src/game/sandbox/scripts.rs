@@ -177,6 +177,23 @@ impl Sandbox {
             Some(old) => *old = pack.clone(),
             None => self.packs.push(pack.clone()),
         }
+        // A pack that becomes, or stops being, a HUD style isn't reloaded:
+        // it starts afresh with the API it now gets, or waits for the
+        // player's pick (lua-client-api "HUD styles").
+        let was_style = self
+            .pack_list
+            .rows
+            .iter()
+            .find(|r| r.pack_id == id)
+            .map(|r| r.hud_style);
+        if was_style.is_some_and(|was| was != pack.manifest.hud_style) {
+            let out = self.pack_host.stop(&id);
+            self.pack_requests(out);
+            if self.pack_list.local(&pack, LOCAL_PACK_IDX) {
+                self.start_pack(&pack, LOCAL_PACK_IDX);
+            }
+            return;
+        }
         if self.pack_list.is_off(&id) {
             // Turned off in the Packs menu: the new files wait until it is on.
             return;
@@ -1945,6 +1962,40 @@ mod preview_tests {
 end
 function on_load() say('load', {}) end
 function on_look(changed) say('look', changed) end";
+
+    /// #623 review: a watched `--pack` that becomes a HUD style isn't
+    /// reloaded with the whole API: it stops until the player picks it.
+    /// When it stops being a style it starts again as a plain pack.
+    #[test]
+    fn a_watched_pack_that_becomes_a_style_waits_for_the_pick() {
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let plain = look_pack();
+        // Loaded with `--pack` first, as the watch does, then watched.
+        s.pack_list.local(&plain, super::super::LOCAL_PACK_IDX);
+        s.swap_in_pack(plain.clone(), true);
+        assert!(s.pack_host.is_running("test.look"));
+        let mut styled = plain.clone();
+        styled.manifest.hud_style = true;
+        s.swap_in_pack(styled.clone(), true);
+        assert!(
+            !s.pack_host.is_running("test.look"),
+            "reloaded with the whole API"
+        );
+        assert_eq!(
+            s.pack_list.rows[0].state,
+            crate::game::pack_list::State::Style
+        );
+        // Picked, it runs as the style; watched again as a style, it stays one.
+        let choices = s.pack_list.pick_style(Some("test.look".into()));
+        s.apply_switches(choices);
+        assert!(s.pack_host.runs_as_style("test.look"));
+        s.swap_in_pack(styled, true);
+        assert!(s.pack_host.runs_as_style("test.look"));
+        // No longer a style: it runs again as a plain pack.
+        s.swap_in_pack(plain, true);
+        assert!(s.pack_host.is_running("test.look"));
+        assert!(!s.pack_list.rows[0].hud_style);
+    }
 
     fn look_pack() -> oss_session::pack::Pack {
         let dir =

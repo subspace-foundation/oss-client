@@ -1,12 +1,16 @@
 //! HUD styles (lua-client-api 0.18.0, "HUD styles"): a pack the player
 //! picks for the whole HUD runs the HUD part of the API only. Its zone and
-//! key functions and its widgets are `nil`, it never gets `on_draw_world`,
-//! `on_draw_under`, `on_ext` or `on_ui_event`, and its slot requests rank
-//! third, after the player's pins and the zone's required packs.
+//! key functions and its widgets are `nil`, `oss.burst` draws on the HUD
+//! only, it gets only the nine HUD hooks (never `on_draw_world`, `on_chat`,
+//! `on_kill`, `on_ext`, `on_ui_event` and the rest), and its slot requests
+//! rank third, after the player's pins and the zone's required packs.
 
 #![cfg(feature = "lua")]
 
-use oss_sandbox::client::{ClientApi, ClientState, HUD_STYLE_NIL, Screen, UiEvent};
+use oss_sandbox::client::{
+    ChatKind, ClientApi, ClientState, GameEvent, HUD_STYLE_HOOKS, HUD_STYLE_NIL, Player, Screen,
+    UiEvent,
+};
 use oss_sandbox::hud_slots::{Anchor, Board, Classic, Pin, Place, Rank, Rect, Slot, State};
 use oss_sandbox::{Layer, Limits, Script, Value};
 
@@ -27,6 +31,13 @@ function on_draw_world(g) mark('world') end
 function on_draw_under(g) mark('under') end
 function on_ext(payload) mark('ext') end
 function on_ui_event(ev) mark('ui ' .. ev.kind) end
+function on_tick(dt) mark('tick') end
+function on_chat(ev) mark('chat') end
+function on_kill(ev) mark('kill') end
+function on_goal(ev) mark('goal') end
+function on_flag_victory(ev) mark('flag_victory') end
+function on_commands() mark('commands') end
+function burst(layer) return tostring(oss.burst({ layer = layer, x = 1, y = 1 })) end
 function ran_all() return table.concat(ran, ' ') end
 function widgets_all() return table.concat(widgets or {}, ' ') end
 function kind_of(name) return type(oss[name]) end
@@ -110,6 +121,32 @@ fn every_hook(script: &mut Script<ClientApi>) {
     script.ext(b"hi", 0).result.expect("on_ext");
     let click = UiEvent::Click { id: "b".into() };
     script.ui_event(&click, 0).result.expect("on_ui_event");
+    script.tick(0.1, 0).result.expect("on_tick");
+    let someone = Player {
+        pid: Some(7),
+        ..Player::default()
+    };
+    for ev in [
+        GameEvent::Kill {
+            killer: someone.clone(),
+            killed: someone.clone(),
+            bounty: 5,
+            flags: 0,
+        },
+        GameEvent::Chat {
+            kind: ChatKind::Public,
+            from: Some(someone),
+            text: "hello".into(),
+        },
+        GameEvent::Goal {
+            freq: 1,
+            pid: Some(7),
+        },
+        GameEvent::FlagVictory { freq: 1, points: 9 },
+    ] {
+        script.game(&ev, 0).result.expect("a game event");
+    }
+    script.commands_changed(0).result.expect("on_commands");
 }
 
 #[test]
@@ -159,20 +196,49 @@ fn a_style_has_no_zone_key_or_widget_functions() {
 }
 
 #[test]
-fn a_style_never_gets_world_under_ext_or_ui_events() {
+fn a_style_gets_only_the_hud_hooks() {
+    assert_eq!(HUD_STYLE_HOOKS.len(), 9);
+    for hook in [
+        "on_draw_hud",
+        "on_tick",
+        "on_hud_slot",
+        "on_look",
+        "on_settings",
+    ] {
+        assert!(HUD_STYLE_HOOKS.contains(&hook), "{hook}");
+    }
     let b = board();
     let mut style = pack(&b, "test.style", 1, Rank::Style, true);
     every_hook(&mut style);
-    assert_eq!(text(&mut style, "ran_all", &[]), "hud");
+    assert_eq!(text(&mut style, "ran_all", &[]), "hud tick");
     assert!(!style.takes_ui_events());
     // The same script as a plain pack gets them all.
     let mut plain = pack(&b, "test.plain", 2, Rank::Pack, false);
     every_hook(&mut plain);
     assert_eq!(
         text(&mut plain, "ran_all", &[]),
-        "hud world under ext ui click"
+        "hud world under ext ui click tick kill chat goal flag_victory commands"
     );
     assert!(plain.takes_ui_events());
+}
+
+#[test]
+fn a_styles_bursts_stay_on_the_hud() {
+    let b = board();
+    let mut style = pack(&b, "test.style", 1, Rank::Style, true);
+    let mut plain = pack(&b, "test.plain", 2, Rank::Pack, false);
+    for (layer, want) in [("world", "false"), ("under", "false"), ("hud", "true")] {
+        assert_eq!(
+            text(&mut style, "burst", &[Value::str(layer)]),
+            want,
+            "{layer}"
+        );
+        assert_eq!(
+            text(&mut plain, "burst", &[Value::str(layer)]),
+            "true",
+            "{layer}"
+        );
+    }
 }
 
 #[test]
