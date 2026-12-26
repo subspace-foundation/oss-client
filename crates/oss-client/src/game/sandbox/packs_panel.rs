@@ -440,6 +440,10 @@ impl Sandbox {
             if let Some(choice) = choice {
                 self.pack_choice(choice);
             }
+            // What the choice set off for other packs (a personal pack turned
+            // off lets another with its id run).
+            let more = self.pack_list.take_knock_on();
+            self.apply_switches(more);
         }
     }
 

@@ -427,6 +427,9 @@ pub struct PackList {
     in_session: bool,
     /// The `personal_packs` scope this session's zone granted, if any.
     granted: Option<Scope>,
+    /// Changes to other packs that a choice in the list set off, for the
+    /// game to carry out after the choice itself.
+    knock_on: Vec<Choice>,
 }
 
 impl PackList {
@@ -841,6 +844,13 @@ impl PackList {
         }
     }
 
+    /// The changes to other packs that the last choice in the list set off
+    /// (a personal pack turned off lets a later one with its id run), to
+    /// carry out after it.
+    pub fn take_knock_on(&mut self) -> Vec<Choice> {
+        std::mem::take(&mut self.knock_on)
+    }
+
     /// Offline (`in_session` false) or in a session, under the scope its
     /// zone granted (`None`: none, or no `CAPS_ACK` yet). Returns the
     /// personal packs to stop or start.
@@ -868,6 +878,13 @@ impl PackList {
             .rows
             .iter()
             .filter(|r| r.entry.is_some() && !matches!(r.state, State::Failed(_)))
+            // A pack the player turned off isn't in the folder's list for the
+            // rules: it can't keep a later pack with its id off as `duplicate`.
+            .filter(|r| {
+                !r.entry
+                    .as_ref()
+                    .is_some_and(|e| self.prefs.personal_off.contains(e))
+            })
             .map(|r| {
                 (
                     r.entry.clone().unwrap_or_default(),
@@ -1072,11 +1089,22 @@ impl PackList {
         // A personal pack's choice goes by its entry name, and whether it
         // then runs is the zone's grant's to say too.
         if let Some(entry) = row.entry.clone() {
+            let pack_id = row.pack_id.clone();
             if !self.prefs.personal_off.remove(&entry) {
-                self.prefs.personal_off.insert(entry);
+                self.prefs.personal_off.insert(entry.clone());
             }
             self.save();
-            return self.settle_personal().into_iter().next();
+            // This pack's own change is returned; what it sets off for the
+            // others waits in `knock_on` ([`Self::take_knock_on`]).
+            let mut all = self.settle_personal();
+            let own = all.iter().position(|c| match c {
+                Choice::PersonalOn { entry: e } => *e == entry,
+                Choice::TurnOff { pack_id: id } => *id == pack_id,
+                _ => false,
+            });
+            let own = own.map(|i| all.remove(i));
+            self.knock_on.extend(all);
+            return own;
         }
         let choice = if row.state == State::Off {
             self.prefs.off.remove(&row.pack_id);
@@ -2399,6 +2427,18 @@ mod tests {
             personal_row(&list, "b.zip").state,
             State::NotHere(Off::Duplicate)
         );
+
+        // Turning a off lets b.zip run: a pack turned off keeps nothing else off.
+        list.selected = list
+            .rows
+            .iter()
+            .position(|r| r.entry.as_deref() == Some("a"))
+            .unwrap();
+        assert_eq!(list.toggle_selected(), Some(off("example.radar")));
+        assert_eq!(list.take_knock_on(), vec![on("b.zip")]);
+        assert!(list.take_knock_on().is_empty(), "taken once");
+        assert_eq!(personal_row(&list, "a").state, State::Off);
+        assert_eq!(personal_row(&list, "b.zip").state, State::On);
 
         // The zone adds a pack under c's id: c stops for it.
         list.listed(&[listing("example.lights", false, 2)]);
