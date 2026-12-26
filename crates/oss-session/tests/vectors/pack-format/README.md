@@ -40,3 +40,6 @@ runs it.
 `archive_file` names in `archive.json` and `signature.json` (`pack-format/<name>.zip`) resolve to
 `fixtures/<name>.zip` here. All of it is synthetic test data made for the spec.
 Refresh by copying the same files again; `tests/pack_vectors.rs` runs every case.
+
+`personal-packs.json` (the `personal_packs` operation: pack-format "Personal
+packs", 0.13.0) is from spec commit `31a9d2d`, unchanged at `2cdd6ee`.

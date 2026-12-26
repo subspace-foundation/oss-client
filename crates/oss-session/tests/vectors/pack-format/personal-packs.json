@@ -1,0 +1,496 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "pack-format",
+  "spec_version": "0.13.0",
+  "description": "Which personal packs run, offline and in a zone.",
+  "cases": [
+    {
+      "id": "offline-run",
+      "description": "Offline, every personal pack runs, in byte order of names.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": false,
+        "granted": null,
+        "zone_packs": [],
+        "personal": [
+          {
+            "name": "waypoints.zip",
+            "pack_id": "player.waypoints"
+          },
+          {
+            "name": "big-hud",
+            "pack_id": "player.big-hud"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [
+            "big-hud",
+            "waypoints.zip"
+          ],
+          "off": {}
+        }
+      }
+    },
+    {
+      "id": "zone-granted",
+      "description": "In a zone that grants all, every personal pack runs.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": true,
+        "granted": "all",
+        "zone_packs": [],
+        "personal": [
+          {
+            "name": "waypoints.zip",
+            "pack_id": "player.waypoints"
+          },
+          {
+            "name": "big-hud",
+            "pack_id": "player.big-hud"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [
+            "big-hud",
+            "waypoints.zip"
+          ],
+          "off": {}
+        }
+      }
+    },
+    {
+      "id": "zone-not-granted",
+      "description": "In a zone that grants nothing (old zones and zones that leave it off), none run.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": true,
+        "granted": null,
+        "zone_packs": [],
+        "personal": [
+          {
+            "name": "waypoints.zip",
+            "pack_id": "player.waypoints"
+          },
+          {
+            "name": "big-hud",
+            "pack_id": "player.big-hud"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [],
+          "off": {
+            "big-hud": "zone_off",
+            "waypoints.zip": "zone_off"
+          }
+        }
+      },
+      "tags": [
+        "security"
+      ]
+    },
+    {
+      "id": "zone-pack-wins",
+      "description": "A zone pack with the same id wins over the personal pack, whatever the versions.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": true,
+        "granted": "all",
+        "zone_packs": [
+          "player.waypoints",
+          "example.voice-menu"
+        ],
+        "personal": [
+          {
+            "name": "waypoints.zip",
+            "pack_id": "player.waypoints"
+          },
+          {
+            "name": "big-hud",
+            "pack_id": "player.big-hud"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [
+            "big-hud"
+          ],
+          "off": {
+            "waypoints.zip": "zone_pack"
+          }
+        }
+      }
+    },
+    {
+      "id": "duplicate-id",
+      "description": "Two personal packs with one id: the first by byte order of names runs.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": false,
+        "granted": null,
+        "zone_packs": [],
+        "personal": [
+          {
+            "name": "hud-b",
+            "pack_id": "player.hud"
+          },
+          {
+            "name": "hud-a.zip",
+            "pack_id": "player.hud"
+          },
+          {
+            "name": "Z-first",
+            "pack_id": "player.other"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [
+            "Z-first",
+            "hud-a.zip"
+          ],
+          "off": {
+            "hud-b": "duplicate"
+          }
+        }
+      }
+    },
+    {
+      "id": "byte-order-not-case-folded",
+      "description": "Names are ordered by bytes: upper case sorts before lower case.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": false,
+        "granted": null,
+        "zone_packs": [],
+        "personal": [
+          {
+            "name": "b",
+            "pack_id": "player.b"
+          },
+          {
+            "name": "B",
+            "pack_id": "player.c"
+          },
+          {
+            "name": "a",
+            "pack_id": "player.a"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [
+            "B",
+            "a",
+            "b"
+          ],
+          "off": {}
+        }
+      }
+    },
+    {
+      "id": "zone-off-before-clash",
+      "description": "With no grant, zone_off is given even when a zone pack has the same id.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": true,
+        "granted": null,
+        "zone_packs": [
+          "player.waypoints"
+        ],
+        "personal": [
+          {
+            "name": "waypoints.zip",
+            "pack_id": "player.waypoints"
+          },
+          {
+            "name": "big-hud",
+            "pack_id": "player.big-hud"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [],
+          "off": {
+            "big-hud": "zone_off",
+            "waypoints.zip": "zone_off"
+          }
+        }
+      }
+    },
+    {
+      "id": "clash-before-duplicate",
+      "description": "Two personal packs sharing a zone pack's id are both zone_pack, not duplicate.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": true,
+        "granted": "all",
+        "zone_packs": [
+          "player.hud"
+        ],
+        "personal": [
+          {
+            "name": "hud-a",
+            "pack_id": "player.hud"
+          },
+          {
+            "name": "hud-b",
+            "pack_id": "player.hud"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [],
+          "off": {
+            "hud-a": "zone_pack",
+            "hud-b": "zone_pack"
+          }
+        }
+      }
+    },
+    {
+      "id": "none",
+      "description": "No personal packs: nothing runs and nothing is off.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": true,
+        "granted": "all",
+        "zone_packs": [
+          "example.voice-menu"
+        ],
+        "personal": []
+      },
+      "expect": {
+        "ok": {
+          "run": [],
+          "off": {}
+        }
+      }
+    },
+    {
+      "id": "style-scope-runs-only-styles",
+      "description": "The zone grants hud_style: the style runs and the other personal pack is not_style.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": true,
+        "granted": "hud_style",
+        "zone_packs": [],
+        "personal": [
+          {
+            "name": "waypoints.zip",
+            "pack_id": "player.waypoints"
+          },
+          {
+            "name": "big-hud",
+            "pack_id": "player.big-hud",
+            "hud_style": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [
+            "big-hud"
+          ],
+          "off": {
+            "waypoints.zip": "not_style"
+          }
+        }
+      }
+    },
+    {
+      "id": "style-scope-hud-style-false",
+      "description": "hud_style false is the same as absent: not_style.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": true,
+        "granted": "hud_style",
+        "zone_packs": [],
+        "personal": [
+          {
+            "name": "plain-hud",
+            "pack_id": "player.plain-hud",
+            "hud_style": false
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [],
+          "off": {
+            "plain-hud": "not_style"
+          }
+        }
+      }
+    },
+    {
+      "id": "all-scope-runs-styles-too",
+      "description": "The all scope lets styles and other personal packs load alike.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": true,
+        "granted": "all",
+        "zone_packs": [],
+        "personal": [
+          {
+            "name": "waypoints.zip",
+            "pack_id": "player.waypoints"
+          },
+          {
+            "name": "big-hud",
+            "pack_id": "player.big-hud",
+            "hud_style": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [
+            "big-hud",
+            "waypoints.zip"
+          ],
+          "off": {}
+        }
+      }
+    },
+    {
+      "id": "offline-runs-styles-too",
+      "description": "Offline every personal pack loads, styles and others.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": false,
+        "granted": null,
+        "zone_packs": [],
+        "personal": [
+          {
+            "name": "waypoints.zip",
+            "pack_id": "player.waypoints"
+          },
+          {
+            "name": "big-hud",
+            "pack_id": "player.big-hud",
+            "hud_style": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [
+            "big-hud",
+            "waypoints.zip"
+          ],
+          "off": {}
+        }
+      }
+    },
+    {
+      "id": "not-style-before-clash",
+      "description": "Under hud_style, a pack that is not a style is not_style even when the zone offers a pack with its id.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": true,
+        "granted": "hud_style",
+        "zone_packs": [
+          "player.waypoints"
+        ],
+        "personal": [
+          {
+            "name": "waypoints.zip",
+            "pack_id": "player.waypoints"
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [],
+          "off": {
+            "waypoints.zip": "not_style"
+          }
+        }
+      }
+    },
+    {
+      "id": "style-clash-is-zone-pack",
+      "description": "Under hud_style, a style whose id the zone offers is zone_pack.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": true,
+        "granted": "hud_style",
+        "zone_packs": [
+          "player.big-hud"
+        ],
+        "personal": [
+          {
+            "name": "big-hud",
+            "pack_id": "player.big-hud",
+            "hud_style": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [],
+          "off": {
+            "big-hud": "zone_pack"
+          }
+        }
+      }
+    },
+    {
+      "id": "style-after-not-style-is-duplicate",
+      "description": "Two entries share an id; the first is not a style, so it is not_style, and the second, a style, is still a duplicate.",
+      "section": "personal-packs",
+      "op": "personal_packs",
+      "input": {
+        "zone": true,
+        "granted": "hud_style",
+        "zone_packs": [],
+        "personal": [
+          {
+            "name": "a-hud",
+            "pack_id": "player.hud"
+          },
+          {
+            "name": "b-hud",
+            "pack_id": "player.hud",
+            "hud_style": true
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "run": [],
+          "off": {
+            "a-hud": "not_style",
+            "b-hud": "duplicate"
+          }
+        }
+      }
+    }
+  ]
+}
