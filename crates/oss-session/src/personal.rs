@@ -151,12 +151,14 @@ pub struct Entry {
 /// The folder's entries in byte order of their names: every unpacked folder
 /// and every `.zip` file (the extension in any case), loaded and checked.
 /// Names starting with `.`, other files, and names that aren't UTF-8 are
-/// skipped. A folder that is missing or can't be read has no entries.
+/// skipped. A link to a folder or a `.zip` is listed but refused (code
+/// `symlink`), never followed, as links inside a pack are. A folder that is
+/// missing or can't be read has no entries.
 pub fn scan(dir: &Path) -> Vec<Entry> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
-    let mut found: Vec<(String, PathBuf)> = read
+    let mut found: Vec<(String, PathBuf, bool)> = read
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().into_string().ok()?;
@@ -167,14 +169,23 @@ pub fn scan(dir: &Path) -> Vec<Entry> {
             let zip = Path::new(&name)
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("zip"));
-            (path.is_dir() || (zip && path.is_file())).then_some((name, path))
+            let link = e.file_type().ok()?.is_symlink();
+            (path.is_dir() || (zip && path.is_file())).then_some((name, path, link))
         })
         .collect();
     found.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     found
         .into_iter()
-        .map(|(name, path)| Entry {
-            pack: load_local(&path),
+        .map(|(name, path, link)| Entry {
+            pack: if link {
+                Err(PackError::new(
+                    "symlink",
+                    None,
+                    format!("{name} is a symbolic link; personal packs may not be links."),
+                ))
+            } else {
+                load_local(&path)
+            },
             name,
             path,
         })
@@ -201,6 +212,11 @@ mod tests {
             None,
             "an id this client doesn't know"
         );
+        assert_eq!(
+            Scope::granted(&[0x7F, 0x02]),
+            Some(Scope::HudStyle),
+            "the first id it knows"
+        );
     }
 
     #[test]
@@ -215,19 +231,56 @@ mod tests {
     fn scan_reads_folders_and_zips_in_byte_order_and_skips_the_rest() {
         let dir = std::env::temp_dir().join(format!("oss-personal-scan-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("b-folder")).unwrap();
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        // A valid folder pack and a valid zip pack. "B.ZIP" sorts before
+        // "a-folder" only in byte order (B is 0x42, a is 0x61).
+        let folder = dir.join("a-folder");
+        std::fs::create_dir_all(folder.join("scripts")).unwrap();
+        for f in ["manifest.toml", "scripts/main.lua"] {
+            std::fs::copy(examples.join("arena-clock").join(f), folder.join(f)).unwrap();
+        }
+        std::fs::copy(examples.join("name-fx.zip"), dir.join("B.ZIP")).unwrap();
+        std::fs::create_dir_all(dir.join("c-empty")).unwrap();
         std::fs::create_dir_all(dir.join(".hidden")).unwrap();
-        std::fs::write(dir.join("A.ZIP"), b"not a zip").unwrap();
+        std::fs::write(dir.join("D.zip"), b"not a zip").unwrap();
         std::fs::write(dir.join("notes.txt"), b"skipped").unwrap();
         std::fs::write(dir.join(".DS_Store"), b"skipped").unwrap();
         let entries = scan(&dir);
         let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["A.ZIP", "b-folder"]);
-        assert!(
-            entries.iter().all(|e| e.pack.is_err()),
-            "neither is a valid pack"
+        assert_eq!(names, vec!["B.ZIP", "D.zip", "a-folder", "c-empty"]);
+        let ok: Vec<bool> = entries.iter().map(|e| e.pack.is_ok()).collect();
+        assert_eq!(ok, vec![true, false, true, false], "{entries:?}");
+        assert_eq!(
+            entries[0].pack.as_ref().unwrap().manifest.pack_id,
+            "foundation.name-fx"
+        );
+        assert_eq!(
+            entries[2].pack.as_ref().unwrap().manifest.pack_id,
+            "example.arena-clock"
         );
         assert!(scan(&dir.join("missing")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A link to a folder or a zip is listed, refused, and never followed.
+    #[cfg(unix)]
+    #[test]
+    fn scan_refuses_links_to_packs() {
+        let dir = std::env::temp_dir().join(format!("oss-personal-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("a-pack")).unwrap();
+        std::fs::write(elsewhere.join("b.zip"), b"x").unwrap();
+        let folder = dir.join("personal-packs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("a-pack"), folder.join("linked")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.join("b.zip"), folder.join("linked.zip")).unwrap();
+        let entries = scan(&folder);
+        let got: Vec<(&str, &str)> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.pack.as_ref().unwrap_err().code))
+            .collect();
+        assert_eq!(got, vec![("linked", "symlink"), ("linked.zip", "symlink")]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

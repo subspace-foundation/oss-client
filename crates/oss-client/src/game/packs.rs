@@ -644,6 +644,19 @@ impl Packs {
         self.start_as(pack, pack_idx, reserved_keys, true)
     }
 
+    /// Starts one of the player's personal packs (pack-format "Personal
+    /// packs"). It runs on the control index, `0xFFFF`, which is never a
+    /// pack's: the zone lists no pack there and sends no `DATA` on it, so
+    /// `on_ext` never reaches it, and `oss.send` returns false.
+    pub fn start_personal(
+        &mut self,
+        pack: &Pack,
+        reserved_keys: BTreeSet<String>,
+        letter_key: bool,
+    ) -> Vec<Request> {
+        self.start_as(pack, oss_proto::ext::CONTROL, reserved_keys, letter_key)
+    }
+
     /// [`Packs::start`], saying whether the pack may hold a letter as its
     /// menu key: not a pack the zone requires, nor one whose letter key the
     /// player turned off.

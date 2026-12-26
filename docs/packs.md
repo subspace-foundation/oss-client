@@ -927,6 +927,16 @@ file may send it with the pack
 (extension-packet, "Signed pack entries"). A zone that sends no signatures gets "Signed
 only" treated as "Off" for its packs.
 
+## Personal packs
+
+A player can keep a pack for themselves in the `personal-packs` folder beside the settings
+file (pack-format, "Personal packs"; [playing.md](playing.md#your-own-packs)). It is
+checked like any pack and runs as the player's own, so "Zone scripts" doesn't hold it
+back. Offline it runs; on a zone, only if the zone grants personal packs (`all`, or
+`hud_style` for HUD styles only), and never under the id of a pack the zone lists. A
+personal pack has no channel to the zone: `oss.send` returns false and `on_ext` is never
+called, so a pack meant for both has to work without its zone half.
+
 ## Limits
 
 The checks enforce the spec's limits. A pack is at most 4 MiB zipped and 16 MiB unpacked,

@@ -2598,6 +2598,7 @@ function on_draw_hud(ui) ui.list('l', 10, 40, 180, 100, rows) end",
             hud_style: false,
             has_script: false,
             signed: false,
+            entry: None,
         };
 
         let mut s = crate::game::sandbox::Sandbox::for_test();
