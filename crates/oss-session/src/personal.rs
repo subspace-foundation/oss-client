@@ -1,0 +1,233 @@
+//! Personal packs (pack-format "Personal packs"): packs the player adds,
+//! from a folder of their own, not ones a zone offers.
+//!
+//! [`scan`] reads the folder: each entry is a `.zip` or an unpacked folder,
+//! entries whose names start with `.` are skipped, and the rest come back in
+//! byte order of their names, each loaded and checked as a `--pack` is
+//! ([`crate::pack::load_local`]). They are never downloaded from a zone and
+//! never put in the pack cache.
+//!
+//! [`decide`] is the spec's `personal_packs` operation: which of them run,
+//! offline or in a session under the zone's `personal_packs` grant, and why
+//! each of the others is off. What a HUD style in `run` does (the player's
+//! pick, `HUD_POLICY`) is the caller's.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use oss_proto::ext::personal_scope;
+
+use crate::pack::{Pack, PackError, load_local};
+
+/// The folder's name, in the client's settings folder.
+pub const FOLDER: &str = "personal-packs";
+
+/// A `personal_packs` scope a zone granted (extension-packet, capability
+/// `0x0A`; pack-format "Scopes").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// `0x01`: every personal pack may run.
+    All,
+    /// `0x02`: HUD styles only.
+    HudStyle,
+}
+
+impl Scope {
+    /// The scope a `CAPS_ACK`'s `personal_packs` list grants: the server
+    /// grants at most one, and an id this client doesn't know grants nothing.
+    pub fn granted(ids: &[u8]) -> Option<Self> {
+        ids.iter().find_map(|&id| match id {
+            personal_scope::ALL => Some(Self::All),
+            personal_scope::HUD_STYLE => Some(Self::HudStyle),
+            _ => None,
+        })
+    }
+}
+
+/// Why a personal pack is off, in the spec's order: the first that applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Off {
+    /// In a session whose zone grants no `personal_packs` (or none yet).
+    ZoneOff,
+    /// The zone granted `hud_style`, and this pack isn't a HUD style.
+    NotStyle,
+    /// The zone runs a pack with the same `pack_id`; the zone's wins.
+    ZonePack,
+    /// An earlier personal pack (by entry name) has the same `pack_id`.
+    Duplicate,
+}
+
+impl Off {
+    /// The spec's reason word (`zone_off`, `not_style`, `zone_pack`,
+    /// `duplicate`).
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::ZoneOff => "zone_off",
+            Self::NotStyle => "not_style",
+            Self::ZonePack => "zone_pack",
+            Self::Duplicate => "duplicate",
+        }
+    }
+}
+
+/// One personal pack, as [`decide`] needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Candidate<'a> {
+    /// The folder entry's name (`waypoints.zip`, `big-hud`).
+    pub name: &'a str,
+    pub pack_id: &'a str,
+    /// The manifest says `hud_style = true`.
+    pub hud_style: bool,
+}
+
+/// What [`decide`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Decision {
+    /// The entry names of the packs that run, in byte order.
+    pub run: Vec<String>,
+    /// Each other pack's entry name, and why it is off.
+    pub off: BTreeMap<String, Off>,
+}
+
+/// The `personal_packs` operation. `zone`: in a session (not offline).
+/// `granted`: the scope the session's `CAPS_ACK` granted, if any.
+/// `zone_packs`: the `pack_id`s of the zone's packs running in it.
+/// `personal`: the player's packs, in any order.
+///
+/// Offline every pack runs, but for duplicates. In a session each is
+/// checked in byte order of entry names against, in turn: no grant
+/// ([`Off::ZoneOff`]), a `hud_style` grant and not a style
+/// ([`Off::NotStyle`]), the zone's packs ([`Off::ZonePack`]) and every
+/// earlier entry ([`Off::Duplicate`]), whether that one runs or not.
+pub fn decide(
+    zone: bool,
+    granted: Option<Scope>,
+    zone_packs: &[&str],
+    personal: &[Candidate<'_>],
+) -> Decision {
+    let mut order: Vec<&Candidate<'_>> = personal.iter().collect();
+    order.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+    let zone_ids: BTreeSet<&str> = if zone {
+        zone_packs.iter().copied().collect()
+    } else {
+        BTreeSet::new()
+    };
+    let mut seen: BTreeSet<&str> = BTreeSet::new();
+    let mut out = Decision::default();
+    for c in order {
+        let off = if zone && granted.is_none() {
+            Some(Off::ZoneOff)
+        } else if zone && granted == Some(Scope::HudStyle) && !c.hud_style {
+            Some(Off::NotStyle)
+        } else if zone_ids.contains(c.pack_id) {
+            Some(Off::ZonePack)
+        } else if seen.contains(c.pack_id) {
+            Some(Off::Duplicate)
+        } else {
+            None
+        };
+        seen.insert(c.pack_id);
+        match off {
+            Some(why) => {
+                out.off.insert(c.name.to_string(), why);
+            }
+            None => out.run.push(c.name.to_string()),
+        }
+    }
+    out
+}
+
+/// One entry of the folder.
+#[derive(Debug)]
+pub struct Entry {
+    /// The entry's name in the folder.
+    pub name: String,
+    pub path: PathBuf,
+    /// The pack, or why it failed its checks (it is then inactive, and the
+    /// player is told why).
+    pub pack: Result<Pack, PackError>,
+}
+
+/// The folder's entries in byte order of their names: every unpacked folder
+/// and every `.zip` file (the extension in any case), loaded and checked.
+/// Names starting with `.`, other files, and names that aren't UTF-8 are
+/// skipped. A folder that is missing or can't be read has no entries.
+pub fn scan(dir: &Path) -> Vec<Entry> {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, PathBuf)> = read
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            if name.starts_with('.') {
+                return None;
+            }
+            let path = e.path();
+            let zip = Path::new(&name)
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("zip"));
+            (path.is_dir() || (zip && path.is_file())).then_some((name, path))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    found
+        .into_iter()
+        .map(|(name, path)| Entry {
+            pack: load_local(&path),
+            name,
+            path,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: Candidate<'static> = Candidate {
+        name: "a",
+        pack_id: "player.a",
+        hud_style: false,
+    };
+
+    #[test]
+    fn granted_scope_reads_the_first_known_id() {
+        assert_eq!(Scope::granted(&[]), None);
+        assert_eq!(Scope::granted(&[0x01]), Some(Scope::All));
+        assert_eq!(Scope::granted(&[0x02]), Some(Scope::HudStyle));
+        assert_eq!(
+            Scope::granted(&[0x7F]),
+            None,
+            "an id this client doesn't know"
+        );
+    }
+
+    #[test]
+    fn offline_ignores_zone_packs_and_any_grant() {
+        let d = decide(false, None, &["player.a"], &[A]);
+        assert_eq!(d.run, vec!["a"]);
+        let d = decide(false, Some(Scope::HudStyle), &[], &[A]);
+        assert_eq!(d.run, vec!["a"], "offline there is no session to scope");
+    }
+
+    #[test]
+    fn scan_reads_folders_and_zips_in_byte_order_and_skips_the_rest() {
+        let dir = std::env::temp_dir().join(format!("oss-personal-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("b-folder")).unwrap();
+        std::fs::create_dir_all(dir.join(".hidden")).unwrap();
+        std::fs::write(dir.join("A.ZIP"), b"not a zip").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"skipped").unwrap();
+        std::fs::write(dir.join(".DS_Store"), b"skipped").unwrap();
+        let entries = scan(&dir);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["A.ZIP", "b-folder"]);
+        assert!(
+            entries.iter().all(|e| e.pack.is_err()),
+            "neither is a valid pack"
+        );
+        assert!(scan(&dir.join("missing")).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
