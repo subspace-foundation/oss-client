@@ -1721,17 +1721,18 @@ mod tests {
         dir
     }
 
-    /// An archive over 4 MiB is refused from its size, with that size, not
-    /// read whole first (a sparse file: nothing is written to disk).
+    /// An archive over 4 MiB is refused from its size, with that size: a
+    /// read stops at 4 MiB and a byte, so the whole size can only come from
+    /// the file's metadata, before any read.
     #[test]
     fn an_oversized_local_archive_is_refused_from_its_size() {
         let dir = scratch("big");
         let path = dir.join("big.zip");
         let f = std::fs::File::create(&path).unwrap();
-        f.set_len(64 * 1024 * 1024 * 1024).unwrap();
+        f.set_len(5 * 1024 * 1024).unwrap();
         let e = load_local(&path).unwrap_err();
         assert_eq!(e.code, "too_large");
-        assert!(e.message.contains("68719476736 bytes"), "{}", e.message);
+        assert!(e.message.contains("5242880 bytes"), "{}", e.message);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
