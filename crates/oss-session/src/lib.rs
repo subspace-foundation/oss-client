@@ -22,6 +22,7 @@ pub mod netstats;
 pub mod pack;
 pub mod pack_settings;
 pub mod pack_signature;
+pub mod personal;
 pub mod quickfix;
 pub mod replay;
 pub mod security;
