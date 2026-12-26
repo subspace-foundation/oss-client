@@ -199,11 +199,31 @@ impl Layout {
 const EFFECTS_W: f32 = 154.0;
 const EFFECTS_TOP: f32 = 77.0;
 const EFFECTS_H: f32 = 92.0;
-/// The status lines' box: three rows from y = 26, right-aligned 4 from the
-/// edge, sixteen characters wide.
-const STATUS_W: f32 = 128.0;
-const STATUS_TOP: f32 = 26.0;
-const STATUS_H: f32 = 36.0;
+/// The status panel (`disp.bm2`), Continuum's display at the top right:
+/// 84 by 68, flush with the right edge and 5 below the top, with the energy
+/// number over its top band. Placed as the references put it (oss-client#626);
+/// to confirm against a Continuum screenshot.
+const PANEL_W: f32 = 84.0;
+const PANEL_H: f32 = 68.0;
+const PANEL_TOP: f32 = 5.0;
+/// The panel's top band, which sits behind the energy number: drawn only
+/// while that number and the panel are both where the client puts them.
+const PANEL_BAND: f32 = 24.0;
+/// The panel's digit cells, in its own pixels: the leftmost cell's top left
+/// and how many cells, each one `led` digit of 7 by 10.
+const FREQ_CELLS: (f32, f32, u32) = (44.0, 28.0, 4);
+const FLAG_CELLS: (f32, f32, u32) = (37.0, 40.0, 2);
+const TEAM_FLAG_CELLS: (f32, f32, u32) = (58.0, 40.0, 2);
+const BOUNTY_CELLS: (f32, f32, u32) = (44.0, 52.0, 4);
+const LED_W: f32 = 7.0;
+const LED_H: f32 = 10.0;
+/// The status lines the panel has no cell for (the flag-drop timer, the
+/// crown, recording): right-aligned 4 left of the panel, sixteen characters.
+const STATUS_TEXT_W: f32 = 128.0;
+/// The status slot: the panel under its band, and the lines to its left.
+const STATUS_W: f32 = STATUS_TEXT_W + 4.0 + PANEL_W;
+const STATUS_TOP: f32 = PANEL_TOP + PANEL_BAND;
+const STATUS_H: f32 = PANEL_H - PANEL_BAND;
 /// The kill notice's box: centred, 60 above the middle, 48 characters wide.
 const NOTE_W: f32 = 384.0;
 const NOTE_ABOVE: f32 = 60.0;
@@ -511,11 +531,7 @@ fn has_content(s: &Sandbox, slot: Slot) -> bool {
                     || active(tick, me.shutdown_end_tick))
         }
         Slot::Status => {
-            s.carried_flags() > 0
-                || (s.flags.owned_by(me.freq) > 0 && !s.spectating)
-                || s.recording()
-                || s.is_replay()
-                || s.crown_time_left().is_some()
+            !s.spectating || s.recording() || s.is_replay() || s.crown_time_left().is_some()
         }
         Slot::Radar => radar_shown(s) && !s.big_radar,
         Slot::StatBox => s.statbox_rect.is_some(),
@@ -640,7 +656,7 @@ pub fn classic(
     );
     set(
         Slot::Status,
-        whole(w - 4.0 - STATUS_W, STATUS_TOP, STATUS_W, STATUS_H),
+        whole(w - STATUS_W, STATUS_TOP, STATUS_W, STATUS_H),
     );
     set(
         Slot::Items,
@@ -1559,36 +1575,87 @@ fn draw_radar(s: &mut Sandbox, c: &Canvas, r: &mut dyn Quads) {
     c.rect(r, x0 + dim, y0, 1.0, dim, b);
 }
 
-/// The status lines at the top right: flags carried, team flags, the crown,
-/// recording or playing back.
+/// The status panel at the top right, Continuum's display (`disp.bm2`):
+/// frequency, flags carried and team flags, and bounty in `led` digits. To its
+/// left, the status lines it has no cell for: the flag-drop timer, the crown,
+/// recording or playing back. Not while spectating, as the energy number.
 fn draw_status(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
     let me = s.me();
-    let (dx, dy) = s.hud_layout.offset(Slot::Status);
-    let right = c.view_w - 4.0 + dx;
-    // Flags: what you carry (and when they drop), and what your team holds.
-    let carried = s.carried_flags();
-    let held = s.flags.owned_by(me.freq);
-    let mut flag_line = String::new();
-    if carried > 0 {
-        flag_line = format!("Flags:{carried}");
-        if let Some(left) = s.flag_time_left() {
-            flag_line += &format!(" {}:{:02}", left as u32 / 60, left as u32 % 60);
+    let a = &s.art;
+    let layout = &s.hud_layout;
+    let (dx, dy) = layout.offset(Slot::Status);
+    let left = c.view_w - PANEL_W + dx;
+    let top = PANEL_TOP + dy;
+    let white = [1.0; 4];
+    if !s.spectating {
+        // The band belongs with the energy number: drawn only while both are
+        // the client's, unmoved, and not boxed apart.
+        let band = !s.hud.boxed
+            && layout.offset(Slot::Status) == (0.0, 0.0)
+            && layout.offset(Slot::EnergyNumber) == (0.0, 0.0)
+            && layout.drawn(Slot::EnergyNumber);
+        let from = if band { 0.0 } else { PANEL_BAND };
+        let panel = a
+            .disp
+            .sub(0, from as u32, PANEL_W as u32, (PANEL_H - from) as u32);
+        c.ui(r, panel, left, top + from, None, white);
+        if a.led.w > 0 {
+            let freq = u32::from(me.freq);
+            let bounty = me.bounty;
+            let carried = s.carried_flags();
+            let held = s.flags.owned_by(me.freq) as u32;
+            for ((x, y, cells), value) in [
+                (FREQ_CELLS, freq),
+                (FLAG_CELLS, carried),
+                (TEAM_FLAG_CELLS, held),
+                (BOUNTY_CELLS, bounty),
+            ] {
+                draw_led(c, r, a.led, left + x, top + y, cells, value);
+            }
         }
-    } else if held > 0 && !s.spectating {
-        flag_line = format!("Team flags:{held}");
     }
-    if !flag_line.is_empty() {
-        c.text_right(r, right, 26.0 + dy, color::YELLOW, &flag_line);
+    // Each line on a row of the panel's cells: recording by the frequency,
+    // the drop timer by the flags, the crown by the bounty.
+    let right = left - 4.0;
+    let row = |cells: (f32, f32, u32)| top + cells.1 - 1.0;
+    if s.carried_flags() > 0
+        && let Some(secs) = s.flag_time_left()
+    {
+        let line = format!("Flag drop {}:{:02}", secs as u32 / 60, secs as u32 % 60);
+        c.text_right(r, right, row(FLAG_CELLS), color::YELLOW, &line);
     }
     if s.recording() {
-        c.text_right(r, right, 50.0 + dy, color::RED, "REC");
+        c.text_right(r, right, row(FREQ_CELLS), color::RED, "REC");
     }
     if s.is_replay() {
-        c.text_right(r, right, 50.0 + dy, color::GREEN, "REPLAY");
+        c.text_right(r, right, row(FREQ_CELLS), color::GREEN, "REPLAY");
     }
-    if let Some(left) = s.crown_time_left() {
-        let line = format!("Crown {}:{:02}", left as u32 / 60, left as u32 % 60);
-        c.text_right(r, right, 38.0 + dy, color::YELLOW, &line);
+    if let Some(secs) = s.crown_time_left() {
+        let line = format!("Crown {}:{:02}", secs as u32 / 60, secs as u32 % 60);
+        c.text_right(r, right, row(BOUNTY_CELLS), color::YELLOW, &line);
+    }
+}
+
+/// `value` in `led` digits, right-aligned in `cells` cells from `x`: blank
+/// cells stay empty, and a value with more digits than cells shows the
+/// largest that fits (9999 in four).
+fn draw_led(c: &Canvas, r: &mut dyn Quads, led: Region, x: f32, y: f32, cells: u32, value: u32) {
+    let mut value = value.min(10u32.pow(cells) - 1);
+    let mut cell = cells;
+    while cell > 0 {
+        cell -= 1;
+        c.ui(
+            r,
+            led.frame(LED_W as u32, LED_H as u32, value % 10),
+            x + cell as f32 * LED_W,
+            y,
+            None,
+            [1.0; 4],
+        );
+        value /= 10;
+        if value == 0 {
+            break;
+        }
     }
 }
 
@@ -2357,7 +2424,7 @@ mod tests {
                     r(720, 0, 480, 28),
                     r(1856, 0, 64, 24),
                     r(1766, 77, 154, 92),
-                    r(1788, 26, 128, 36),
+                    r(1704, 29, 216, 44),
                     r(0, 496, 26, 175),
                     r(1894, 496, 26, 150),
                     r(1594, 754, 320, 320),
@@ -2372,7 +2439,7 @@ mod tests {
                     r(400, 0, 480, 28),
                     r(1216, 0, 64, 24),
                     r(1126, 77, 154, 92),
-                    r(1148, 26, 128, 36),
+                    r(1064, 29, 216, 44),
                     r(0, 291, 26, 175),
                     r(1254, 291, 26, 150),
                     r(1062, 502, 212, 212),
@@ -2672,6 +2739,134 @@ mod tests {
         );
         let (x, y, w, h) = statbox_drawn(&s).expect("drawn");
         assert_eq!((x + w, y + h), (1280.0, 720.0), "flush in the corner");
+    }
+
+    /// A sandbox on a 1280x720 HUD whose `led` and `disp` sheets are at
+    /// known places, laid out with `pins`, and what its status part draws.
+    fn status_drawn(
+        pins: &[(&str, &str)],
+        spectating: bool,
+        freq: u16,
+        bounty: u32,
+        team_flags: u16,
+    ) -> (Vec<crate::game::view::Recorded>, Layout) {
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+        s.art.led = Region {
+            x: 0,
+            y: 0,
+            w: 70,
+            h: 10,
+        };
+        s.art.disp = Region {
+            x: 100,
+            y: 0,
+            w: 84,
+            h: 68,
+        };
+        let me = s.me_index();
+        s.world.ships[me].freq = freq;
+        s.world.ships[me].bounty = bounty;
+        for id in 0..team_flags {
+            s.flags.location(id, 10, 10, freq);
+        }
+        s.spectating = spectating;
+        for (part, pin) in pins {
+            s.hud
+                .pins
+                .insert(part.to_string(), crate::config::parse_pin(pin).unwrap());
+        }
+        let (classic, _) = s.classic_hud(&c);
+        s.hud_layout = Layout::new(classic, &s.hud_state());
+        let mut rec = crate::game::view::Recorder::default();
+        draw_status(&s, &c, &mut rec);
+        (rec.quads, s.hud_layout.clone())
+    }
+
+    /// Where each quad went and from which part of the atlas.
+    fn placed(quads: &[crate::game::view::Recorded]) -> Vec<(Region, [f32; 2])> {
+        quads
+            .iter()
+            .map(|q| (q.region, [q.rect[0], q.rect[1]]))
+            .collect()
+    }
+
+    fn digit(d: u32) -> Region {
+        Region {
+            x: d * 7,
+            y: 0,
+            w: 7,
+            h: 10,
+        }
+    }
+
+    /// The panel at the top right, its band behind the energy number, and
+    /// the numbers right-aligned in its cells: frequency, flags carried and
+    /// team flags, bounty. Blank cells stay empty, and a bounty of more than
+    /// four digits shows 9999 (oss-client#626).
+    #[test]
+    fn the_status_panel_puts_led_digits_in_its_cells() {
+        let (quads, _) = status_drawn(&[], false, 12, 123_456, 3);
+        let (left, top) = (1280.0 - 84.0, 5.0);
+        let mut want = vec![(
+            Region {
+                x: 100,
+                y: 0,
+                w: 84,
+                h: 68,
+            },
+            [left, top],
+        )];
+        // Frequency 12 in the last two of four cells.
+        want.push((digit(2), [left + 44.0 + 21.0, top + 28.0]));
+        want.push((digit(1), [left + 44.0 + 14.0, top + 28.0]));
+        // No flags carried, three held by the team: each in its pair's
+        // last cell.
+        want.push((digit(0), [left + 37.0 + 7.0, top + 40.0]));
+        want.push((digit(3), [left + 58.0 + 7.0, top + 40.0]));
+        // The bounty, capped at four nines.
+        for i in (0..4).rev() {
+            want.push((digit(9), [left + 44.0 + 7.0 * i as f32, top + 52.0]));
+        }
+        assert_eq!(placed(&quads), want);
+    }
+
+    /// The panel is the `status` slot's: it follows the slot when the player
+    /// moves it, keeping its band only while the energy number is also where
+    /// the client puts it; hidden, it is not drawn at all.
+    #[test]
+    fn the_status_panel_follows_its_slot() {
+        let under_band = Region {
+            x: 100,
+            y: 24,
+            w: 84,
+            h: 44,
+        };
+        // The energy number hidden: the band goes with it.
+        let (quads, _) = status_drawn(&[("energy_number", "hidden")], false, 0, 0, 0);
+        assert_eq!(placed(&quads)[0], (under_band, [1196.0, 29.0]));
+        // The panel moved: drawn at the slot's right end, without the band.
+        let (quads, layout) = status_drawn(&[("status", "at=tl,300,200")], false, 0, 0, 0);
+        let slot = layout.rect(Slot::Status).unwrap();
+        assert_eq!((slot.w, slot.h), (216, 44));
+        let at = [(slot.x + slot.w - 84) as f32, slot.y as f32];
+        assert_eq!(placed(&quads)[0], (under_band, at));
+        // Frequency 0: one digit, in the last of its four cells.
+        assert_eq!(
+            placed(&quads)[1].1,
+            [at[0] + 44.0 + 21.0, at[1] - 24.0 + 28.0]
+        );
+        // Hidden: the slot is not drawn, so `draw_messages` skips the part.
+        let (_, layout) = status_drawn(&[("status", "hidden")], false, 3, 3, 0);
+        assert!(!layout.drawn(Slot::Status));
+    }
+
+    /// While spectating the panel is not drawn, as the energy number is not.
+    #[test]
+    fn the_status_panel_is_not_drawn_while_spectating() {
+        let (quads, _) = status_drawn(&[], true, 5, 5, 2);
+        assert!(quads.is_empty(), "{quads:?}");
     }
 
     /// The frame-rate line drops under the list where the list is drawn at
