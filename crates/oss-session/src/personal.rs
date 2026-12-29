@@ -296,7 +296,9 @@ mod tests {
     }
 
     /// A name with a space at either end is refused: the player's choice for
-    /// it couldn't be kept by name. A space inside a name is fine.
+    /// it couldn't be kept by name. A space inside a name is fine. Unix only:
+    /// Windows won't make a name that ends in a space.
+    #[cfg(unix)]
     #[test]
     fn scan_refuses_names_with_a_space_at_either_end() {
         let dir = std::env::temp_dir().join(format!("oss-personal-names-{}", std::process::id()));
