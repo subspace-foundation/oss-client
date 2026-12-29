@@ -152,8 +152,10 @@ pub struct Entry {
 /// and every `.zip` file (the extension in any case), loaded and checked.
 /// Names starting with `.`, other files, and names that aren't UTF-8 are
 /// skipped. A link to a folder or a `.zip` is listed but refused (code
-/// `symlink`), never followed, as links inside a pack are. A folder that is
-/// missing or can't be read has no entries.
+/// `symlink`), never followed, as links inside a pack are. A name that starts
+/// or ends with a space, or holds a control character, is listed but refused
+/// (code `name`): the client keeps the player's choices by entry name, one a
+/// line. A folder that is missing or can't be read has no entries.
 pub fn scan(dir: &Path) -> Vec<Entry> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -182,6 +184,15 @@ pub fn scan(dir: &Path) -> Vec<Entry> {
                     "symlink",
                     None,
                     format!("{name} is a symbolic link; personal packs may not be links."),
+                ))
+            } else if name.trim() != name || name.chars().any(char::is_control) {
+                Err(PackError::new(
+                    "name",
+                    None,
+                    format!(
+                        "{name:?} starts or ends with a space or holds a control character; \
+                         rename it."
+                    ),
                 ))
             } else {
                 load_local(&path)
@@ -281,6 +292,32 @@ mod tests {
             .map(|e| (e.name.as_str(), e.pack.as_ref().unwrap_err().code))
             .collect();
         assert_eq!(got, vec![("linked", "symlink"), ("linked.zip", "symlink")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A name with a space at either end is refused: the player's choice for
+    /// it couldn't be kept by name. A space inside a name is fine.
+    #[test]
+    fn scan_refuses_names_with_a_space_at_either_end() {
+        let dir = std::env::temp_dir().join(format!("oss-personal-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for name in [" lead", "trail ", "in side"] {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+        }
+        let entries = scan(&dir);
+        let got: Vec<(&str, Option<&str>)> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.pack.as_ref().err().map(|e| e.code)))
+            .collect();
+        // "in side" is an empty folder, so it fails its own checks, not this.
+        assert_eq!(
+            got,
+            vec![
+                (" lead", Some("name")),
+                ("in side", Some("missing_manifest")),
+                ("trail ", Some("name")),
+            ]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

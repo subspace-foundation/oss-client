@@ -935,7 +935,14 @@ checked like any pack and runs as the player's own, so "Zone scripts" doesn't ho
 back. Offline it runs; on a zone, only if the zone grants personal packs (`all`, or
 `hud_style` for HUD styles only), and never under the id of a pack the zone lists. A
 personal pack has no channel to the zone: `oss.send` returns false and `on_ext` is never
-called, so a pack meant for both has to work without its zone half.
+called, so a pack meant for both has to work without its zone half. Its saved data and Look
+overrides are kept per zone, as a zone pack's are.
+
+The folder is read again each time the Packs menu opens, so you can try a change to a
+personal pack without restarting: save it in the folder and open the menu. A personal
+pack's art isn't loaded yet; only its script runs. Stock sheets from personal packs are
+oss-client#577, and ship visuals, banners and lighting oss-client#638. A personal HUD style
+is listed but not started until the HUD menu offers it (oss-client#624).
 
 ## Limits
 

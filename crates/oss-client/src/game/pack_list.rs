@@ -430,6 +430,10 @@ pub struct PackList {
     /// Changes to other packs that a choice in the list set off, for the
     /// game to carry out after the choice itself.
     knock_on: Vec<Choice>,
+    /// The pack ids the zone this game is in listed (`CAPS_ACK` and packs it
+    /// added since): only these, and `--pack` packs, keep a personal pack
+    /// with the same id off. A redirect leaves the last zone's rows behind.
+    zone_listed: BTreeSet<String>,
 }
 
 impl PackList {
@@ -485,6 +489,7 @@ impl PackList {
         let mut sorted: Vec<&AckPack> = packs.iter().collect();
         sorted.sort_by_key(|p| !p.required);
         for p in sorted {
+            self.zone_listed.insert(p.pack.id.clone());
             let row = Row {
                 pack_id: p.pack.id.clone(),
                 version: version(p.pack.version),
@@ -756,21 +761,28 @@ impl PackList {
     pub fn new_zone(&mut self, address: Option<&str>) -> Vec<Choice> {
         self.scripts_noticed = false;
         self.zone = address.unwrap_or("offline").to_string();
+        self.zone_listed.clear();
         self.settle_styles()
     }
 
     /// The zone this game is in, at `address` (`None` offline), as the
     /// game enters an arena: a zone with no extensions sends no grant, and
     /// a redirect moves the game, so the HUD styles follow the pick here
-    /// too. Returns the styles to stop or start; none if the zone is the
-    /// same.
+    /// too. The last zone's grant doesn't hold here: personal packs stop
+    /// until this zone's `CAPS_ACK` grants them, and the last zone's packs
+    /// no longer keep one off. Returns the packs to stop or start; none if
+    /// the zone is the same.
     pub fn in_zone(&mut self, address: Option<&str>) -> Vec<Choice> {
         let zone = address.unwrap_or("offline");
         if self.zone_key() == zone {
             return Vec::new();
         }
         self.zone = zone.to_string();
-        self.settle_styles()
+        self.granted = None;
+        self.zone_listed.clear();
+        let mut out = self.settle_styles();
+        out.extend(self.settle_personal());
+        out
     }
 
     /// The line to show the player, once per zone, when "Zone scripts" holds
@@ -844,6 +856,33 @@ impl PackList {
         }
     }
 
+    /// Takes the personal pack with entry name `name` out of the list, as it
+    /// left the folder or is read again. Returns its stop if it was running.
+    pub fn forget_personal(&mut self, name: &str) -> Option<Choice> {
+        let i = self
+            .rows
+            .iter()
+            .position(|r| r.entry.as_deref() == Some(name))?;
+        let row = self.rows.remove(i);
+        if self.selected > i || self.selected >= self.rows.len() {
+            self.selected = self.selected.saturating_sub(1);
+        }
+        matches!(row.state, State::On | State::Stopped(_)).then_some(Choice::TurnOff {
+            pack_id: row.pack_id,
+        })
+    }
+
+    /// Whether personal packs may run here, for the menu's heading: offline
+    /// they all may; in a zone, as far as its grant goes.
+    pub fn personal_grant_text(&self) -> &'static str {
+        match (self.in_session, self.granted) {
+            (false, _) => "offline, all may run",
+            (true, None) => "this zone allows none",
+            (true, Some(Scope::HudStyle)) => "this zone allows HUD styles only",
+            (true, Some(Scope::All)) => "this zone allows all",
+        }
+    }
+
     /// The changes to other packs that the last choice in the list set off
     /// (a personal pack turned off lets a later one with its id run), to
     /// carry out after it.
@@ -871,7 +910,13 @@ impl PackList {
             .rows
             .iter()
             // A `--pack` pack counts too: two packs can't run under one id.
-            .filter(|r| r.entry.is_none())
+            // A pack that failed isn't one, nor one only the last zone (before
+            // a redirect) listed.
+            .filter(|r| {
+                r.entry.is_none()
+                    && !matches!(r.state, State::Failed(_))
+                    && (r.source == Source::Local || self.zone_listed.contains(&r.pack_id))
+            })
             .map(|r| r.pack_id.clone())
             .collect();
         let candidates: Vec<(String, String, bool)> = self
@@ -1090,16 +1135,19 @@ impl PackList {
         // then runs is the zone's grant's to say too.
         if let Some(entry) = row.entry.clone() {
             let pack_id = row.pack_id.clone();
-            if !self.prefs.personal_off.remove(&entry) {
+            let turned_off = !self.prefs.personal_off.remove(&entry);
+            if turned_off {
                 self.prefs.personal_off.insert(entry.clone());
             }
             self.save();
             // This pack's own change is returned; what it sets off for the
-            // others waits in `knock_on` ([`Self::take_knock_on`]).
+            // others waits in `knock_on` ([`Self::take_knock_on`]). Turned on,
+            // its own change is its start: a later pack with its id stopping
+            // for it is a knock-on, though it stops under the same id.
             let mut all = self.settle_personal();
             let own = all.iter().position(|c| match c {
-                Choice::PersonalOn { entry: e } => *e == entry,
-                Choice::TurnOff { pack_id: id } => *id == pack_id,
+                Choice::PersonalOn { entry: e } => !turned_off && *e == entry,
+                Choice::TurnOff { pack_id: id } => turned_off && *id == pack_id,
                 _ => false,
             });
             let own = own.map(|i| all.remove(i));
@@ -2412,6 +2460,48 @@ mod tests {
         assert_eq!(personal_row(&list, "waypoints.zip").state, State::On);
     }
 
+    /// #636 review: a redirect moves the game to a zone that has sent no
+    /// grant: the last zone's grant doesn't follow, and the last zone's packs
+    /// keep nothing off there.
+    #[test]
+    fn a_redirect_leaves_the_last_zones_grant_and_packs_behind() {
+        use oss_session::personal::{Off, Scope};
+        let mut list = PackList::default();
+        list.personal("waypoints.zip", Ok(&pack("example.waypoints")));
+        list.personal("radar", Ok(&pack("example.radar")));
+        assert!(list.new_zone(Some("a.example:5000")).is_empty());
+        list.listed(&[listing("example.radar", false, 1)]);
+        assert_eq!(
+            list.set_session(true, Some(Scope::All)),
+            vec![on("waypoints.zip")]
+        );
+        assert_eq!(
+            personal_row(&list, "radar").state,
+            State::NotHere(Off::ZonePack)
+        );
+
+        // In the same zone (another arena) nothing changes.
+        assert!(list.in_zone(Some("a.example:5000")).is_empty());
+
+        // Redirected, with no CAPS_ACK: the pack stops for want of a grant.
+        assert_eq!(
+            list.in_zone(Some("b.example:5000")),
+            vec![off("example.waypoints")]
+        );
+        assert_eq!(
+            personal_row(&list, "waypoints.zip").state,
+            State::NotHere(Off::ZoneOff)
+        );
+
+        // This zone grants them: zone a's radar, still in the list, isn't
+        // this zone's, so the personal radar runs too.
+        list.new_zone(Some("b.example:5000"));
+        assert_eq!(
+            list.set_session(true, Some(Scope::All)),
+            vec![on("waypoints.zip"), on("radar")]
+        );
+    }
+
     /// #580: a pack the zone lists under the same id runs instead, and the
     /// first of two personal packs with one id wins, by entry name.
     #[test]
@@ -2440,6 +2530,21 @@ mod tests {
         assert_eq!(personal_row(&list, "a").state, State::Off);
         assert_eq!(personal_row(&list, "b.zip").state, State::On);
 
+        // On again, a's own change is its start; b.zip stopping under the
+        // same id is the knock-on, not a's change.
+        assert_eq!(list.toggle_selected(), Some(on("a")));
+        assert_eq!(list.take_knock_on(), vec![off("example.radar")]);
+        assert_eq!(personal_row(&list, "a").state, State::On);
+        assert_eq!(
+            personal_row(&list, "b.zip").state,
+            State::NotHere(Off::Duplicate)
+        );
+
+        // A failed zone pack under the id isn't one: it keeps nothing off.
+        list.failed(&listing("example.radar", false, 3), "broken");
+        assert!(list.settle_personal().is_empty());
+        assert_eq!(personal_row(&list, "a").state, State::On);
+
         // The zone adds a pack under c's id: c stops for it.
         list.listed(&[listing("example.lights", false, 2)]);
         assert_eq!(list.settle_personal(), vec![off("example.lights")]);
@@ -2453,7 +2558,11 @@ mod tests {
             &pack("example.lights"),
             false
         ));
-        let zone_row = list.rows.iter().find(|r| r.entry.is_none()).unwrap();
+        let zone_row = list
+            .rows
+            .iter()
+            .find(|r| r.entry.is_none() && r.pack_id == "example.lights")
+            .unwrap();
         assert_eq!(zone_row.state, State::On);
         assert_eq!(
             personal_row(&list, "c").state,
@@ -2471,7 +2580,7 @@ mod tests {
             .into_iter()
             .map(|i| list.rows[i].entry.as_deref())
             .collect();
-        assert_eq!(order, vec![None, Some("a"), Some("b.zip"), Some("c")]);
+        assert_eq!(order, vec![None, None, Some("a"), Some("b.zip"), Some("c")]);
     }
 
     /// #580: turning a personal pack off is saved by entry name, holds

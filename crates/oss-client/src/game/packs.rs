@@ -848,6 +848,12 @@ impl Packs {
         self.data_store = store;
     }
 
+    /// The zone packs save for now: its address and port, or `offline`.
+    #[cfg(test)]
+    pub fn zone(&self) -> &str {
+        &self.zone
+    }
+
     /// The zone packs save for from now on: its address and port, or
     /// `None` offline. Data saved for the old one is written first.
     pub fn set_zone(&mut self, zone: Option<&str>) {

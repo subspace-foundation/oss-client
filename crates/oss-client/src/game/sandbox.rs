@@ -201,6 +201,9 @@ pub struct Sandbox {
     pack_list: PackList,
     /// The player's personal packs read from the folder, by entry name.
     personal_packs: Vec<(String, oss_session::pack::Pack)>,
+    /// The personal-packs folder, once it has been read: read again each time
+    /// the Packs menu opens.
+    personal_dir: Option<std::path::PathBuf>,
     /// The arena settings window (`?quickfix`), while it is up.
     arena_settings: Option<crate::game::arena_settings::ArenaSettingsUi>,
     /// The banner editor (Esc+B), while it is up.
@@ -736,6 +739,7 @@ impl Sandbox {
             pack_reserved: packs::always_reserved(),
             pack_list: PackList::default(),
             personal_packs: Vec::new(),
+            personal_dir: None,
             arena_settings: None,
             banner_editor: None,
             hud_edit: Default::default(),

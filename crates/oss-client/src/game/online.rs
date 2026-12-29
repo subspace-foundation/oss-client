@@ -588,6 +588,13 @@ impl Online {
         }
     }
 
+    /// A test's zone address for a [`Self::detached`] session, as a
+    /// connection (or a redirect) would set it.
+    #[cfg(test)]
+    pub(crate) fn set_server(&mut self, server: &str) {
+        self.server = server.to_string();
+    }
+
     pub fn now_ms(&self) -> u64 {
         match &self.source {
             Source::Live(d) => d.now_ms(),
