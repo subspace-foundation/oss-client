@@ -462,10 +462,16 @@ impl PackList {
         self.rows.get_mut(i)
     }
 
+    /// The zone's own row (one this zone listed, or a `--pack`) answers
+    /// first, then a personal pack running under the id, and only then a
+    /// row the last zone left behind before a redirect.
     fn row_index(&self, pack_id: &str) -> Option<usize> {
+        let zone = |r: &Row| r.pack_id == pack_id && r.entry.is_none();
         self.rows
             .iter()
-            .position(|r| r.pack_id == pack_id && r.entry.is_none())
+            .position(|r| {
+                zone(r) && (r.source == Source::Local || self.zone_listed.contains(pack_id))
+            })
             .or_else(|| {
                 self.rows.iter().position(|r| {
                     r.pack_id == pack_id
@@ -473,6 +479,7 @@ impl PackList {
                         && !matches!(r.state, State::NotHere(_) | State::Failed(_))
                 })
             })
+            .or_else(|| self.rows.iter().position(zone))
     }
 
     /// The zone's (or a `--pack` pack's) row for this pack id, never a
@@ -854,6 +861,19 @@ impl PackList {
             Some(old) => *old = row,
             None => self.rows.push(row),
         }
+    }
+
+    /// The entry name of the personal pack running under `pack_id`, if one
+    /// is (on, or stopped by itself).
+    pub fn running_personal(&self, pack_id: &str) -> Option<String> {
+        self.rows
+            .iter()
+            .find(|r| {
+                r.pack_id == pack_id
+                    && r.entry.is_some()
+                    && matches!(r.state, State::On | State::Stopped(_))
+            })
+            .and_then(|r| r.entry.clone())
     }
 
     /// Takes the personal pack with entry name `name` out of the list, as it
@@ -2500,6 +2520,20 @@ mod tests {
             list.set_session(true, Some(Scope::All)),
             vec![on("waypoints.zip"), on("radar")]
         );
+
+        // The running personal radar answers for its id, not zone a's row
+        // left behind: its stop shows on it.
+        list.stopped("example.radar", "overran".into());
+        assert!(matches!(
+            personal_row(&list, "radar").state,
+            State::Stopped(_)
+        ));
+        let stale = list
+            .rows
+            .iter()
+            .find(|r| r.entry.is_none() && r.pack_id == "example.radar")
+            .unwrap();
+        assert!(!matches!(stale.state, State::Stopped(_)));
     }
 
     /// #580: a pack the zone lists under the same id runs instead, and the

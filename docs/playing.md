@@ -222,7 +222,9 @@ that doesn't run here shows **off here** and why:
 | an earlier pack in your folder has the same id | Two of your packs share an id: the first by file name runs |
 
 A pack newly put in the folder starts on. Enter turns one off, or back on, everywhere; the
-choice is kept by its file name in `packs.txt`, as `personal_off = <name>`. Your packs
+choice is kept by its file name in `packs.txt`, as `personal_off = <name>`. M (mute) and D
+(clear saved data) work on one of your packs while it runs: its sounds and saved data go by
+its pack id, which a zone's pack can share. Your packs
 never talk to the zone: what their scripts send goes nowhere. "Show cosmetics" and "Zone
 scripts" are about the zone's packs, and leave yours alone. A pack of yours that is a HUD
 style is listed, but the HUD menu doesn't offer your own styles yet. Only your packs'

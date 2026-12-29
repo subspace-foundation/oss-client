@@ -800,6 +800,15 @@ impl Packs {
             .any(|p| p.pack_id == pack_id && p.script.is_running())
     }
 
+    /// Whether the pack's script runs on `pack_idx`: a zone pack on its
+    /// own, a personal pack on the control index.
+    #[cfg(test)]
+    pub fn is_running_on(&self, pack_id: &str, pack_idx: u16) -> bool {
+        self.list
+            .iter()
+            .any(|p| p.pack_id == pack_id && p.script.is_running() && p.api.pack_idx() == pack_idx)
+    }
+
     /// Whether the pack's script is running.
     pub fn is_running(&self, pack_id: &str) -> bool {
         self.list

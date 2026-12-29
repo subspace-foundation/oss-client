@@ -3123,6 +3123,9 @@ impl Sandbox {
                         color::RED,
                     );
                     self.pack_list.failed(&listing, &reason);
+                    // A failed zone pack keeps no personal pack off.
+                    let personal = self.pack_list.settle_personal();
+                    self.apply_switches(personal);
                 }
                 SessionEvent::ExtData { pack_idx, payload } => {
                     let out = self.pack_host.ext(pack_idx, &payload);
