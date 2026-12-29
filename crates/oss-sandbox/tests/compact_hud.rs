@@ -29,7 +29,7 @@ fn classic(w: i32, h: i32) -> Classic {
         (Slot::EnergyBar, Rect::new(w / 2 - 120, 0, 240, 28)),
         (Slot::EnergyNumber, Rect::new(w - 64, 0, 64, 24)),
         (Slot::Effects, Rect::new(w - 154, 77, 154, 92)),
-        (Slot::Status, Rect::new(w - 132, 26, 128, 36)),
+        (Slot::Status, Rect::new(w - 216, 29, 216, 44)),
         (Slot::Items, Rect::new(0, icons_top, 26, 175)),
         (Slot::Weapons, Rect::new(w - 26, icons_top, 26, 150)),
         (

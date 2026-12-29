@@ -40,6 +40,11 @@ pub struct Art {
     pub hlthbar: Region,
     pub gradient: Region,
     pub engyfont: Region,
+    /// `led.bm2`: the status panel's digits, ten 7×10 frames, 0 to 9.
+    pub led: Region,
+    /// `disp.bm2`: the status panel at the top right, 84×68, which the
+    /// `led` digits are drawn into.
+    pub disp: Region,
     pub tallfont: Region,
     /// `colors.bm2`: Continuum's UI palette, one colour per row and 128 columns of
     /// animation. Rows 1-3 are the three plies of a panel border and row 16 is the
@@ -463,6 +468,8 @@ pub fn load_full(
     art.hlthbar = sheet("hlthbar", false)?;
     art.gradient = sheet("gradient", false)?;
     art.engyfont = sheet("engyfont", false)?;
+    art.led = sheet("led", false)?;
+    art.disp = sheet("disp", false)?;
     art.tallfont = sheet("tallfont", false)?;
     art.prizes = sheet("prizes", false)?;
     art.shrapnel = sheet("shrapnel", false)?;
@@ -594,6 +601,35 @@ mod tests {
             art.spectate.frame(MARKER_TILE, MARKER_TILE, 0).w,
             MARKER_TILE
         );
+    }
+
+    /// The status panel's sheets come from the bundled `led.bm2` and
+    /// `disp.bm2`, and a replaced `led` (a pack's or HUD style's, through
+    /// the overrides) is the one in the atlas (oss-client#626).
+    #[test]
+    fn the_status_panel_sheets_are_in_the_atlas_and_led_can_be_replaced() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dirs = AssetDirs::locate(&oss_assets::AssetSearch {
+            dev_dir: Some(root.join("assets/classic")),
+            ..Default::default()
+        })
+        .expect("the bundled assets");
+        let (art, ..) = load(&dirs, None).expect("atlas");
+        assert_eq!((art.led.w, art.led.h), (70, 10));
+        assert_eq!((art.disp.w, art.disp.h), (84, 68));
+        let pixel = |atlas: &[u8], width: u32, r: Region| {
+            let i = ((r.y * width + r.x) * 4) as usize;
+            [atlas[i], atlas[i + 1], atlas[i + 2], atlas[i + 3]]
+        };
+        let replaced = [10, 200, 30, 255];
+        let overrides = HashMap::from([(
+            "led".to_string(),
+            Image::filled(70, 10, replaced).expect("image"),
+        )]);
+        let (art, width, atlas) = load_with(&dirs, None, &overrides).expect("atlas");
+        assert_eq!((art.led.w, art.led.h), (70, 10));
+        assert_eq!(pixel(&atlas, width, art.led), replaced);
+        assert_eq!(pixel(&atlas, width, art.led.frame(7, 10, 9)), replaced);
     }
 
     /// The example Big Ship pack's sheet goes into the atlas under its
