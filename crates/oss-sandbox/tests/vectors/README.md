@@ -73,6 +73,9 @@ The server module API vectors (`lua-server-api/`) are not vendored: the client
 has no server profile. All of it is synthetic test data made for the spec.
 Refresh by copying the same files again; `tests/vectors.rs` runs every case.
 
-`lua-client-api/hud-slots.json` (the client API page at 0.18.0: HUD slots and
-the `hud_slots` operation) is from spec commit `cb7266d`
-(subspace-extensions#195).
+`lua-client-api/hud-slots.json` (the client API page at 0.23.0: HUD slots and
+the `hud_slots` operation, with a pack panel taking the nearest free place
+before a corner stack) is from spec commit `977fd7b`
+(subspace-extensions#486). Its seven `resize-scale-*` cases, 0.21.0's `scale`
+size field, are not passed yet (oss-client#635); `tests/hud_slots.rs` lists
+them exactly.
