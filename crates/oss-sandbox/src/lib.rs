@@ -20,6 +20,7 @@
 
 pub mod actions;
 pub mod client;
+pub mod game_hud;
 pub mod graphics;
 #[cfg(feature = "lua")]
 mod guards;

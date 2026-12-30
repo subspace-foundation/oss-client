@@ -692,6 +692,10 @@ pub struct ClientState {
     pub balls: Vec<BallSeen>,
     /// API 2: the scoreboard and timer the client shows.
     pub scores: Scores,
+    /// API 2 (0.24.0): the game clock and arena timers the host holds from
+    /// its game HUD packs' messages, for `oss.game_clock()` and
+    /// `oss.arena_timers()`. Empty until the host fills it.
+    pub game_clock: crate::game_hud::GameClock,
     /// API 2: the window places the client remembers for this pack
     /// ([`widgets::Places`]). A drop changes them; the host takes them with
     /// [`ClientApi::take_window_places`] to store.
@@ -1931,6 +1935,39 @@ impl Api for ClientApi {
                     t.raw_set("teams", teams)?;
                     t.raw_set("timer", scores.timer)?;
                     Ok(t)
+                })?,
+            )?;
+            // "The game clock" (0.24.0): what the host holds from its game
+            // HUD packs' HUD_STATE and HUD_TIMER, at host time.
+            let (inner, h) = (self.0.clone(), host.clone());
+            oss.raw_set(
+                "game_clock",
+                lua.create_function(move |lua, ()| {
+                    inner.borrow_mut().live_read = true;
+                    let Some(c) = inner.borrow().state.game_clock.clock(h.now_ms()) else {
+                        return Ok(LuaValue::Nil);
+                    };
+                    let t = lua.create_table()?;
+                    t.raw_set("seconds", c.seconds)?;
+                    t.raw_set("up", c.up)?;
+                    t.raw_set("running", c.running)?;
+                    Ok(LuaValue::Table(t))
+                })?,
+            )?;
+            let (inner, h) = (self.0.clone(), host.clone());
+            oss.raw_set(
+                "arena_timers",
+                lua.create_function(move |lua, ()| {
+                    inner.borrow_mut().live_read = true;
+                    let timers = inner.borrow().state.game_clock.timers(h.now_ms());
+                    state_list(lua, &timers, |e, t| {
+                        e.raw_set("id", t.id.as_str())?;
+                        e.raw_set("label", t.label.as_str())?;
+                        e.raw_set("seconds", t.seconds)?;
+                        e.raw_set("total", t.total)?;
+                        e.raw_set("running", t.running)?;
+                        e.raw_set("freq", t.freq)
+                    })
                 })?,
             )?;
         }
