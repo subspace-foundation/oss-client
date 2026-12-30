@@ -644,6 +644,19 @@ impl Packs {
         self.start_as(pack, pack_idx, reserved_keys, true)
     }
 
+    /// Starts one of the player's personal packs (pack-format "Personal
+    /// packs"). It runs on the control index, `0xFFFF`, which is never a
+    /// pack's: the zone lists no pack there and sends no `DATA` on it, so
+    /// `on_ext` never reaches it, and `oss.send` returns false.
+    pub fn start_personal(
+        &mut self,
+        pack: &Pack,
+        reserved_keys: BTreeSet<String>,
+        letter_key: bool,
+    ) -> Vec<Request> {
+        self.start_as(pack, oss_proto::ext::CONTROL, reserved_keys, letter_key)
+    }
+
     /// [`Packs::start`], saying whether the pack may hold a letter as its
     /// menu key: not a pack the zone requires, nor one whose letter key the
     /// player turned off.
@@ -787,6 +800,15 @@ impl Packs {
             .any(|p| p.pack_id == pack_id && p.script.is_running())
     }
 
+    /// Whether the pack's script runs on `pack_idx`: a zone pack on its
+    /// own, a personal pack on the control index.
+    #[cfg(test)]
+    pub fn is_running_on(&self, pack_id: &str, pack_idx: u16) -> bool {
+        self.list
+            .iter()
+            .any(|p| p.pack_id == pack_id && p.script.is_running() && p.api.pack_idx() == pack_idx)
+    }
+
     /// Whether the pack's script is running.
     pub fn is_running(&self, pack_id: &str) -> bool {
         self.list
@@ -833,6 +855,12 @@ impl Packs {
         self.flush_saved();
         self.sizes.clear();
         self.data_store = store;
+    }
+
+    /// The zone packs save for now: its address and port, or `offline`.
+    #[cfg(test)]
+    pub fn zone(&self) -> &str {
+        &self.zone
     }
 
     /// The zone packs save for from now on: its address and port, or

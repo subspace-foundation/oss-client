@@ -32,6 +32,10 @@ use crate::{
 pub const MAX_SEND: usize = 472;
 /// Sends per pack per second of host time.
 pub const SENDS_PER_SECOND: u32 = 20;
+/// The extension protocol's control index (`0xFFFF`), never a pack's `DATA`
+/// channel. A pack started on it (one of the player's personal packs) has
+/// no channel: its `oss.send` returns false.
+pub const CONTROL_PACK_IDX: u16 = 0xFFFF;
 /// Sounds per pack per second of host time.
 pub const SOUNDS_PER_SECOND: u32 = 8;
 /// Drawing calls per hook call.
@@ -1855,6 +1859,12 @@ impl Api for ClientApi {
                 }
                 i.sends.1 += 1;
                 let pack_idx = i.state.pack_idx;
+                // The control index is never a pack's channel: a personal
+                // pack runs there, and nothing it sends reaches the zone
+                // (pack-format "Personal packs").
+                if pack_idx == CONTROL_PACK_IDX {
+                    return Ok(false);
+                }
                 drop(i);
                 h.effect(Effect::Send { pack_idx, payload });
                 Ok(true)

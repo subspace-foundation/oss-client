@@ -203,6 +203,9 @@ pub struct AreaBudget {
     pub left: Option<f64>,
     /// A quad was dropped since the budget was set.
     pub spent: bool,
+    /// Set for a surface 0 or 1 pixel across (see [`AreaBudget::for_surface`]):
+    /// every quad is left out, and none charges the budget or spends it.
+    pub idle: bool,
 }
 
 impl AreaBudget {
@@ -211,6 +214,19 @@ impl AreaBudget {
         AreaBudget {
             left: px,
             spent: false,
+            idle: false,
+        }
+    }
+
+    /// A budget of `px` for a surface `width` x `height` pixels. A surface 0
+    /// or 1 pixel across is a stand-in that shows nothing: the browser's,
+    /// before its first resize. Its budget, four times its area, would drop
+    /// every quad and tell the pack it drew too much, so instead nothing is
+    /// drawn and nothing is charged (#643).
+    pub fn for_surface(px: Option<f64>, width: u32, height: u32) -> AreaBudget {
+        AreaBudget {
+            idle: px.is_some() && (width <= 1 || height <= 1),
+            ..AreaBudget::new(px)
         }
     }
 
@@ -227,6 +243,9 @@ impl AreaBudget {
         h: f32,
         look: Option<&QuadLook>,
     ) -> Option<f64> {
+        if self.idle {
+            return None;
+        }
         let finite = [x, y, w, h].iter().all(|v| v.is_finite())
             && look.is_none_or(|l| l.m.iter().all(|v| v.is_finite()));
         let mut area = (w.max(0.0) as f64) * (h.max(0.0) as f64);
@@ -389,6 +408,59 @@ fn forced_size() -> Option<(u32, u32)> {
     (64..=8192).contains(&w).then_some((w, h))
 }
 
+/// The size a surface starts at: the window's `inner`, or, while that is 0
+/// across (a browser before its first resize), the canvas's `canvas` size
+/// (CSS pixels times the device pixel ratio, see [`canvas_size`]), rounded and
+/// kept within `max` (the GPU's largest texture).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn first_size(inner: (u32, u32), canvas: Option<(f64, f64)>, max: u32) -> (u32, u32) {
+    if inner.0 > 0 && inner.1 > 0 {
+        return inner;
+    }
+    let side = |v: f64| (v.is_finite() && v >= 1.0).then(|| (v.round() as u32).min(max));
+    match canvas {
+        Some((w, h)) => match (side(w), side(h)) {
+            (Some(w), Some(h)) => (w, h),
+            _ => inner,
+        },
+        None => inner,
+    }
+}
+
+/// [`Renderer::set_area_budget`] for a surface `size` pixels: puts in `area` a
+/// budget of `px` for that surface, and returns what was left of the one it
+/// replaces and whether that one dropped a quad.
+fn swap_area_budget(
+    area: &mut AreaBudget,
+    px: Option<f64>,
+    size: (u32, u32),
+) -> (Option<f64>, bool) {
+    let before = std::mem::replace(area, AreaBudget::for_surface(px, size.0, size.1));
+    (before.left, before.spent)
+}
+
+/// The page's canvas size in physical pixels: its CSS size (`clientWidth`,
+/// `clientHeight`) times `devicePixelRatio`, or `None` without a canvas.
+#[cfg(target_arch = "wasm32")]
+fn canvas_size(window: &Window) -> Option<(f64, f64)> {
+    use wasm_bindgen::JsValue;
+    use winit::platform::web::WindowExtWebSys;
+    let get = |o: &JsValue, key: &str| {
+        js_sys::Reflect::get(o, &JsValue::from_str(key))
+            .ok()?
+            .as_f64()
+    };
+    let canvas = window.canvas()?;
+    let canvas: &JsValue = canvas.as_ref();
+    let ratio = get(&js_sys::global(), "devicePixelRatio")
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .unwrap_or(1.0);
+    Some((
+        get(canvas, "clientWidth")? * ratio,
+        get(canvas, "clientHeight")? * ratio,
+    ))
+}
+
 pub struct Renderer {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
@@ -537,13 +609,29 @@ impl Renderer {
             .map_err(|e| e.to_string())?;
 
         let size = window.inner_size();
-        let forced_px = forced_size();
         log::info!(
             "window inner size {}x{} physical, scale factor {}",
             size.width,
             size.height,
             window.scale_factor()
         );
+        // A browser's window reads 0 x 0 until its first resize, about a second
+        // in: the canvas's own size is drawn at from the start.
+        #[cfg(target_arch = "wasm32")]
+        let size = {
+            let (width, height) = first_size(
+                (size.width, size.height),
+                canvas_size(&window),
+                device.limits().max_texture_dimension_2d,
+            );
+            if (width, height) != (size.width, size.height) {
+                log::info!("canvas size {width}x{height} physical");
+            } else if width == 0 || height == 0 {
+                log::debug!("no canvas size yet: drawing starts at the first resize");
+            }
+            winit::dpi::PhysicalSize::new(width, height)
+        };
+        let forced_px = forced_size();
         let caps = surface.get_capabilities(&adapter);
         let format = caps
             .formats
@@ -1027,12 +1115,11 @@ impl Renderer {
 
     /// Lets the quads queued from now cover at most `px` physical pixels
     /// (counting their look's scale), dropping any past it; `None` lifts the
-    /// limit. Returns what was left of the previous budget, and whether it
-    /// dropped a quad.
+    /// limit. While the surface is 0 or 1 pixel across, a budget draws no quad
+    /// and is never spent ([`AreaBudget::for_surface`]). Returns what was left
+    /// of the previous budget, and whether it dropped a quad.
     pub fn set_area_budget(&mut self, px: Option<f64>) -> (Option<f64>, bool) {
-        let before = self.area;
-        self.area = AreaBudget::new(px);
-        (before.left, before.spent)
+        swap_area_budget(&mut self.area, px, (self.config.width, self.config.height))
     }
 
     /// The world starts here: what is queued from now until [`Renderer::end_world`]
@@ -1426,6 +1513,80 @@ mod tests {
         let mut none = AreaBudget::new(None);
         assert_eq!(none.charge(0.0, 0.0, 1e6, 1e6, None), Some(1e12));
         assert!(!none.spent);
+    }
+
+    /// Before the browser's first resize the surface is 1 x 1, and a budget of
+    /// four times that would drop a pack's first quads and warn it that it
+    /// drew too much. On a surface 0 or 1 pixel across a budget draws nothing,
+    /// charges nothing and is never spent; from 2 pixels it is a budget again.
+    #[test]
+    fn a_budget_on_a_one_pixel_surface_draws_nothing_and_never_warns() {
+        for (w, h) in [(1, 1), (0, 0), (1, 720), (1280, 1)] {
+            let full = 4.0 * f64::from(w) * f64::from(h);
+            let mut b = AreaBudget::for_surface(Some(full), w, h);
+            assert_eq!(b.charge(0.0, 0.0, 100.0, 40.0, None), None, "{w}x{h}");
+            assert_eq!(b.charge(0.0, 0.0, 0.5, 0.5, None), None, "{w}x{h}");
+            assert!(!b.spent, "{w}x{h}: no warning");
+            assert_eq!(b.left, Some(full), "{w}x{h}: nothing charged");
+        }
+        let mut b = AreaBudget::for_surface(Some(16.0), 2, 2);
+        assert_eq!(b.charge(0.0, 0.0, 4.0, 4.0, None), Some(16.0));
+        assert_eq!(b.charge(0.0, 0.0, 1.0, 1.0, None), None);
+        assert!(b.spent, "a real surface keeps its budget");
+        // As the renderer sets it, from its surface's size: a pack's frame on the
+        // 1 x 1 surface reports nothing dropped, and on a real one its budget holds.
+        let mut area = AreaBudget::default();
+        assert_eq!(
+            swap_area_budget(&mut area, Some(4.0), (1, 1)),
+            (None, false)
+        );
+        assert_eq!(area.charge(0.0, 0.0, 100.0, 40.0, None), None);
+        assert_eq!(
+            swap_area_budget(&mut area, None, (1, 1)),
+            (Some(4.0), false),
+            "no warning"
+        );
+        assert_eq!(
+            swap_area_budget(&mut area, Some(40.0), (1810, 1016)),
+            (None, false)
+        );
+        assert_eq!(area.charge(0.0, 0.0, 100.0, 40.0, None), None);
+        assert_eq!(
+            swap_area_budget(&mut area, None, (1810, 1016)),
+            (Some(40.0), true)
+        );
+        // No budget (the client's own drawing): drawn whatever the surface.
+        let mut none = AreaBudget::for_surface(None, 1, 1);
+        assert_eq!(none.charge(0.0, 0.0, 10.0, 10.0, None), Some(100.0));
+        assert!(!none.idle && !none.spent);
+    }
+
+    /// A window that reads 0 across (a browser before its first resize) starts
+    /// at its canvas's size, rounded and kept within the GPU's largest texture;
+    /// a window with a size keeps it, and no usable canvas size changes nothing.
+    #[test]
+    fn the_first_size_is_the_canvas_size_while_the_window_reads_zero() {
+        assert_eq!(
+            first_size((0, 0), Some((1810.0, 1016.0)), 8192),
+            (1810, 1016)
+        );
+        assert_eq!(first_size((0, 0), Some((905.4, 507.6)), 8192), (905, 508));
+        assert_eq!(
+            first_size((0, 0), Some((20000.0, 1016.0)), 8192),
+            (8192, 1016)
+        );
+        assert_eq!(
+            first_size((1280, 800), Some((1810.0, 1016.0)), 8192),
+            (1280, 800)
+        );
+        assert_eq!(first_size((0, 0), None, 8192), (0, 0));
+        assert_eq!(
+            first_size((0, 0), Some((0.0, 1016.0)), 8192),
+            (0, 0),
+            "a hidden canvas"
+        );
+        assert_eq!(first_size((0, 0), Some((f64::NAN, 1016.0)), 8192), (0, 0));
+        assert_eq!(first_size((0, 600), Some((800.0, 600.0)), 8192), (800, 600));
     }
 
     /// A look's scale multiplies the area it covers; a turn does not change it.
