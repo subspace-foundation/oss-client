@@ -469,12 +469,16 @@ impl PackList {
         self.rows.get_mut(i)
     }
 
-    /// The zone's own row (one this zone listed, or a `--pack`) answers
-    /// first, then a personal pack running under the id, and only then a
-    /// row the last zone left behind before a redirect.
+    /// The row that answers for a pack id: the one actually running answers;
+    /// otherwise the zone row. "Running" is [`Row::is_running`]: on, or
+    /// stopped by its own script. This zone's row (or a `--pack`) is looked
+    /// at first, then the player's own copy; a row the last zone left before
+    /// a redirect never counts as running. With none running, the zone's row
+    /// answers ([`Self::zone_row_index`]): this zone's, failed or not, else
+    /// the last zone's. Stops, restarts and "is it off" all go by this row.
     fn row_index(&self, pack_id: &str) -> Option<usize> {
-        let current = self.current_zone_row_index(pack_id);
-        current
+        self.current_zone_row_index(pack_id)
+            .filter(|&i| self.rows[i].is_running())
             .or_else(|| {
                 self.rows
                     .iter()
@@ -1258,6 +1262,14 @@ impl PackList {
         Some(Choice::Mute { pack_id, muted })
     }
 
+    /// Whether the zone this game is in requires a pack with this id. A row
+    /// the last zone left before a redirect doesn't count: that zone's
+    /// requirement went with it.
+    fn requires(&self, pack_id: &str) -> bool {
+        self.current_zone_row_index(pack_id)
+            .is_some_and(|i| self.rows[i].required)
+    }
+
     /// Whether K does nothing on this row. A pack the zone requires keeps its
     /// letter, and so does a personal copy of one, since the choice is kept
     /// by pack id. A personal pack that failed to load has no id to keep it
@@ -1265,7 +1277,7 @@ impl PackList {
     pub fn letter_key_fixed(&self, row: &Row) -> bool {
         row.required
             || row.pack_id.is_empty()
-            || (row.entry.is_some() && self.zone_row(&row.pack_id).is_some_and(|z| z.required))
+            || (row.entry.is_some() && self.requires(&row.pack_id))
     }
 
     /// K: lets the selected pack take a letter (V, say) as its menu key, or
@@ -1296,8 +1308,7 @@ impl PackList {
     /// requires, nor one the player said no for. A pack not in the list
     /// (`--pack`) is the player's own choice, so it may.
     pub fn letter_key_allowed(&self, pack_id: &str) -> bool {
-        !self.prefs.letters_off.contains(pack_id)
-            && !self.rows.iter().any(|r| r.pack_id == pack_id && r.required)
+        !self.prefs.letters_off.contains(pack_id) && !self.requires(pack_id)
     }
 
     /// D: the first press asks, the second clears the selected pack's saved
@@ -2622,6 +2633,161 @@ mod tests {
         assert!(!matches!(stale.state, State::Stopped(_)));
     }
 
+    /// #636 re-check: which row answers for a pack id, over every state of
+    /// the zone's row and of a personal copy with that id. One rule decides
+    /// (see `row_index`): the row that is actually running answers;
+    /// otherwise the zone row. A row the last zone left never counts as
+    /// running, even one still marked on.
+    #[test]
+    fn the_running_row_answers_for_an_id_otherwise_the_zone_row() {
+        use oss_session::personal::Off;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Zone {
+            None,
+            On,
+            Off,
+            Stopped,
+            Failed,
+            NotHere,
+            Style,
+            Stale,
+        }
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Mine {
+            None,
+            On,
+            Off,
+            Stopped,
+            Failed,
+        }
+        let id = "example.radar";
+        // The list for one cell, with the zone row's and the copy's index.
+        let build = |z: Zone, m: Mine| {
+            let mut list = PackList::default();
+            list.new_zone(Some("a.example:5000"));
+            match m {
+                Mine::None => {}
+                Mine::Failed => list.personal("mine", Err("no manifest".into())),
+                _ => list.personal("mine", Ok(&pack(id))),
+            }
+            if z != Zone::None {
+                let l = listing(id, false, 1);
+                list.listed(std::slice::from_ref(&l));
+                list.ready(&l, &pack(id), false);
+            }
+            if z == Zone::Stale {
+                list.in_zone(Some("b.example:5000"));
+            }
+            let zi = list
+                .rows
+                .iter()
+                .position(|r| r.entry.is_none() && r.pack_id == id);
+            let mi = list
+                .rows
+                .iter()
+                .position(|r| r.entry.as_deref() == Some("mine"));
+            if let Some(i) = zi {
+                list.rows[i].state = match z {
+                    Zone::On | Zone::Stale => State::On,
+                    Zone::Off => State::Off,
+                    Zone::Stopped => State::Stopped("own".into()),
+                    Zone::Failed => State::Failed("broken".into()),
+                    Zone::NotHere => State::NotHere(Off::ZoneOff),
+                    Zone::Style => State::Style,
+                    Zone::None => unreachable!(),
+                };
+            }
+            if let Some(i) = mi {
+                list.rows[i].state = match m {
+                    Mine::On => State::On,
+                    Mine::Off => State::Off,
+                    Mine::Stopped => State::Stopped("own".into()),
+                    Mine::Failed => State::Failed("no manifest".into()),
+                    Mine::None => unreachable!(),
+                };
+            }
+            (list, zi, mi)
+        };
+        let states = |list: &PackList| {
+            list.rows
+                .iter()
+                .map(|r| r.state.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let mut wrong = Vec::new();
+        for z in [
+            Zone::None,
+            Zone::On,
+            Zone::Off,
+            Zone::Stopped,
+            Zone::Failed,
+            Zone::NotHere,
+            Zone::Style,
+            Zone::Stale,
+        ] {
+            for m in [Mine::None, Mine::On, Mine::Off, Mine::Stopped, Mine::Failed] {
+                let (list, zi, mi) = build(z, m);
+                // The rule, from the cell alone.
+                let zone_runs = matches!(z, Zone::On | Zone::Stopped);
+                let mine_runs = matches!(m, Mine::On | Mine::Stopped);
+                let want = if zone_runs {
+                    zi
+                } else if mine_runs {
+                    mi
+                } else {
+                    zi
+                };
+                let cell = format!("zone {z:?} x mine {m:?}");
+                if list.row_index(id) != want {
+                    wrong.push(format!(
+                        "{cell}: row_index {:?}, want {want:?}",
+                        list.row_index(id)
+                    ));
+                }
+                if list.zone_row_index(id) != zi {
+                    wrong.push(format!("{cell}: zone_row {:?}", list.zone_row_index(id)));
+                }
+                let want_off = want.is_some_and(|i| {
+                    matches!(
+                        list.rows[i].state,
+                        State::Off | State::Held | State::ScriptsHeld | State::Style
+                    )
+                });
+                if list.is_off(id) != want_off {
+                    wrong.push(format!("{cell}: is_off {}", list.is_off(id)));
+                }
+
+                // A stop marks the answering row if it was on, and nothing else.
+                let (mut stop, _, _) = build(z, m);
+                let mut expect = states(&stop);
+                if let Some(i) = want
+                    && expect[i] == State::On
+                {
+                    expect[i] = State::Stopped("why".into());
+                }
+                stop.stopped(id, "why".into());
+                if states(&stop) != expect {
+                    wrong.push(format!("{cell}: stopped gave {:?}", states(&stop)));
+                }
+
+                // A restart brings the answering row back if it was stopped.
+                let (mut again, _, _) = build(z, m);
+                let mut expect = states(&again);
+                if let Some(i) = want
+                    && matches!(expect[i], State::Stopped(_))
+                {
+                    expect[i] = State::On;
+                }
+                again.restarted(id);
+                if states(&again) != expect {
+                    wrong.push(format!("{cell}: restarted gave {:?}", states(&again)));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     /// #636 re-check: of two personal packs with one id, the one turned off
     /// doesn't answer for the id: a stop reaches the copy that runs, and the
     /// id isn't off while that copy runs.
@@ -2688,6 +2854,23 @@ mod tests {
         }
         assert!(list.prefs.letters_off.is_empty());
         assert!(list.rows.iter().all(|r| !r.letter_off));
+        assert!(!list.letter_key_allowed("example.fx"));
+
+        // Redirected to a zone that doesn't list it, the last zone's
+        // requirement goes with that zone: K works on the copy again.
+        list.in_zone(Some("b.example:5000"));
+        assert!(
+            list.zone_row("example.fx").is_some_and(|r| r.required),
+            "left behind"
+        );
+        assert!(list.letter_key_allowed("example.fx"));
+        list.selected = list
+            .rows
+            .iter()
+            .position(|r| r.entry.as_deref() == Some("copy"))
+            .unwrap();
+        assert!(!list.letter_key_fixed(&list.rows[list.selected]));
+        assert!(list.letter_key_selected().is_some());
     }
 
     /// #580: a pack the zone lists under the same id runs instead, and the

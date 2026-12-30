@@ -756,7 +756,8 @@ fn visible_rows(h: f32) -> usize {
 fn letter_hint(row: Option<&Row>, fixed: bool) -> &'static str {
     match row {
         Some(row) if row.pack_id.is_empty() => "This pack didn't load, so K has no effect.",
-        Some(_) if fixed => "Required packs cannot use a letter key. K has no effect.",
+        Some(row) if row.required => "Required packs cannot use a letter key. K has no effect.",
+        Some(_) if fixed => "This zone requires a pack with this id, so K has no effect.",
         Some(row) if row.letter_off => {
             "K: this pack may not open with a letter key; it uses F8-F11"
         }
@@ -1018,6 +1019,42 @@ mod tests {
                 s.packs_panel_input(&[Stroke::press(up)]);
                 assert_eq!(s.pack_list.selected, 0);
             }
+        }
+    }
+
+    /// #636 re-check: K's hint says why it does nothing: a required pack, a
+    /// personal copy of one, or a personal pack that didn't load.
+    #[test]
+    fn the_k_hint_says_why_k_does_nothing() {
+        let mut required = row("p", "Pack", false, State::On);
+        required.required = true;
+        assert_eq!(
+            super::letter_hint(Some(&required), true),
+            "Required packs cannot use a letter key. K has no effect."
+        );
+        let mut copy = row(
+            "p",
+            "Pack",
+            false,
+            State::NotHere(oss_session::personal::Off::ZonePack),
+        );
+        copy.entry = Some("mine".into());
+        assert_eq!(
+            super::letter_hint(Some(&copy), true),
+            "This zone requires a pack with this id, so K has no effect."
+        );
+        let mut broken = row("", "broken", false, State::Failed("no manifest".into()));
+        broken.entry = Some("broken".into());
+        assert_eq!(
+            super::letter_hint(Some(&broken), true),
+            "This pack didn't load, so K has no effect."
+        );
+        for hint in [
+            "Required packs cannot use a letter key. K has no effect.",
+            "This zone requires a pack with this id, so K has no effect.",
+            "This pack didn't load, so K has no effect.",
+        ] {
+            assert!(hint.len() <= foot_width(640.0), "{hint}");
         }
     }
 
