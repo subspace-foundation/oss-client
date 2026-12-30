@@ -222,7 +222,7 @@ impl AreaBudget {
     /// or 1 pixel across is a stand-in that shows nothing: the browser's,
     /// before its first resize. Its budget, four times its area, would drop
     /// every quad and tell the pack it drew too much, so instead nothing is
-    /// drawn and nothing is charged (website#584).
+    /// drawn and nothing is charged (#643).
     pub fn for_surface(px: Option<f64>, width: u32, height: u32) -> AreaBudget {
         AreaBudget {
             idle: px.is_some() && (width <= 1 || height <= 1),
@@ -427,6 +427,18 @@ fn first_size(inner: (u32, u32), canvas: Option<(f64, f64)>, max: u32) -> (u32, 
     }
 }
 
+/// [`Renderer::set_area_budget`] for a surface `size` pixels: puts in `area` a
+/// budget of `px` for that surface, and returns what was left of the one it
+/// replaces and whether that one dropped a quad.
+fn swap_area_budget(
+    area: &mut AreaBudget,
+    px: Option<f64>,
+    size: (u32, u32),
+) -> (Option<f64>, bool) {
+    let before = std::mem::replace(area, AreaBudget::for_surface(px, size.0, size.1));
+    (before.left, before.spent)
+}
+
 /// The page's canvas size in physical pixels: its CSS size (`clientWidth`,
 /// `clientHeight`) times `devicePixelRatio`, or `None` without a canvas.
 #[cfg(target_arch = "wasm32")]
@@ -614,6 +626,8 @@ impl Renderer {
             );
             if (width, height) != (size.width, size.height) {
                 log::info!("canvas size {width}x{height} physical");
+            } else if width == 0 || height == 0 {
+                log::debug!("no canvas size yet: drawing starts at the first resize");
             }
             winit::dpi::PhysicalSize::new(width, height)
         };
@@ -1105,9 +1119,7 @@ impl Renderer {
     /// and is never spent ([`AreaBudget::for_surface`]). Returns what was left
     /// of the previous budget, and whether it dropped a quad.
     pub fn set_area_budget(&mut self, px: Option<f64>) -> (Option<f64>, bool) {
-        let before = self.area;
-        self.area = AreaBudget::for_surface(px, self.config.width, self.config.height);
-        (before.left, before.spent)
+        swap_area_budget(&mut self.area, px, (self.config.width, self.config.height))
     }
 
     /// The world starts here: what is queued from now until [`Renderer::end_world`]
@@ -1521,6 +1533,28 @@ mod tests {
         assert_eq!(b.charge(0.0, 0.0, 4.0, 4.0, None), Some(16.0));
         assert_eq!(b.charge(0.0, 0.0, 1.0, 1.0, None), None);
         assert!(b.spent, "a real surface keeps its budget");
+        // As the renderer sets it, from its surface's size: a pack's frame on the
+        // 1 x 1 surface reports nothing dropped, and on a real one its budget holds.
+        let mut area = AreaBudget::default();
+        assert_eq!(
+            swap_area_budget(&mut area, Some(4.0), (1, 1)),
+            (None, false)
+        );
+        assert_eq!(area.charge(0.0, 0.0, 100.0, 40.0, None), None);
+        assert_eq!(
+            swap_area_budget(&mut area, None, (1, 1)),
+            (Some(4.0), false),
+            "no warning"
+        );
+        assert_eq!(
+            swap_area_budget(&mut area, Some(40.0), (1810, 1016)),
+            (None, false)
+        );
+        assert_eq!(area.charge(0.0, 0.0, 100.0, 40.0, None), None);
+        assert_eq!(
+            swap_area_budget(&mut area, None, (1810, 1016)),
+            (Some(40.0), true)
+        );
         // No budget (the client's own drawing): drawn whatever the surface.
         let mut none = AreaBudget::for_surface(None, 1, 1);
         assert_eq!(none.charge(0.0, 0.0, 10.0, 10.0, None), Some(100.0));
@@ -1531,7 +1565,7 @@ mod tests {
     /// at its canvas's size, rounded and kept within the GPU's largest texture;
     /// a window with a size keeps it, and no usable canvas size changes nothing.
     #[test]
-    fn the_first_size_is_the_canvases_while_the_window_reads_zero() {
+    fn the_first_size_is_the_canvas_size_while_the_window_reads_zero() {
         assert_eq!(
             first_size((0, 0), Some((1810.0, 1016.0)), 8192),
             (1810, 1016)
