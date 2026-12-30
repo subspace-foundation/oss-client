@@ -180,12 +180,7 @@ impl Sandbox {
         // A pack that becomes, or stops being, a HUD style isn't reloaded:
         // it starts afresh with the API it now gets, or waits for the
         // player's pick (lua-client-api "HUD styles").
-        let was_style = self
-            .pack_list
-            .rows
-            .iter()
-            .find(|r| r.pack_id == id)
-            .map(|r| r.hud_style);
+        let was_style = self.pack_list.zone_row(&id).map(|r| r.hud_style);
         if was_style.is_some_and(|was| was != pack.manifest.hud_style) {
             let out = self.pack_host.stop(&id);
             self.pack_requests(out);
@@ -2598,6 +2593,7 @@ function on_draw_hud(ui) ui.list('l', 10, 40, 180, 100, rows) end",
             hud_style: false,
             has_script: false,
             signed: false,
+            entry: None,
         };
 
         let mut s = crate::game::sandbox::Sandbox::for_test();

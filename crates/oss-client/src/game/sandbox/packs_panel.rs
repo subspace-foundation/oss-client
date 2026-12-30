@@ -70,9 +70,9 @@ impl Sandbox {
         let (shown, scripts): (Vec<Choice>, Vec<Choice>) = if hidden_changed {
             let rows = &self.pack_list.rows;
             choices.into_iter().partition(|c| match c {
-                Choice::TurnOff { pack_id } | Choice::TurnOn { pack_id, .. } => {
-                    rows.iter().any(|r| &r.pack_id == pack_id && r.cosmetic)
-                }
+                Choice::TurnOff { pack_id } | Choice::TurnOn { pack_id, .. } => rows
+                    .iter()
+                    .any(|r| &r.pack_id == pack_id && r.entry.is_none() && r.cosmetic),
                 _ => false,
             })
         } else {
@@ -123,10 +123,131 @@ impl Sandbox {
                         self.start_pack(&pack, pack_idx);
                     }
                 }
+                Choice::PersonalOn { entry } => self.start_personal(&entry),
                 _ => {}
             }
         }
         changed
+    }
+
+    /// Starts the personal pack with this entry name: with no `DATA`
+    /// channel (pack-format "Personal packs": `oss.send` returns false and
+    /// `on_ext` is never called), muted from its first call if the player
+    /// muted it.
+    pub(super) fn start_personal(&mut self, entry: &str) {
+        let Some(pack) = self
+            .personal_packs
+            .iter()
+            .find(|(name, _)| name == entry)
+            .map(|(_, pack)| pack.clone())
+        else {
+            return;
+        };
+        let id = &pack.manifest.pack_id;
+        #[cfg(test)]
+        self.test_starts.push(id.clone());
+        // Its saved data and look overrides are this zone's, as a zone pack's.
+        self.sync_pack_zone();
+        let letter = self.pack_list.letter_key_allowed(id);
+        let out = self
+            .pack_host
+            .start_personal(&pack, self.pack_reserved.clone(), letter);
+        if self.pack_list.prefs.muted.contains(id) {
+            self.pack_host.set_muted(id, true);
+        }
+        self.pack_requests(out);
+    }
+
+    /// Reads the personal-packs folder (pack-format "Personal packs") and
+    /// puts each pack in the Packs menu, starting those that may run here:
+    /// offline every one the player left on; in a session none until the
+    /// zone's `CAPS_ACK` grants them. The folder is made if it's missing.
+    pub fn load_personal_packs(&mut self, dir: &std::path::Path) {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            log::warn!("couldn't make {}: {e}", dir.display());
+        }
+        self.personal_dir = Some(dir.to_path_buf());
+        let stops = self.read_personal_packs(dir);
+        self.apply_switches(stops);
+        let choices = self.pack_list.set_session(self.net.is_some(), None);
+        self.apply_switches(choices);
+    }
+
+    /// Reads the personal-packs folder again, as the Packs menu opens: a pack
+    /// put in starts if it may run here, one taken out stops, and one changed
+    /// starts again as it is now. The zone's grant holds.
+    pub(super) fn reread_personal_packs(&mut self) {
+        let Some(dir) = self.personal_dir.clone() else {
+            return;
+        };
+        let stops = self.read_personal_packs(&dir);
+        self.apply_switches(stops);
+        let choices = self.pack_list.settle_personal();
+        self.apply_switches(choices);
+    }
+
+    /// Scans `dir` into the menu and [`Self::personal_packs`]. A pack read
+    /// before and unchanged is left as it is; one changed or taken out that
+    /// was running is returned, to stop before the menu settles again.
+    fn read_personal_packs(&mut self, dir: &std::path::Path) -> Vec<Choice> {
+        let mut stops = Vec::new();
+        let mut seen = Vec::new();
+        for entry in oss_session::personal::scan(dir) {
+            seen.push(entry.name.clone());
+            let before = self
+                .pack_list
+                .rows
+                .iter()
+                .find(|r| r.entry.as_deref() == Some(entry.name.as_str()))
+                .map(|r| r.state.clone());
+            let kept = self
+                .personal_packs
+                .iter()
+                .find(|(name, _)| *name == entry.name)
+                .map(|(_, p)| p);
+            match entry.pack {
+                Ok(pack) => {
+                    if before.is_some() && kept == Some(&pack) {
+                        continue;
+                    }
+                    log::info!(
+                        "your pack {} {} read from {}",
+                        pack.manifest.name,
+                        pack.manifest.version,
+                        entry.path.display()
+                    );
+                    stops.extend(self.pack_list.forget_personal(&entry.name));
+                    self.pack_list.personal(&entry.name, Ok(&pack));
+                    self.personal_packs.retain(|(name, _)| *name != entry.name);
+                    self.personal_packs.push((entry.name, pack));
+                }
+                Err(e) => {
+                    let why = e.to_string();
+                    if before == Some(State::Failed(why.clone())) {
+                        continue;
+                    }
+                    self.message(
+                        format!("Your pack {} is off: {why}", entry.name),
+                        color::RED,
+                    );
+                    stops.extend(self.pack_list.forget_personal(&entry.name));
+                    self.personal_packs.retain(|(name, _)| *name != entry.name);
+                    self.pack_list.personal(&entry.name, Err(why));
+                }
+            }
+        }
+        let gone: Vec<String> = self
+            .pack_list
+            .rows
+            .iter()
+            .filter_map(|r| r.entry.clone())
+            .filter(|e| !seen.contains(e))
+            .collect();
+        for name in gone {
+            stops.extend(self.pack_list.forget_personal(&name));
+            self.personal_packs.retain(|(n, _)| *n != name);
+        }
+        stops
     }
 
     /// Starts a pack's script, muted from its first call if the player
@@ -178,7 +299,7 @@ impl Sandbox {
         self.pack_host.set_style(pick);
         self.apply_switches(choices);
         let text = match next {
-            Some((id, name)) => match self.pack_list.rows.iter().find(|r| &r.pack_id == id) {
+            Some((id, name)) => match self.pack_list.zone_row(id) {
                 Some(row) if row.state != State::On => format!(
                     "HUD style: {name}, {}.",
                     row.reason().unwrap_or_else(|| row.state_word().into())
@@ -193,13 +314,14 @@ impl Sandbox {
     /// The name of the HUD style picked here, for the HUD menu.
     pub(super) fn hud_style_name(&self) -> Option<String> {
         let id = self.pack_list.picked_style()?;
-        let row = self.pack_list.rows.iter().find(|r| r.pack_id == id)?;
+        let row = self.pack_list.zone_row(id)?;
         Some(row.name.clone())
     }
 
     /// The menu's P: puts the list up, with the cache counted afresh.
     pub(super) fn open_packs(&mut self) {
         self.sync_pack_zone();
+        self.reread_personal_packs();
         self.pack_list.open = true;
         self.pack_list.select_first();
         self.pack_list.clear_armed = false;
@@ -209,9 +331,14 @@ impl Sandbox {
         self.pack_list.cache = crate::game::online::pack_cache().usage();
     }
 
-    /// The picked pack and its `pack_idx`, if it is here.
+    /// The picked pack and its `pack_idx`, if it is here: a personal pack's
+    /// from the folder, on the control index it runs on.
     fn picked_pack(&self) -> Option<(Pack, u16)> {
         let row = self.pack_list.rows.get(self.pack_list.selected)?;
+        if let Some(entry) = &row.entry {
+            let (_, pack) = self.personal_packs.iter().find(|(n, _)| n == entry)?;
+            return Some((pack.clone(), oss_proto::ext::CONTROL));
+        }
         let pack = self
             .packs
             .iter()
@@ -315,6 +442,28 @@ impl Sandbox {
         }
     }
 
+    /// M or D on the selected row (`act`), which go by pack id: a pack's
+    /// sounds and its saved data are its id's, shared with the zone's pack of
+    /// that id. On a personal row that isn't running here they'd reach that
+    /// other pack, so they do nothing and the player is told why.
+    fn by_id_or_say(
+        &mut self,
+        act: impl FnOnce(&mut PackList) -> Option<Choice>,
+    ) -> Option<Choice> {
+        if let Some(row) = self.pack_list.rows.get(self.pack_list.selected)
+            && let Some(entry) = &row.entry
+            && !row.is_running()
+        {
+            let text =
+                format!("Your pack {entry} isn't running here: M and D work on it while it runs.");
+            self.pack_list.clear_armed = false;
+            self.pack_list.clear_data_armed = false;
+            self.message(text, color::YELLOW);
+            return None;
+        }
+        act(&mut self.pack_list)
+    }
+
     /// Keys while the list is up. Up and Down pick a pack, Enter or Space
     /// turns an optional one on or off, M mutes it, K lets it take a letter
     /// menu key or not, L opens its Look page, O the Console page, C (twice)
@@ -355,7 +504,7 @@ impl Sandbox {
                     Some(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space) => {
                         self.pack_list.toggle_selected()
                     }
-                    Some(KeyCode::KeyM) => self.pack_list.mute_selected(),
+                    Some(KeyCode::KeyM) => self.by_id_or_say(|l| l.mute_selected()),
                     Some(KeyCode::KeyK) => self.pack_list.letter_key_selected(),
                     Some(KeyCode::KeyL) => {
                         self.open_look();
@@ -371,13 +520,24 @@ impl Sandbox {
                         return;
                     }
                     Some(KeyCode::KeyC) => self.pack_list.clear_cache(),
-                    Some(KeyCode::KeyD) => self.pack_list.clear_data(),
+                    Some(KeyCode::KeyD) => self.by_id_or_say(|l| l.clear_data()),
                     _ => None,
                 },
             };
+            // What the choice set off for other packs (a personal pack turned
+            // off lets another with its id run). Their stops go first: turned
+            // back on, a personal pack starts under the id a later one stops
+            // under, and that stop mustn't come after the start.
+            let (stops, starts): (Vec<Choice>, Vec<Choice>) = self
+                .pack_list
+                .take_knock_on()
+                .into_iter()
+                .partition(|c| matches!(c, Choice::TurnOff { .. }));
+            self.apply_switches(stops);
             if let Some(choice) = choice {
                 self.pack_choice(choice);
             }
+            self.apply_switches(starts);
         }
     }
 
@@ -403,6 +563,10 @@ impl Sandbox {
                 }
                 self.message(format!("Pack {pack_id} is on."), color::GREEN);
             }
+            Choice::PersonalOn { entry } => {
+                self.start_personal(&entry);
+                self.message(format!("Your pack {entry} is on."), color::GREEN);
+            }
             Choice::Mute { pack_id, muted } => self.pack_host.set_muted(&pack_id, muted),
             Choice::LetterKey { pack_id, pack_idx } => {
                 let off = self.pack_list.prefs.letters_off.contains(&pack_id);
@@ -411,12 +575,27 @@ impl Sandbox {
                     .iter()
                     .find(|p| p.manifest.pack_id == pack_id)
                     .cloned();
-                if let Some(pack) = pack
-                    && self.pack_host.is_running(&pack_id)
-                {
-                    let out = self.pack_host.stop(&pack_id);
-                    self.pack_requests(out);
-                    self.start_pack(&pack, pack_idx);
+                // A personal pack running under the id starts again from the
+                // folder, on the control index. Only one that runs: K on a
+                // personal row that is off here mustn't start that copy in
+                // place of the zone's pack with its id.
+                let personal = self.pack_list.running_personal(&pack_id);
+                if self.pack_host.is_running(&pack_id) {
+                    if let Some(entry) = personal {
+                        let out = self.pack_host.stop(&pack_id);
+                        self.pack_requests(out);
+                        self.start_personal(&entry);
+                    } else if let Some(pack) = pack {
+                        // On its own index: K on a personal row with this id
+                        // carries that row's, which isn't the zone pack's.
+                        let idx = self
+                            .pack_list
+                            .zone_row(&pack_id)
+                            .map_or(pack_idx, |r| r.pack_idx);
+                        let out = self.pack_host.stop(&pack_id);
+                        self.pack_requests(out);
+                        self.start_pack(&pack, idx);
+                    }
                 }
                 let text = if off {
                     format!("Pack {pack_id} may not take a letter key; it opens with another key.")
@@ -499,6 +678,14 @@ impl Sandbox {
         let mut y = top;
         for line in lines.iter().skip(first).take(visible) {
             match *line {
+                Line::Heading(PERSONAL) => {
+                    let text = personal_heading(
+                        self.personal_dir.as_deref(),
+                        list.personal_grant_text(),
+                        room,
+                    );
+                    c.text(r, left, y, color::DARK_RED, &text);
+                }
                 Line::Heading(text) => c.text(r, left, y, color::DARK_RED, text),
                 Line::Gap => {}
                 Line::Pack(i) => {
@@ -528,7 +715,8 @@ impl Sandbox {
             .map(|row| self.pack_host.saved_size(&row.pack_id) as u64);
         c.separator(r, x + 12.0, bottom + 3.0, w - 24.0);
         let mut y = bottom + 8.0;
-        let hint = letter_hint(list.rows.get(list.selected));
+        let row = list.rows.get(list.selected);
+        let hint = letter_hint(row, row.is_some_and(|r| list.letter_key_fixed(r)));
         c.text(r, left, y, color::WHITE, &truncate(hint, width));
         y += 12.0;
         for (colour, text) in foot_lines(list, saved, width) {
@@ -565,9 +753,11 @@ fn visible_rows(h: f32) -> usize {
     ((h - TOP - BELOW_LIST) / 12.0).max(1.0) as usize
 }
 
-fn letter_hint(row: Option<&Row>) -> &'static str {
+fn letter_hint(row: Option<&Row>, fixed: bool) -> &'static str {
     match row {
+        Some(row) if row.pack_id.is_empty() => "This pack didn't load, so K has no effect.",
         Some(row) if row.required => "Required packs cannot use a letter key. K has no effect.",
+        Some(_) if fixed => "This zone requires a pack with this id, so K has no effect.",
         Some(row) if row.letter_off => {
             "K: this pack may not open with a letter key; it uses F8-F11"
         }
@@ -640,24 +830,53 @@ enum Line {
 }
 
 /// The list as the menu draws it: "Required by this zone" and its packs,
-/// then "Optional" and its packs. A group with no packs has no heading.
+/// then "Optional" and its packs, then "Your packs" (the personal-packs
+/// folder's). A group with no packs has no heading.
 fn menu_lines(list: &PackList) -> Vec<Line> {
     let order = list.display_order();
+    let (personal, zone): (Vec<usize>, Vec<usize>) = order
+        .into_iter()
+        .partition(|&i| list.rows[i].entry.is_some());
     let (required, optional): (Vec<usize>, Vec<usize>) =
-        order.into_iter().partition(|&i| list.rows[i].required);
+        zone.into_iter().partition(|&i| list.rows[i].required);
     let mut lines = Vec::new();
-    if !required.is_empty() {
-        lines.push(Line::Heading("Required by this zone"));
-        lines.extend(required.into_iter().map(Line::Pack));
-    }
-    if !optional.is_empty() {
+    for (heading, group) in [
+        ("Required by this zone", required),
+        ("Optional", optional),
+        (PERSONAL, personal),
+    ] {
+        if group.is_empty() {
+            continue;
+        }
         if !lines.is_empty() {
             lines.push(Line::Gap);
         }
-        lines.push(Line::Heading("Optional"));
-        lines.extend(optional.into_iter().map(Line::Pack));
+        lines.push(Line::Heading(heading));
+        lines.extend(group.into_iter().map(Line::Pack));
     }
     lines
+}
+
+/// The personal packs' group heading, drawn with the folder and the grant
+/// ([`personal_heading`]).
+const PERSONAL: &str = "Your packs";
+
+/// The "Your packs" heading in at most `room` characters: the folder they're
+/// read from and how far this zone lets them run. A folder too long to fit
+/// keeps its end, after `...`.
+fn personal_heading(dir: Option<&std::path::Path>, grant: &str, room: usize) -> String {
+    let Some(dir) = dir else {
+        return truncate(&format!("{PERSONAL}: {grant}"), room);
+    };
+    let path = dir.display().to_string();
+    let whole = format!("{PERSONAL} in {path}: {grant}");
+    let len = whole.chars().count();
+    if len <= room {
+        return whole;
+    }
+    let keep = path.chars().count().saturating_sub(len - room + 3);
+    let tail: String = path.chars().skip(path.chars().count() - keep).collect();
+    truncate(&format!("{PERSONAL} in ...{tail}: {grant}"), room)
 }
 
 /// The longest version a row shows: a longer one is cut.
@@ -717,7 +936,11 @@ fn detail_line(row: &Row, saved: u64) -> String {
     if row.size > 0 {
         parts.push(size_text(row.size));
     }
-    parts.push(row.source_text().to_string());
+    match &row.entry {
+        // Which file or folder in the personal-packs folder it is.
+        Some(entry) => parts.push(format!("yours: personal-packs/{entry}")),
+        None => parts.push(row.source_text().to_string()),
+    }
     if row.muted {
         parts.push("muted".into());
     }
@@ -736,6 +959,7 @@ fn state_colour(state: &State) -> u32 {
         State::Fetching | State::Off | State::Held | State::ScriptsHeld | State::Style => {
             color::WHITE
         }
+        State::NotHere(_) => color::WHITE,
         State::Stopped(_) | State::Failed(_) => color::RED,
     }
 }
@@ -769,6 +993,7 @@ mod tests {
             hud_style: false,
             has_script: true,
             signed: false,
+            entry: None,
         }
     }
 
@@ -797,11 +1022,47 @@ mod tests {
         }
     }
 
+    /// #636 re-check: K's hint says why it does nothing: a required pack, a
+    /// personal copy of one, or a personal pack that didn't load.
+    #[test]
+    fn the_k_hint_says_why_k_does_nothing() {
+        let mut required = row("p", "Pack", false, State::On);
+        required.required = true;
+        assert_eq!(
+            super::letter_hint(Some(&required), true),
+            "Required packs cannot use a letter key. K has no effect."
+        );
+        let mut copy = row(
+            "p",
+            "Pack",
+            false,
+            State::NotHere(oss_session::personal::Off::ZonePack),
+        );
+        copy.entry = Some("mine".into());
+        assert_eq!(
+            super::letter_hint(Some(&copy), true),
+            "This zone requires a pack with this id, so K has no effect."
+        );
+        let mut broken = row("", "broken", false, State::Failed("no manifest".into()));
+        broken.entry = Some("broken".into());
+        assert_eq!(
+            super::letter_hint(Some(&broken), true),
+            "This pack didn't load, so K has no effect."
+        );
+        for hint in [
+            "Required packs cannot use a letter key. K has no effect.",
+            "This zone requires a pack with this id, so K has no effect.",
+            "This pack didn't load, so K has no effect.",
+        ] {
+            assert!(hint.len() <= foot_width(640.0), "{hint}");
+        }
+    }
+
     #[test]
     fn a_blocked_letter_explains_the_menu_key_even_with_a_long_name() {
         let mut pack = row("p", &"A".repeat(100), false, State::On);
         pack.letter_off = true;
-        let hint = super::letter_hint(Some(&pack));
+        let hint = super::letter_hint(Some(&pack), false);
         assert!(hint.contains("may not open with a letter key"));
         assert!(hint.contains("F8-F11"));
         assert!(hint.len() <= foot_width(640.0));
@@ -1551,6 +1812,405 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["Packs loaded (1)."]
         );
+    }
+
+    /// #580: offline, the personal-packs folder's packs run; one that fails
+    /// its checks is listed as failed, other files are left alone, and the
+    /// Packs menu turns a personal pack off and on.
+    #[test]
+    fn the_personal_packs_folder_runs_offline_and_the_menu_switches_its_packs() {
+        use crate::game::input::InputState;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let dir = std::env::temp_dir().join(format!("oss-personal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("personal-packs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(examples.join("arena-clock.zip"), folder.join("clock.zip")).unwrap();
+        std::fs::write(folder.join("broken.zip"), b"not a zip").unwrap();
+        std::fs::write(folder.join("notes.txt"), b"mine").unwrap();
+
+        let mut s = super::Sandbox::for_test();
+        s.load_personal_packs(&folder);
+        let mut input = InputState::default();
+        s.update(&mut input);
+        assert!(s.pack_host.is_running("example.arena-clock"));
+        let names: Vec<_> = s
+            .pack_list
+            .rows
+            .iter()
+            .map(|r| (r.entry.clone(), r.state_word()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                (Some("broken.zip".to_string()), "failed"),
+                (Some("clock.zip".to_string()), "on"),
+            ]
+        );
+        assert!(super::menu_lines(&s.pack_list).contains(&super::Line::Heading(super::PERSONAL)));
+
+        // The menu turns it off, and on again.
+        s.pack_list.selected = 1;
+        let choice = s.pack_list.toggle_selected().unwrap();
+        s.pack_choice(choice);
+        assert!(!s.pack_host.is_running("example.arena-clock"));
+        let choice = s.pack_list.toggle_selected().unwrap();
+        s.pack_choice(choice);
+        assert!(s.pack_host.is_running("example.arena-clock"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #636 review: the grant wiring in a session. The folder's pack waits
+    /// for the zone's CAPS_ACK, runs under its `all` grant with that zone's
+    /// saved data, stops for a pack the zone adds under its id, and a
+    /// redirect to a zone with no grant stops it.
+    #[test]
+    fn in_a_session_personal_packs_follow_the_grant_and_the_zones_packs() {
+        use crate::game::input::InputState;
+        use oss_proto::ext::{Capabilities, Grant, personal_scope};
+        use oss_session::SessionEvent;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let dir = std::env::temp_dir().join(format!("oss-personal-grant-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("personal-packs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(examples.join("arena-clock.zip"), folder.join("clock.zip")).unwrap();
+        let id = "example.arena-clock";
+        let grant = |scope: Vec<u8>| Grant {
+            ext_protocol: 1,
+            caps: Capabilities {
+                personal_packs: scope,
+                ..Capabilities::default()
+            },
+            max_frame: 1200,
+        };
+        let online = |server: &str| {
+            let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+            let mut net = crate::game::online::Online::detached(session);
+            net.set_server(server);
+            net
+        };
+        let mut sim = Vec::new();
+        let mut input = InputState::default();
+
+        let mut s = super::Sandbox::for_test();
+        s.net = Some(online("a.example:5000"));
+        s.load_personal_packs(&folder);
+        s.update(&mut input);
+        assert!(!s.pack_host.is_running(id), "no CAPS_ACK yet");
+        assert_eq!(s.pack_list.personal_grant_text(), "this zone allows none");
+
+        s.session_events(
+            vec![SessionEvent::ExtGranted {
+                grant: grant(vec![personal_scope::ALL]),
+                packs: Vec::new(),
+            }],
+            0,
+            0,
+            &mut sim,
+        );
+        assert!(s.pack_host.is_running(id), "granted all");
+        assert_eq!(
+            s.pack_host.zone(),
+            "a.example:5000",
+            "this zone's saved data"
+        );
+        assert_eq!(s.pack_list.personal_grant_text(), "this zone allows all");
+
+        let (listing, _) = zone_pack("arena-clock", id, 1);
+        s.session_events(
+            vec![SessionEvent::PacksAdded {
+                packs: vec![listing],
+            }],
+            0,
+            0,
+            &mut sim,
+        );
+        assert!(!s.pack_host.is_running(id), "the zone's pack has the id");
+
+        // Granted again in a fresh session, then redirected to a zone that
+        // sends no CAPS_ACK: the pack stops.
+        let mut s = super::Sandbox::for_test();
+        s.net = Some(online("a.example:5000"));
+        s.load_personal_packs(&folder);
+        s.session_events(
+            vec![SessionEvent::ExtGranted {
+                grant: grant(vec![personal_scope::ALL]),
+                packs: Vec::new(),
+            }],
+            0,
+            0,
+            &mut sim,
+        );
+        assert!(s.pack_host.is_running(id));
+        s.net.as_mut().unwrap().set_server("b.example:5000");
+        s.session_events(vec![SessionEvent::EnteredArena { pid: 1 }], 0, 0, &mut sim);
+        assert!(!s.pack_host.is_running(id), "no grant in the new zone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A Sandbox in a session at `a.example:5000` whose folder holds
+    /// `examples/arena-clock.zip` as `clock.zip`, and the folder's path, to
+    /// remove after.
+    fn granted_with_clock(tag: &str) -> (super::Sandbox, std::path::PathBuf) {
+        use oss_proto::ext::{Capabilities, Grant, personal_scope};
+        use oss_session::SessionEvent;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let dir = std::env::temp_dir().join(format!("oss-personal-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("personal-packs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(examples.join("arena-clock.zip"), folder.join("clock.zip")).unwrap();
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        let mut net = crate::game::online::Online::detached(session);
+        net.set_server("a.example:5000");
+        let mut s = super::Sandbox::for_test();
+        s.net = Some(net);
+        s.load_personal_packs(&folder);
+        let (listing, _) = zone_pack("arena-clock", "example.arena-clock", 1);
+        s.session_events(
+            vec![SessionEvent::ExtGranted {
+                grant: Grant {
+                    ext_protocol: 1,
+                    caps: Capabilities {
+                        personal_packs: vec![personal_scope::ALL],
+                        ..Capabilities::default()
+                    },
+                    max_frame: 1200,
+                },
+                packs: vec![listing],
+            }],
+            0,
+            0,
+            &mut Vec::new(),
+        );
+        (s, dir)
+    }
+
+    /// #636 review: K, M and D on a personal row that is off here, while the
+    /// zone's pack with its id runs, leave the zone's pack alone: K doesn't
+    /// start the personal copy in its place, and M and D (which go by pack
+    /// id) do nothing and say why.
+    #[test]
+    fn keys_on_an_off_personal_row_leave_the_zones_pack_of_that_id_alone() {
+        use oss_session::SessionEvent;
+        use oss_session::personal::Off;
+        let id = "example.arena-clock";
+        let (mut s, dir) = granted_with_clock("off-keys");
+        let (listing, pack) = zone_pack("arena-clock", id, 1);
+        s.session_events(
+            vec![SessionEvent::PackReady {
+                listing,
+                pack,
+                cached: true,
+            }],
+            0,
+            0,
+            &mut Vec::new(),
+        );
+        assert!(s.pack_host.is_running(id), "the zone's pack runs");
+        let row = s
+            .pack_list
+            .rows
+            .iter()
+            .position(|r| r.entry.as_deref() == Some("clock.zip"))
+            .unwrap();
+        assert_eq!(s.pack_list.rows[row].state, State::NotHere(Off::ZonePack));
+        s.test_starts.clear();
+
+        s.pack_list.selected = row;
+        let choice = s.pack_list.letter_key_selected().unwrap();
+        s.pack_choice(choice);
+        assert!(s.pack_host.is_running(id), "the zone's pack runs on");
+        assert!(
+            s.pack_host.is_running_on(id, 1),
+            "as the zone's pack, not the personal copy"
+        );
+        assert_eq!(s.pack_list.rows[row].state, State::NotHere(Off::ZonePack));
+
+        assert_eq!(s.by_id_or_say(|l| l.mute_selected()), None);
+        assert!(!s.pack_list.prefs.muted.contains(id), "not muted");
+        assert!(
+            shown(&s).iter().any(|l| l
+                == "Your pack clock.zip isn't running here: M and D work on it while it runs.")
+        );
+        assert_eq!(s.by_id_or_say(|l| l.clear_data()), None);
+        assert_eq!(s.by_id_or_say(|l| l.clear_data()), None, "never armed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #636 review: a zone pack that fails keeps no personal pack off, at
+    /// once, through the session's own event.
+    #[test]
+    fn a_zone_pack_that_fails_lets_the_personal_pack_with_its_id_run() {
+        use oss_session::SessionEvent;
+        let id = "example.arena-clock";
+        let (mut s, dir) = granted_with_clock("failed");
+        assert!(
+            !s.pack_host.is_running(id),
+            "the zone lists a pack with its id"
+        );
+        let (listing, _) = zone_pack("arena-clock", id, 1);
+        s.session_events(
+            vec![SessionEvent::PackFailed {
+                listing,
+                reason: "it didn't download".into(),
+            }],
+            0,
+            0,
+            &mut Vec::new(),
+        );
+        assert!(s.pack_host.is_running(id), "the personal copy runs now");
+        assert_eq!(
+            s.pack_list.running_personal(id).as_deref(),
+            Some("clock.zip")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #636 review: a personal copy of the zone's HUD style, read from the
+    /// folder before the zone lists its packs and off here (no grant), doesn't
+    /// stand in for the zone's style in the HUD menu.
+    #[test]
+    fn the_hud_menu_reports_the_zones_style_not_a_personal_copy() {
+        use crate::game::input::Stroke;
+        use oss_proto::ext::{Capabilities, Grant};
+        use oss_session::SessionEvent;
+        use winit::keyboard::KeyCode;
+        let id = "foundation.compact-hud";
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let dir = std::env::temp_dir().join(format!("oss-personal-style-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("personal-packs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(examples.join("compact-hud.zip"), folder.join("hud.zip")).unwrap();
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        let mut net = crate::game::online::Online::detached(session);
+        net.set_server("zone.example:5000");
+        let mut s = super::Sandbox::for_test();
+        s.net = Some(net);
+        s.load_personal_packs(&folder);
+        let (listing, mut pack) = zone_pack("compact-hud", id, 1);
+        pack.manifest.name = "Zone HUD".into();
+        s.session_events(
+            vec![
+                SessionEvent::ExtGranted {
+                    grant: Grant {
+                        ext_protocol: 1,
+                        caps: Capabilities::default(),
+                        max_frame: 1200,
+                    },
+                    packs: vec![listing.clone()],
+                },
+                SessionEvent::PackReady {
+                    listing,
+                    pack,
+                    cached: true,
+                },
+            ],
+            0,
+            0,
+            &mut Vec::new(),
+        );
+        assert!(
+            s.pack_list.rows[0].entry.is_some(),
+            "the copy's row comes first"
+        );
+
+        s.open_hud_menu();
+        s.hud_edit_input(&[Stroke::press(KeyCode::KeyS)], false);
+        assert!(s.pack_host.is_running_on(id, 1), "the zone's style runs");
+        assert!(
+            shown(&s).iter().any(|l| l == "HUD style: Zone HUD."),
+            "no word of the copy's reason: {:?}",
+            shown(&s)
+        );
+        assert_eq!(s.hud_style_name().as_deref(), Some("Zone HUD"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #636 review: the folder is read again as the Packs menu opens: a pack
+    /// put in starts, one taken out stops, an unchanged one isn't started
+    /// twice. The heading names the folder and the grant; L opens a
+    /// personal pack's Look page.
+    #[test]
+    fn opening_the_packs_menu_reads_the_folder_again() {
+        use crate::game::input::InputState;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let dir = std::env::temp_dir().join(format!("oss-personal-reread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("personal-packs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(examples.join("arena-clock.zip"), folder.join("clock.zip")).unwrap();
+        let mut input = InputState::default();
+
+        let mut s = super::Sandbox::for_test();
+        s.load_personal_packs(&folder);
+        s.update(&mut input);
+        assert_eq!(s.test_starts, ["example.arena-clock"]);
+
+        std::fs::copy(examples.join("name-fx.zip"), folder.join("fx.zip")).unwrap();
+        s.open_packs();
+        assert_eq!(
+            s.test_starts,
+            ["example.arena-clock", "foundation.name-fx"],
+            "the new pack starts; the clock isn't started again"
+        );
+        assert!(s.pack_host.is_running("foundation.name-fx"));
+
+        let heading = super::personal_heading(
+            s.personal_dir.as_deref(),
+            s.pack_list.personal_grant_text(),
+            200,
+        );
+        assert_eq!(
+            heading,
+            format!("Your packs in {}: offline, all may run", folder.display())
+        );
+        let short = super::personal_heading(Some(&folder), "this zone allows all", 50);
+        assert_eq!(short.chars().count(), 50);
+        assert!(
+            short.starts_with("Your packs in ...")
+                && short.ends_with("packs: this zone allows all")
+        );
+
+        // L on the clock's row opens its Look page.
+        s.pack_list.selected = s
+            .pack_list
+            .rows
+            .iter()
+            .position(|r| r.entry.as_deref() == Some("clock.zip"))
+            .unwrap();
+        s.open_look();
+        assert_eq!(
+            s.pack_list.look.as_ref().map(|p| p.pack_id.as_str()),
+            Some("example.arena-clock")
+        );
+        s.pack_list.look = None;
+
+        // K starts it again from the folder, under its new letter-key choice.
+        let choice = s.pack_list.letter_key_selected().unwrap();
+        s.pack_choice(choice);
+        assert!(s.pack_host.is_running("example.arena-clock"));
+        assert_eq!(
+            s.test_starts
+                .iter()
+                .filter(|id| *id == "example.arena-clock")
+                .count(),
+            2,
+            "started again by K"
+        );
+
+        std::fs::remove_file(folder.join("clock.zip")).unwrap();
+        s.open_packs();
+        assert!(!s.pack_host.is_running("example.arena-clock"), "taken out");
+        assert!(
+            !s.pack_list
+                .rows
+                .iter()
+                .any(|r| r.entry.as_deref() == Some("clock.zip"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// "Show cosmetics" off stops a running cosmetic pack (`examples/name-fx`)

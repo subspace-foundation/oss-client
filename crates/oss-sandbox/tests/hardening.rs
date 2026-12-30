@@ -139,6 +139,20 @@ fn sends_carry_the_hosts_pack_index_only() {
     assert_eq!(sends, vec![7, 7]);
 }
 
+/// A pack on the control index (a player's personal pack, pack-format
+/// "Personal packs") has no channel: `oss.send` returns false and nothing
+/// goes out.
+#[test]
+fn a_pack_on_the_control_index_sends_nothing() {
+    let api = ClientApi::new(ClientState {
+        pack_idx: oss_sandbox::client::CONTROL_PACK_IDX,
+        ..Default::default()
+    });
+    let (_, out) = Script::load(api, b"return oss.send('a')", BTreeMap::new(), limits(), 0);
+    assert_eq!(out.result.unwrap(), vec![Value::Bool(false)]);
+    assert!(!out.effects.iter().any(|e| matches!(e, Effect::Send { .. })));
+}
+
 #[test]
 fn numeric_strings_do_not_get_past_the_string_guards() {
     assert_eq!(

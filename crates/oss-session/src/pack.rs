@@ -1237,19 +1237,21 @@ fn read_entry(b: &[u8], e: &ZipEntry) -> Result<Vec<u8>, PackError> {
     Ok(out)
 }
 
+/// `too_large`: an archive of `len` bytes, over [`MAX_ARCHIVE`].
+fn too_large(len: u64) -> PackError {
+    PackError::new(
+        "too_large",
+        None,
+        format!("The pack is {len} bytes; packs may be at most 4 MiB (4194304 bytes)."),
+    )
+}
+
 /// Runs the spec's archive checks on `bytes`, in order, and returns the
 /// pack. `api` and `ext` are what this client implements, for the manifest's
 /// compatibility gates.
 pub fn validate_archive(bytes: &[u8], api: u8, ext: u8) -> Result<Pack, PackError> {
     if bytes.len() > MAX_ARCHIVE {
-        return Err(PackError::new(
-            "too_large",
-            None,
-            format!(
-                "The pack is {} bytes; packs may be at most 4 MiB (4194304 bytes).",
-                bytes.len()
-            ),
-        ));
+        return Err(too_large(bytes.len() as u64));
     }
     let entries = central_directory(bytes).ok_or_else(|| {
         PackError::new(
@@ -1469,22 +1471,28 @@ pub fn load_dir(dir: &Path, api: u8, ext: u8) -> Result<Pack, PackError> {
             }
             if kind.is_dir() {
                 stack.push(path);
-            } else {
+            } else if kind.is_file() {
                 found.push((rel, path));
+                // The walk stops as soon as there are too many: a huge tree
+                // isn't walked to the end only to be refused.
+                if found.len() > MAX_FILES {
+                    return Err(PackError::new(
+                        "too_many_files",
+                        None,
+                        "The pack has more than 256 files; packs may have at most 256.".into(),
+                    ));
+                }
+            } else {
+                // A pipe, socket or device: reading it could block forever.
+                return Err(PackError::new(
+                    "not_a_file",
+                    Some(&rel),
+                    format!("{rel} is not a regular file; packs hold only files and folders."),
+                ));
             }
         }
     }
     found.sort();
-    if found.len() > MAX_FILES {
-        return Err(PackError::new(
-            "too_many_files",
-            None,
-            format!(
-                "The pack has {} files; packs may have at most 256.",
-                found.len()
-            ),
-        ));
-    }
     // Every path and declared size is checked before anything is read.
     let mut seen = BTreeSet::new();
     let mut unpacked = 0u64;
@@ -1518,18 +1526,37 @@ pub fn load_dir(dir: &Path, api: u8, ext: u8) -> Result<Pack, PackError> {
 }
 
 /// Loads `--pack <dir|zip>`: a directory as a loose pack, anything else as
-/// an archive.
+/// an archive. An archive's size is checked before it is read, and no more
+/// than one byte past [`MAX_ARCHIVE`] is ever read, so an oversized file
+/// (or one that grows) is refused without being read whole. Only a regular
+/// file is read as an archive: a pipe or a device would never end.
 pub fn load_local(path: &Path) -> Result<Pack, PackError> {
+    use std::io::Read;
     if path.is_dir() {
         return load_dir(path, API_VERSION, oss_proto::ext::PROTO);
     }
-    let bytes = std::fs::read(path).map_err(|e| {
+    let io = |e: std::io::Error| {
         PackError::new(
             "io",
             None,
             format!("{} could not be read: {e}.", path.display()),
         )
-    })?;
+    };
+    let meta = std::fs::metadata(path).map_err(io)?;
+    if !meta.is_file() {
+        return Err(PackError::new(
+            "io",
+            None,
+            format!("{} is not a regular file.", path.display()),
+        ));
+    }
+    if meta.len() > MAX_ARCHIVE as u64 {
+        return Err(too_large(meta.len()));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(MAX_ARCHIVE as u64 + 1).read_to_end(&mut bytes))
+        .map_err(io)?;
     validate_archive(&bytes, API_VERSION, oss_proto::ext::PROTO)
 }
 
@@ -1686,6 +1713,62 @@ pub fn default_pack_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("oss-pack-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// An archive over 4 MiB is refused from its size, with that size: a
+    /// read stops at 4 MiB and a byte, so the whole size can only come from
+    /// the file's metadata, before any read.
+    #[test]
+    fn an_oversized_local_archive_is_refused_from_its_size() {
+        let dir = scratch("big");
+        let path = dir.join("big.zip");
+        let f = std::fs::File::create(&path).unwrap();
+        f.set_len(5 * 1024 * 1024).unwrap();
+        let e = load_local(&path).unwrap_err();
+        assert_eq!(e.code, "too_large");
+        assert!(e.message.contains("5242880 bytes"), "{}", e.message);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder with too many files is refused as soon as the walk passes
+    /// the limit.
+    #[test]
+    fn a_folder_with_too_many_files_is_refused() {
+        let dir = scratch("many");
+        for i in 0..=MAX_FILES {
+            std::fs::write(dir.join(format!("f{i}.txt")), b"").unwrap();
+        }
+        let e = load_dir(&dir, API_VERSION, 1).unwrap_err();
+        assert_eq!(e.code, "too_many_files");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A pipe in a folder pack is refused, never read (a read would block).
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_a_folder_pack_is_refused() {
+        let dir = scratch("fifo");
+        std::fs::write(dir.join("manifest.toml"), b"").unwrap();
+        let fifo = dir.join("pipe.txt");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("no mkfifo here: skipped");
+            return;
+        }
+        let e = load_dir(&dir, API_VERSION, 1).unwrap_err();
+        assert_eq!((e.code, e.at.as_deref()), ("not_a_file", Some("pipe.txt")));
+        // And as an archive name it is not a regular file either.
+        let named = dir.join("pipe.zip");
+        std::fs::rename(&fifo, &named).unwrap();
+        assert_eq!(load_local(&named).unwrap_err().code, "io");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn versions_and_paths() {

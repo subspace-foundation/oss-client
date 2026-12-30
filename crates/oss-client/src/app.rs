@@ -872,6 +872,9 @@ impl App {
                         for path in &self.options.packs {
                             s.load_local_pack(path);
                         }
+                        if let Some(dir) = personal_packs_dir(&self.options) {
+                            s.load_personal_packs(&dir);
+                        }
                         set_up_game(&self.options, self.banner_held.as_ref(), &mut s);
                         Screen::Game(Box::new(s))
                     }
@@ -1762,6 +1765,9 @@ impl App {
                     for path in &self.options.packs {
                         s.load_local_pack(path);
                     }
+                    if let Some(dir) = personal_packs_dir(&self.options) {
+                        s.load_personal_packs(&dir);
+                    }
                     set_up_game(&self.options, self.banner_held.as_ref(), &mut s);
                     run.screen = Screen::Game(Box::new(s));
                     run.lettering.release(&mut run.renderer);
@@ -2374,6 +2380,16 @@ fn pack_prefs_path(o: &Options) -> Option<PathBuf> {
         .as_deref()
         .and_then(std::path::Path::parent)
         .map(|d| d.join("packs.txt"))
+}
+
+/// The player's personal-packs folder in the settings folder (pack-format
+/// "Personal packs"), never the cache: no zone can fill or empty it. None
+/// where settings aren't kept in a folder (the browser).
+fn personal_packs_dir(o: &Options) -> Option<PathBuf> {
+    o.settings_path
+        .as_deref()
+        .and_then(std::path::Path::parent)
+        .map(|d| d.join(oss_session::personal::FOLDER))
 }
 
 /// `known_servers.txt` beside the settings file, for OpenSec keys.

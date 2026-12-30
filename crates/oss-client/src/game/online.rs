@@ -588,6 +588,13 @@ impl Online {
         }
     }
 
+    /// A test's zone address for a [`Self::detached`] session, as a
+    /// connection (or a redirect) would set it.
+    #[cfg(test)]
+    pub(crate) fn set_server(&mut self, server: &str) {
+        self.server = server.to_string();
+    }
+
     pub fn now_ms(&self) -> u64 {
         match &self.source {
             Source::Live(d) => d.now_ms(),
@@ -1139,6 +1146,18 @@ fn transport_offer(
 ) -> Option<oss_proto::ext::Capabilities> {
     #[cfg(target_arch = "wasm32")]
     let caps = caps.map(|c| cap_max_datagram(c, WEB_MAX_DATAGRAM));
+    #[cfg(not(target_arch = "wasm32"))]
+    let caps = caps.map(with_personal_packs);
+    caps
+}
+
+/// `caps` offering `personal_packs` with the scopes this game runs
+/// (pack-format "Personal packs"): `all`. A personal HUD style needs the HUD
+/// menu to offer it, so `hud_style` isn't offered yet. The browser has no
+/// personal-packs folder, so it offers none.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn with_personal_packs(mut caps: oss_proto::ext::Capabilities) -> oss_proto::ext::Capabilities {
+    caps.personal_packs = vec![oss_proto::ext::personal_scope::ALL];
     caps
 }
 
@@ -1197,6 +1216,23 @@ mod tests {
         assert_eq!(
             super::cap_max_datagram(none, super::WEB_MAX_DATAGRAM).max_datagram,
             None
+        );
+    }
+
+    #[test]
+    fn the_game_offers_personal_packs_with_the_all_scope() {
+        let caps = super::SessionConfig::default().extensions.unwrap();
+        assert!(caps.personal_packs.is_empty());
+        assert_eq!(
+            super::with_personal_packs(caps).personal_packs,
+            vec![oss_proto::ext::personal_scope::ALL]
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(
+            super::transport_offer(super::SessionConfig::default().extensions)
+                .unwrap()
+                .personal_packs,
+            vec![oss_proto::ext::personal_scope::ALL]
         );
     }
 
