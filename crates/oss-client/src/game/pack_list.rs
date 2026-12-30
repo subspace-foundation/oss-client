@@ -113,6 +113,13 @@ pub struct Row {
 }
 
 impl Row {
+    /// Whether this row's pack is loaded in the host: on, or stopped by its
+    /// own script. The one test of "running" that every lookup of a
+    /// personal pack by id uses.
+    pub fn is_running(&self) -> bool {
+        matches!(self.state, State::On | State::Stopped(_))
+    }
+
     /// Whether the player may turn this pack off (or back on).
     pub fn switchable(&self) -> bool {
         // A personal pack the zone doesn't run may still be turned off (or
@@ -469,11 +476,9 @@ impl PackList {
         let current = self.current_zone_row_index(pack_id);
         current
             .or_else(|| {
-                self.rows.iter().position(|r| {
-                    r.pack_id == pack_id
-                        && r.entry.is_some()
-                        && !matches!(r.state, State::NotHere(_) | State::Failed(_))
-                })
+                self.rows
+                    .iter()
+                    .position(|r| r.pack_id == pack_id && r.entry.is_some() && r.is_running())
             })
             .or_else(|| self.zone_row_index(pack_id))
     }
@@ -893,11 +898,7 @@ impl PackList {
     pub fn running_personal(&self, pack_id: &str) -> Option<String> {
         self.rows
             .iter()
-            .find(|r| {
-                r.pack_id == pack_id
-                    && r.entry.is_some()
-                    && matches!(r.state, State::On | State::Stopped(_))
-            })
+            .find(|r| r.pack_id == pack_id && r.entry.is_some() && r.is_running())
             .and_then(|r| r.entry.clone())
     }
 
@@ -912,7 +913,7 @@ impl PackList {
         if self.selected > i || self.selected >= self.rows.len() {
             self.selected = self.selected.saturating_sub(1);
         }
-        matches!(row.state, State::On | State::Stopped(_)).then_some(Choice::TurnOff {
+        row.is_running().then_some(Choice::TurnOff {
             pack_id: row.pack_id,
         })
     }
@@ -1001,7 +1002,7 @@ impl PackList {
             if matches!(row.state, State::Failed(_)) {
                 continue;
             }
-            let running = matches!(row.state, State::On | State::Stopped(_));
+            let running = row.is_running();
             // The player's own "off" shows first: it holds wherever the
             // pack could run, and turning it on then shows the zone's word.
             let next = if self.prefs.personal_off.contains(&entry) {
@@ -1049,6 +1050,10 @@ impl PackList {
             .iter()
             .filter(|r| matches!(r.state, State::On | State::Stopped(_) | State::ScriptsHeld))
             .filter(|r| !r.hud_style)
+            // Only the zone's packs (and `--pack`s): a personal pack's art
+            // isn't loaded yet (#638), and a running personal row mustn't
+            // match a zone pack left in `packs` under its id.
+            .filter(|r| r.entry.is_none())
             .filter_map(|r| {
                 let pack = packs
                     .iter()
@@ -1071,6 +1076,10 @@ impl PackList {
             .iter()
             .filter(|r| matches!(r.state, State::On | State::Stopped(_) | State::ScriptsHeld))
             .filter(|r| !r.hud_style)
+            // Only the zone's packs (and `--pack`s): a personal pack's art
+            // isn't loaded yet (#638), and a running personal row mustn't
+            // match a zone pack left in `packs` under its id.
+            .filter(|r| r.entry.is_none())
             .filter_map(|r| {
                 let pack = packs.iter().find(|p| {
                     p.manifest.pack_id == r.pack_id && p.manifest.stock_sheets.is_present()
@@ -1249,13 +1258,23 @@ impl PackList {
         Some(Choice::Mute { pack_id, muted })
     }
 
+    /// Whether K does nothing on this row. A pack the zone requires keeps its
+    /// letter, and so does a personal copy of one, since the choice is kept
+    /// by pack id. A personal pack that failed to load has no id to keep it
+    /// for.
+    pub fn letter_key_fixed(&self, row: &Row) -> bool {
+        row.required
+            || row.pack_id.is_empty()
+            || (row.entry.is_some() && self.zone_row(&row.pack_id).is_some_and(|z| z.required))
+    }
+
     /// K: lets the selected pack take a letter (V, say) as its menu key, or
     /// not, and saves the choice. A pack the zone requires never may.
     pub fn letter_key_selected(&mut self) -> Option<Choice> {
         self.clear_armed = false;
         self.clear_data_armed = false;
         let row = self.rows.get(self.selected)?;
-        if row.required {
+        if self.letter_key_fixed(row) {
             return None;
         }
         let (pack_id, pack_idx, off) = (row.pack_id.clone(), row.pack_idx, !row.letter_off);
@@ -1792,43 +1811,6 @@ mod tests {
     /// script stopped or held back by "Zone scripts" included; no pick, and
     /// a cosmetic style "Show cosmetics" holds back, give none.
     #[test]
-    fn a_personal_copy_read_first_doesnt_hide_the_zones_style_or_its_choices() {
-        use oss_session::personal::Off;
-        let id = "example.big-hud";
-        let mut list = PackList::default();
-        // The folder is read before the zone lists its packs, so the copy's
-        // row comes first; the zone grants no personal packs.
-        list.personal("hud", Ok(&with_sheets(style(id))));
-        list.set_session(true, None);
-        list.new_zone(Some("zone.example:5000"));
-        let zone_style = with_sheets(style(id));
-        let l = listing(id, false, 1);
-        list.listed(std::slice::from_ref(&l));
-        list.ready(&l, &zone_style, false);
-        list.pick_style(Some(id.into()));
-        assert_eq!(
-            personal_row(&list, "hud").state,
-            State::NotHere(Off::ZoneOff)
-        );
-        let zone_row = list.zone_row(id).unwrap();
-        assert!(zone_row.entry.is_none());
-        assert_eq!(zone_row.state, State::On);
-        assert_eq!(list.picked_style(), Some(id));
-        assert_eq!(
-            list.style_sheet_pack(std::slice::from_ref(&zone_style))
-                .map(|p| p.manifest.pack_id.as_str()),
-            Some(id),
-            "the zone's style gives its sheets"
-        );
-
-        // K and M on the copy's row are choices for the id: both rows show them.
-        list.selected = list.rows.iter().position(|r| r.entry.is_some()).unwrap();
-        list.letter_key_selected();
-        list.mute_selected();
-        assert!(list.rows.iter().all(|r| r.letter_off && r.muted));
-    }
-
-    #[test]
     fn the_picked_style_gives_its_stock_sheets_while_it_runs() {
         let mut list = PackList::default();
         let mut shy = with_sheets(style("example.shy"));
@@ -1869,6 +1851,46 @@ mod tests {
         assert_eq!(id(&list).as_deref(), Some("example.other"), "scripts held");
         list.pick_style(None);
         assert_eq!(id(&list), None, "none picked");
+    }
+
+    /// #636 re-check: a personal copy of the zone's HUD style, read from the
+    /// folder before the zone lists its packs and off here, doesn't stand in
+    /// for the zone's style, and K and M on it show on both rows.
+    #[test]
+    fn a_personal_copy_read_first_doesnt_hide_the_zones_style_or_its_choices() {
+        use oss_session::personal::Off;
+        let id = "example.big-hud";
+        let mut list = PackList::default();
+        // The folder is read before the zone lists its packs, so the copy's
+        // row comes first; the zone grants no personal packs.
+        list.personal("hud", Ok(&with_sheets(style(id))));
+        list.set_session(true, None);
+        list.new_zone(Some("zone.example:5000"));
+        let zone_style = with_sheets(style(id));
+        let l = listing(id, false, 1);
+        list.listed(std::slice::from_ref(&l));
+        list.ready(&l, &zone_style, false);
+        list.pick_style(Some(id.into()));
+        assert_eq!(
+            personal_row(&list, "hud").state,
+            State::NotHere(Off::ZoneOff)
+        );
+        let zone_row = list.zone_row(id).unwrap();
+        assert!(zone_row.entry.is_none());
+        assert_eq!(zone_row.state, State::On);
+        assert_eq!(list.picked_style(), Some(id));
+        assert_eq!(
+            list.style_sheet_pack(std::slice::from_ref(&zone_style))
+                .map(|p| p.manifest.pack_id.as_str()),
+            Some(id),
+            "the zone's style gives its sheets"
+        );
+
+        // K and M on the copy's row are choices for the id: both rows show them.
+        list.selected = list.rows.iter().position(|r| r.entry.is_some()).unwrap();
+        list.letter_key_selected();
+        list.mute_selected();
+        assert!(list.rows.iter().all(|r| r.letter_off && r.muted));
     }
 
     /// #623 re-check: a picked style's `[stock_sheets]` replace nothing
@@ -2598,6 +2620,74 @@ mod tests {
             .find(|r| r.entry.is_none() && r.pack_id == "example.radar")
             .unwrap();
         assert!(!matches!(stale.state, State::Stopped(_)));
+    }
+
+    /// #636 re-check: of two personal packs with one id, the one turned off
+    /// doesn't answer for the id: a stop reaches the copy that runs, and the
+    /// id isn't off while that copy runs.
+    #[test]
+    fn a_personal_copy_turned_off_leaves_the_running_copy_answering_for_the_id() {
+        use oss_session::personal::Scope;
+        let mut list = PackList::default();
+        list.personal("a", Ok(&pack("example.radar")));
+        list.personal("b.zip", Ok(&pack("example.radar")));
+        list.set_session(true, Some(Scope::All));
+        list.selected = list
+            .rows
+            .iter()
+            .position(|r| r.entry.as_deref() == Some("a"))
+            .unwrap();
+        list.toggle_selected();
+        list.take_knock_on();
+        assert_eq!(personal_row(&list, "a").state, State::Off);
+        assert_eq!(personal_row(&list, "b.zip").state, State::On);
+        assert!(!list.is_off("example.radar"), "b.zip runs");
+
+        list.stopped("example.radar", "it used too much time".into());
+        assert_eq!(
+            personal_row(&list, "b.zip").state,
+            State::Stopped("it used too much time".into())
+        );
+        assert_eq!(personal_row(&list, "a").state, State::Off);
+        assert!(!list.is_off("example.radar"), "b.zip is still loaded");
+        list.restarted("example.radar");
+        assert_eq!(personal_row(&list, "b.zip").state, State::On);
+    }
+
+    /// #636 re-check: a running personal pack lights nothing and gives no
+    /// sheets, even with a zone pack of its id still in the zone's packs.
+    #[test]
+    fn a_running_personal_pack_takes_no_art_from_a_zone_pack_of_its_id() {
+        let mut list = PackList::default();
+        list.personal("mine", Ok(&lit("example.lights")));
+        list.set_session(false, None);
+        assert_eq!(personal_row(&list, "mine").state, State::On);
+        let packs = [with_sheets(lit("example.lights"))];
+        assert!(list.lighting_pack(&packs).is_none());
+        assert!(list.sheet_packs(&packs).is_empty());
+    }
+
+    /// #636 re-check: K does nothing on a personal pack that failed to load
+    /// (it has no id), nor on a personal copy of a pack the zone requires.
+    #[test]
+    fn k_leaves_a_failed_personal_pack_and_a_copy_of_a_required_pack_alone() {
+        let mut list = PackList::default();
+        list.personal("broken", Err("no manifest".into()));
+        list.personal("copy", Ok(&pack("example.fx")));
+        let l = listing("example.fx", true, 1);
+        list.listed(std::slice::from_ref(&l));
+        list.ready(&l, &pack("example.fx"), false);
+        for entry in ["broken", "copy"] {
+            list.selected = list
+                .rows
+                .iter()
+                .position(|r| r.entry.as_deref() == Some(entry))
+                .unwrap();
+            assert!(list.letter_key_fixed(&list.rows[list.selected]), "{entry}");
+            assert_eq!(list.letter_key_selected(), None, "{entry}");
+        }
+        assert!(list.prefs.letters_off.is_empty());
+        assert!(list.rows.iter().all(|r| !r.letter_off));
     }
 
     /// #580: a pack the zone lists under the same id runs instead, and the

@@ -452,7 +452,7 @@ impl Sandbox {
     ) -> Option<Choice> {
         if let Some(row) = self.pack_list.rows.get(self.pack_list.selected)
             && let Some(entry) = &row.entry
-            && !matches!(row.state, State::On | State::Stopped(_))
+            && !row.is_running()
         {
             let text =
                 format!("Your pack {entry} isn't running here: M and D work on it while it runs.");
@@ -590,9 +590,7 @@ impl Sandbox {
                         // carries that row's, which isn't the zone pack's.
                         let idx = self
                             .pack_list
-                            .rows
-                            .iter()
-                            .find(|r| r.entry.is_none() && r.pack_id == pack_id)
+                            .zone_row(&pack_id)
                             .map_or(pack_idx, |r| r.pack_idx);
                         let out = self.pack_host.stop(&pack_id);
                         self.pack_requests(out);
@@ -717,7 +715,8 @@ impl Sandbox {
             .map(|row| self.pack_host.saved_size(&row.pack_id) as u64);
         c.separator(r, x + 12.0, bottom + 3.0, w - 24.0);
         let mut y = bottom + 8.0;
-        let hint = letter_hint(list.rows.get(list.selected));
+        let row = list.rows.get(list.selected);
+        let hint = letter_hint(row, row.is_some_and(|r| list.letter_key_fixed(r)));
         c.text(r, left, y, color::WHITE, &truncate(hint, width));
         y += 12.0;
         for (colour, text) in foot_lines(list, saved, width) {
@@ -754,9 +753,10 @@ fn visible_rows(h: f32) -> usize {
     ((h - TOP - BELOW_LIST) / 12.0).max(1.0) as usize
 }
 
-fn letter_hint(row: Option<&Row>) -> &'static str {
+fn letter_hint(row: Option<&Row>, fixed: bool) -> &'static str {
     match row {
-        Some(row) if row.required => "Required packs cannot use a letter key. K has no effect.",
+        Some(row) if row.pack_id.is_empty() => "This pack didn't load, so K has no effect.",
+        Some(_) if fixed => "Required packs cannot use a letter key. K has no effect.",
         Some(row) if row.letter_off => {
             "K: this pack may not open with a letter key; it uses F8-F11"
         }
@@ -1025,7 +1025,7 @@ mod tests {
     fn a_blocked_letter_explains_the_menu_key_even_with_a_long_name() {
         let mut pack = row("p", &"A".repeat(100), false, State::On);
         pack.letter_off = true;
-        let hint = super::letter_hint(Some(&pack));
+        let hint = super::letter_hint(Some(&pack), false);
         assert!(hint.contains("may not open with a letter key"));
         assert!(hint.contains("F8-F11"));
         assert!(hint.len() <= foot_width(640.0));
