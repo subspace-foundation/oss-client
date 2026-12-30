@@ -3910,12 +3910,7 @@ impl Sandbox {
     /// "Show cosmetics" is holding it back.
     fn count_off(&mut self, pack_id: &str) {
         use crate::game::pack_list::State;
-        let state = self
-            .pack_list
-            .rows
-            .iter()
-            .find(|r| r.pack_id == pack_id)
-            .map(|r| r.state.clone());
+        let state = self.pack_list.zone_row(pack_id).map(|r| r.state.clone());
         if state == Some(State::Held) {
             log::info!("pack {pack_id} is held back: Show cosmetics is off");
         } else if state == Some(State::ScriptsHeld) {

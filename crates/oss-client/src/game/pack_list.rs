@@ -466,12 +466,8 @@ impl PackList {
     /// first, then a personal pack running under the id, and only then a
     /// row the last zone left behind before a redirect.
     fn row_index(&self, pack_id: &str) -> Option<usize> {
-        let zone = |r: &Row| r.pack_id == pack_id && r.entry.is_none();
-        self.rows
-            .iter()
-            .position(|r| {
-                zone(r) && (r.source == Source::Local || self.zone_listed.contains(pack_id))
-            })
+        let current = self.current_zone_row_index(pack_id);
+        current
             .or_else(|| {
                 self.rows.iter().position(|r| {
                     r.pack_id == pack_id
@@ -479,15 +475,42 @@ impl PackList {
                         && !matches!(r.state, State::NotHere(_) | State::Failed(_))
                 })
             })
-            .or_else(|| self.rows.iter().position(zone))
+            .or_else(|| self.zone_row_index(pack_id))
+    }
+
+    /// The row of the zone this game is in (one it listed) or of a `--pack`,
+    /// for this pack id.
+    fn current_zone_row_index(&self, pack_id: &str) -> Option<usize> {
+        self.rows.iter().position(|r| {
+            r.pack_id == pack_id
+                && r.entry.is_none()
+                && (r.source == Source::Local || self.zone_listed.contains(pack_id))
+        })
+    }
+
+    /// The zone's (or a `--pack`'s) row for this pack id, never a personal
+    /// pack's: one this zone listed first, then one the last zone left
+    /// before a redirect. Every lookup of a zone pack by id goes through
+    /// here: a personal copy under the same id is read from the folder
+    /// before the zone lists its packs, so it comes first in the list.
+    fn zone_row_index(&self, pack_id: &str) -> Option<usize> {
+        self.current_zone_row_index(pack_id).or_else(|| {
+            self.rows
+                .iter()
+                .position(|r| r.pack_id == pack_id && r.entry.is_none())
+        })
+    }
+
+    /// The zone's (or a `--pack`'s) row for this pack id ([`Self::zone_row_index`]).
+    pub fn zone_row(&self, pack_id: &str) -> Option<&Row> {
+        self.zone_row_index(pack_id).map(|i| &self.rows[i])
     }
 
     /// The zone's (or a `--pack` pack's) row for this pack id, never a
     /// personal pack's.
     fn zone_row_mut(&mut self, pack_id: &str) -> Option<&mut Row> {
-        self.rows
-            .iter_mut()
-            .find(|r| r.pack_id == pack_id && r.entry.is_none())
+        let i = self.zone_row_index(pack_id)?;
+        self.rows.get_mut(i)
     }
 
     /// The zone's list (`CAPS_ACK`): a row per pack, required first, each
@@ -625,8 +648,10 @@ impl PackList {
     /// list knows as a style. A saved pick whose pack is here but no longer
     /// a style, or isn't here, names none.
     pub fn picked_style(&self) -> Option<&str> {
+        // The player's own styles can't be picked yet (#624): a personal
+        // copy under the id is no style of the zone's.
         self.saved_style()
-            .filter(|id| self.rows.iter().any(|r| r.hud_style && r.pack_id == *id))
+            .filter(|id| self.zone_row(id).is_some_and(|r| r.hud_style))
     }
 
     /// The pack id saved as this zone's HUD style pick, whatever that pack
@@ -1064,7 +1089,7 @@ impl PackList {
     /// held back by "Show cosmetics" has none.
     pub fn style_sheet_pack<'a>(&self, packs: &'a [Pack]) -> Option<&'a Pack> {
         let id = self.picked_style()?;
-        let row = self.rows.iter().find(|r| r.pack_id == id)?;
+        let row = self.zone_row(id)?;
         if !matches!(
             row.state,
             State::On | State::Stopped(_) | State::ScriptsHeld
@@ -1208,19 +1233,20 @@ impl PackList {
     pub fn mute_selected(&mut self) -> Option<Choice> {
         self.clear_armed = false;
         self.clear_data_armed = false;
-        let row = self.rows.get_mut(self.selected)?;
-        row.muted = !row.muted;
-        if row.muted {
-            self.prefs.muted.insert(row.pack_id.clone());
+        let row = self.rows.get(self.selected)?;
+        let (pack_id, muted) = (row.pack_id.clone(), !row.muted);
+        if muted {
+            self.prefs.muted.insert(pack_id.clone());
         } else {
-            self.prefs.muted.remove(&row.pack_id);
+            self.prefs.muted.remove(&pack_id);
         }
-        let choice = Choice::Mute {
-            pack_id: row.pack_id.clone(),
-            muted: row.muted,
-        };
+        // The choice is the id's: every row with it (a zone pack and a
+        // personal copy) shows it.
+        for r in self.rows.iter_mut().filter(|r| r.pack_id == pack_id) {
+            r.muted = muted;
+        }
         self.save();
-        Some(choice)
+        Some(Choice::Mute { pack_id, muted })
     }
 
     /// K: lets the selected pack take a letter (V, say) as its menu key, or
@@ -1228,22 +1254,23 @@ impl PackList {
     pub fn letter_key_selected(&mut self) -> Option<Choice> {
         self.clear_armed = false;
         self.clear_data_armed = false;
-        let row = self.rows.get_mut(self.selected)?;
+        let row = self.rows.get(self.selected)?;
         if row.required {
             return None;
         }
-        row.letter_off = !row.letter_off;
-        if row.letter_off {
-            self.prefs.letters_off.insert(row.pack_id.clone());
+        let (pack_id, pack_idx, off) = (row.pack_id.clone(), row.pack_idx, !row.letter_off);
+        if off {
+            self.prefs.letters_off.insert(pack_id.clone());
         } else {
-            self.prefs.letters_off.remove(&row.pack_id);
+            self.prefs.letters_off.remove(&pack_id);
         }
-        let choice = Choice::LetterKey {
-            pack_id: row.pack_id.clone(),
-            pack_idx: row.pack_idx,
-        };
+        // The choice is the id's: every row with it (a zone pack and a
+        // personal copy) shows it.
+        for r in self.rows.iter_mut().filter(|r| r.pack_id == pack_id) {
+            r.letter_off = off;
+        }
         self.save();
-        Some(choice)
+        Some(Choice::LetterKey { pack_id, pack_idx })
     }
 
     /// Whether the pack may take a letter as its menu key: not one the zone
@@ -1764,6 +1791,43 @@ mod tests {
     /// #627: the picked style gives its stock sheets while it runs, its
     /// script stopped or held back by "Zone scripts" included; no pick, and
     /// a cosmetic style "Show cosmetics" holds back, give none.
+    #[test]
+    fn a_personal_copy_read_first_doesnt_hide_the_zones_style_or_its_choices() {
+        use oss_session::personal::Off;
+        let id = "example.big-hud";
+        let mut list = PackList::default();
+        // The folder is read before the zone lists its packs, so the copy's
+        // row comes first; the zone grants no personal packs.
+        list.personal("hud", Ok(&with_sheets(style(id))));
+        list.set_session(true, None);
+        list.new_zone(Some("zone.example:5000"));
+        let zone_style = with_sheets(style(id));
+        let l = listing(id, false, 1);
+        list.listed(std::slice::from_ref(&l));
+        list.ready(&l, &zone_style, false);
+        list.pick_style(Some(id.into()));
+        assert_eq!(
+            personal_row(&list, "hud").state,
+            State::NotHere(Off::ZoneOff)
+        );
+        let zone_row = list.zone_row(id).unwrap();
+        assert!(zone_row.entry.is_none());
+        assert_eq!(zone_row.state, State::On);
+        assert_eq!(list.picked_style(), Some(id));
+        assert_eq!(
+            list.style_sheet_pack(std::slice::from_ref(&zone_style))
+                .map(|p| p.manifest.pack_id.as_str()),
+            Some(id),
+            "the zone's style gives its sheets"
+        );
+
+        // K and M on the copy's row are choices for the id: both rows show them.
+        list.selected = list.rows.iter().position(|r| r.entry.is_some()).unwrap();
+        list.letter_key_selected();
+        list.mute_selected();
+        assert!(list.rows.iter().all(|r| r.letter_off && r.muted));
+    }
+
     #[test]
     fn the_picked_style_gives_its_stock_sheets_while_it_runs() {
         let mut list = PackList::default();

@@ -70,9 +70,9 @@ impl Sandbox {
         let (shown, scripts): (Vec<Choice>, Vec<Choice>) = if hidden_changed {
             let rows = &self.pack_list.rows;
             choices.into_iter().partition(|c| match c {
-                Choice::TurnOff { pack_id } | Choice::TurnOn { pack_id, .. } => {
-                    rows.iter().any(|r| &r.pack_id == pack_id && r.cosmetic)
-                }
+                Choice::TurnOff { pack_id } | Choice::TurnOn { pack_id, .. } => rows
+                    .iter()
+                    .any(|r| &r.pack_id == pack_id && r.entry.is_none() && r.cosmetic),
                 _ => false,
             })
         } else {
@@ -299,7 +299,7 @@ impl Sandbox {
         self.pack_host.set_style(pick);
         self.apply_switches(choices);
         let text = match next {
-            Some((id, name)) => match self.pack_list.rows.iter().find(|r| &r.pack_id == id) {
+            Some((id, name)) => match self.pack_list.zone_row(id) {
                 Some(row) if row.state != State::On => format!(
                     "HUD style: {name}, {}.",
                     row.reason().unwrap_or_else(|| row.state_word().into())
@@ -314,7 +314,7 @@ impl Sandbox {
     /// The name of the HUD style picked here, for the HUD menu.
     pub(super) fn hud_style_name(&self) -> Option<String> {
         let id = self.pack_list.picked_style()?;
-        let row = self.pack_list.rows.iter().find(|r| r.pack_id == id)?;
+        let row = self.pack_list.zone_row(id)?;
         Some(row.name.clone())
     }
 
@@ -2028,6 +2028,67 @@ mod tests {
             s.pack_list.running_personal(id).as_deref(),
             Some("clock.zip")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #636 review: a personal copy of the zone's HUD style, read from the
+    /// folder before the zone lists its packs and off here (no grant), doesn't
+    /// stand in for the zone's style in the HUD menu.
+    #[test]
+    fn the_hud_menu_reports_the_zones_style_not_a_personal_copy() {
+        use crate::game::input::Stroke;
+        use oss_proto::ext::{Capabilities, Grant};
+        use oss_session::SessionEvent;
+        use winit::keyboard::KeyCode;
+        let id = "foundation.compact-hud";
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let dir = std::env::temp_dir().join(format!("oss-personal-style-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("personal-packs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(examples.join("compact-hud.zip"), folder.join("hud.zip")).unwrap();
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        let mut net = crate::game::online::Online::detached(session);
+        net.set_server("zone.example:5000");
+        let mut s = super::Sandbox::for_test();
+        s.net = Some(net);
+        s.load_personal_packs(&folder);
+        let (listing, mut pack) = zone_pack("compact-hud", id, 1);
+        pack.manifest.name = "Zone HUD".into();
+        s.session_events(
+            vec![
+                SessionEvent::ExtGranted {
+                    grant: Grant {
+                        ext_protocol: 1,
+                        caps: Capabilities::default(),
+                        max_frame: 1200,
+                    },
+                    packs: vec![listing.clone()],
+                },
+                SessionEvent::PackReady {
+                    listing,
+                    pack,
+                    cached: true,
+                },
+            ],
+            0,
+            0,
+            &mut Vec::new(),
+        );
+        assert!(
+            s.pack_list.rows[0].entry.is_some(),
+            "the copy's row comes first"
+        );
+
+        s.open_hud_menu();
+        s.hud_edit_input(&[Stroke::press(KeyCode::KeyS)], false);
+        assert!(s.pack_host.is_running_on(id, 1), "the zone's style runs");
+        assert!(
+            shown(&s).iter().any(|l| l == "HUD style: Zone HUD."),
+            "no word of the copy's reason: {:?}",
+            shown(&s)
+        );
+        assert_eq!(s.hud_style_name().as_deref(), Some("Zone HUD"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
