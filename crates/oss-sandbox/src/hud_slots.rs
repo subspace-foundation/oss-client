@@ -1,6 +1,7 @@
-//! Who owns each HUD slot and where it is: lua-client-api 0.18.0's
+//! Who owns each HUD slot and where it is: lua-client-api 0.23.0's
 //! [HUD slots](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/lua-client-api.md#hud-slots-api-2)
-//! and its `hud_slots` operation.
+//! and its `hud_slots` operation, all but 0.21.0's `scale` size field
+//! (oss-client#635).
 //!
 //! Everything here is in whole HUD units. [`resolve`] takes the classic
 //! rects the client draws its parts in, the player's pins, the packs'
@@ -480,6 +481,37 @@ fn slide(start: Rect, vertical: bool, taken: &[Rect], sw: i32, sh: i32) -> Optio
     })
 }
 
+/// The free place nearest `start` over both axes (lua-client-api 0.23.0),
+/// when no place along its anchor's edge is: the candidate `x`s are
+/// `start`'s and, for each place already taken, those just past either of
+/// its edges with [`GAP`] between, the `y`s likewise, each kept on screen.
+/// Every `x` is paired with every `y`; the nearest free pair by
+/// `|dx| + |dy|` wins, then the lower `y`, then the lower `x`. `None` when
+/// no pair is free.
+fn nearest_free(start: Rect, taken: &[Rect], sw: i32, sh: i32) -> Option<Rect> {
+    let mut xs = vec![start.x];
+    let mut ys = vec![start.y];
+    for t in taken {
+        xs.extend([t.x + t.w + GAP, t.x - start.w - GAP]);
+        ys.extend([t.y + t.h + GAP, t.y - start.h - GAP]);
+    }
+    let mut xs: Vec<i32> = xs.into_iter().map(|x| x.clamp(0, sw - start.w)).collect();
+    let mut ys: Vec<i32> = ys.into_iter().map(|y| y.clamp(0, sh - start.h)).collect();
+    xs.sort_unstable();
+    xs.dedup();
+    ys.sort_unstable();
+    ys.dedup();
+    let mut pairs: Vec<(i32, i32)> = xs
+        .iter()
+        .flat_map(|&x| ys.iter().map(move |&y| (x, y)))
+        .collect();
+    pairs.sort_by_key(|&(x, y)| ((x - start.x).abs() + (y - start.y).abs(), y, x));
+    pairs.into_iter().find_map(|(x, y)| {
+        let r = Rect::new(x, y, start.w, start.h);
+        free(&r, taken).then_some(r)
+    })
+}
+
 /// Works out every slot, panel and request.
 pub fn resolve(c: &Classic, s: &State) -> Resolved {
     let (sw, sh) = c.screen;
@@ -627,6 +659,9 @@ pub fn resolve(c: &Classic, s: &State) -> Resolved {
         let mut rect = free(&start, &taken).then_some(start);
         if rect.is_none() {
             rect = axes.iter().find_map(|&v| slide(start, v, &taken, sw, sh));
+        }
+        if rect.is_none() {
+            rect = nearest_free(start, &taken, sw, sh);
         }
         let rect = rect.unwrap_or_else(|| {
             let bottom = a.row() == 2;

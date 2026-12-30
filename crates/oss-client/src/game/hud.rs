@@ -2963,14 +2963,30 @@ mod tests {
     /// By default nothing covers the energy number (oss-client#626): its
     /// slot covers the digits it draws, the status panel's slot is clear of
     /// it, and a pack's panel placed at the top, where those parts are, is
-    /// moved clear of all three top-right parts. Only the player may put
-    /// something over them.
+    /// moved clear of the energy bar and the three top-right parts. Only the
+    /// player may put something over them. With the gauge's art, as the
+    /// game and the pack creator's live stage draw it (the default art has
+    /// none, and leaves the bar no width), with the player list closed and
+    /// open at the top left: at 764 x 428 with the list open, a panel at
+    /// `tr` −8,8 or `tc` 0,8 has no free place along its edge, and takes
+    /// the nearest free place (lua-client-api 0.23.0, oss-client#634)
+    /// rather than the corner stack over the energy number.
     #[test]
     fn by_default_nothing_covers_the_energy_number() {
         use oss_sandbox::hud_slots::{Anchor, Panel, Place, State};
-        let art = crate::game::art::Art::default();
-        for size in [(764, 428), (1528, 857), (1920, 1080)] {
-            let s = crate::game::sandbox::Sandbox::for_test();
+        let mut art = crate::game::art::Art::default();
+        art.gradient.w = 1;
+        art.hlthbar.w = 1;
+        let lists = [None, Some((0.0, 0.0, 150.0, 60.0))];
+        for (size, list) in [(764, 428), (1528, 857), (1920, 1080)]
+            .into_iter()
+            .flat_map(|size| lists.map(|list| (size, list)))
+        {
+            let mut s = crate::game::sandbox::Sandbox::for_test();
+            s.art.gradient.w = 1;
+            s.art.hlthbar.w = 1;
+            s.statbox_rect = list;
+            s.statbox_corner = list.map_or((0.0, 0.0), |(x, y, w, h)| (x + w, y + h));
             let c = Canvas::new(&art, TextureId::for_test(0), size, 1, (0.0, 0.0));
             let (classic, _) = s.classic_hud(&c);
             let at = |slot: Slot| classic.rects[slot as usize];
@@ -2983,6 +2999,7 @@ mod tests {
                 "{size:?}: {number:?} covers {drawn:?}"
             );
             assert!(!at(Slot::Status).overlaps(&number), "{size:?}");
+            assert!(at(Slot::EnergyBar).w > 0, "{size:?}: the gauge is drawn");
             for (anchor, dx, dy) in [
                 (Anchor::TR, -8, 8),
                 (Anchor::TC, 0, 8),
@@ -3003,10 +3020,15 @@ mod tests {
                 };
                 let layout = Layout::new(classic, &state);
                 let panel = layout.resolved.as_ref().unwrap().panels[0].1.rect;
-                for slot in [Slot::EnergyNumber, Slot::Status, Slot::Effects] {
+                for slot in [
+                    Slot::EnergyBar,
+                    Slot::EnergyNumber,
+                    Slot::Status,
+                    Slot::Effects,
+                ] {
                     assert!(
                         !panel.overlaps(&at(slot)),
-                        "{size:?} {anchor:?} {dx},{dy}: {panel:?} on {slot:?}"
+                        "{size:?} {list:?} {anchor:?} {dx},{dy}: {panel:?} on {slot:?}"
                     );
                 }
             }
