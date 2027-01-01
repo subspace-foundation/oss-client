@@ -271,6 +271,7 @@ impl Sandbox {
                         .map(|i| self.pack_player(i))
                         .unwrap_or_else(|| Player {
                             pid: Some(self.me_id as i64),
+                            name: self.own_name(),
                             ..Player::default()
                         });
                     self.pack_game(preview::event(&fired, me));
@@ -846,14 +847,15 @@ impl Sandbox {
     }
 
     /// What packs may see of a ship: what the game draws of it anyway.
+    /// Offline the player's own ship has the name the stat box shows.
     fn pack_player(&self, i: usize) -> Player {
         let ship = &self.world.ships[i];
         let (x, y) = ship.pos.to_f32();
-        let name = self
-            .net
-            .as_ref()
-            .and_then(|n| n.session.player(ship.id as i16))
-            .map(|p| p.name.clone());
+        let name = match self.net.as_ref() {
+            Some(n) => n.session.player(ship.id as i16).map(|p| p.name.clone()),
+            None if ship.id == self.me_id => self.own_name(),
+            None => None,
+        };
         Player {
             pid: Some(ship.id as i64),
             name,
@@ -862,6 +864,20 @@ impl Sandbox {
             x: Some(x as f64),
             y: Some(y as f64),
             ..Player::default()
+        }
+    }
+
+    /// The player's own name as packs see it: the session's, or offline
+    /// the one the stat box shows ([`Sandbox::statbox_entries`]), so a
+    /// pack's kill feed names the player as the stat box does.
+    fn own_name(&self) -> Option<String> {
+        match self.net.as_ref() {
+            Some(n) => n.session.player(self.me_id as i16).map(|p| p.name.clone()),
+            None => self
+                .statbox_entries()
+                .into_iter()
+                .find(|e| e.pid == self.me_id as i16)
+                .map(|e| e.name),
         }
     }
 
@@ -2120,6 +2136,75 @@ mod preview_tests {
 end
 function on_load() say('load', {}) end
 function on_look(changed) say('look', changed) end";
+
+    /// #670: offline, the player in a preview kill event has the name the
+    /// stat box shows, flying or spectating, and `oss.me()` and the
+    /// visible players agree with it. The rival keeps its own name.
+    #[test]
+    fn offline_the_preview_names_the_player_as_the_stat_box_does() {
+        use crate::game::input::InputState;
+        use crate::game::preview::Fired;
+        const SCRIPT: &str = "function on_kill(ev)
+  print('kill ' .. tostring(ev.killer.name) .. ' > ' .. tostring(ev.killed.name))
+  local me = oss.me()
+  local seen = {}
+  for _, p in ipairs(oss.visible_players()) do seen[#seen + 1] = tostring(p.name) end
+  print('me ' .. tostring(me and me.name) .. ' seen ' .. table.concat(seen, ','))
+end";
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/voice-menu");
+        let mut pack = oss_session::pack::load_local(&dir).expect("the example pack loads");
+        pack.manifest.pack_id = "test.feed".into();
+        pack.manifest.name = "Feed".into();
+        pack.manifest.api_version = 2;
+        pack.files = std::collections::BTreeMap::from([(
+            "scripts/main.lua".to_string(),
+            SCRIPT.as_bytes().to_vec(),
+        )]);
+        pack.entry = Some("scripts/main.lua".into());
+        let mut s = Sandbox::for_test();
+        // Not in preview mode: its updates would take the global queue's
+        // commands, which the queue's own test pushes.
+        s.pack_pending.push(pack);
+        let mut input = InputState::default();
+        // The update loads the pack; a tick hands it the player.
+        s.update(&mut input);
+        s.tick_packs(0.2);
+        let shown = s.statbox_entries()[0].name.clone();
+        assert_eq!(shown, "You");
+
+        s.run_preview(vec![
+            Command::Fire(Fired::KillMine),
+            Command::Fire(Fired::Death),
+        ]);
+        s.update(&mut input);
+        let lines = s.pack_host.console_text();
+        let has = |t: &str| lines.iter().any(|l| l.contains(t));
+        assert!(has("kill You > Rival"), "{lines:?}");
+        assert!(has("kill Rival > You"), "{lines:?}");
+        assert!(has("me You seen You"), "{lines:?}");
+
+        // Spectating, as the player does it.
+        s.request_ship(oss_session::SPECTATOR);
+        assert!(s.spectating);
+        s.run_preview(vec![Command::Fire(Fired::Death)]);
+        s.update(&mut input);
+        let lines = s.pack_host.console_text();
+        assert!(
+            lines
+                .iter()
+                .filter(|l| l.contains("kill Rival > You"))
+                .count()
+                >= 2,
+            "{lines:?}"
+        );
+
+        // Online the name is the session's: here the player isn't in its
+        // list, so none, never the offline one.
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        s.net = Some(crate::game::online::Online::detached(session));
+        assert_eq!(s.own_name(), None);
+    }
 
     /// #620: a watched `--pack` that failed to load, fixed while a personal
     /// pack with its id runs, gets its own row and runs on the `--pack`
