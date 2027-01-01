@@ -100,6 +100,7 @@ oss = {}
 --- Sends `payload` (raw bytes, at most 472) to the zone as `DATA` for this
 --- pack. At most 20 sends per second; past that it returns `false` and sends
 --- nothing.
+--- `nil` in a HUD style.
 ---@param payload string
 ---@return boolean queued
 function oss.send(payload) end
@@ -108,7 +109,10 @@ function oss.send(payload) end
 --- (default 1); `x` and `y` place it in the world, in pixels (the client
 --- holds it to the screen). API 2 also takes an options table:
 --- `oss.sound(asset, { volume, x, y, pitch, key })`. Returns `false` for a
---- path the pack does not contain, and after 8 sounds in a second.
+--- path the pack does not contain, and after 8 sounds in a second. At most
+--- 16 of the pack's sounds play at once: starting a 17th stops the one that
+--- started longest ago. A server's pack cues for the pack count toward the 8
+--- and the 16, together with the pack's own calls.
 ---@param asset string
 ---@param volume? number|oss.SoundOptions
 ---@param x? number
@@ -137,7 +141,8 @@ function oss.stop_sound(key) end
 --- API 2: sets the pack's music track (one of its sounds, `.ogg` or WAV),
 --- or stops it with `nil`. One track a pack; the most recently started
 --- track of all packs is heard. Returns `false` for a path the pack does
---- not contain, and after 2 changes in a second.
+--- not contain, and after 2 changes in a second. A server's pack cues for
+--- the pack count toward that limit, together with the pack's own calls.
 ---@param asset string|nil
 ---@param opts? oss.MusicOptions
 ---@return boolean changed
@@ -228,12 +233,14 @@ function oss.selected() end
 --- Puts `text` in the player's chat line, unsent, replacing what it held.
 --- Only while the client delivers the pack's own key or click to
 --- `on_ui_event`. At most 250 bytes, no control characters.
+--- `nil` in a HUD style.
 ---@param text string
 ---@return true
 function oss.chat_input(text) end
 
 --- Binds a key that opens the pack's menu: a function or editing key, or
 --- one letter for a pack the player chose, while the chat line is empty.
+--- `nil` in a HUD style.
 ---@param key oss.Key|string
 ---@return boolean bound
 function oss.bind_menu_key(key) end
@@ -252,6 +259,7 @@ function oss.bind_menu_key(key) end
 --- suggested key if nothing holds it, else none. A press of it sends
 --- `on_ui_event({ kind = "action", id = id })`. `false` for an `id`, label,
 --- group or key out of range, or a 33rd action.
+--- `nil` in a HUD style.
 ---@param id string
 ---@param opts oss.ActionSpec
 ---@return boolean declared
@@ -259,12 +267,14 @@ function oss.action(id, opts) end
 
 --- Since 0.19.0: removes an action: it no longer fires and its key is free,
 --- until it is declared again. The player's binding stays saved.
+--- `nil` in a HUD style.
 ---@param id string
 ---@return boolean removed `true` if it was declared
 function oss.remove_action(id) end
 
 --- Since 0.19.0: the key an action is bound to now, or `nil` when it is
 --- unbound, removed or never declared.
+--- `nil` in a HUD style.
 ---@param id string
 ---@return oss.Key|string?
 function oss.action_key(id) end
@@ -274,11 +284,13 @@ function oss.action_key(id) end
 --- Only in answer to the player's own key or click. With `opts.edit`
 --- (since 0.17.0) also Enter, Delete and the arrow keys, which then steer
 --- nothing until the capture ends; an earlier client ignores `opts`.
+--- `nil` in a HUD style.
 ---@param opts? { edit?: boolean }
 ---@return boolean taken
 function oss.capture_keys(opts) end
 
 --- Gives the key capture back. `true` if the pack held it.
+--- `nil` in a HUD style.
 ---@return boolean released
 function oss.release_keys() end
 
@@ -313,6 +325,7 @@ function oss.can_configure() end
 --- Asks the zone to change the settings: key to new value, or `false` or
 --- `""` to delete it. `true` if sent, or `false` and a reason
 --- (`"unavailable"`, `"denied"`, `"busy"`, ...); `on_configured` answers.
+--- `nil` in a HUD style.
 ---@param changes table<string, string|false>
 ---@return boolean sent
 ---@return string? reason
@@ -329,6 +342,7 @@ function oss.is_wall(x, y) end
 --- and for keys the client keeps (firing, steering, thrust, chat, menus, and
 --- every key that types in the chat line), so try a few:
 --- `oss.bind_key('F8') or oss.bind_key('F9')`.
+--- `nil` in a HUD style.
 ---@param key oss.Key|string
 ---@return boolean bound
 function oss.bind_key(key) end
@@ -691,6 +705,7 @@ function Draw.item_row(icon, opts) end
 --- API 2, HUD only: a window with a title bar the player may drag, close or
 --- fold. Returns its content box, or `nil` while collapsed. `id` is 1-64
 --- bytes, unique in the hook call.
+--- `nil` in a HUD style.
 ---@param id string
 ---@param x number
 ---@param y number
@@ -705,6 +720,7 @@ function Draw.window(id, x, y, w, h, opts) end
 
 --- API 2, HUD only: a switch with a label, showing `on`. The player's switch
 --- arrives as a `change` event; the pack draws the new value.
+--- `nil` in a HUD style.
 ---@param id string
 ---@param x number
 ---@param y number
@@ -717,6 +733,7 @@ function Draw.toggle(id, x, y, label, on, opts) end
 
 --- API 2, HUD only: a bar with a handle showing `value`, held to its range
 --- and step.
+--- `nil` in a HUD style.
 ---@param id string
 ---@param x number
 ---@param y number
@@ -729,6 +746,7 @@ function Draw.slider(id, x, y, w, value, opts) end
 
 --- API 2, HUD only: a one-line text field showing `text`. Keys reach it only
 --- while it has focus.
+--- `nil` in a HUD style.
 ---@param id string
 ---@param x number
 ---@param y number
@@ -741,6 +759,7 @@ function Draw.input(id, x, y, w, text, opts) end
 
 --- API 2, HUD only: a list of rows that scrolls; a click on a row arrives
 --- as a `pick` event.
+--- `nil` in a HUD style.
 ---@param id string
 ---@param x number
 ---@param y number
