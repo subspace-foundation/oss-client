@@ -130,6 +130,28 @@ pub const TEMPLATES: &[Template] = &[
             ),
         ],
     },
+    Template {
+        name: "player-card",
+        about: "the example Player Card: click a ship for its pilot's card, with PM and Add friend",
+        files: &[
+            file!(
+                "manifest.toml",
+                "../../../examples/player-card/manifest.toml"
+            ),
+            file!(
+                "scripts/main.lua",
+                "../../../examples/player-card/scripts/main.lua"
+            ),
+            file!(
+                "scripts/card.lua",
+                "../../../examples/player-card/scripts/card.lua"
+            ),
+            file!(
+                "scripts/wire.lua",
+                "../../../examples/player-card/scripts/wire.lua"
+            ),
+        ],
+    },
 ];
 
 /// The template called `name`.
