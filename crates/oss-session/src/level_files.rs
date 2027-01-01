@@ -159,12 +159,13 @@ impl LevelFiles {
     }
 
     /// Where `name` stands in the entry listing: the full name, or else the
-    /// one listed name that starts it.
+    /// one listed name that starts it, unless two or more of the arena's
+    /// files have names that start it (as [`LevelFiles::apply`] decides).
     fn listed_at(&self, name: &str) -> Option<usize> {
         let names: Vec<&str> = self.listed.iter().map(String::as_str).collect();
         match find(&names, name) {
-            Match::One(i) => Some(i),
-            Match::None | Match::Ambiguous => None,
+            Match::One(i) if names[i] == name || self.short_names(name) < 2 => Some(i),
+            Match::One(_) | Match::None | Match::Ambiguous => None,
         }
     }
 
@@ -184,9 +185,14 @@ impl LevelFiles {
     }
 
     fn sort(&mut self) {
-        let mut files = std::mem::take(&mut self.files);
-        files.sort_by_key(|f| self.rank(&f.name));
-        self.files = files;
+        // ranked with every file still held, since a rank may depend on them
+        let ranks: Vec<usize> = self.files.iter().map(|f| self.rank(&f.name)).collect();
+        let mut ranked: Vec<(usize, HeldFile)> = ranks
+            .into_iter()
+            .zip(std::mem::take(&mut self.files))
+            .collect();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        self.files = ranked.into_iter().map(|(_, f)| f).collect();
     }
 
     /// The core `0x02` (entering arena) packet: the next stay begins, with
@@ -745,6 +751,22 @@ mod tests {
         assert_eq!(lf.logged(), 1);
         assert!(lf.entry_file(a, &level(b"a")));
         assert!(lf.entry_file(b, &level(b"b")));
+    }
+
+    /// A swap ambiguous between a listed short name and an unlisted one that
+    /// arrived goes after both, not in the listed file's place.
+    #[test]
+    fn an_ambiguous_swap_goes_after_a_listed_and_an_unlisted_match() {
+        let (a, b) = (&NAME[..16], &NAME[..15]);
+        let mut lf = LevelFiles::new();
+        lf.leave();
+        lf.listed([a.to_owned()]);
+        lf.entry_file(b, &level(b"b"));
+        lf.entry_file(a, &level(b"a"));
+        lf.entered();
+        assert_eq!(lf.apply(&swap(1, 1, &level(b"added"))), Applied::Changed);
+        assert_eq!(names(&lf), [a, b, NAME]);
+        assert_eq!(lf.logged(), 1);
     }
 
     /// Files, kept seqs and decided names are bounded per stay: past the cap

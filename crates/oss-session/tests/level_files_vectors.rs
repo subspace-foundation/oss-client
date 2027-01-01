@@ -7,8 +7,9 @@
 //! names, in the order the case writes them; an `entry_done` step is an
 //! entry download that ends late.
 //!
-//! `level-files-not-granted` runs here with its frames skipped, so it checks
-//! only what `LevelFiles` wears when it is not fed; that the session itself
+//! `level-files-not-granted` runs here with its frames decoded but not
+//! applied, so it checks only what `LevelFiles` wears when it is not fed;
+//! that the session itself
 //! ignores a `LEVEL_FILE` without the grant is covered by the sandbox test
 //! `without_the_grant_a_swap_is_ignored` (oss-client's `game/sandbox.rs`).
 
