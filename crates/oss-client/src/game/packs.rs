@@ -844,6 +844,7 @@ impl Packs {
     /// Stops one pack (the player turned it off in the Packs menu). Its
     /// `on_unload` runs; what it sends then still goes out.
     pub fn stop(&mut self, pack_id: &str) -> Vec<Request> {
+        self.settle_clock();
         let now = self.now();
         let mut out = Vec::new();
         if self.hud_only.remove(pack_id) {
@@ -2178,6 +2179,7 @@ impl Packs {
 
     /// Stops every pack (leaving the zone).
     pub fn unload_all(&mut self) -> Vec<Request> {
+        self.settle_clock();
         let now = self.now();
         let mut out = Vec::new();
         for p in &mut self.list {
@@ -3560,6 +3562,19 @@ mod tests {
         packs.reload(&fixed);
         packs.ext(5, &hex(HUD_STATE));
         assert_eq!(reads(&packs, "test.other", 1_000).0, Some((360.0, true)));
+        // Reloaded as the overrunning version and disabled again, it drops
+        // its clock again.
+        packs.reload(&spin);
+        assert!(packs.is_running("test.game-hud"));
+        for _ in 0..5 {
+            packs.ext(5, &hex(HUD_STATE));
+            if !packs.is_running("test.game-hud") {
+                break;
+            }
+            assert_eq!(reads(&packs, "test.other", 1_000).0, Some((360.0, true)));
+        }
+        assert!(!packs.is_running("test.game-hud"), "disabled again");
+        assert_eq!(reads(&packs, "test.other", 1_000), (None, vec![]));
 
         // Another hook overruns (on_tick here): the clock goes with the
         // tick that disables it.
@@ -3581,6 +3596,31 @@ mod tests {
                 break;
             }
             assert_eq!(reads(&packs, "test.other", 1_000), held, "still running");
+        }
+        assert!(!packs.is_running("test.game-hud"), "disabled");
+        assert_eq!(reads(&packs, "test.other", 1_000), (None, vec![]));
+
+        // A draw hook overruns (an API 1 pack's hooks are due every tick):
+        // the clock goes with the draw that disables it.
+        let mut packs = Packs::default();
+        packs.test_now = Some(1_000);
+        let mut spin = game_hud_pack("test.game-hud", Some([0, 4, 0]));
+        spin.manifest.api_version = 1;
+        spin.files.insert(
+            "scripts/main.lua".into(),
+            b"function on_draw_hud(ui) while true do end end".to_vec(),
+        );
+        packs.start(&spin, 5, reserved());
+        packs.start(&game_hud_pack("test.other", None), 6, reserved());
+        packs.ext(5, &hex(HUD_STATE));
+        packs.ext(5, &hex(HUD_TIMER));
+        for _ in 0..10 {
+            packs.tick(0.5, None, &[], Shown::default(), None, &reserved());
+            assert_eq!(reads(&packs, "test.other", 1_000), held, "still running");
+            packs.draw_hooks(Layer::Hud, SCREEN);
+            if !packs.is_running("test.game-hud") {
+                break;
+            }
         }
         assert!(!packs.is_running("test.game-hud"), "disabled");
         assert_eq!(reads(&packs, "test.other", 1_000), (None, vec![]));
