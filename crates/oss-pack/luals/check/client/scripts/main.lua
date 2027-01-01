@@ -60,6 +60,11 @@ function on_tick(dt)
   for _, b in ipairs(oss.balls()) do log[#log + 1] = b.id .. b.x .. b.y .. tostring(b.carrier) end
   local s = oss.scores()
   for freq, score in pairs(s.teams) do log[#log + 1] = freq .. score .. tostring(s.timer) end
+  local c = oss.game_clock()
+  if c then log[#log + 1] = c.seconds .. tostring(c.up) .. tostring(c.running) end
+  for _, t in ipairs(oss.arena_timers()) do
+    log[#log + 1] = t.id .. t.label .. t.seconds .. t.total .. tostring(t.running) .. tostring(t.freq)
+  end
 end
 
 ---@param g oss.Draw
