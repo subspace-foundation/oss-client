@@ -2488,11 +2488,6 @@ mod tests {
         );
     }
 
-    /// Both ways into a zone (one named at start, and the login screen's
-    /// connect) work out its resolution with [`connect_resolution`], which
-    /// alone reads the window's size for it, kept within the largest texture
-    /// as the surface is (oss-client#659): neither reads
-    /// `window.inner_size()` on its own (oss-client#646).
     /// The browser build's window is made inactive, so winit doesn't focus
     /// its canvas with a plain `focus()`, which scrolled the page to its end,
     /// and is focused at once with `preventScroll` instead (oss-client#665).
@@ -2530,6 +2525,11 @@ mod tests {
         }
     }
 
+    /// Both ways into a zone (one named at start, and the login screen's
+    /// connect) work out its resolution with [`connect_resolution`], which
+    /// alone reads the window's size for it, kept within the largest texture
+    /// as the surface is (oss-client#659): neither reads
+    /// `window.inner_size()` on its own (oss-client#646).
     #[test]
     fn every_connect_takes_the_drawn_resolution() {
         let source = include_str!("app.rs");
