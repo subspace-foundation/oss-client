@@ -885,8 +885,7 @@ impl App {
                 let mut z = (**z).clone();
                 apply_settings(&self.options, &mut z);
                 let z = &z;
-                let size = window.inner_size();
-                let res = view::world_rect(size.into(), scale, self.options.view_cap).resolution();
+                let res = connect_resolution(&window, &renderer, scale, self.options.view_cap);
                 let net = match Online::connect(z, res, &self.options.supplied) {
                     Ok(n) => n,
                     Err(e) => return self.fail(event_loop, e),
@@ -1591,9 +1590,12 @@ impl App {
                     {
                         ls.login.save(path);
                     }
-                    let size = run.window.inner_size();
-                    let res = view::world_rect(size.into(), run.scale, self.options.view_cap)
-                        .resolution();
+                    let res = connect_resolution(
+                        &run.window,
+                        &run.renderer,
+                        run.scale,
+                        self.options.view_cap,
+                    );
                     match Online::connect(&opts, res, &self.options.supplied) {
                         Ok(net) => {
                             self.zone_names = ls
@@ -2408,9 +2410,94 @@ fn known_servers_path(o: &Options) -> Option<PathBuf> {
         .map(|d| d.join("known_servers.txt"))
 }
 
+/// The resolution a zone is sent on connecting, for both ways in: the
+/// window's size, or the surface's drawn size while the window reads 0 x 0
+/// ([`zone_resolution`]).
+fn connect_resolution(
+    window: &Window,
+    renderer: &Renderer,
+    scale: u32,
+    cap: (u16, u16),
+) -> (u16, u16) {
+    zone_resolution(
+        window.inner_size().into(),
+        renderer.drawn_size(),
+        scale,
+        cap,
+    )
+}
+
+/// The resolution a zone is sent on connecting: the view worked out from the
+/// window's `inner` size or, while that is 0 across (a browser before winit's
+/// first resize, about a second after start), from the `surface`'s drawn
+/// size ([`Renderer::drawn_size`]), which starts at the canvas as drawn
+/// ([`crate::gfx`]'s first size). Never from 0x0 while the surface knows
+/// better (oss-client#646); still 0x0, as before, while neither has a size.
+fn zone_resolution(
+    inner: (u32, u32),
+    surface: (u32, u32),
+    scale: u32,
+    cap: (u16, u16),
+) -> (u16, u16) {
+    let drawn = if inner.0 > 0 && inner.1 > 0 {
+        inner
+    } else {
+        surface
+    };
+    view::world_rect(drawn, scale, cap).resolution()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// oss-client#646: before a browser's first resize the window reads 0x0,
+    /// and the zone is sent the resolution of the canvas as drawn, the
+    /// surface's size; once the window has a size, it is the window's.
+    #[test]
+    fn a_connect_before_the_first_resize_sends_the_canvas_resolution() {
+        let cap = (1920, 1080);
+        let drawn = view::world_rect((1810, 1016), 1, cap).resolution();
+        assert_ne!(drawn, view::world_rect((0, 0), 1, cap).resolution());
+        assert_eq!(zone_resolution((0, 0), (1810, 1016), 1, cap), drawn);
+        assert_eq!(zone_resolution((0, 600), (1810, 1016), 1, cap), drawn);
+        assert_eq!(
+            zone_resolution((1280, 800), (1810, 1016), 1, cap),
+            view::world_rect((1280, 800), 1, cap).resolution()
+        );
+        // No size anywhere yet: 0x0's resolution, as before #646.
+        assert_eq!(
+            zone_resolution((0, 0), (0, 0), 1, cap),
+            view::world_rect((0, 0), 1, cap).resolution()
+        );
+    }
+
+    /// Both ways into a zone (one named at start, and the login screen's
+    /// connect) work out its resolution with [`connect_resolution`], which
+    /// alone reads the window's size for it: neither reads
+    /// `window.inner_size()` on its own (oss-client#646).
+    #[test]
+    fn every_connect_takes_the_drawn_resolution() {
+        let source = include_str!("app.rs");
+        let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let connects: Vec<&str> = code.split("Online::connect(").skip(1).collect();
+        assert_eq!(connects.len(), 2, "the ways into a zone");
+        for (i, before) in code.split("Online::connect(").take(2).enumerate() {
+            let last = before.rsplit("let res = ").next().unwrap();
+            assert!(
+                last.trim_start().starts_with("connect_resolution("),
+                "connect {i} works out res with connect_resolution"
+            );
+        }
+        assert_eq!(
+            code.matches("inner_size()").count(),
+            1,
+            "read once, in connect_resolution"
+        );
+        let helper = code.split("fn connect_resolution(").nth(1).unwrap();
+        let body = helper.split("\n}\n").next().unwrap();
+        assert!(body.contains("window.inner_size()") && body.contains("renderer.drawn_size()"));
+    }
 
     /// The page is told the stage, the status line and the download's percent,
     /// `prompt` while the zone waits on a question, and each change once.
