@@ -1,5 +1,5 @@
 ---@meta
--- lua-client-api 0.20.0
+-- lua-client-api 0.24.1
 --
 -- The client pack API, for editors: stubs for the Lua language server
 -- (LuaLS) that give completion and hover docs. The client provides the real
@@ -145,7 +145,8 @@ function oss.music(asset, opts) end
 
 --- API 2: a burst of particles the client moves and draws every frame. Any
 --- hook may call it. Returns `false` after 8 bursts in a second, and for an
---- `image` the pack does not have.
+--- `image` the pack does not have; in a HUD style (since 0.22.0), also for
+--- `layer` `"world"` or `"under"`, and such a burst does not count toward the 8.
 ---@param spec oss.BurstSpec
 ---@return boolean started
 function oss.burst(spec) end
@@ -197,6 +198,19 @@ function oss.balls() end
 --- API 2: the team scores and arena timer the client shows. A copy.
 ---@return oss.Scores
 function oss.scores() end
+
+--- API 2 (since 0.24.0): the game mode's clock, read by the client from the
+--- game-hud `HUD_STATE` its game HUD pack is sent, or `nil`: no clock shown,
+--- 15 seconds with no `HUD_STATE`, after leaving the arena, or once that pack
+--- stops. A draw hook that reads it runs again on every tick.
+---@return oss.GameClock?
+function oss.game_clock() end
+
+--- API 2 (since 0.24.0): the arena's named timers, from the game-hud
+--- `HUD_TIMER`s the client holds (at most 16), in order of `id`. They do not
+--- expire. A draw hook that reads them runs again on every tick.
+---@return oss.ArenaTimer[]
+function oss.arena_timers() end
 
 --- The arena name, or `nil` outside an arena.
 ---@return string?
@@ -432,6 +446,21 @@ function oss.hud_panel(name, spec) end
 ---@field teams table<integer, integer> score by frequency; empty when none is shown
 ---@field timer? number seconds left, when the client shows a timer
 
+--- `oss.game_clock()`: the clock now.
+---@class oss.GameClock
+---@field seconds number moved on from the message while running: down, stopping at 0, or up
+---@field up boolean it counts up (time played), not down (time left)
+---@field running boolean the clock is moving
+
+--- One of `oss.arena_timers()`.
+---@class oss.ArenaTimer
+---@field id string the timer's id
+---@field label string what it counts
+---@field seconds number time left now, counted down while running, stopping at 0
+---@field total number the timer's whole length, in seconds
+---@field running boolean it is counting down
+---@field freq? integer the team it is for; `nil` for everyone
+
 --- A player in a game event. It never says where the player is.
 ---@class oss.Player
 ---@field pid integer
@@ -490,6 +519,7 @@ function oss.hud_panel(name, spec) end
 ---@field side? integer `radar`: its side
 ---@field lines? integer `chat`: 1 to 16 lines
 ---@field width? integer `chat`: 160 to the HUD's width
+---@field scale? integer since 0.21.0, the slots with `scale` in the slot table: a whole step, 1 to 4 (default 1)
 
 --- How `oss.hud_take` asks for a slot.
 ---@class oss.HudTake

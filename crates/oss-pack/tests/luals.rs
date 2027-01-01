@@ -453,6 +453,15 @@ fn the_client_stub_matches_the_spec() {
         &spec.brace_after("**`oss.balls()`** returns")
     );
     assert_eq!(stub.fields("oss.Box"), &spec.brace_after("| `label` |"));
+    // The game clock (since 0.24.0).
+    assert_eq!(
+        stub.fields("oss.GameClock"),
+        &spec.brace_after("**`oss.game_clock()`** returns")
+    );
+    assert_eq!(
+        stub.fields("oss.ArenaTimer"),
+        &spec.brace_after("**`oss.arena_timers()`** returns a list of")
+    );
     assert_eq!(
         stub.fields("oss.GoalEvent"),
         &spec.brace_after("- `on_goal(ev)`")
