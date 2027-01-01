@@ -71,6 +71,7 @@ impl Packs {
 
     /// The player did `action` to pack `i`'s widget `id`.
     fn act(&mut self, i: usize, id: &str, action: &Action, out: &mut Vec<Request>) {
+        self.settle_clock();
         let now = self.now();
         let p = &mut self.list[i];
         let o = p.script.widget(id, action, now);
@@ -81,6 +82,7 @@ impl Packs {
     /// Takes focus from every pack's field but `keep`'s: a click elsewhere,
     /// which the pack is told of.
     fn unfocus_others(&mut self, keep: Option<(usize, &str)>, out: &mut Vec<Request>) {
+        self.settle_clock();
         let now = self.now();
         for (i, p) in self.list.iter_mut().enumerate() {
             let Some(f) = p.api.focused() else {

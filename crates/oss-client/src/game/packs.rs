@@ -410,6 +410,9 @@ struct Running {
     /// Its manifest's `game_hud`: whether, and which of, its `DATA` the
     /// client reads for the game clock.
     game_hud: Option<[u32; 3]>,
+    /// The game clock has dropped what this pack set since it stopped
+    /// running ([`Packs::settle_clock`]).
+    clock_dropped: bool,
 }
 
 mod widgets;
@@ -676,6 +679,7 @@ impl Packs {
         reserved_keys: BTreeSet<String>,
         letter_key: bool,
     ) -> Vec<Request> {
+        self.settle_clock();
         let name = pack.manifest.name.clone();
         self.hud_problems(pack);
         let Some(entry) = &pack.entry else {
@@ -787,6 +791,7 @@ impl Packs {
             written: None,
             overrides,
             game_hud: pack.manifest.game_hud,
+            clock_dropped: false,
         };
         let mut out = Vec::new();
         // The chat gets one "Packs loaded" line for every pack (#405), so
@@ -1080,6 +1085,7 @@ impl Packs {
         key: &str,
         value: Option<look::Toml>,
     ) -> Vec<Request> {
+        self.settle_clock();
         self.change_overrides(pack_id, |o| match value {
             Some(v) => {
                 o.0.insert(key.to_string(), v);
@@ -1092,6 +1098,7 @@ impl Packs {
 
     /// Clears every look override of a pack ("Reset to the zone's look").
     pub fn reset_look(&mut self, pack_id: &str) -> Vec<Request> {
+        self.settle_clock();
         self.change_overrides(pack_id, |o| o.0.clear())
     }
 
@@ -1171,6 +1178,7 @@ impl Packs {
     /// running with its old files and the error goes to the console. A pack
     /// that was stopped (it failed to load, or overran) starts again.
     pub fn reload(&mut self, pack: &Pack) -> Vec<Request> {
+        self.settle_clock();
         self.reload_with(pack, false)
     }
 
@@ -1178,6 +1186,7 @@ impl Packs {
     /// nothing (the browser preview's `reload_pack_quiet`: the console would
     /// cover the HUD being checked). A failed one still says why.
     pub fn reload_quiet(&mut self, pack: &Pack) -> Vec<Request> {
+        self.settle_clock();
         self.reload_with(pack, true)
     }
 
@@ -1232,6 +1241,7 @@ impl Packs {
                 p.buttons.clear();
                 p.api2 = pack.manifest.api_version >= graphics::API_GRAPHICS;
                 p.game_hud = pack.manifest.game_hud;
+                p.clock_dropped = false;
                 p.image_sizes = oss_session::pack::image_sizes(&pack.files);
                 log_look_problems(pack);
                 let sizes = p.image_sizes.clone();
@@ -1356,6 +1366,7 @@ impl Packs {
         arena: Option<&str>,
         reserved: &BTreeSet<String>,
     ) -> Vec<Request> {
+        self.settle_clock();
         let mut out: Vec<Request> = std::mem::take(&mut self.silenced)
             .into_iter()
             .map(|pack| Request::StopAudio { pack })
@@ -1426,6 +1437,7 @@ impl Packs {
             }
         }
         self.hud_slot_events(now, &mut out);
+        self.settle_clock();
         let mut list = std::mem::take(&mut self.list);
         for p in &mut list {
             self.write_saved(p, false);
@@ -1511,6 +1523,7 @@ impl Packs {
     /// A key went down or up. Delivered to every pack that bound it (as a
     /// key, or as a menu key that is not a letter); returns whether any did.
     pub fn key(&mut self, name: &str, down: bool) -> (bool, Vec<Request>) {
+        self.settle_clock();
         let now = self.now();
         let mut out = Vec::new();
         let mut taken = false;
@@ -1552,6 +1565,7 @@ impl Packs {
     /// chat line is open or a field has focus. Returns whether an action
     /// holds the key: no other holder gets it then.
     pub fn press(&mut self, name: &str) -> (bool, Vec<Request>) {
+        self.settle_clock();
         let now = self.now();
         let mut out = Vec::new();
         let Some((pack, _)) = self.keys.action_on(name) else {
@@ -1613,6 +1627,7 @@ impl Packs {
         expect(dead_code, reason = "the Esc menu's key map (#437) calls it")
     )]
     pub fn rebind_action(&mut self, pack_id: &str, id: &str, key: Option<&str>) -> Vec<Request> {
+        self.settle_clock();
         let now = self.now();
         let mut out = Vec::new();
         let Some(i) = self.list.iter().position(|p| {
@@ -1660,6 +1675,7 @@ impl Packs {
     /// pressed it in flight. Nothing while another pack holds the key
     /// capture, as for [`Packs::menu_key`].
     pub fn open_menu(&mut self, pack_id: &str) -> Vec<Request> {
+        self.settle_clock();
         let mut out = Vec::new();
         let held = self.capture_held();
         if held {
@@ -1700,6 +1716,7 @@ impl Packs {
     /// it as its menu key, and no pack holds the capture, the pack gets it
     /// (down, then up) instead of the chat line. Returns whether one did.
     pub fn menu_key(&mut self, name: &str) -> (bool, Vec<Request>) {
+        self.settle_clock();
         let mut out = Vec::new();
         if self.capture_held() {
             return (false, out);
@@ -1767,6 +1784,7 @@ impl Packs {
     /// Every key it takes restarts the idle time. Returns whether the pack
     /// took the key.
     pub fn captured_key(&mut self, name: &str) -> (bool, Vec<Request>) {
+        self.settle_clock();
         let mut out = Vec::new();
         if !self.captures(name) {
             return (false, out);
@@ -1795,6 +1813,7 @@ impl Packs {
     /// The client ends any pack's key capture (one of its own menus opened,
     /// the player left the arena): the pack hears `release`.
     pub fn release_capture(&mut self) -> Vec<Request> {
+        self.settle_clock();
         self.release_capture_for(Release::Client)
     }
 
@@ -1804,6 +1823,7 @@ impl Packs {
     /// `chat_input` comes first in the requests), and the key then goes on to
     /// the chat line.
     pub fn release_capture_typing(&mut self) -> Vec<Request> {
+        self.settle_clock();
         self.release_capture_for(Release::Typing)
     }
 
@@ -1824,6 +1844,7 @@ impl Packs {
     /// A digit typed while a pack's panel is on screen goes to that pack (the
     /// last one to draw a panel). Returns whether one took it.
     pub fn digit(&mut self, digit: char) -> (bool, Vec<Request>) {
+        self.settle_clock();
         self.mark_capture_elsewhere();
         let now = self.now();
         let mut out = Vec::new();
@@ -1848,6 +1869,7 @@ impl Packs {
 
     /// A click at a UI position: a pack button there gets a click event.
     pub fn click(&mut self, x: f32, y: f32) -> (bool, Vec<Request>) {
+        self.settle_clock();
         self.mark_capture_elsewhere();
         let now = self.now();
         let held = self.capture_held();
@@ -1913,6 +1935,7 @@ impl Packs {
 
     /// `DATA` for `pack_idx` arrived from the zone.
     pub fn ext(&mut self, pack_idx: u16, payload: &[u8]) -> Vec<Request> {
+        self.settle_clock();
         let now = self.now();
         let mut out = Vec::new();
         // The game clock, from a running game HUD pack's DATA, before the
@@ -1932,12 +1955,14 @@ impl Packs {
                 p.take(&o, now, &mut out, &mut self.console);
             }
         }
+        self.settle_clock();
         out
     }
 
     /// Something happened in the arena: each running pack hears of it if
     /// the sandbox's rules allow (`on_kill`, `on_chat`).
     pub fn game(&mut self, ev: &GameEvent) -> Vec<Request> {
+        self.settle_clock();
         let now = self.now();
         let mut out = Vec::new();
         for p in &mut self.list {
@@ -1954,6 +1979,7 @@ impl Packs {
     /// ship that just came into view can be selected. Each running pack
     /// whose `oss.selected()` changes hears of it in `on_ui_event`.
     pub fn select(&mut self, pid: Option<i64>, visible: &[Player]) -> Vec<Request> {
+        self.settle_clock();
         self.selected = pid;
         let now = self.now();
         let mut out = Vec::new();
@@ -1984,6 +2010,7 @@ impl Packs {
         pack_idx: Option<u16>,
         settings: Option<PackSettings>,
     ) -> Vec<Request> {
+        self.settle_clock();
         match (pack_idx, &settings) {
             (Some(idx), Some(s)) => {
                 self.settings.insert(idx, s.clone());
@@ -2005,6 +2032,7 @@ impl Packs {
     /// The zone answered the change of the pack at `pack_idx`: `"ok"` or a
     /// reason (`on_configured`).
     pub fn configured(&mut self, pack_idx: u16, status: &str) -> Vec<Request> {
+        self.settle_clock();
         let now = self.now();
         let mut out = Vec::new();
         for p in &mut self.list {
@@ -2019,6 +2047,7 @@ impl Packs {
     /// The zone's command list is now `commands`. When that changes what
     /// `oss.commands()` returns, each running pack's `on_commands` runs.
     pub fn set_commands(&mut self, commands: Vec<Command>) -> Vec<Request> {
+        self.settle_clock();
         if commands == self.commands {
             return Vec::new();
         }
@@ -2117,6 +2146,7 @@ impl Packs {
     /// The player entered (`Some(name)`) or left (`None`) an arena. After
     /// leaving one, packs get no walls until [`Packs::map_loaded`].
     pub fn arena(&mut self, entered: Option<&str>) -> Vec<Request> {
+        self.settle_clock();
         // Leaving an arena (or entering another) ends a key capture, and a
         // field's focus.
         let mut out = self.release_capture();
@@ -2171,6 +2201,27 @@ impl Packs {
         out
     }
 
+    /// A pack that stopped running by itself (disabled by the sandbox, say,
+    /// after its third overrun, or stopped by an error) is disabled as
+    /// lua-client-api 0.24.1 says: the game clock drops what it set last,
+    /// and every pack gets the clock without it. Run before each call into
+    /// packs and after the ones made every tick and frame, so no hook reads
+    /// the clock of a pack that stopped in an earlier call.
+    fn settle_clock(&mut self) {
+        let mut changed = false;
+        for p in &mut self.list {
+            if !p.script.is_running() && !p.clock_dropped {
+                p.clock_dropped = true;
+                let before = self.game_clock.clone();
+                self.game_clock.pack_stopped(&p.pack_id);
+                changed |= self.game_clock != before;
+            }
+        }
+        if changed {
+            self.share_game_clock();
+        }
+    }
+
     /// Gives every pack, running or not, a copy of the game clock held now,
     /// for `oss.game_clock()` and `oss.arena_timers()`.
     fn share_game_clock(&self) {
@@ -2183,6 +2234,7 @@ impl Packs {
     /// Calls each pack's draw hook for `layer`, if it is due, and keeps what
     /// it drew.
     pub fn draw_hooks(&mut self, layer: Layer, screen: Screen) -> Vec<Request> {
+        self.settle_clock();
         let now = self.now();
         let mut out = Vec::new();
         let slot = pack_fx::slot(layer);
@@ -2297,6 +2349,7 @@ impl Packs {
         if layer == Layer::Hud {
             self.after_hud();
         }
+        self.settle_clock();
         out
     }
 
@@ -3475,6 +3528,62 @@ mod tests {
         packs.unload_all();
         packs.start(&game_hud_pack("test.next", None), 6, reserved());
         assert_eq!(reads(&packs, "test.next", 1_000), (None, vec![]));
+    }
+
+    /// lua-client-api 0.24.1: a game HUD pack the sandbox disables (its
+    /// third overrun) is disabled too, so its clock and timers go, whether
+    /// its own `on_ext` overran just after its DATA was read or another
+    /// hook did.
+    #[test]
+    fn the_clock_goes_when_the_sandbox_disables_its_pack() {
+        // Its own on_ext overruns: the DATA is read, then the pack is
+        // disabled by the third one.
+        let mut packs = Packs::default();
+        packs.test_now = Some(1_000);
+        let mut spin = game_hud_pack("test.game-hud", Some([0, 4, 0]));
+        spin.files.insert(
+            "scripts/main.lua".into(),
+            b"function on_ext(data) while true do end end".to_vec(),
+        );
+        packs.start(&spin, 5, reserved());
+        packs.start(&game_hud_pack("test.other", None), 6, reserved());
+        packs.ext(5, &hex(HUD_TIMER));
+        packs.ext(5, &hex(HUD_STATE));
+        assert!(packs.is_running("test.game-hud"), "two overruns so far");
+        let held = (Some((360.0, true)), vec!["wave".to_string()]);
+        assert_eq!(reads(&packs, "test.other", 1_000), held);
+        packs.ext(5, &hex(HUD_STATE));
+        assert!(!packs.is_running("test.game-hud"), "the third disables it");
+        assert_eq!(reads(&packs, "test.other", 1_000), (None, vec![]));
+        // A reload runs it again, and its DATA counts again.
+        let fixed = game_hud_pack("test.game-hud", Some([0, 4, 0]));
+        packs.reload(&fixed);
+        packs.ext(5, &hex(HUD_STATE));
+        assert_eq!(reads(&packs, "test.other", 1_000).0, Some((360.0, true)));
+
+        // Another hook overruns (on_tick here): the clock goes with the
+        // tick that disables it.
+        let mut packs = Packs::default();
+        packs.test_now = Some(1_000);
+        let mut spin = game_hud_pack("test.game-hud", Some([0, 4, 0]));
+        spin.files.insert(
+            "scripts/main.lua".into(),
+            b"function on_tick(dt) while true do end end".to_vec(),
+        );
+        packs.start(&spin, 5, reserved());
+        packs.start(&game_hud_pack("test.other", None), 6, reserved());
+        packs.ext(5, &hex(HUD_STATE));
+        packs.ext(5, &hex(HUD_TIMER));
+        assert_eq!(reads(&packs, "test.other", 1_000), held);
+        for _ in 0..10 {
+            packs.tick(0.5, None, &[], Shown::default(), None, &reserved());
+            if !packs.is_running("test.game-hud") {
+                break;
+            }
+            assert_eq!(reads(&packs, "test.other", 1_000), held, "still running");
+        }
+        assert!(!packs.is_running("test.game-hud"), "disabled");
+        assert_eq!(reads(&packs, "test.other", 1_000), (None, vec![]));
     }
 
     /// The Packs menu's switches: a muted pack plays nothing until unmuted,
