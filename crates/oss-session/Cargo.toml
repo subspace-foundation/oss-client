@@ -39,3 +39,5 @@ workspace = true
 [dev-dependencies]
 flate2 = "1"
 serde_json = "1.0.154"
+# The vectors harness reads an `enter` step's files in their written order.
+serde = "1"
