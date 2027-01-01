@@ -3132,6 +3132,11 @@ impl Sandbox {
                     let out = self.pack_host.ext(pack_idx, &payload);
                     self.pack_requests(out);
                 }
+                SessionEvent::Cue { pack_idx, cue } => {
+                    let allowed = crate::audio::pack_music_allowed();
+                    let out = self.pack_host.cue(pack_idx, &cue, allowed);
+                    self.pack_requests(out);
+                }
                 SessionEvent::TileLayer(bytes) => {
                     log::debug!("tile layer ({} bytes) not drawn", bytes.len())
                 }

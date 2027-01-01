@@ -352,6 +352,7 @@ impl Sandbox {
                     pitch,
                     name,
                     ogg,
+                    looped,
                 } => {
                     let (mut gain, mut pan) = (volume, 0.0);
                     // Heard only from where the player can see: a pack
@@ -375,6 +376,7 @@ impl Sandbox {
                             pitch,
                             key: name.as_deref(),
                             ogg,
+                            looped,
                         });
                     }
                 }

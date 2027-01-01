@@ -17,6 +17,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use web_time::Instant;
 
+use oss_proto::ext::cues::Cue;
+use oss_sandbox::client::SOUNDS_PER_SECOND;
 use oss_sandbox::client::{
     ClientApi, ClientState, Command, GameEvent, Pack as Script, PackSettings, Player, Screen,
     UiEvent, Walls,
@@ -25,6 +27,7 @@ use oss_sandbox::game_hud::GameClock;
 use oss_sandbox::graphics::{self, Blend, Paint, Style};
 use oss_sandbox::hud_slots::{Board, Rank};
 use oss_sandbox::item_rows::{self, Column, Placed, Row};
+use oss_sandbox::sound::MUSIC_PER_SECOND;
 use oss_sandbox::store::Store;
 use oss_sandbox::{Align, Color, DrawOp, Effect, ErrorClass, Layer, Limits, Outcome, Release};
 use oss_session::look;
@@ -173,6 +176,9 @@ pub(super) enum Request {
         name: Option<String>,
         /// Decode it as Ogg Vorbis ([`is_ogg`]).
         ogg: bool,
+        /// Play it again and again until stopped or replaced: a zone's
+        /// sound `loop` cue ([`Packs::cue`]).
+        looped: bool,
     },
     /// `oss.stop_sound` (API 2): stop the pack's sound named `name`.
     StopSound { pack: String, name: String },
@@ -415,6 +421,7 @@ struct Running {
     clock_dropped: bool,
 }
 
+mod cues;
 mod widgets;
 
 /// A pack image uploaded to the GPU, with its width and height.
@@ -441,6 +448,11 @@ pub(super) struct Packs {
     /// Packs with no script whose manifest asks for HUD slots or panels:
     /// they are on the HUD slot board until they stop.
     hud_only: BTreeSet<String>,
+    /// Packs with no script that the zone may cue ([`Packs::cue`]), by
+    /// pack id, until they stop or the player leaves the arena.
+    quiet: BTreeMap<String, cues::Quiet>,
+    /// Cue names a pack lacked, by pack id: each is logged once.
+    cue_unknown: BTreeSet<(String, String)>,
     /// Pack ids the player muted, so a pack started later is muted from its
     /// first call (`on_load` included).
     muted: BTreeSet<String>,
@@ -584,6 +596,8 @@ impl Default for Packs {
             stale: Vec::new(),
             console: Console::default(),
             hud_only: BTreeSet::new(),
+            quiet: BTreeMap::new(),
+            cue_unknown: BTreeSet::new(),
             muted: BTreeSet::new(),
             silenced: Vec::new(),
             tick_due: 0.0,
@@ -683,8 +697,19 @@ impl Packs {
         let name = pack.manifest.name.clone();
         self.hud_problems(pack);
         let Some(entry) = &pack.entry else {
-            // A pack of art and a manifest still makes its HUD requests.
+            // A pack of art and a manifest still makes its HUD requests,
+            // and plays the zone's cues.
             let id = &pack.manifest.pack_id;
+            // started again (a reconnect, a new version): what the old one
+            // plays stops, and its decoded sounds are let go
+            let mut out = Vec::new();
+            if self
+                .quiet
+                .insert(id.clone(), cues::Quiet::new(pack_idx, &pack.files))
+                .is_some()
+            {
+                out.push(Request::StopAudio { pack: id.clone() });
+            }
             if pack.manifest.hud.is_empty() {
                 if self.hud_only.remove(id) {
                     self.board.leave(id);
@@ -694,7 +719,7 @@ impl Packs {
                 self.board.apply(id, &pack.manifest.hud.requests());
                 self.hud_only.insert(id.clone());
             }
-            return Vec::new();
+            return out;
         };
         let Some(source) = pack.files.get(entry) else {
             return vec![Request::Message {
@@ -745,6 +770,7 @@ impl Packs {
         });
         // The manifest's requests are made as it joins, before its script.
         self.hud_only.remove(&pack.manifest.pack_id);
+        self.quiet.remove(&pack.manifest.pack_id);
         api.set_hud_requests(pack.manifest.hud.requests());
         api.join_hud(
             &self.board,
@@ -849,6 +875,11 @@ impl Packs {
         let mut out = Vec::new();
         if self.hud_only.remove(pack_id) {
             self.board.leave(pack_id);
+        }
+        if self.quiet.remove(pack_id).is_some() {
+            out.push(Request::StopAudio {
+                pack: pack_id.to_string(),
+            });
         }
         if let Some(i) = self.list.iter().position(|p| p.pack_id == pack_id) {
             let mut p = self.list.remove(i);
@@ -1960,6 +1991,72 @@ impl Packs {
         out
     }
 
+    /// A zone's `CUE` for the pack on `pack_idx` (pack-cues): plays, loops
+    /// or stops one of its own sounds or its track, whether or not it has a
+    /// script. A pack with a script counts the cue with its own `oss.sound`
+    /// and `oss.music` calls, and one whose script stopped plays none; a
+    /// pack with no script keeps its own count. A pack not started here
+    /// (off, still downloading, failed) drops it. `music_allowed` is "Allow
+    /// pack music": off, a music cue starts nothing.
+    pub fn cue(&mut self, pack_idx: u16, cue: &Cue, music_allowed: bool) -> Vec<Request> {
+        let now = self.now();
+        let muted = &self.muted;
+        let unknown = &mut self.cue_unknown;
+        let played = if let Some(p) = self.list.iter().find(|p| p.api.pack_idx() == pack_idx) {
+            if !p.script.is_running() {
+                log::debug!("[{}] cue dropped: the pack stopped", p.pack_id);
+                return Vec::new();
+            }
+            let api = p.api.clone();
+            let api2 = api.clone();
+            let (mut s, mut m) = (
+                move || api.take_sound_start(now),
+                move || api2.take_music_change(now),
+            );
+            cues::play(
+                cues::Cued {
+                    pack_id: &p.pack_id,
+                    generation: p.generation,
+                    files: &p.files,
+                    muted: p.muted,
+                    take_sound: &mut s,
+                    take_music: &mut m,
+                },
+                cue,
+                music_allowed,
+                unknown,
+            )
+        } else if let Some((id, q)) = self.quiet.iter_mut().find(|(_, q)| q.pack_idx == pack_idx) {
+            let cues::Quiet {
+                files,
+                sounds,
+                music,
+                ..
+            } = q;
+            let (mut s, mut m) = (
+                || oss_sandbox::client::per_second(sounds, now, SOUNDS_PER_SECOND),
+                || oss_sandbox::client::per_second(music, now, MUSIC_PER_SECOND),
+            );
+            cues::play(
+                cues::Cued {
+                    pack_id: id,
+                    generation: 0,
+                    files,
+                    muted: muted.contains(id),
+                    take_sound: &mut s,
+                    take_music: &mut m,
+                },
+                cue,
+                music_allowed,
+                unknown,
+            )
+        } else {
+            log::debug!("cue on pack_idx {pack_idx} dropped: no pack started there");
+            return Vec::new();
+        };
+        played.into_iter().collect()
+    }
+
     /// Something happened in the arena: each running pack hears of it if
     /// the sandbox's rules allow (`on_kill`, `on_chat`).
     pub fn game(&mut self, ev: &GameEvent) -> Vec<Request> {
@@ -2158,6 +2255,13 @@ impl Packs {
             self.between_maps = true;
             self.game_clock.leave_arena();
             self.share_game_clock();
+            // A pack with no script stops playing as the player leaves the
+            // arena: its loops end (pack-cues).
+            out.extend(
+                self.quiet
+                    .keys()
+                    .map(|id| Request::StopAudio { pack: id.clone() }),
+            );
         }
         let now = self.now();
         for p in &mut self.list {
@@ -2198,6 +2302,9 @@ impl Packs {
         }
         for id in std::mem::take(&mut self.hud_only) {
             self.board.leave(&id);
+        }
+        for id in std::mem::take(&mut self.quiet).into_keys() {
+            out.push(Request::StopAudio { pack: id });
         }
         self.list.clear();
         out
@@ -3139,6 +3246,7 @@ impl Running {
                         pitch: opts.as_ref().map_or(1.0, |o| o.pitch as f32),
                         name: opts.as_ref().and_then(|o| o.key.clone()),
                         ogg: is_ogg(asset, self.api2),
+                        looped: false,
                     })
                 }
                 Effect::StopSound(name) if !failed_hard => out.push(Request::StopSound {
@@ -3283,6 +3391,7 @@ mod src_tests {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
+    use oss_proto::ext::cues::{Cue, CueKind, CueOp};
     use oss_sandbox::client::{PackSettings, Screen};
     use oss_sandbox::{DrawOp, Layer};
     use oss_session::pack::{Manifest, Pack};
@@ -3661,6 +3770,126 @@ mod tests {
         let out = packs.start(&noisy, 2, reserved());
         assert!(!plays(&out), "{out:?}");
         assert!(packs.any_running("test.script"));
+    }
+
+    fn cue(op: CueOp, kind: CueKind, name: &str) -> Cue {
+        Cue {
+            version: 0,
+            op,
+            kind,
+            name: name.into(),
+        }
+    }
+
+    /// A pack of sounds alone, with no script.
+    fn sound_pack() -> Pack {
+        let mut pack = example();
+        pack.manifest = Manifest {
+            pack_id: "test.sounds".into(),
+            name: "Sounds".into(),
+            ..pack.manifest
+        };
+        pack.files = BTreeMap::from([
+            ("sounds/hum.wav".to_string(), vec![1; 64]),
+            ("sounds/boss.ogg".to_string(), vec![2; 64]),
+        ]);
+        pack.entry = None;
+        pack
+    }
+
+    /// A pack with no script plays the zone's cues on its own `pack_idx`
+    /// only, and stops playing when the player leaves the arena or turns it
+    /// off; a cue for a pack not started is dropped.
+    #[test]
+    fn a_pack_with_no_script_plays_its_cues_until_it_stops() {
+        let mut packs = Packs::default();
+        let loop_hum = cue(CueOp::Loop, CueKind::Sound, "hum");
+        assert!(packs.cue(5, &loop_hum, true).is_empty(), "not started yet");
+        assert!(packs.start(&sound_pack(), 5, reserved()).is_empty());
+        let out = packs.cue(5, &loop_hum, true);
+        assert!(
+            matches!(&out[..], [Request::Sound { pack, name: Some(n), looped: true, ogg: false, data, .. }]
+                if pack == "test.sounds" && n == "hum" && data.len() == 64),
+            "{out:?}"
+        );
+        assert!(
+            packs.cue(6, &loop_hum, true).is_empty(),
+            "another pack's index"
+        );
+        let out = packs.cue(5, &cue(CueOp::Loop, CueKind::Music, "boss"), true);
+        assert!(
+            matches!(&out[..], [Request::Music { track: Some(t), .. }] if t.looped && t.ogg),
+            "{out:?}"
+        );
+        // started again: the old one's audio stops, its decoded sounds go
+        let out = packs.start(&sound_pack(), 5, reserved());
+        assert!(
+            matches!(&out[..], [Request::StopAudio { pack }] if pack == "test.sounds"),
+            "{out:?}"
+        );
+
+        let out = packs.arena(None);
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, Request::StopAudio { pack } if pack == "test.sounds")),
+            "its loops end as the player leaves: {out:?}"
+        );
+        let out = packs.stop("test.sounds");
+        assert!(
+            matches!(&out[..], [Request::StopAudio { pack }] if pack == "test.sounds"),
+            "{out:?}"
+        );
+        assert!(packs.cue(5, &loop_hum, true).is_empty(), "off: dropped");
+    }
+
+    /// A pack with no script keeps its own limits: 8 sound starts a second.
+    #[test]
+    fn a_pack_with_no_script_keeps_the_sound_limits() {
+        let mut packs = Packs::default();
+        packs.test_now = Some(1_000);
+        packs.start(&sound_pack(), 5, reserved());
+        let play = cue(CueOp::Play, CueKind::Sound, "hum");
+        let started = (0..9)
+            .filter(|_| !packs.cue(5, &play, true).is_empty())
+            .count();
+        assert_eq!(started, 8);
+        packs.test_now = Some(2_000);
+        assert!(!packs.cue(5, &play, true).is_empty(), "a new second");
+    }
+
+    /// A pack with a script counts the zone's cues with its own `oss.sound`
+    /// and `oss.music` calls; one whose script stopped plays none.
+    #[test]
+    fn cues_share_a_running_pack_s_limits_with_its_script() {
+        let mut packs = Packs::default();
+        packs.test_now = Some(1_000);
+        let mut pack = script_pack(
+            "for i = 1, 5 do oss.sound('sounds/hum.wav') end
+oss.music('sounds/boss.ogg')",
+        );
+        pack.manifest.api_version = 2;
+        pack.files.insert("sounds/hum.wav".into(), vec![1; 64]);
+        pack.files.insert("sounds/boss.ogg".into(), vec![2; 64]);
+        let out = packs.start(&pack, 3, reserved());
+        let sounds = out
+            .iter()
+            .filter(|r| matches!(r, Request::Sound { .. }))
+            .count();
+        assert_eq!(sounds, 5, "{out:?}");
+        let play = cue(CueOp::Play, CueKind::Sound, "hum");
+        let started = (0..4)
+            .filter(|_| !packs.cue(3, &play, true).is_empty())
+            .count();
+        assert_eq!(started, 3, "8 a second, the script's 5 included");
+        let music = cue(CueOp::Loop, CueKind::Music, "boss");
+        assert!(!packs.cue(3, &music, true).is_empty());
+        assert!(packs.cue(3, &music, true).is_empty(), "2 changes a second");
+
+        let mut failed = script_pack("error('no')");
+        failed.manifest.pack_id = "test.failed".into();
+        failed.files.insert("sounds/hum.wav".into(), vec![1; 64]);
+        packs.start(&failed, 4, reserved());
+        assert!(packs.cue(4, &play, true).is_empty(), "its script stopped");
     }
 
     /// Muting a pack stops what it plays, its looping music too, and a

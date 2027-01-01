@@ -234,6 +234,8 @@ pub struct Levels {
     master: AtomicU32,
     muted: AtomicBool,
     category: [AtomicU32; Category::ALL.len()],
+    /// "Allow pack music" ([`Mix::pack_music_allowed`]).
+    pack_music_allowed: AtomicBool,
 }
 
 impl Levels {
@@ -242,6 +244,7 @@ impl Levels {
             master: AtomicU32::new(0),
             muted: AtomicBool::new(false),
             category: Default::default(),
+            pack_music_allowed: AtomicBool::new(true),
         };
         l.set_master(master);
         l.set_mix(mix);
@@ -258,6 +261,8 @@ impl Levels {
     }
 
     pub fn set_mix(&self, mix: Mix) {
+        self.pack_music_allowed
+            .store(mix.pack_music_allowed, Ordering::Relaxed);
         for c in Category::ALL {
             let mut level = percent(mix.get(c));
             if c == Category::PackMusic && !mix.pack_music_allowed {
@@ -296,6 +301,12 @@ pub fn music_level() -> f32 {
     LEVELS.snapshot().0
 }
 
+/// Whether the player allows pack music now ("Allow pack music"): off, a
+/// zone's music cue is dropped, not started silently (pack-cues).
+pub fn pack_music_allowed() -> bool {
+    LEVELS.pack_music_allowed.load(Ordering::Relaxed)
+}
+
 /// Applies the `[audio]` settings to every sound, now and later: master volume, mute
 /// and the category volumes.
 pub fn apply_settings(volume: u32, mute: bool, mix: Mix) {
@@ -321,6 +332,9 @@ enum Command {
         /// rate over the device's).
         rate: f32,
         owner: Option<Owner>,
+        /// Play it again from its start each time it ends, until stopped or
+        /// replaced (a pack's sound `loop` cue, pack-cues).
+        looped: bool,
     },
     /// Stop a pack's sound with this key.
     Stop { pack: Arc<str>, key: Arc<str> },
@@ -353,6 +367,8 @@ struct Voice {
     gain: f32,
     pan: f32,
     owner: Option<Owner>,
+    /// Starts again from the beginning when it ends.
+    looped: bool,
 }
 
 impl Voice {
@@ -421,6 +437,7 @@ impl Mixer {
                     pan,
                     rate,
                     owner,
+                    looped,
                 } => {
                     if let Some(o) = &owner {
                         // A keyed sound replaces the pack's sound of that key.
@@ -458,6 +475,7 @@ impl Mixer {
                         gain,
                         pan,
                         owner,
+                        looped,
                     });
                 }
                 Command::Stop { pack, key } => self.voices.retain(|v| {
@@ -532,6 +550,11 @@ impl Mixer {
                     l += s * (1.0 - v.pan.max(0.0));
                     r += s * (1.0 + v.pan.min(0.0));
                     v.pos += f64::from(v.rate);
+                    // a loop's pass ends: the next starts where it left off
+                    let n = v.samples.len() as f64;
+                    if v.looped && v.pos >= n {
+                        v.pos %= n;
+                    }
                 }
             }
             let heard = self.tracks.iter().rposition(|t| !t.stopping);
@@ -600,8 +623,12 @@ pub struct PackSound<'a> {
     /// 0.5 to 2: the rate it plays at.
     pub pitch: f32,
     pub key: Option<&'a str>,
-    /// Decode it as Ogg Vorbis: a `.ogg` file in an API 2 pack.
+    /// Decode it as Ogg Vorbis: a `.ogg` file in an API 2 pack, or any
+    /// `.ogg` a cue names.
     pub ogg: bool,
+    /// Play it again and again until stopped or replaced: a sound `loop`
+    /// cue (pack-cues). The sound limits hold for each pass.
+    pub looped: bool,
 }
 
 /// A pack's new track ([`Audio::music`]).
@@ -717,6 +744,7 @@ impl Audio {
                 pan: pan.clamp(-1.0, 1.0),
                 rate: 1.0,
                 owner: None,
+                looped: false,
             });
         }
     }
@@ -760,6 +788,7 @@ impl Audio {
                     pack: s.pack.into(),
                     key: s.key.map(Into::into),
                 }),
+                looped: s.looped,
             });
         }
     }
@@ -982,6 +1011,7 @@ mod tests {
             pan: 0.0,
             rate: 1.0,
             owner: None,
+            looped: false,
         })
         .unwrap();
     }
@@ -1005,6 +1035,7 @@ mod tests {
             pan: 0.0,
             rate: 1.0,
             owner: None,
+            looped: false,
         })
         .unwrap();
         let mut out = [0.0f32; 12];
@@ -1187,6 +1218,7 @@ mod tests {
                 pack: pack.into(),
                 key: key.map(Into::into),
             }),
+            looped: false,
         })
         .unwrap();
     }
@@ -1195,6 +1227,41 @@ mod tests {
         let mut out = vec![0.0f32; n * 2];
         m.fill(&mut out, 2);
         out.chunks(2).map(|f| f[0]).collect()
+    }
+
+    /// A looped pack sound (a sound `loop` cue) plays past its end, starting
+    /// again, until stopped by its key; a one-shot one ends.
+    #[test]
+    fn a_looped_pack_sound_plays_until_stopped() {
+        let (tx, mut m, _) = mixer(100, Mix::default());
+        for (key, looped) in [("hum", true), ("blip", false)] {
+            tx.send(Command::Play {
+                samples: vec![0.1; 64].into(),
+                category: Category::Packs,
+                gain: 1.0,
+                pan: 0.0,
+                rate: 1.0,
+                owner: Some(Owner {
+                    pack: "a".into(),
+                    key: Some(key.into()),
+                }),
+                looped,
+            })
+            .unwrap();
+        }
+        // five passes of the 64 samples
+        let out = frames(&mut m, 320);
+        assert_eq!(m.voices.len(), 1, "the one-shot ended");
+        let key = m.voices[0].owner.as_ref().and_then(|o| o.key.clone());
+        assert_eq!(key.as_deref(), Some("hum"));
+        assert!(out[300] > 0.0, "still heard on its fifth pass");
+        tx.send(Command::Stop {
+            pack: "a".into(),
+            key: "hum".into(),
+        })
+        .unwrap();
+        frames(&mut m, 1);
+        assert!(m.voices.is_empty(), "stopped by its key");
     }
 
     /// A keyed sound replaces the pack's sound of that key, and only that
@@ -1284,6 +1351,7 @@ mod tests {
             pan: 0.0,
             rate: 2.0,
             owner: None,
+            looped: false,
         })
         .unwrap();
         frames(&mut m, 3);
