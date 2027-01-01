@@ -396,7 +396,8 @@ nothing is copied. They need a client that supports API 2.
   right of the screen: the pilot's name, the titles the zone shows, and for each game type
   their rating, wins and losses, matches played and rank. Drag the card by its title bar to
   put it anywhere; the client remembers where, for every ship, in every zone and after a
-  restart. The card keeps one width, and its lines wrap to it. The zone
+  restart (resizing the game's window while it runs puts the card back at the right edge).
+  The card keeps one width, and its lines wrap to it. The zone
   decides what a card holds; the pack asks once per selection, and again on Refresh.
   - **Answers:** a player who hides their card shows as hidden, one who left as not in this
     arena, and asking too often says to wait and Refresh. Your own card says it is yours,
