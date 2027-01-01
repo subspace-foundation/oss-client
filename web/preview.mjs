@@ -37,7 +37,8 @@ $("pack").addEventListener("change", async (event) => {
       g.reload_pack(bytes);
     }
     say(`${file.name} loaded`);
-    document.querySelector("body > canvas")?.focus();
+    // without scrolling the page to it (oss-client#665)
+    document.querySelector("body > canvas")?.focus({ preventScroll: true });
   } catch (error) {
     say(error?.message ?? String(error), true);
   }

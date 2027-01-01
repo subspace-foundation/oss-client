@@ -16,6 +16,32 @@ use wasm_bindgen::prelude::*;
 
 pub(crate) use link::open_driver;
 
+/// Gives the game's canvas the keyboard focus without scrolling the page
+/// (oss-client#665). winit's own focus on a new window is a plain `focus()`,
+/// and the canvas is then still at the end of the page's body, so the page
+/// jumped to its end; the window is made inactive instead and focused here
+/// with `preventScroll`. The canvas keeps winit's `tabindex`, so a click
+/// still focuses it too.
+pub(crate) fn focus_canvas(window: &winit::window::Window) {
+    use winit::platform::web::WindowExtWebSys;
+    let Some(canvas) = window.canvas() else {
+        return;
+    };
+    let canvas: &JsValue = canvas.as_ref();
+    let options = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(
+        &options,
+        &JsValue::from_str("preventScroll"),
+        &JsValue::TRUE,
+    );
+    let focus = js_sys::Reflect::get(canvas, &JsValue::from_str("focus"))
+        .ok()
+        .and_then(|f| f.dyn_into::<js_sys::Function>().ok());
+    if let Some(focus) = focus {
+        let _ = focus.call1(canvas, &options);
+    }
+}
+
 /// The zone a page set up with [`configure_zone`].
 #[derive(Debug, Clone)]
 struct Zone {

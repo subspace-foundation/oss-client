@@ -1011,9 +1011,12 @@ impl ApplicationHandler<AppEvent> for App {
         let mut attrs = {
             use winit::platform::web::WindowAttributesExtWebSys;
             let _ = title;
+            // focused by crate::web::focus_canvas, without scrolling the page
+            // (oss-client#665)
             Window::default_attributes()
                 .with_append(true)
                 .with_prevent_default(true)
+                .with_active(false)
         };
         #[cfg(not(target_arch = "wasm32"))]
         if let Some((w, h)) = self.options.window {
@@ -1026,6 +1029,8 @@ impl ApplicationHandler<AppEvent> for App {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(event_loop, format!("window: {e}")),
         };
+        #[cfg(target_arch = "wasm32")]
+        crate::web::focus_canvas(&window);
         // A browser cannot wait for the GPU: the renderer is made in the
         // background and handed back as an event.
         #[cfg(target_arch = "wasm32")]
@@ -2481,6 +2486,54 @@ mod tests {
             zone_resolution((0, 0), (0, 0), 1, cap),
             view::world_rect((0, 0), 1, cap).resolution()
         );
+    }
+
+    /// The browser build's window is made inactive, so winit doesn't focus
+    /// its canvas with a plain `focus()`, which scrolled the page to its end,
+    /// and is focused at once with `preventScroll` instead (oss-client#665).
+    /// The browser can't run here, so this reads the source.
+    #[test]
+    fn the_browser_canvas_is_focused_without_scrolling() {
+        let source = include_str!("app.rs");
+        let code = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+        let web = code.split("let mut attrs = {").nth(1).unwrap();
+        let web = web.split("};").next().unwrap();
+        assert!(
+            web.contains(".with_active(false)"),
+            "the web window is inactive"
+        );
+        let made = code
+            .split("event_loop.create_window(attrs)")
+            .nth(1)
+            .unwrap();
+        let made = made.split("spawn_local").next().unwrap();
+        assert!(
+            made.contains("crate::web::focus_canvas(&window);"),
+            "the canvas is focused once the window is made"
+        );
+        let focus = include_str!("web/mod.rs");
+        let focus = focus.split("pub(crate) fn focus_canvas").nth(1).unwrap();
+        let focus = focus.split("\n}\n").next().unwrap();
+        for part in [
+            "window.canvas()",
+            "\"preventScroll\"",
+            "JsValue::TRUE",
+            "\"focus\"",
+            "call1(canvas, &options)",
+        ] {
+            assert!(focus.contains(part), "focus_canvas: {part}");
+        }
+        // and the pages that focus the canvas themselves do so too
+        for (name, page) in [
+            ("play.mjs", include_str!("../../../web/play.mjs")),
+            ("preview.mjs", include_str!("../../../web/preview.mjs")),
+        ] {
+            assert!(
+                !page.contains(".focus()"),
+                "{name} focuses without preventScroll"
+            );
+            assert!(page.contains(".focus({ preventScroll: true })"), "{name}");
+        }
     }
 
     /// Both ways into a zone (one named at start, and the login screen's
