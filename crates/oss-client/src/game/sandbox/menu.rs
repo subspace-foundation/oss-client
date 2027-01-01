@@ -1175,6 +1175,7 @@ mod tests {
     }
 
     /// Esc then up a sandbox with the Bots pack running.
+    #[cfg(feature = "scripts")]
     fn bots_menu_up() -> (Sandbox, InputState) {
         let bots = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs/bots");
         let mut s = Sandbox::for_test();
@@ -1192,6 +1193,7 @@ mod tests {
     /// #407: with the Bots pack running, the Esc menu lists "E = Bots" (B
     /// stays the banner), and Esc then E opens its window: the pack takes the
     /// key capture, and nothing is typed or sent.
+    #[cfg(feature = "scripts")]
     #[test]
     fn esc_then_e_opens_the_bots_pack() {
         let (mut s, mut input) = bots_menu_up();
@@ -1216,6 +1218,7 @@ mod tests {
     /// #416: the Bots window holds an editing capture, so the arrows, Enter
     /// and Delete are its: they neither fly the ship nor open the chat line,
     /// and the capture lasts. Once Esc ends it, the arrows steer again.
+    #[cfg(feature = "scripts")]
     #[test]
     fn the_bots_window_takes_the_arrows_enter_and_delete() {
         let (mut s, mut input) = bots_menu_up();
@@ -1252,6 +1255,7 @@ mod tests {
     }
 
     /// #407: a click on the Bots row does what Esc then E does.
+    #[cfg(feature = "scripts")]
     #[test]
     fn a_click_on_a_pack_row_opens_that_pack() {
         let (mut s, _input) = bots_menu_up();

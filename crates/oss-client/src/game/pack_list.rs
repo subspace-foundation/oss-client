@@ -1270,14 +1270,13 @@ impl PackList {
             .is_some_and(|i| self.rows[i].required)
     }
 
-    /// Whether K does nothing on this row. A pack the zone requires keeps its
-    /// letter, and so does a personal copy of one, since the choice is kept
-    /// by pack id. A personal pack that failed to load has no id to keep it
-    /// for.
+    /// Whether K does nothing on this row. A pack this zone requires keeps
+    /// its letter, and so does a personal copy of one, since the choice is
+    /// kept by pack id; a row the last zone required before a redirect
+    /// doesn't, as [`Self::letter_key_allowed`] says. A personal pack that
+    /// failed to load has no id to keep it for.
     pub fn letter_key_fixed(&self, row: &Row) -> bool {
-        row.required
-            || row.pack_id.is_empty()
-            || (row.entry.is_some() && self.requires(&row.pack_id))
+        row.pack_id.is_empty() || self.requires(&row.pack_id)
     }
 
     /// K: lets the selected pack take a letter (V, say) as its menu key, or
@@ -2871,6 +2870,19 @@ mod tests {
             .unwrap();
         assert!(!list.letter_key_fixed(&list.rows[list.selected]));
         assert!(list.letter_key_selected().is_some());
+        assert!(!list.letter_key_allowed("example.fx"));
+
+        // #620: and on the row that zone left behind, as letter_key_allowed
+        // says: its required mark went with that zone too.
+        list.selected = list
+            .rows
+            .iter()
+            .position(|r| r.pack_id == "example.fx" && r.entry.is_none())
+            .unwrap();
+        assert!(list.rows[list.selected].required, "left behind");
+        assert!(!list.letter_key_fixed(&list.rows[list.selected]));
+        assert!(list.letter_key_selected().is_some());
+        assert!(list.letter_key_allowed("example.fx"));
     }
 
     /// #580: a pack the zone lists under the same id runs instead, and the

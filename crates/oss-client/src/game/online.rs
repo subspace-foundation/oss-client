@@ -590,7 +590,7 @@ impl Online {
 
     /// A test's zone address for a [`Self::detached`] session, as a
     /// connection (or a redirect) would set it.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "scripts"))]
     pub(crate) fn set_server(&mut self, server: &str) {
         self.server = server.to_string();
     }

@@ -3,7 +3,10 @@
 //! which are optional), table field, option, colour, key name, chat kind and
 //! server event the spec defines is in the stubs, and the stubs add nothing
 //! the spec does not define. A spec change that is vendored without updating
-//! the stubs, or a stub edit the spec does not back, fails here.
+//! the stubs, or a stub edit the spec does not back, fails here. What may be
+//! `nil` is held too: a table field the client API page says may be absent
+//! is `?` in the stub and a required one is not, and a read the page says
+//! can return `nil` has a `?` return.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -74,6 +77,13 @@ impl Spec {
         assert!(rows.len() > 2, "no table after {anchor:?}");
         rows.drain(..2);
         rows
+    }
+
+    /// Whether the page says `phrase`, across line breaks: runs of
+    /// whitespace count as one space.
+    fn says(&self, phrase: &str) -> bool {
+        let squash = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+        squash(&self.lines.join(" ")).contains(&squash(phrase))
     }
 
     /// The first inline code span starting with `{` at or after `anchor`.
@@ -221,6 +231,11 @@ struct Stub {
     functions: BTreeMap<String, Vec<String>>,
     /// Class -> its fields.
     classes: BTreeMap<String, BTreeSet<String>>,
+    /// Class -> the fields that may be `nil`: `name?`, or a type that
+    /// admits `nil` (`T?`, `T|nil`).
+    optional: BTreeMap<String, BTreeSet<String>>,
+    /// Function name -> its `---@return` types, in order.
+    returns: BTreeMap<String, Vec<String>>,
     /// Alias -> its quoted values.
     aliases: BTreeMap<String, BTreeSet<String>>,
     /// Server events: name -> the handler's arguments.
@@ -241,6 +256,8 @@ impl Stub {
             version,
             functions: BTreeMap::new(),
             classes: BTreeMap::new(),
+            optional: BTreeMap::new(),
+            returns: BTreeMap::new(),
             aliases: BTreeMap::new(),
             events: BTreeMap::new(),
         };
@@ -274,17 +291,31 @@ impl Stub {
                     stub.functions.insert(fname.to_string(), args).is_none(),
                     "{name}: {fname} twice"
                 );
+                let mut returns: Vec<String> = lines[..i]
+                    .iter()
+                    .rev()
+                    .take_while(|p| p.starts_with("---"))
+                    .filter_map(|p| p.strip_prefix("---@return "))
+                    .map(type_of)
+                    .collect();
+                returns.reverse();
+                stub.returns.insert(fname.to_string(), returns);
             } else if let Some(class) = l.strip_prefix("---@class ") {
-                let fields = lines[i + 1..]
+                let declared: Vec<(String, bool)> = lines[i + 1..]
                     .iter()
                     .map_while(|f| f.strip_prefix("---@field "))
                     .map(|f| {
-                        f.split_whitespace()
-                            .next()
-                            .unwrap()
-                            .trim_end_matches('?')
-                            .to_string()
+                        let (field, rest) = f.split_once(' ').unwrap_or((f, ""));
+                        let ty = type_of(rest.trim_start());
+                        let bare = field.trim_end_matches('?');
+                        (bare.to_string(), bare != field || nullable(&ty))
                     })
+                    .collect();
+                let fields = declared.iter().map(|(f, _)| f.clone()).collect();
+                let optional = declared
+                    .iter()
+                    .filter(|(_, o)| *o)
+                    .map(|(f, _)| f.clone())
                     .collect();
                 // `---@class Name: Parent` inherits Parent's fields.
                 let (name, parent) = match class.split_once(':') {
@@ -292,6 +323,7 @@ impl Stub {
                     None => (class.trim(), None),
                 };
                 stub.classes.insert(name.to_string(), fields);
+                stub.optional.insert(name.to_string(), optional);
                 if let Some(p) = parent {
                     parents.insert(name.to_string(), p);
                 }
@@ -327,21 +359,31 @@ impl Stub {
             }
             i += 1;
         }
-        // Each class's fields include its ancestors'.
-        let own = stub.classes.clone();
-        for (name, fields) in &mut stub.classes {
-            let mut at = parents.get(name);
-            while let Some(p) = at {
-                fields.extend(
-                    own.get(p)
-                        .unwrap_or_else(|| panic!("no ---@class {p}"))
-                        .iter()
-                        .cloned(),
-                );
-                at = parents.get(p);
+        // Each class's fields, and those that may be `nil`, include its
+        // ancestors'.
+        for map in [&mut stub.classes, &mut stub.optional] {
+            let own = map.clone();
+            for (name, fields) in map.iter_mut() {
+                let mut at = parents.get(name);
+                while let Some(p) = at {
+                    fields.extend(
+                        own.get(p)
+                            .unwrap_or_else(|| panic!("no ---@class {p}"))
+                            .iter()
+                            .cloned(),
+                    );
+                    at = parents.get(p);
+                }
             }
         }
         stub
+    }
+
+    /// The fields of `class` that may be `nil`.
+    fn optional(&self, class: &str) -> &BTreeSet<String> {
+        self.optional
+            .get(class)
+            .unwrap_or_else(|| panic!("no ---@class {class}"))
     }
 
     fn fields(&self, class: &str) -> &BTreeSet<String> {
@@ -355,6 +397,34 @@ impl Stub {
             .get(alias)
             .unwrap_or_else(|| panic!("no ---@alias {alias}"))
     }
+}
+
+/// A LuaLS type that admits `nil`: `T?`, `A?|B`, `A|B?`, `A|nil`.
+fn nullable(ty: &str) -> bool {
+    ty.split('|').any(|t| t.ends_with('?') || t == "nil")
+}
+
+/// The type at the start of a `---@field` line's text after the name, or of
+/// a `---@return` line's: `table<string, string>? reason` ->
+/// `table<string, string>?`. A type with `<...>`, `(...)` or `{...}` may
+/// hold spaces, and so may `fun(): T` after its `:`.
+fn type_of(r: &str) -> String {
+    let mut depth = 0i32;
+    let mut prev = ' ';
+    let end = r
+        .char_indices()
+        .find(|&(_, c)| {
+            match c {
+                '<' | '(' | '{' => depth += 1,
+                '>' | ')' | '}' => depth -= 1,
+                _ => {}
+            }
+            let ends = c == ' ' && depth == 0 && prev != ':';
+            prev = c;
+            ends
+        })
+        .map_or(r.len(), |(i, _)| i);
+    r[..end].to_string()
 }
 
 /// `fun(killer: T, killed: T): boolean?)` -> killer, killed.
@@ -636,6 +706,420 @@ fn the_client_stub_matches_the_spec() {
         .collect();
     assert_eq!(keys.len(), 12 + 6 + 4 + 26 + 10 + 15 + 8, "key names");
     assert_eq!(stub.values("oss.Key"), &keys);
+}
+
+/// The fields of the client stub's classes that may be `nil`, each with
+/// what the client API page says that makes it so: every such field, and no
+/// other, is `?` in the stub (or has a type that admits `nil`). The classes
+/// listed are the ones the page defines field by field; the classes of
+/// [`ALL_OPTIONAL`] are optional as a whole, `oss.UiEvent`, `oss.HudSize` and
+/// the options classes are checked from the page's own shapes, and every
+/// other class is in [`NOT_HELD`].
+const OPTIONAL_FIELDS: &[(&str, &[&str], &str)] = &[
+    // Taken literally this covers every field of `oss.me()`; the stub
+    // reads `pid` to `y` as always known once `oss.me()` is not `nil`, and
+    // the rest as what a spectator lacks.
+    (
+        "oss.Me",
+        &["vx", "vy", "rotation", "energy", "bounty", "alive"],
+        "A field is `nil` when the client does not know it (a spectator has no `vx` or `energy`, for example)",
+    ),
+    (
+        "oss.Me",
+        &["flags"],
+        "In an API 1 pack none of it exists: the functions are `nil`, the hooks are never called, and the added fields are absent",
+    ),
+    (
+        "oss.VisiblePlayer",
+        &["ship"],
+        "`nil` for a radar dot, since the radar does not show the ship type",
+    ),
+    (
+        "oss.VisiblePlayer",
+        &["on_screen"],
+        "In an API 1 pack none of it exists: the functions are `nil`, the hooks are never called, and the added fields are absent",
+    ),
+    (
+        "oss.VisiblePlayer",
+        &["rotation"],
+        "Only when `on_screen`: a radar dot has no facing",
+    ),
+    (
+        "oss.VisiblePlayer",
+        &["label"],
+        "Only when `on_screen` and the client draws a label",
+    ),
+    ("oss.Box", &[], "`label` | `{ x, y, w, h }`"),
+    (
+        "oss.Draw",
+        &[],
+        "`ui.width` and `ui.height` are the HUD's size",
+    ),
+    (
+        "oss.ListedPlayer",
+        &["kills", "deaths", "points"],
+        "`kills`, `deaths` and `points` each only when that view draws it, else `nil`",
+    ),
+    (
+        "oss.Flag",
+        &["freq"],
+        "`freq` being the owner's frequency or `nil` for a neutral flag",
+    ),
+    ("oss.Ball", &["carrier"], "A free ball has `carrier` `nil`"),
+    (
+        "oss.Scores",
+        &["timer"],
+        "the arena timer's remaining seconds when the client shows a timer, else `nil`",
+    ),
+    (
+        "oss.GameClock",
+        &[],
+        "| `running` | Whether the clock is moving. |",
+    ),
+    (
+        "oss.ArenaTimer",
+        &["freq"],
+        "The team it is for, or `nil` for everyone",
+    ),
+    (
+        "oss.Player",
+        &[],
+        "The players in it are `{ pid, name, ship, freq }`",
+    ),
+    (
+        "oss.Command",
+        &[],
+        "`category` | A label to group it by, or `\"\"`",
+    ),
+    ("oss.KillEvent", &[], "**Kill.**"),
+    (
+        "oss.GoalEvent",
+        &["pid"],
+        "the scorer's `pid` when the announcement names one, else `nil`",
+    ),
+    (
+        "oss.FlagVictoryEvent",
+        &[],
+        "`{ freq, points }`, as announced",
+    ),
+    (
+        "oss.ChatEvent",
+        &["from"],
+        "`from` is the sender, or `nil` for an `\"arena\"` message",
+    ),
+    ("oss.HudTake", &["draw"], "`draw` | `\"classic\"` (default)"),
+    (
+        "oss.HudTake",
+        &["place"],
+        "`place` | Optional: a look anchor",
+    ),
+    (
+        "oss.HudTake",
+        &["size"],
+        "`size` | Optional: a table of the slot's size fields",
+    ),
+    (
+        "oss.HudTake",
+        &["row"],
+        "`row` | Optional, `items` and `weapons` only",
+    ),
+    (
+        "oss.HudPlace",
+        &["dx", "dy"],
+        "`dx` and `dy` whole numbers from −1000 to 1000, each default 0",
+    ),
+    (
+        "oss.HudPanel",
+        &["min_w", "min_h", "max_w", "max_h"],
+        "`min_w`, `min_h`, `max_w`, `max_h` | Optional",
+    ),
+    ("oss.HudPanel", &["frame"], "`frame` | `\"none\"` (default)"),
+    (
+        "oss.HudSlot",
+        &["frame"],
+        "A panel's table also has `frame`",
+    ),
+    (
+        "oss.HudSlotEvent",
+        &["why"],
+        "`ev` is `{ kind = \"got\" }` or `{ kind = \"lost\", why }`",
+    ),
+    (
+        "oss.ListRow",
+        &["color", "icon"],
+        "`text` is required. `color` is a [colour](#more-options), default `\"white\"`. `icon` is a pack path of an image, drawn at the row's start, or `nil`",
+    ),
+    // What the drawing and input functions take.
+    (
+        "oss.BurstSpec",
+        &[],
+        "| `x`, `y` | Where, in the layer's units ([HUD units](#units) or world pixels). Required. | |",
+    ),
+    (
+        "oss.BurstSpec",
+        &[
+            "layer", "image", "count", "speed", "angle", "life", "scale", "alpha", "color",
+            "blend", "drag", "gravity",
+        ],
+        "| Member | Values | Default |",
+    ),
+    (
+        "oss.ActionSpec",
+        &["group"],
+        "`label`, 1 to 40 characters, required, the name the key map shows; `group`, 1 to 24 characters, optional",
+    ),
+    (
+        "oss.ActionSpec",
+        &["key"],
+        "and `key`, optional, a key name from the [key table](#input)",
+    ),
+    (
+        "oss.Pulse",
+        &["alpha", "scale"],
+        "`rate` is 0.05 to 20 cycles a second and is required, with `alpha` or `scale` or both",
+    ),
+];
+
+/// The client stub's classes whose fields are all optional, each with what
+/// the client API page says that makes it so (the options classes are
+/// checked the same way below, without a quote each).
+const ALL_OPTIONAL: &[(&str, &str)] = &[
+    (
+        "oss.Style",
+        "In API 2, these options are added to the [drawing](#drawing) functions. All are optional.",
+    ),
+    (
+        "oss.Transform",
+        "In API 2, these options are added to the [drawing](#drawing) functions. All are optional.",
+    ),
+    (
+        "oss.Motion",
+        "A table of some of `x`, `y`, `alpha`, `scale` and `rotate`",
+    ),
+];
+
+/// The client stub's classes whose fields are not checked for what may be
+/// `nil`: only `oss`, the API table itself, which has none.
+const NOT_HELD: &[&str] = &["oss"];
+
+/// The client stub's function returns that may be `nil`, by position among
+/// the function's `---@return`s (0 the first), each with what the client API
+/// page says that makes it so: every such return, and no other, has a `?`
+/// (or `|nil`) type.
+const NULLABLE_RETURNS: &[(&str, &[usize], &str)] = &[
+    (
+        "oss.me",
+        &[0],
+        "`oss.me()` returns the player's own state, or `nil`",
+    ),
+    (
+        "oss.game_clock",
+        &[0],
+        "**`oss.game_clock()`** returns `{ seconds, up, running }` for the clock of the latest `HUD_STATE`, or `nil`",
+    ),
+    (
+        "oss.arena_name",
+        &[0],
+        "`oss.arena_name()` returns the arena name, or `nil` outside an arena",
+    ),
+    (
+        "oss.selected",
+        &[0],
+        "`oss.selected()` returns the selected player's `pid`, or `nil`",
+    ),
+    (
+        "oss.action_key",
+        &[0],
+        "or `nil` when it is unbound, removed or never declared",
+    ),
+    (
+        "oss.read",
+        &[0],
+        "a file the pack does not contain, it returns `nil`",
+    ),
+    (
+        "oss.variant_path",
+        &[0],
+        "when the pack has that file; otherwise `nil`",
+    ),
+    ("oss.settings", &[0], "`nil` means the client holds none"),
+    (
+        "oss.is_wall",
+        &[0],
+        "It returns `nil` before the client has the arena's map",
+    ),
+    (
+        "oss.load",
+        &[0],
+        "`oss.load(key)` returns what was saved, with its type, or `nil`",
+    ),
+    (
+        "oss.configure",
+        &[1],
+        "| `oss.configure(changes)` | `true` if the change was sent, or `false` and a reason. |",
+    ),
+    (
+        "oss.hud_take",
+        &[1],
+        "`true` if the pack [has the HUD slot](#reading-and-taking-a-slot) now, or `false` and a reason",
+    ),
+    (
+        "oss.hud_panel",
+        &[1],
+        "`true` if the pack's [panel](#pack-panels) was added or changed, or `false` and a reason",
+    ),
+    (
+        "Draw.ref",
+        &[2],
+        "For `\"energy_below\"` it returns a third value, `half_width`",
+    ),
+    (
+        "Draw.image_size",
+        &[0, 1],
+        "returns the width and height of one of the pack's images in pixels, or `nil` for a path that is not one",
+    ),
+    ("Draw.slot", &[0], "and `nil` for any other name"),
+    (
+        "Draw.item_row",
+        &[0, 1, 2, 3],
+        "returns the row's rect, `x, y, w, h` in [HUD units](#units), or `nil` when no row is drawn",
+    ),
+    (
+        "Draw.window",
+        &[0, 1, 2, 3],
+        "The content box `x, y, w, h`, or `nil` while collapsed",
+    ),
+];
+
+#[test]
+fn the_client_stub_marks_what_may_be_nil() {
+    let spec = Spec::load("lua-client-api");
+    let stub = Stub::load("client");
+
+    // Fields, class by class.
+    let mut want: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for (class, fields, says) in OPTIONAL_FIELDS {
+        assert!(spec.says(says), "the page no longer says {says:?}");
+        let known = stub.fields(class);
+        for f in *fields {
+            assert!(known.contains(*f), "{class} has no field {f}");
+        }
+        want.entry(class)
+            .or_default()
+            .extend(fields.iter().map(|f| f.to_string()));
+    }
+    for (class, fields) in &want {
+        assert_eq!(
+            stub.optional(class),
+            fields,
+            "the fields of {class} that may be nil"
+        );
+    }
+
+    // `oss.UiEvent`: a field the page leaves out of some event's shape may
+    // be absent; `kind` is in all of them.
+    let start = spec.find("`on_ui_event(ev)` receives:");
+    let end = spec.find("A pack asks for a key");
+    let shapes: Vec<BTreeSet<String>> = spec.lines[start..end]
+        .iter()
+        .flat_map(|l| spans(l))
+        .chain(
+            spec.table_after("| Event | When |")
+                .iter()
+                .flat_map(|r| spans(&r[0])),
+        )
+        .filter(|s| s.starts_with('{'))
+        .map(|s| brace_fields(&s))
+        .collect();
+    let every = shapes.iter().skip(1).fold(shapes[0].clone(), |a, b| &a & b);
+    let some = shapes.iter().fold(BTreeSet::new(), |a, b| &a | b);
+    assert_eq!(every, set(["kind"]));
+    assert_eq!(stub.optional("oss.UiEvent"), &(&some - &every));
+
+    // `oss.HudSize`: each slot has only the size fields of its row in the
+    // slot table, so no field is in every one.
+    let sizes: Vec<BTreeSet<String>> = spec
+        .table_after("| Slot | Bit | What the client draws there |")
+        .iter()
+        .map(|r| cell_names(&r[5]).into_iter().collect::<BTreeSet<_>>())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let every = sizes.iter().skip(1).fold(sizes[0].clone(), |a, b| &a & b);
+    assert!(every.is_empty(), "a size field every slot has: {every:?}");
+    assert_eq!(
+        stub.optional("oss.HudSize"),
+        stub.fields("oss.HudSize"),
+        "every size field of oss.HudSize may be nil"
+    );
+
+    // Classes the page makes optional as a whole.
+    for (class, says) in ALL_OPTIONAL {
+        assert!(spec.says(says), "{class}: the page no longer says {says:?}");
+        assert_eq!(
+            stub.optional(class),
+            stub.fields(class),
+            "{class}: every field may be left out"
+        );
+    }
+
+    // Every class is held, one way or another, or named as not held.
+    let held: BTreeSet<String> = want
+        .keys()
+        .map(|c| c.to_string())
+        .chain(ALL_OPTIONAL.iter().map(|(c, _)| c.to_string()))
+        .chain(["oss.UiEvent".to_string(), "oss.HudSize".to_string()])
+        .chain(
+            stub.classes
+                .keys()
+                .filter(|c| c.ends_with("Options"))
+                .cloned(),
+        )
+        .collect();
+    let all: BTreeSet<String> = stub.classes.keys().cloned().collect();
+    assert_eq!(
+        &all - &held,
+        set(NOT_HELD.iter().copied()),
+        "a class neither checked for what may be nil nor named in NOT_HELD"
+    );
+
+    // Options are all optional.
+    for (class, fields) in stub.classes.iter().filter(|(c, _)| c.ends_with("Options")) {
+        assert_eq!(
+            stub.optional(class),
+            fields,
+            "{class}: every option may be left out"
+        );
+    }
+
+    // Returns, every position.
+    let mut listed: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for (name, at, says) in NULLABLE_RETURNS {
+        assert!(spec.says(says), "{name}: the page no longer says {says:?}");
+        let returns = stub
+            .returns
+            .get(*name)
+            .unwrap_or_else(|| panic!("the stub defines no {name}"));
+        for &i in *at {
+            assert!(i < returns.len(), "{name} has no return {i}");
+        }
+        listed
+            .entry(name.to_string())
+            .or_default()
+            .extend(at.iter().copied());
+    }
+    let nullable_returns: BTreeMap<String, BTreeSet<usize>> = stub
+        .returns
+        .iter()
+        .map(|(n, r)| {
+            let at: BTreeSet<usize> = (0..r.len()).filter(|&i| nullable(&r[i])).collect();
+            (n.clone(), at)
+        })
+        .filter(|(_, at)| !at.is_empty())
+        .collect();
+    assert_eq!(
+        nullable_returns, listed,
+        "the returns that may be nil, by function and position"
+    );
 }
 
 #[test]

@@ -403,7 +403,7 @@ function oss.hud_panel(name, spec) end
 ---@class oss.VisiblePlayer
 ---@field pid integer
 ---@field name string
----@field ship integer `nil` in API 2 for a radar dot (`on_screen` false)
+---@field ship? integer `nil` in API 2 for a radar dot (`on_screen` false)
 ---@field freq integer
 ---@field x number world pixels
 ---@field y number world pixels
