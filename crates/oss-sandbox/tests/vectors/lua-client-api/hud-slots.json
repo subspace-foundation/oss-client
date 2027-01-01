@@ -1,7 +1,7 @@
 {
   "$schema": "../../schema/vectors.schema.json",
   "spec": "lua-client-api",
-  "spec_version": "0.18.0",
+  "spec_version": "0.23.0",
   "description": "The hud_slots operation: who owns each HUD slot and where it is, and where pack panels go.",
   "cases": [
     {
@@ -7418,7 +7418,7 @@
     },
     {
       "id": "resize-ignored",
-      "description": "A size on a slot that has none in the table is ignored.",
+      "description": "Size fields the slot does not have in the table are ignored.",
       "section": "hud-slots-api-2",
       "op": "hud_slots",
       "input": {
@@ -7612,6 +7612,2280 @@
                   "got": true
                 }
               ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "resize-scale-status",
+      "description": "The status part at scale 2 is twice its classic size, 192 x 72, about its top-right home; scale 1 is its classic rect.",
+      "section": "hud-slots-api-2",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 1280,
+          "h": 800
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 400,
+            "y": 0,
+            "w": 480,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 1216,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 1176,
+            "y": 64,
+            "w": 104,
+            "h": 80
+          },
+          "status": {
+            "x": 1180,
+            "y": 26,
+            "w": 96,
+            "h": 36
+          },
+          "items": {
+            "x": 0,
+            "y": 337,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 1254,
+            "y": 337,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 1062,
+            "y": 582,
+            "w": 212,
+            "h": 212,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 180,
+            "h": 120
+          },
+          "chat": {
+            "x": 0,
+            "y": 716,
+            "w": 640,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 548,
+            "y": 352,
+            "w": 184,
+            "h": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {
+              "status": {
+                "size": {
+                  "scale": 2
+                }
+              }
+            },
+            "claims": [],
+            "panels": []
+          },
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {
+              "status": {
+                "size": {
+                  "scale": 1
+                }
+              }
+            },
+            "claims": [],
+            "panels": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 400,
+                  "y": 0,
+                  "w": 480,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 1216,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 1176,
+                  "y": 64,
+                  "w": 104,
+                  "h": 80,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 1084,
+                  "y": 26,
+                  "w": 192,
+                  "h": 72,
+                  "shown": true,
+                  "by": "player"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 337,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 1254,
+                  "y": 337,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 1062,
+                  "y": 582,
+                  "w": 212,
+                  "h": 212,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 180,
+                  "h": 120,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 716,
+                  "w": 640,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 548,
+                  "y": 352,
+                  "w": 184,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                }
+              },
+              "claims": []
+            },
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 400,
+                  "y": 0,
+                  "w": 480,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 1216,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 1176,
+                  "y": 64,
+                  "w": 104,
+                  "h": 80,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 1180,
+                  "y": 26,
+                  "w": 96,
+                  "h": 36,
+                  "shown": true,
+                  "by": "player"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 337,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 1254,
+                  "y": 337,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 1062,
+                  "y": 582,
+                  "w": 212,
+                  "h": 212,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 180,
+                  "h": 120,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 716,
+                  "w": 640,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 548,
+                  "y": 352,
+                  "w": 184,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                }
+              },
+              "claims": [],
+              "events": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "resize-scale-limits",
+      "description": "scale is kept within 1-4: 9 gives 4 and 0 gives 1, the kill notice staying centred on its classic middle.",
+      "section": "hud-slots-api-2",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 1280,
+          "h": 800
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 400,
+            "y": 0,
+            "w": 480,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 1216,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 1176,
+            "y": 64,
+            "w": 104,
+            "h": 80
+          },
+          "status": {
+            "x": 1180,
+            "y": 26,
+            "w": 96,
+            "h": 36
+          },
+          "items": {
+            "x": 0,
+            "y": 337,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 1254,
+            "y": 337,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 1062,
+            "y": 582,
+            "w": 212,
+            "h": 212,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 180,
+            "h": 120
+          },
+          "chat": {
+            "x": 0,
+            "y": 716,
+            "w": 640,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 548,
+            "y": 352,
+            "w": 184,
+            "h": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {
+              "centre_note": {
+                "size": {
+                  "scale": 9
+                }
+              }
+            },
+            "claims": [],
+            "panels": []
+          },
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {
+              "centre_note": {
+                "size": {
+                  "scale": 0
+                }
+              }
+            },
+            "claims": [],
+            "panels": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 400,
+                  "y": 0,
+                  "w": 480,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 1216,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 1176,
+                  "y": 64,
+                  "w": 104,
+                  "h": 80,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 1180,
+                  "y": 26,
+                  "w": 96,
+                  "h": 36,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 337,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 1254,
+                  "y": 337,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 1062,
+                  "y": 582,
+                  "w": 212,
+                  "h": 212,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 180,
+                  "h": 120,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 716,
+                  "w": 640,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 272,
+                  "y": 334,
+                  "w": 736,
+                  "h": 48,
+                  "shown": true,
+                  "by": "player"
+                }
+              },
+              "claims": []
+            },
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 400,
+                  "y": 0,
+                  "w": 480,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 1216,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 1176,
+                  "y": 64,
+                  "w": 104,
+                  "h": 80,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 1180,
+                  "y": 26,
+                  "w": 96,
+                  "h": 36,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 337,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 1254,
+                  "y": 337,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 1062,
+                  "y": 582,
+                  "w": 212,
+                  "h": 212,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 180,
+                  "h": 120,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 716,
+                  "w": 640,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 548,
+                  "y": 352,
+                  "w": 184,
+                  "h": 12,
+                  "shown": true,
+                  "by": "player"
+                }
+              },
+              "claims": [],
+              "events": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "resize-scale-fits-screen",
+      "description": "A long player list, 300 tall, asked for scale 4 gets 2: at 3 or 4 it would be taller than the HUD's 800.",
+      "section": "hud-slots-api-2",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 1280,
+          "h": 800
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 400,
+            "y": 0,
+            "w": 480,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 1216,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 1176,
+            "y": 64,
+            "w": 104,
+            "h": 80
+          },
+          "status": {
+            "x": 1180,
+            "y": 26,
+            "w": 96,
+            "h": 36
+          },
+          "items": {
+            "x": 0,
+            "y": 337,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 1254,
+            "y": 337,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 1062,
+            "y": 582,
+            "w": 212,
+            "h": 212,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 180,
+            "h": 300
+          },
+          "chat": {
+            "x": 0,
+            "y": 716,
+            "w": 640,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 548,
+            "y": 352,
+            "w": 184,
+            "h": 12
+          }
+        },
+        "refs": [
+          "top_left",
+          "center",
+          "bottom_right",
+          "stat_box",
+          "specials_top",
+          "specials_bottom",
+          "energy_below",
+          "chat_top",
+          "radar",
+          "radar_text",
+          "weapons_top",
+          "weapons_bottom"
+        ],
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {
+              "stat_box": {
+                "size": {
+                  "scale": 4
+                }
+              }
+            },
+            "claims": [],
+            "panels": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 400,
+                  "y": 0,
+                  "w": 480,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 1216,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 1176,
+                  "y": 64,
+                  "w": 104,
+                  "h": 80,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 1180,
+                  "y": 26,
+                  "w": 96,
+                  "h": 36,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 337,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 1254,
+                  "y": 337,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 1062,
+                  "y": 582,
+                  "w": 212,
+                  "h": 212,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 360,
+                  "h": 600,
+                  "shown": true,
+                  "by": "player"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 716,
+                  "w": 640,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 548,
+                  "y": 352,
+                  "w": 184,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                }
+              },
+              "claims": [],
+              "refs": {
+                "top_left": [
+                  0,
+                  0
+                ],
+                "center": [
+                  640,
+                  400
+                ],
+                "bottom_right": [
+                  1280,
+                  800
+                ],
+                "stat_box": [
+                  360,
+                  600
+                ],
+                "specials_top": [
+                  26,
+                  337
+                ],
+                "specials_bottom": [
+                  26,
+                  512
+                ],
+                "energy_below": [
+                  640,
+                  28
+                ],
+                "chat_top": [
+                  0,
+                  716
+                ],
+                "radar": [
+                  1062,
+                  582
+                ],
+                "radar_text": [
+                  1162,
+                  566
+                ],
+                "weapons_top": [
+                  1254,
+                  337
+                ],
+                "weapons_bottom": [
+                  1254,
+                  487
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "resize-scale-fits-turned",
+      "description": "On a HUD 600 wide, the item column turned into a row (175 x 26) and asked for scale 4 gets 3, 525 x 78, about its middle-left home: at 4 the turned rect is 700 wide. The fit is of the turned rect and its width; the column itself, 104 x 700, would fit.",
+      "section": "hud-slots-api-2",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 600,
+          "h": 800
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 400,
+            "y": 0,
+            "w": 480,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 1216,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 1176,
+            "y": 64,
+            "w": 104,
+            "h": 80
+          },
+          "status": {
+            "x": 1180,
+            "y": 26,
+            "w": 96,
+            "h": 36
+          },
+          "items": {
+            "x": 0,
+            "y": 337,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 1254,
+            "y": 337,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 1062,
+            "y": 582,
+            "w": 212,
+            "h": 212,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 180,
+            "h": 120
+          },
+          "chat": {
+            "x": 0,
+            "y": 716,
+            "w": 640,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 548,
+            "y": 352,
+            "w": 184,
+            "h": 12
+          }
+        },
+        "refs": [
+          "top_left",
+          "center",
+          "bottom_right",
+          "stat_box",
+          "specials_top",
+          "specials_bottom",
+          "energy_below",
+          "chat_top",
+          "radar",
+          "radar_text",
+          "weapons_top",
+          "weapons_bottom"
+        ],
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {
+              "items": {
+                "row": true,
+                "size": {
+                  "scale": 4
+                }
+              }
+            },
+            "claims": [],
+            "panels": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 120,
+                  "y": 0,
+                  "w": 480,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 536,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 496,
+                  "y": 64,
+                  "w": 104,
+                  "h": 80,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 504,
+                  "y": 26,
+                  "w": 96,
+                  "h": 36,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 385,
+                  "w": 525,
+                  "h": 78,
+                  "shown": true,
+                  "by": "player",
+                  "row": true
+                },
+                "weapons": {
+                  "x": 574,
+                  "y": 337,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 388,
+                  "y": 582,
+                  "w": 212,
+                  "h": 212,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 180,
+                  "h": 120,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 716,
+                  "w": 600,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 416,
+                  "y": 352,
+                  "w": 184,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                }
+              },
+              "claims": [],
+              "refs": {
+                "top_left": [
+                  0,
+                  0
+                ],
+                "center": [
+                  300,
+                  400
+                ],
+                "bottom_right": [
+                  600,
+                  800
+                ],
+                "stat_box": [
+                  180,
+                  120
+                ],
+                "specials_top": [
+                  525,
+                  385
+                ],
+                "specials_bottom": [
+                  525,
+                  463
+                ],
+                "energy_below": [
+                  360,
+                  28
+                ],
+                "chat_top": [
+                  0,
+                  716
+                ],
+                "radar": [
+                  388,
+                  582
+                ],
+                "radar_text": [
+                  488,
+                  566
+                ],
+                "weapons_top": [
+                  574,
+                  337
+                ],
+                "weapons_bottom": [
+                  574,
+                  487
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "resize-scale-too-big",
+      "description": "A player list taller than the HUD (900 on 800) asked for scale 2 gets 1, and is cut to the HUD as any rect is.",
+      "section": "hud-slots-api-2",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 1280,
+          "h": 800
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 400,
+            "y": 0,
+            "w": 480,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 1216,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 1176,
+            "y": 64,
+            "w": 104,
+            "h": 80
+          },
+          "status": {
+            "x": 1180,
+            "y": 26,
+            "w": 96,
+            "h": 36
+          },
+          "items": {
+            "x": 0,
+            "y": 337,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 1254,
+            "y": 337,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 1062,
+            "y": 582,
+            "w": 212,
+            "h": 212,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 180,
+            "h": 900
+          },
+          "chat": {
+            "x": 0,
+            "y": 716,
+            "w": 640,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 548,
+            "y": 352,
+            "w": 184,
+            "h": 12
+          }
+        },
+        "refs": [
+          "top_left",
+          "center",
+          "bottom_right",
+          "stat_box",
+          "specials_top",
+          "specials_bottom",
+          "energy_below",
+          "chat_top",
+          "radar",
+          "radar_text",
+          "weapons_top",
+          "weapons_bottom"
+        ],
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {
+              "stat_box": {
+                "size": {
+                  "scale": 2
+                }
+              }
+            },
+            "claims": [],
+            "panels": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 400,
+                  "y": 0,
+                  "w": 480,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 1216,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 1176,
+                  "y": 64,
+                  "w": 104,
+                  "h": 80,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 1180,
+                  "y": 26,
+                  "w": 96,
+                  "h": 36,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 337,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 1254,
+                  "y": 337,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 1062,
+                  "y": 582,
+                  "w": 212,
+                  "h": 212,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 180,
+                  "h": 800,
+                  "shown": true,
+                  "by": "player"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 716,
+                  "w": 640,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 548,
+                  "y": 352,
+                  "w": 184,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                }
+              },
+              "claims": [],
+              "refs": {
+                "top_left": [
+                  0,
+                  0
+                ],
+                "center": [
+                  640,
+                  400
+                ],
+                "bottom_right": [
+                  1280,
+                  800
+                ],
+                "stat_box": [
+                  180,
+                  800
+                ],
+                "specials_top": [
+                  26,
+                  337
+                ],
+                "specials_bottom": [
+                  26,
+                  512
+                ],
+                "energy_below": [
+                  640,
+                  28
+                ],
+                "chat_top": [
+                  0,
+                  716
+                ],
+                "radar": [
+                  1062,
+                  582
+                ],
+                "radar_text": [
+                  1162,
+                  566
+                ],
+                "weapons_top": [
+                  1254,
+                  337
+                ],
+                "weapons_bottom": [
+                  1254,
+                  487
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "resize-scale-turned",
+      "description": "The weapon column turned into a row and scaled 2: 300 x 52 about its middle-right home, and its refs follow.",
+      "section": "hud-slots-api-2",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 1280,
+          "h": 800
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 400,
+            "y": 0,
+            "w": 480,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 1216,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 1176,
+            "y": 64,
+            "w": 104,
+            "h": 80
+          },
+          "status": {
+            "x": 1180,
+            "y": 26,
+            "w": 96,
+            "h": 36
+          },
+          "items": {
+            "x": 0,
+            "y": 337,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 1254,
+            "y": 337,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 1062,
+            "y": 582,
+            "w": 212,
+            "h": 212,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 180,
+            "h": 120
+          },
+          "chat": {
+            "x": 0,
+            "y": 716,
+            "w": 640,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 548,
+            "y": 352,
+            "w": 184,
+            "h": 12
+          }
+        },
+        "refs": [
+          "top_left",
+          "center",
+          "bottom_right",
+          "stat_box",
+          "specials_top",
+          "specials_bottom",
+          "energy_below",
+          "chat_top",
+          "radar",
+          "radar_text",
+          "weapons_top",
+          "weapons_bottom"
+        ],
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {
+              "weapons": {
+                "row": true,
+                "size": {
+                  "scale": 2
+                }
+              }
+            },
+            "claims": [],
+            "panels": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 400,
+                  "y": 0,
+                  "w": 480,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 1216,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 1176,
+                  "y": 64,
+                  "w": 104,
+                  "h": 80,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 1180,
+                  "y": 26,
+                  "w": 96,
+                  "h": 36,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 337,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 980,
+                  "y": 386,
+                  "w": 300,
+                  "h": 52,
+                  "shown": true,
+                  "by": "player",
+                  "row": true
+                },
+                "radar": {
+                  "x": 1062,
+                  "y": 582,
+                  "w": 212,
+                  "h": 212,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 180,
+                  "h": 120,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 716,
+                  "w": 640,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 548,
+                  "y": 352,
+                  "w": 184,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                }
+              },
+              "claims": [],
+              "refs": {
+                "top_left": [
+                  0,
+                  0
+                ],
+                "center": [
+                  640,
+                  400
+                ],
+                "bottom_right": [
+                  1280,
+                  800
+                ],
+                "stat_box": [
+                  180,
+                  120
+                ],
+                "specials_top": [
+                  26,
+                  337
+                ],
+                "specials_bottom": [
+                  26,
+                  512
+                ],
+                "energy_below": [
+                  640,
+                  28
+                ],
+                "chat_top": [
+                  0,
+                  716
+                ],
+                "radar": [
+                  1062,
+                  582
+                ],
+                "radar_text": [
+                  1162,
+                  566
+                ],
+                "weapons_top": [
+                  980,
+                  386
+                ],
+                "weapons_bottom": [
+                  980,
+                  438
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "resize-scale-pack",
+      "description": "A pack asks for the energy number at scale 3 and placed at the top centre: 192 x 72 where it asked.",
+      "section": "hud-slots-api-2",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 1280,
+          "h": 800
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 400,
+            "y": 0,
+            "w": 480,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 1216,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 1176,
+            "y": 64,
+            "w": 104,
+            "h": 80
+          },
+          "status": {
+            "x": 1180,
+            "y": 26,
+            "w": 96,
+            "h": 36
+          },
+          "items": {
+            "x": 0,
+            "y": 337,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 1254,
+            "y": 337,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 1062,
+            "y": 582,
+            "w": 212,
+            "h": 212,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 180,
+            "h": 120
+          },
+          "chat": {
+            "x": 0,
+            "y": 716,
+            "w": 640,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 548,
+            "y": 352,
+            "w": 184,
+            "h": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {},
+            "claims": [
+              {
+                "pack": "example.hud-a",
+                "rank": "pack",
+                "name": "energy_number",
+                "how": {
+                  "draw": "classic",
+                  "size": {
+                    "scale": 3
+                  },
+                  "place": {
+                    "anchor": "tc",
+                    "dx": 0,
+                    "dy": 40
+                  }
+                }
+              }
+            ],
+            "panels": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 400,
+                  "y": 0,
+                  "w": 480,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 544,
+                  "y": 40,
+                  "w": 192,
+                  "h": 72,
+                  "shown": true,
+                  "by": "pack",
+                  "pack": "example.hud-a",
+                  "draw": "classic"
+                },
+                "effects": {
+                  "x": 1176,
+                  "y": 64,
+                  "w": 104,
+                  "h": 80,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 1180,
+                  "y": 26,
+                  "w": 96,
+                  "h": 36,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 337,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 1254,
+                  "y": 337,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 1062,
+                  "y": 582,
+                  "w": 212,
+                  "h": 212,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 180,
+                  "h": 120,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 716,
+                  "w": 640,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 548,
+                  "y": 352,
+                  "w": 184,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                }
+              },
+              "claims": [
+                {
+                  "pack": "example.hud-a",
+                  "name": "energy_number",
+                  "got": true
+                }
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "resize-scale-ignored",
+      "description": "scale on a slot with size fields of its own (energy bar, radar, chat) is ignored, and so is a panel pin's scale; its own fields still apply.",
+      "section": "hud-slots-api-2",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 1280,
+          "h": 800
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 400,
+            "y": 0,
+            "w": 480,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 1216,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 1176,
+            "y": 64,
+            "w": 104,
+            "h": 80
+          },
+          "status": {
+            "x": 1180,
+            "y": 26,
+            "w": 96,
+            "h": 36
+          },
+          "items": {
+            "x": 0,
+            "y": 337,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 1254,
+            "y": 337,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 1062,
+            "y": 582,
+            "w": 212,
+            "h": 212,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 180,
+            "h": 120
+          },
+          "chat": {
+            "x": 0,
+            "y": 716,
+            "w": 640,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 548,
+            "y": 352,
+            "w": 184,
+            "h": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {
+              "energy_bar": {
+                "size": {
+                  "scale": 2
+                }
+              },
+              "radar": {
+                "size": {
+                  "scale": 3,
+                  "side": 100
+                }
+              },
+              "chat": {
+                "size": {
+                  "scale": 2
+                }
+              },
+              "example.hud-a:score": {
+                "size": {
+                  "scale": 2
+                }
+              }
+            },
+            "claims": [],
+            "panels": [
+              {
+                "pack": "example.hud-a",
+                "name": "score",
+                "size": {
+                  "w": 80,
+                  "h": 20
+                },
+                "place": {
+                  "anchor": "bc",
+                  "dx": 0,
+                  "dy": 0
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 400,
+                  "y": 0,
+                  "w": 480,
+                  "h": 28,
+                  "shown": true,
+                  "by": "player"
+                },
+                "energy_number": {
+                  "x": 1216,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 1176,
+                  "y": 64,
+                  "w": 104,
+                  "h": 80,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 1180,
+                  "y": 26,
+                  "w": 96,
+                  "h": 36,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 337,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 1254,
+                  "y": 337,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 1174,
+                  "y": 694,
+                  "w": 100,
+                  "h": 100,
+                  "shown": true,
+                  "by": "player"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 180,
+                  "h": 120,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 716,
+                  "w": 640,
+                  "h": 84,
+                  "shown": true,
+                  "by": "player"
+                },
+                "centre_note": {
+                  "x": 548,
+                  "y": 352,
+                  "w": 184,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "example.hud-a:score": {
+                  "x": 600,
+                  "y": 780,
+                  "w": 80,
+                  "h": 20,
+                  "shown": true,
+                  "by": "player",
+                  "pack": "example.hud-a"
+                }
+              },
+              "claims": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "resize-scale-reset",
+      "description": "A reset clears the pin: the effects slot goes from scale 3 back to its classic rect.",
+      "section": "hud-slots-api-2",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 1280,
+          "h": 800
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 400,
+            "y": 0,
+            "w": 480,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 1216,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 1176,
+            "y": 64,
+            "w": 104,
+            "h": 80
+          },
+          "status": {
+            "x": 1180,
+            "y": 26,
+            "w": 96,
+            "h": 36
+          },
+          "items": {
+            "x": 0,
+            "y": 337,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 1254,
+            "y": 337,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 1062,
+            "y": 582,
+            "w": 212,
+            "h": 212,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 180,
+            "h": 120
+          },
+          "chat": {
+            "x": 0,
+            "y": 716,
+            "w": 640,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 548,
+            "y": 352,
+            "w": 184,
+            "h": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {
+              "effects": {
+                "size": {
+                  "scale": 3
+                }
+              }
+            },
+            "claims": [],
+            "panels": []
+          },
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {},
+            "claims": [],
+            "panels": []
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 400,
+                  "y": 0,
+                  "w": 480,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 1216,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 968,
+                  "y": 64,
+                  "w": 312,
+                  "h": 240,
+                  "shown": true,
+                  "by": "player"
+                },
+                "status": {
+                  "x": 1180,
+                  "y": 26,
+                  "w": 96,
+                  "h": 36,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 337,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 1254,
+                  "y": 337,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 1062,
+                  "y": 582,
+                  "w": 212,
+                  "h": 212,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 180,
+                  "h": 120,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 716,
+                  "w": 640,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 548,
+                  "y": 352,
+                  "w": 184,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                }
+              },
+              "claims": []
+            },
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 400,
+                  "y": 0,
+                  "w": 480,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 1216,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 1176,
+                  "y": 64,
+                  "w": 104,
+                  "h": 80,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 1180,
+                  "y": 26,
+                  "w": 96,
+                  "h": 36,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 337,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 1254,
+                  "y": 337,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 1062,
+                  "y": 582,
+                  "w": 212,
+                  "h": 212,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 180,
+                  "h": 120,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 716,
+                  "w": 640,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 548,
+                  "y": 352,
+                  "w": 184,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                }
+              },
+              "claims": [],
+              "events": []
             }
           ]
         }
@@ -12403,7 +14677,7 @@
     },
     {
       "id": "panel-corner-stack",
-      "description": "A panel as wide as the screen has no free place along the top edge: it stacks in the top-right corner, and the next below it.",
+      "description": "A panel as wide as the screen has no free place along the top edge: since 0.23.0 it takes the nearest free place over both axes, the first row clear of the parts down both sides, and the next the row under it.",
       "section": "pack-panels",
       "op": "hud_slots",
       "input": {
@@ -12602,7 +14876,7 @@
                 },
                 "example.hud-a:bar": {
                   "x": 0,
-                  "y": 0,
+                  "y": 148,
                   "w": 1280,
                   "h": 30,
                   "shown": true,
@@ -12611,7 +14885,7 @@
                 },
                 "example.hud-b:bar": {
                   "x": 0,
-                  "y": 34,
+                  "y": 182,
                   "w": 1280,
                   "h": 30,
                   "shown": true,
@@ -12627,7 +14901,7 @@
     },
     {
       "id": "panel-bottom-stack",
-      "description": "Bottom-centre panels as wide as the screen stack up from the bottom-right corner.",
+      "description": "Bottom-centre panels as wide as the screen have no free place along the bottom edge: since 0.23.0 each takes the nearest free row up the screen, clear of the parts down both sides and of each other.",
       "section": "pack-panels",
       "op": "hud_slots",
       "input": {
@@ -12826,7 +15100,7 @@
                 },
                 "example.hud-a:wide": {
                   "x": 0,
-                  "y": 760,
+                  "y": 538,
                   "w": 1280,
                   "h": 40,
                   "shown": true,
@@ -12835,7 +15109,7 @@
                 },
                 "example.hud-b:wide": {
                   "x": 0,
-                  "y": 716,
+                  "y": 293,
                   "w": 1280,
                   "h": 40,
                   "shown": true,
@@ -15250,7 +17524,7 @@
     },
     {
       "id": "panel-stack-right",
-      "description": "A tall panel at the middle right stacks in the top-right corner, against the right edge, and the next under it.",
+      "description": "Tall panels at the middle right have no free place down the right edge: since 0.23.0 each takes the nearest free place over both axes, in from the right edge, clear of the parts there and of each other.",
       "section": "pack-panels",
       "op": "hud_slots",
       "input": {
@@ -15452,8 +17726,8 @@
                   "by": "classic"
                 },
                 "example.hud-a:tall": {
-                  "x": 1160,
-                  "y": 0,
+                  "x": 1056,
+                  "y": 78,
                   "w": 120,
                   "h": 500,
                   "shown": true,
@@ -15461,13 +17735,1905 @@
                   "pack": "example.hud-a"
                 },
                 "example.hud-b:tall": {
-                  "x": 1160,
-                  "y": 504,
+                  "x": 932,
+                  "y": 300,
                   "w": 120,
                   "h": 200,
                   "shown": true,
                   "by": "pack",
                   "pack": "example.hud-b"
+                }
+              },
+              "claims": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "panel-nearest-top-right",
+      "description": "On a 764 x 428 HUD with the gauge drawn, a 62 x 26 panel at tr -8,8 finds no free place down the right edge or along the top: it takes the nearest free place over both axes, just left of the energy number, not the corner stack over it.",
+      "section": "pack-panels",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 764,
+          "h": 428
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 158,
+            "y": 0,
+            "w": 448,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 700,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 610,
+            "y": 77,
+            "w": 154,
+            "h": 92
+          },
+          "status": {
+            "x": 548,
+            "y": 29,
+            "w": 216,
+            "h": 44
+          },
+          "items": {
+            "x": 0,
+            "y": 125,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 738,
+            "y": 125,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 634,
+            "y": 298,
+            "w": 124,
+            "h": 124,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 150,
+            "h": 60
+          },
+          "chat": {
+            "x": 0,
+            "y": 340,
+            "w": 400,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 190,
+            "y": 154,
+            "w": 384,
+            "h": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {},
+            "claims": [],
+            "panels": [
+              {
+                "pack": "example.hud-a",
+                "name": "clock",
+                "size": {
+                  "w": 62,
+                  "h": 26
+                },
+                "place": {
+                  "anchor": "tr",
+                  "dx": -8,
+                  "dy": 8
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 158,
+                  "y": 0,
+                  "w": 448,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 700,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 610,
+                  "y": 77,
+                  "w": 154,
+                  "h": 92,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 548,
+                  "y": 29,
+                  "w": 216,
+                  "h": 44,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 125,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 738,
+                  "y": 125,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 634,
+                  "y": 298,
+                  "w": 124,
+                  "h": 124,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 150,
+                  "h": 60,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 340,
+                  "w": 400,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 190,
+                  "y": 154,
+                  "w": 384,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "example.hud-a:clock": {
+                  "x": 634,
+                  "y": 0,
+                  "w": 62,
+                  "h": 26,
+                  "shown": true,
+                  "by": "pack",
+                  "pack": "example.hud-a"
+                }
+              },
+              "claims": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "panel-nearest-top-centre",
+      "description": "On the same HUD a panel at tc 0,8 over the energy bar finds no free place along the top: it takes the nearest free place, under the energy bar and off its edge, not the top-right corner.",
+      "section": "pack-panels",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 764,
+          "h": 428
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 158,
+            "y": 0,
+            "w": 448,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 700,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 610,
+            "y": 77,
+            "w": 154,
+            "h": 92
+          },
+          "status": {
+            "x": 548,
+            "y": 29,
+            "w": 216,
+            "h": 44
+          },
+          "items": {
+            "x": 0,
+            "y": 125,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 738,
+            "y": 125,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 634,
+            "y": 298,
+            "w": 124,
+            "h": 124,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 150,
+            "h": 60
+          },
+          "chat": {
+            "x": 0,
+            "y": 340,
+            "w": 400,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 190,
+            "y": 154,
+            "w": 384,
+            "h": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {},
+            "claims": [],
+            "panels": [
+              {
+                "pack": "example.hud-a",
+                "name": "clock",
+                "size": {
+                  "w": 62,
+                  "h": 26
+                },
+                "place": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 8
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 158,
+                  "y": 0,
+                  "w": 448,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 700,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 610,
+                  "y": 77,
+                  "w": 154,
+                  "h": 92,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 548,
+                  "y": 29,
+                  "w": 216,
+                  "h": 44,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 125,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 738,
+                  "y": 125,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 634,
+                  "y": 298,
+                  "w": 124,
+                  "h": 124,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 150,
+                  "h": 60,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 340,
+                  "w": 400,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 190,
+                  "y": 154,
+                  "w": 384,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "example.hud-a:clock": {
+                  "x": 351,
+                  "y": 28,
+                  "w": 62,
+                  "h": 26,
+                  "shown": true,
+                  "by": "pack",
+                  "pack": "example.hud-a"
+                }
+              },
+              "claims": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "panel-stage-slides-left",
+      "description": "On the same HUD a panel at tr -8,48 slides along the top edge, clear of the status lines: the slide finds it a place, so the nearest free place is not looked for.",
+      "section": "pack-panels",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 764,
+          "h": 428
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 158,
+            "y": 0,
+            "w": 448,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 700,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 610,
+            "y": 77,
+            "w": 154,
+            "h": 92
+          },
+          "status": {
+            "x": 548,
+            "y": 29,
+            "w": 216,
+            "h": 44
+          },
+          "items": {
+            "x": 0,
+            "y": 125,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 738,
+            "y": 125,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 634,
+            "y": 298,
+            "w": 124,
+            "h": 124,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 150,
+            "h": 60
+          },
+          "chat": {
+            "x": 0,
+            "y": 340,
+            "w": 400,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 190,
+            "y": 154,
+            "w": 384,
+            "h": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {},
+            "claims": [],
+            "panels": [
+              {
+                "pack": "example.hud-a",
+                "name": "clock",
+                "size": {
+                  "w": 62,
+                  "h": 26
+                },
+                "place": {
+                  "anchor": "tr",
+                  "dx": -8,
+                  "dy": 48
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 158,
+                  "y": 0,
+                  "w": 448,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 700,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 610,
+                  "y": 77,
+                  "w": 154,
+                  "h": 92,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 548,
+                  "y": 29,
+                  "w": 216,
+                  "h": 44,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 125,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 738,
+                  "y": 125,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 634,
+                  "y": 298,
+                  "w": 124,
+                  "h": 124,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 150,
+                  "h": 60,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 340,
+                  "w": 400,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 190,
+                  "y": 154,
+                  "w": 384,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "example.hud-a:clock": {
+                  "x": 482,
+                  "y": 48,
+                  "w": 62,
+                  "h": 26,
+                  "shown": true,
+                  "by": "pack",
+                  "pack": "example.hud-a"
+                }
+              },
+              "claims": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "panel-stage-slides-down",
+      "description": "On the same HUD a panel at tl 0,8 slides down the left edge, under the player list.",
+      "section": "pack-panels",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 764,
+          "h": 428
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 158,
+            "y": 0,
+            "w": 448,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 700,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 610,
+            "y": 77,
+            "w": 154,
+            "h": 92
+          },
+          "status": {
+            "x": 548,
+            "y": 29,
+            "w": 216,
+            "h": 44
+          },
+          "items": {
+            "x": 0,
+            "y": 125,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 738,
+            "y": 125,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 634,
+            "y": 298,
+            "w": 124,
+            "h": 124,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 150,
+            "h": 60
+          },
+          "chat": {
+            "x": 0,
+            "y": 340,
+            "w": 400,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 190,
+            "y": 154,
+            "w": 384,
+            "h": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {},
+            "claims": [],
+            "panels": [
+              {
+                "pack": "example.hud-a",
+                "name": "clock",
+                "size": {
+                  "w": 62,
+                  "h": 26
+                },
+                "place": {
+                  "anchor": "tl",
+                  "dx": 0,
+                  "dy": 8
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 158,
+                  "y": 0,
+                  "w": 448,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 700,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 610,
+                  "y": 77,
+                  "w": 154,
+                  "h": 92,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 548,
+                  "y": 29,
+                  "w": 216,
+                  "h": 44,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 125,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 738,
+                  "y": 125,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 634,
+                  "y": 298,
+                  "w": 124,
+                  "h": 124,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 150,
+                  "h": 60,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 340,
+                  "w": 400,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 190,
+                  "y": 154,
+                  "w": 384,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "example.hud-a:clock": {
+                  "x": 0,
+                  "y": 64,
+                  "w": 62,
+                  "h": 26,
+                  "shown": true,
+                  "by": "pack",
+                  "pack": "example.hud-a"
+                }
+              },
+              "claims": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "panel-nearest-tie",
+      "description": "Two free places as near over both axes: the lower y wins, though the other has the lower x. A 40 x 40 panel at mc in a 200 x 200 HUD can't slide along y past the column through the middle; (144, 50) and (16, 110) are both 94 away, and (144, 50) wins.",
+      "section": "pack-panels",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 200,
+          "h": 200
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "energy_number": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "effects": {
+            "x": 60,
+            "y": 0,
+            "w": 80,
+            "h": 200
+          },
+          "status": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "items": {
+            "x": 0,
+            "y": 40,
+            "w": 56,
+            "h": 66
+          },
+          "weapons": {
+            "x": 144,
+            "y": 94,
+            "w": 56,
+            "h": 66
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "centre_note": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "radar": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0,
+            "text": [
+              0,
+              0
+            ]
+          },
+          "chat": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0,
+            "line": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {},
+            "claims": [],
+            "panels": [
+              {
+                "pack": "example.hud-a",
+                "name": "tie",
+                "size": {
+                  "w": 40,
+                  "h": 40
+                },
+                "place": {
+                  "anchor": "mc",
+                  "dx": 0,
+                  "dy": 0
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 60,
+                  "y": 0,
+                  "w": 80,
+                  "h": 200,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 40,
+                  "w": 56,
+                  "h": 66,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 144,
+                  "y": 94,
+                  "w": 56,
+                  "h": 66,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "example.hud-a:tie": {
+                  "x": 144,
+                  "y": 50,
+                  "w": 40,
+                  "h": 40,
+                  "shown": true,
+                  "by": "pack",
+                  "pack": "example.hud-a"
+                }
+              },
+              "claims": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "panel-nearest-tie-x",
+      "description": "Two free places as near with the same y: the lower x wins. A 40 x 40 panel at mc in a 200 x 200 HUD can't slide along y past the column through the middle (x 60..140); (16, 80) and (144, 80) are both 64 away, and (16, 80) wins.",
+      "section": "pack-panels",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 200,
+          "h": 200
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "energy_number": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "effects": {
+            "x": 60,
+            "y": 0,
+            "w": 80,
+            "h": 200
+          },
+          "status": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "items": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "weapons": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "centre_note": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "radar": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0,
+            "text": [
+              0,
+              0
+            ]
+          },
+          "chat": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0,
+            "line": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {},
+            "claims": [],
+            "panels": [
+              {
+                "pack": "example.hud-a",
+                "name": "tie",
+                "size": {
+                  "w": 40,
+                  "h": 40
+                },
+                "place": {
+                  "anchor": "mc",
+                  "dx": 0,
+                  "dy": 0
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 60,
+                  "y": 0,
+                  "w": 80,
+                  "h": 200,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "example.hud-a:tie": {
+                  "x": 16,
+                  "y": 80,
+                  "w": 40,
+                  "h": 40,
+                  "shown": true,
+                  "by": "pack",
+                  "pack": "example.hud-a"
+                }
+              },
+              "claims": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "panel-nearest-on-screen",
+      "description": "A candidate past the screen's edge is kept on screen, not dropped: a 40 x 40 panel at mc in a 200 x 200 HUD meets the column through the middle at every y, and every candidate x but one meets the column or the strip at the right. The column's left candidate, 42 - 40 - 4 = -2, kept on screen is 0, and (0, 80) is free, 2 from the column.",
+      "section": "pack-panels",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 200,
+          "h": 200
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "energy_number": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "effects": {
+            "x": 42,
+            "y": 0,
+            "w": 116,
+            "h": 200
+          },
+          "status": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "items": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "weapons": {
+            "x": 160,
+            "y": 0,
+            "w": 40,
+            "h": 200
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "centre_note": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "radar": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0,
+            "text": [
+              0,
+              0
+            ]
+          },
+          "chat": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0,
+            "line": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {},
+            "claims": [],
+            "panels": [
+              {
+                "pack": "example.hud-a",
+                "name": "edge",
+                "size": {
+                  "w": 40,
+                  "h": 40
+                },
+                "place": {
+                  "anchor": "mc",
+                  "dx": 0,
+                  "dy": 0
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 42,
+                  "y": 0,
+                  "w": 116,
+                  "h": 200,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 160,
+                  "y": 0,
+                  "w": 40,
+                  "h": 200,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "example.hud-a:edge": {
+                  "x": 0,
+                  "y": 80,
+                  "w": 40,
+                  "h": 40,
+                  "shown": true,
+                  "by": "pack",
+                  "pack": "example.hud-a"
+                }
+              },
+              "claims": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "panel-nearest-full-screen",
+      "description": "A HUD with no free place for a panel anywhere: each falls back to its corner stack and overlaps, the one case where a default does. Two top-right panels stack down from the top-right corner, the second 4 under the first; a bottom-centre one starts the bottom-right stack.",
+      "section": "pack-panels",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 764,
+          "h": 428
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "energy_number": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "effects": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "status": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "items": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "weapons": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 764,
+            "h": 428
+          },
+          "centre_note": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0
+          },
+          "radar": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0,
+            "text": [
+              0,
+              0
+            ]
+          },
+          "chat": {
+            "x": 0,
+            "y": 0,
+            "w": 0,
+            "h": 0,
+            "line": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {},
+            "claims": [],
+            "panels": [
+              {
+                "pack": "example.hud-a",
+                "name": "box",
+                "size": {
+                  "w": 62,
+                  "h": 26
+                },
+                "place": {
+                  "anchor": "tr",
+                  "dx": -8,
+                  "dy": 8
+                }
+              },
+              {
+                "pack": "example.hud-b",
+                "name": "box",
+                "size": {
+                  "w": 62,
+                  "h": 26
+                },
+                "place": {
+                  "anchor": "tr",
+                  "dx": 0,
+                  "dy": 0
+                }
+              },
+              {
+                "pack": "example.hud-c",
+                "name": "box",
+                "size": {
+                  "w": 62,
+                  "h": 26
+                },
+                "place": {
+                  "anchor": "bc",
+                  "dx": 0,
+                  "dy": 0
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 764,
+                  "h": 428,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 0,
+                  "h": 0,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "example.hud-a:box": {
+                  "x": 702,
+                  "y": 0,
+                  "w": 62,
+                  "h": 26,
+                  "shown": true,
+                  "by": "pack",
+                  "pack": "example.hud-a"
+                },
+                "example.hud-b:box": {
+                  "x": 702,
+                  "y": 30,
+                  "w": 62,
+                  "h": 26,
+                  "shown": true,
+                  "by": "pack",
+                  "pack": "example.hud-b"
+                },
+                "example.hud-c:box": {
+                  "x": 702,
+                  "y": 402,
+                  "w": 62,
+                  "h": 26,
+                  "shown": true,
+                  "by": "pack",
+                  "pack": "example.hud-c"
+                }
+              },
+              "claims": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "panel-nearest-keeps-pins",
+      "description": "A part the player placed is never moved by the nearest free place: the pinned panel stays over the energy bar, at the pack panel's own default place, and the pack's panel goes clear of it, 4 under.",
+      "section": "pack-panels",
+      "op": "hud_slots",
+      "input": {
+        "screen": {
+          "w": 764,
+          "h": 428
+        },
+        "classic": {
+          "energy_bar": {
+            "x": 158,
+            "y": 0,
+            "w": 448,
+            "h": 28
+          },
+          "energy_number": {
+            "x": 700,
+            "y": 0,
+            "w": 64,
+            "h": 24
+          },
+          "effects": {
+            "x": 610,
+            "y": 77,
+            "w": 154,
+            "h": 92
+          },
+          "status": {
+            "x": 548,
+            "y": 29,
+            "w": 216,
+            "h": 44
+          },
+          "items": {
+            "x": 0,
+            "y": 125,
+            "w": 26,
+            "h": 175
+          },
+          "weapons": {
+            "x": 738,
+            "y": 125,
+            "w": 26,
+            "h": 150
+          },
+          "radar": {
+            "x": 634,
+            "y": 298,
+            "w": 124,
+            "h": 124,
+            "text": [
+              -112,
+              -16
+            ]
+          },
+          "stat_box": {
+            "x": 0,
+            "y": 0,
+            "w": 150,
+            "h": 60
+          },
+          "chat": {
+            "x": 0,
+            "y": 340,
+            "w": 400,
+            "h": 84,
+            "line": 12
+          },
+          "centre_note": {
+            "x": 190,
+            "y": 154,
+            "w": 384,
+            "h": 12
+          }
+        },
+        "states": [
+          {
+            "pack_slots": null,
+            "packs_on": true,
+            "pins": {
+              "example.hud-b:pin": {
+                "place": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 8
+                }
+              }
+            },
+            "claims": [],
+            "panels": [
+              {
+                "pack": "example.hud-b",
+                "name": "pin",
+                "size": {
+                  "w": 62,
+                  "h": 26
+                },
+                "place": {
+                  "anchor": "bl",
+                  "dx": 0,
+                  "dy": 0
+                }
+              },
+              {
+                "pack": "example.hud-a",
+                "name": "clock",
+                "size": {
+                  "w": 62,
+                  "h": 26
+                },
+                "place": {
+                  "anchor": "tc",
+                  "dx": 0,
+                  "dy": 8
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "ok": {
+          "results": [
+            {
+              "slots": {
+                "energy_bar": {
+                  "x": 158,
+                  "y": 0,
+                  "w": 448,
+                  "h": 28,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "energy_number": {
+                  "x": 700,
+                  "y": 0,
+                  "w": 64,
+                  "h": 24,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "effects": {
+                  "x": 610,
+                  "y": 77,
+                  "w": 154,
+                  "h": 92,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "status": {
+                  "x": 548,
+                  "y": 29,
+                  "w": 216,
+                  "h": 44,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "items": {
+                  "x": 0,
+                  "y": 125,
+                  "w": 26,
+                  "h": 175,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "weapons": {
+                  "x": 738,
+                  "y": 125,
+                  "w": 26,
+                  "h": 150,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "radar": {
+                  "x": 634,
+                  "y": 298,
+                  "w": 124,
+                  "h": 124,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "stat_box": {
+                  "x": 0,
+                  "y": 0,
+                  "w": 150,
+                  "h": 60,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "chat": {
+                  "x": 0,
+                  "y": 340,
+                  "w": 400,
+                  "h": 84,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "centre_note": {
+                  "x": 190,
+                  "y": 154,
+                  "w": 384,
+                  "h": 12,
+                  "shown": true,
+                  "by": "classic"
+                },
+                "example.hud-b:pin": {
+                  "x": 351,
+                  "y": 8,
+                  "w": 62,
+                  "h": 26,
+                  "shown": true,
+                  "by": "player",
+                  "pack": "example.hud-b"
+                },
+                "example.hud-a:clock": {
+                  "x": 351,
+                  "y": 38,
+                  "w": 62,
+                  "h": 26,
+                  "shown": true,
+                  "by": "pack",
+                  "pack": "example.hud-a"
                 }
               },
               "claims": []

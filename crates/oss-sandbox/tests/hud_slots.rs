@@ -1,4 +1,4 @@
-//! Runs the vendored `hud-slots.json` vectors (lua-client-api 0.18.0, the
+//! Runs the vendored `hud-slots.json` vectors (lua-client-api 0.23.0, the
 //! `hud_slots` operation) against [`oss_sandbox::hud_slots`].
 
 use oss_sandbox::hud_slots::{
@@ -8,6 +8,20 @@ use oss_sandbox::hud_slots::{
 use serde_json::{Map, Value, json};
 
 const VECTORS: &str = include_str!("vectors/lua-client-api/hud-slots.json");
+
+/// The vendored cases the client doesn't pass yet: lua-client-api 0.21.0's
+/// `scale` size field, which oss-client#635 brings to the resolver and the
+/// drawing. Exact: the vector test fails if one of these starts passing (take
+/// it off the list) or any other case fails, so the gap can't grow unseen.
+const NOT_YET: [&str; 7] = [
+    "resize-scale-status",
+    "resize-scale-limits",
+    "resize-scale-fits-screen",
+    "resize-scale-fits-turned",
+    "resize-scale-turned",
+    "resize-scale-pack",
+    "resize-scale-reset",
+];
 
 fn int(v: &Value) -> i32 {
     v.as_i64().expect("an integer") as i32
@@ -226,8 +240,9 @@ fn events_json(evs: Vec<Event>) -> Value {
 fn hud_slots_vectors() {
     let file: Value = serde_json::from_str(VECTORS).unwrap();
     let cases = file["cases"].as_array().unwrap();
-    assert_eq!(cases.len(), 65, "the vendored file's case count");
+    assert_eq!(cases.len(), 83, "the vendored file's case count");
     let mut failed = Vec::new();
+    let mut not_yet = Vec::new();
     for case in cases {
         let input = &case["input"];
         let c = classic(input);
@@ -246,10 +261,18 @@ fn hud_slots_vectors() {
             prev = Some((s, r));
         }
         let got = json!({"results": results});
-        if got != case["expect"]["ok"] {
+        let id = case["id"].as_str().unwrap();
+        let passed = got == case["expect"]["ok"];
+        if NOT_YET.contains(&id) {
+            if passed {
+                failed.push(format!("{id} passes now: take it off NOT_YET"));
+            } else {
+                not_yet.push(id);
+            }
+        } else if !passed {
             failed.push(format!(
-                "{}\n  want {}\n  got  {}",
-                case["id"], case["expect"]["ok"], got
+                "{id}\n  want {}\n  got  {got}",
+                case["expect"]["ok"]
             ));
         }
     }
@@ -258,6 +281,10 @@ fn hud_slots_vectors() {
         "{} failed:\n{}",
         failed.len(),
         failed.join("\n")
+    );
+    assert_eq!(
+        not_yet, NOT_YET,
+        "every NOT_YET case is in the vendored file, in order"
     );
 }
 

@@ -5225,6 +5225,67 @@ fn buffer_update(
 #[cfg(test)]
 mod tests {
 
+    /// Boxed HUD (#633): the status box `hud::boxes` gives is round what the
+    /// status part draws now, read from the sandbox. With no line it is the
+    /// panel's box. A crown's "Crown 1:00" (80 wide) widens it to the line's
+    /// left end, 4 left of the panel. While spectating there is no panel,
+    /// so the box holds the line alone. The slot keeps its whole room
+    /// throughout, so no other part moves.
+    #[test]
+    fn the_boxed_status_box_follows_the_status_line_and_spectating() {
+        use super::Canvas;
+        use crate::game::hud::{BOX_PAD, box_of, boxes};
+        use oss_sandbox::hud_slots::{Rect, Slot};
+        let art = crate::game::art::Art::default();
+        let c = Canvas::new(
+            &art,
+            crate::gfx::TextureId::for_test(0),
+            (1280, 720),
+            1,
+            (0.0, 0.0),
+        );
+        let mut s = super::Sandbox::for_test();
+        s.hud.boxed = true;
+        let lay_out = |s: &mut super::Sandbox| {
+            for _ in 0..2 {
+                let (classic, _) = s.classic_hud(&c);
+                s.lay_out_hud(classic);
+            }
+            let slot = s.hud_layout.rect(Slot::Status).expect("the status slot");
+            let status = boxes(s).into_iter().find(|(k, _)| *k == Slot::Status);
+            (slot, status.map(|(_, b)| b))
+        };
+
+        let (slot, status) = lay_out(&mut s);
+        let panel_x = slot.x + slot.w - 84;
+        assert_eq!(
+            status,
+            Some(box_of(Rect::new(panel_x, slot.y, 84, slot.h), BOX_PAD)),
+            "no line: the panel's box"
+        );
+
+        s.crown_deadline = Some(s.world.tick + 6000);
+        let (with_line, status) = lay_out(&mut s);
+        assert_eq!(with_line, slot, "the slot keeps its room");
+        assert_eq!(
+            status,
+            Some(box_of(
+                Rect::new(panel_x - 84, slot.y, 168, slot.h),
+                BOX_PAD
+            )),
+            "Crown 1:00, 4 left of the panel, and the panel"
+        );
+
+        s.spectating = true;
+        let (spectating, status) = lay_out(&mut s);
+        assert_eq!(spectating, slot, "the slot keeps its room");
+        assert_eq!(
+            status,
+            Some(box_of(Rect::new(panel_x - 84, slot.y, 80, slot.h), BOX_PAD)),
+            "spectating: the line alone"
+        );
+    }
+
     /// Boxed HUD (#523) moves the log in from the screen's edges and keeps
     /// Continuum's rows: as many as the screen gives, with the help
     /// ticker's row above them inside the slot with a full log, and more of

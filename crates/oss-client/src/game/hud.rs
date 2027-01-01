@@ -568,7 +568,10 @@ pub(super) fn boxes(s: &Sandbox) -> Vec<(Slot, Rect)> {
         if rect.w <= 0 || rect.h <= 0 || !layout.drawn(slot) || !has_content(s, slot) {
             continue;
         }
-        let all = reach(slot, rect, &layout.placed, layout.row(slot));
+        let all = match slot {
+            Slot::Status => status_reach(rect, s.spectating, widest_status_line(s)),
+            _ => reach(slot, rect, &layout.placed, layout.row(slot)),
+        };
         out.push((slot, box_of(all, BOX_PAD)));
     }
     out
@@ -1625,30 +1628,60 @@ fn draw_panel(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
     }
 }
 
-/// The status lines the panel has no cell for, to its left: the flag-drop
-/// timer, the crown, recording or playing back.
-fn draw_status(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
-    let (left, top) = panel_at(s, c);
-    // Each line on a row of the panel's cells: recording by the frequency,
-    // the drop timer by the flags, the crown by the bounty.
-    let right = left - 4.0;
-    let row = |cells: (f32, f32, u32)| top + cells.1 - 1.0;
+/// The status lines shown now, which the panel has no cell for: the row of
+/// cells each is drawn beside, its colour and its text. Recording is by the
+/// frequency, the drop timer by the flags, the crown by the bounty.
+fn status_lines(s: &Sandbox) -> Vec<((f32, f32, u32), u32, String)> {
+    let mut lines = Vec::new();
     if s.carried_flags() > 0
         && let Some(secs) = s.flag_time_left()
     {
         let line = format!("Flag drop {}:{:02}", secs as u32 / 60, secs as u32 % 60);
-        c.text_right(r, right, row(FLAG_CELLS), color::YELLOW, &line);
+        lines.push((FLAG_CELLS, color::YELLOW, line));
     }
     if s.recording() {
-        c.text_right(r, right, row(FREQ_CELLS), color::RED, "REC");
+        lines.push((FREQ_CELLS, color::RED, "REC".to_string()));
     }
     if s.is_replay() {
-        c.text_right(r, right, row(FREQ_CELLS), color::GREEN, "REPLAY");
+        lines.push((FREQ_CELLS, color::GREEN, "REPLAY".to_string()));
     }
     if let Some(secs) = s.crown_time_left() {
         let line = format!("Crown {}:{:02}", secs as u32 / 60, secs as u32 % 60);
-        c.text_right(r, right, row(BOUNTY_CELLS), color::YELLOW, &line);
+        lines.push((BOUNTY_CELLS, color::YELLOW, line));
     }
+    lines
+}
+
+/// The status lines, right-aligned 4 left of the panel.
+fn draw_status(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
+    let (left, top) = panel_at(s, c);
+    for (cells, colour, line) in status_lines(s) {
+        c.text_right(r, left - 4.0, top + cells.1 - 1.0, colour, &line);
+    }
+}
+
+/// The widest status line shown now, in HUD units, if any.
+fn widest_status_line(s: &Sandbox) -> Option<i32> {
+    status_lines(s)
+        .iter()
+        .map(|(_, _, line)| 8 * line.chars().count() as i32)
+        .max()
+}
+
+/// Boxed HUD: what the status part draws in its slot `rect`, for its box
+/// (oss-client#633). The panel at the slot's right end (not while
+/// `spectating`), and left of it the widest line shown, `widest` wide, if
+/// any: not the whole slot, whose room on the left is kept for lines that
+/// are not there.
+fn status_reach(rect: Rect, spectating: bool, widest: Option<i32>) -> Rect {
+    let panel_x = rect.x + rect.w - PANEL_W as i32;
+    let left = widest.map_or(panel_x, |w| panel_x - 4 - w);
+    let right = if spectating {
+        panel_x - 4
+    } else {
+        rect.x + rect.w
+    };
+    Rect::new(left, rect.y, (right - left).max(0), rect.h)
 }
 
 /// `value` in `led` digits, right-aligned in `cells` cells from `x`: blank
@@ -2930,14 +2963,30 @@ mod tests {
     /// By default nothing covers the energy number (oss-client#626): its
     /// slot covers the digits it draws, the status panel's slot is clear of
     /// it, and a pack's panel placed at the top, where those parts are, is
-    /// moved clear of all three top-right parts. Only the player may put
-    /// something over them.
+    /// moved clear of the energy bar and the three top-right parts. Only the
+    /// player may put something over them. With the gauge's art, as the
+    /// game and the pack creator's live stage draw it (the default art has
+    /// none, and leaves the bar no width), with the player list closed and
+    /// open at the top left: at 764 x 428 with the list open, a panel at
+    /// `tr` −8,8 or `tc` 0,8 has no free place along its edge, and takes
+    /// the nearest free place (lua-client-api 0.23.0, oss-client#634)
+    /// rather than the corner stack over the energy number.
     #[test]
     fn by_default_nothing_covers_the_energy_number() {
         use oss_sandbox::hud_slots::{Anchor, Panel, Place, State};
-        let art = crate::game::art::Art::default();
-        for size in [(764, 428), (1528, 857), (1920, 1080)] {
-            let s = crate::game::sandbox::Sandbox::for_test();
+        let mut art = crate::game::art::Art::default();
+        art.gradient.w = 1;
+        art.hlthbar.w = 1;
+        let lists = [None, Some((0.0, 0.0, 150.0, 60.0))];
+        for (size, list) in [(764, 428), (1528, 857), (1920, 1080)]
+            .into_iter()
+            .flat_map(|size| lists.map(|list| (size, list)))
+        {
+            let mut s = crate::game::sandbox::Sandbox::for_test();
+            s.art.gradient.w = 1;
+            s.art.hlthbar.w = 1;
+            s.statbox_rect = list;
+            s.statbox_corner = list.map_or((0.0, 0.0), |(x, y, w, h)| (x + w, y + h));
             let c = Canvas::new(&art, TextureId::for_test(0), size, 1, (0.0, 0.0));
             let (classic, _) = s.classic_hud(&c);
             let at = |slot: Slot| classic.rects[slot as usize];
@@ -2950,6 +2999,7 @@ mod tests {
                 "{size:?}: {number:?} covers {drawn:?}"
             );
             assert!(!at(Slot::Status).overlaps(&number), "{size:?}");
+            assert!(at(Slot::EnergyBar).w > 0, "{size:?}: the gauge is drawn");
             for (anchor, dx, dy) in [
                 (Anchor::TR, -8, 8),
                 (Anchor::TC, 0, 8),
@@ -2970,10 +3020,15 @@ mod tests {
                 };
                 let layout = Layout::new(classic, &state);
                 let panel = layout.resolved.as_ref().unwrap().panels[0].1.rect;
-                for slot in [Slot::EnergyNumber, Slot::Status, Slot::Effects] {
+                for slot in [
+                    Slot::EnergyBar,
+                    Slot::EnergyNumber,
+                    Slot::Status,
+                    Slot::Effects,
+                ] {
                     assert!(
                         !panel.overlaps(&at(slot)),
-                        "{size:?} {anchor:?} {dx},{dy}: {panel:?} on {slot:?}"
+                        "{size:?} {list:?} {anchor:?} {dx},{dy}: {panel:?} on {slot:?}"
                     );
                 }
             }
@@ -3240,6 +3295,51 @@ mod tests {
         let placed = s.hud_layout.placed;
         assert_eq!(placed, boxed(&s.hud_layout.classic, state));
         (s.hud_layout.classic, placed)
+    }
+
+    /// Boxed HUD (oss-client#633): the status box is round what the part
+    /// draws, not its whole slot. In the game with no status line it is the
+    /// panel's box, and where the boxes are placed is the slot's full room.
+    #[test]
+    fn the_boxed_status_box_is_the_panels_with_no_line() {
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        s.hud.boxed = true;
+        let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+        for _ in 0..2 {
+            let (classic, _) = s.classic_hud(&c);
+            s.lay_out_hud(classic);
+        }
+        assert_eq!(widest_status_line(&s), None);
+        let slot = s.hud_layout.rect(Slot::Status).unwrap();
+        assert_eq!(
+            (slot.w, slot.h),
+            (216, 44),
+            "the slot keeps the lines' room"
+        );
+        let panel = Rect::new(slot.x + slot.w - 84, slot.y, 84, slot.h);
+        let status = boxes(&s).into_iter().find(|(k, _)| *k == Slot::Status);
+        assert_eq!(status, Some((Slot::Status, box_of(panel, BOX_PAD))));
+    }
+
+    /// A line widens the status box to the line's left end, 4 left of the
+    /// panel; while spectating there is no panel, so the box holds the line
+    /// alone.
+    #[test]
+    fn a_status_line_widens_the_status_box_to_its_left_end() {
+        let slot = Rect::new(1064, 29, 216, 44);
+        let panel = Rect::new(1196, 29, 84, 44);
+        assert_eq!(status_reach(slot, false, None), panel);
+        // "Crown 1:00": 10 characters.
+        let w = 80;
+        assert_eq!(
+            status_reach(slot, false, Some(w)),
+            Rect::new(1196 - 4 - w, 29, w + 4 + 84, 44)
+        );
+        assert_eq!(
+            status_reach(slot, true, Some(w)),
+            Rect::new(1196 - 4 - w, 29, w, 44)
+        );
     }
 
     /// Boxed HUD (#523): at 1920x1080, 1280x720 and 1024x768, with the
