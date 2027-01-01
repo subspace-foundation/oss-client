@@ -257,6 +257,8 @@ struct Run {
     window: Option<[f64; 4]>,
     /// The pids the world layer rings.
     rings: Vec<u16>,
+    /// The HUD's size.
+    screen: (f64, f64),
 }
 
 impl Run {
@@ -305,6 +307,7 @@ impl Run {
             buttons: Vec::new(),
             window: None,
             rings: Vec::new(),
+            screen: (1024.0, 768.0),
         };
         run.take(&load);
         run.draw();
@@ -328,9 +331,11 @@ impl Run {
 
     fn draw(&mut self) {
         self.now += 10;
-        let o = self
-            .script
-            .draw(Layer::Hud, Screen::new(1024.0, 768.0, 1.0), self.now);
+        let o = self.script.draw(
+            Layer::Hud,
+            Screen::new(self.screen.0, self.screen.1, 1.0),
+            self.now,
+        );
         self.take(&o);
         self.texts.clear();
         self.buttons.clear();
@@ -353,9 +358,11 @@ impl Run {
                 }
             }
         }
-        let o = self
-            .script
-            .draw(Layer::World, Screen::new(1024.0, 768.0, 1.0), self.now);
+        let o = self.script.draw(
+            Layer::World,
+            Screen::new(self.screen.0, self.screen.1, 1.0),
+            self.now,
+        );
         self.take(&o);
         self.rings = o
             .effects
@@ -676,7 +683,8 @@ fn the_encoder_refuses_the_none_values_as_numbers() {
 
 /// The player drags the card, and it stays where they dropped it: for
 /// another selection, while the selected ship moves, and after the pack is
-/// reloaded.
+/// loaded again with the places the client keeps for it. The pack keeps no
+/// place of its own.
 #[test]
 fn a_dropped_card_stays_put() {
     let mut r = Run::new();
@@ -709,15 +717,101 @@ fn a_dropped_card_stays_put() {
     let [x, y, _, _] = r.window.unwrap();
     assert_eq!((x, y), (120.0, 80.0));
 
-    // A reload: the pack reads the place it saved.
-    let store = r.script.api().store();
+    // The pack saved nothing for it; the client kept the drop.
+    assert!(r.saved_friends().is_none() && r.script.api().store().is_empty());
+    let places = r
+        .script
+        .api()
+        .take_window_places()
+        .expect("the drop is kept");
+
+    // Loaded again, in this zone or another, with the places the client
+    // keeps for the pack.
     let mut again = Run::new();
-    again.script.api().update(|s| s.store = store.clone());
-    let o = again.script.call("on_load", &[], again.now);
-    again.take(&o);
+    again.script.api().update(|s| s.windows = places.clone());
     again.select(Some(7));
     let [x, y, _, _] = again.window.unwrap();
     assert_eq!((x, y), (120.0, 80.0));
+
+    // On a smaller screen, a place kept from a larger one is brought back
+    // on screen, and held there from frame to frame.
+    let mut big = Run::new();
+    big.select(Some(7));
+    let o = big
+        .script
+        .widget("card", &Action::Drop(960.0, 700.0), big.now);
+    big.take(&o);
+    let kept = big.script.api().take_window_places().expect("kept");
+    let mut small = Run::new();
+    small.screen = (640.0, 480.0);
+    small.script.api().update(|s| s.windows = kept.clone());
+    small.select(Some(7));
+    small.ext(&card(2, 7, "Vega", 0, &[], &[]));
+    let [x, y, w, _] = small.window.unwrap();
+    assert!(x + 16.0 <= 640.0 && y + 16.0 <= 480.0, "{x} {y}");
+    assert!(x + w > 0.0 && y >= 0.0, "{x} {y}");
+    small.draw();
+    assert_eq!(small.window.unwrap()[..2], [x, y]);
+}
+
+/// The card is one width whatever it shows: asking, an answer with long
+/// titles and stat rows, or a short one. Only its height changes.
+#[test]
+fn the_card_keeps_its_width() {
+    let mut r = Run::new();
+    r.select(Some(7));
+    r.sent();
+    let [x, _, w, _] = r.window.unwrap();
+    r.sees("Asking the zone");
+    r.ext(&card(
+        1,
+        7,
+        "Twenty_char_name_xyz",
+        0,
+        &["A rather long title 24ch"; 8],
+        &[("a game type 16ch", 65534, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFE)],
+    ));
+    let [x2, _, w2, _] = r.window.unwrap();
+    assert_eq!((x2, w2), (x, w));
+    r.select(Some(8));
+    r.sent();
+    r.ext(&card_none(2, 8, 2));
+    let [x3, _, w3, _] = r.window.unwrap();
+    assert_eq!((x3, w3), (x, w));
+}
+
+/// Every line fits inside the card: titles and stat rows wrap between their
+/// parts, and the pack's own messages between words, on a screen too small
+/// for the card's usual width too. Glyphs are 8 wide in the sandbox.
+#[test]
+fn every_line_fits_inside_the_card() {
+    fn fits(r: &Run) {
+        let [_, _, w, _] = r.window.unwrap();
+        for t in &r.texts {
+            assert!(8.0 * t.chars().count() as f64 <= w - 16.0, "{t:?} in {w}");
+        }
+    }
+    let mut r = Run::new();
+    r.select(Some(7));
+    r.sent();
+    r.ext(&card(
+        1,
+        7,
+        "Vega",
+        0,
+        &[],
+        &[("a game type 16ch", 65534, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFE)],
+    ));
+    assert!(r.texts.len() > 1, "{:?}", r.texts);
+    fits(&r);
+
+    let mut small = Run::new();
+    small.screen = (300.0, 400.0);
+    small.select(Some(7));
+    small.sent();
+    small.ext(&card_none(1, 7, 2));
+    small.sees("Asked too often:");
+    fits(&small);
 }
 
 /// PM is offered only for a name the chat line reads as one player: not one

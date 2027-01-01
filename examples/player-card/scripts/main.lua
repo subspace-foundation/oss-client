@@ -4,7 +4,7 @@
 -- game type their rating and record. The card has a PM button, which starts
 -- a private message in the chat line, and Add friend, which keeps the name
 -- on this machine. Friends on screen are ringed in green. The player can
--- drag the card anywhere, and it opens there from then on.
+-- drag the card anywhere; the client remembers where, in every zone.
 --
 -- The zone owns the card: the pack asks for the selected player's card
 -- once per selection (or when the player clicks Refresh) and shows the
@@ -23,24 +23,7 @@ local S = {
   -- Friends by lower-case name; names compare case-blind, as in chat.
   friends = {},
   note = nil,
-  -- Where the player dropped the card ({x, y}), or nil for the default.
-  place = nil,
 }
-
--- The card's place, kept with `oss.save` so it lasts through reloads.
-local PLACE_X, PLACE_Y = 'card_x', 'card_y'
-
-local function load_place()
-  local x, y = oss.load(PLACE_X), oss.load(PLACE_Y)
-  S.place = (type(x) == 'number' and type(y) == 'number') and { x = x, y = y } or nil
-end
-
-local function save_place(x, y)
-  x, y = math.floor(x + 0.5), math.floor(y + 0.5)
-  S.place = { x = x, y = y }
-  oss.save(PLACE_X, x)
-  oss.save(PLACE_Y, y)
-end
 
 -- Friends are one saved string of names separated by new lines: 16 KiB
 -- holds about 780 names of 20 bytes.
@@ -82,7 +65,6 @@ end
 
 function on_load()
   load_friends()
-  load_place()
 end
 
 function on_arena_enter()
@@ -172,8 +154,6 @@ function on_ui_event(ev)
     click(ev.id or '')
   elseif ev.kind == 'close' and ev.id == 'card' then
     S.closed = true
-  elseif ev.kind == 'move' and ev.id == 'card' then
-    save_place(ev.x, ev.y)
   end
 end
 
