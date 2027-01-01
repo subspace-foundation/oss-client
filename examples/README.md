@@ -22,7 +22,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Arena Board](arena-board) | `foundation.arena-board` | 1.0.2 | `717d07faa7cb6b73b4d9c6baa6253ba2580365264778aa00048a41b843889f6b` |
 | [Fireworks](fireworks) | `foundation.fireworks` | 1.0.1 | `02ccd5c6875ff2594b47b8c07ba9e619eb1f3ddadf36ff2247a0412d26f827c1` |
 | [Soundtrack](soundtrack) | `foundation.soundtrack` | 1.0.1 | `4a208dbd23146d5dfa725d42f1ce843540392101eeee6e92ce16c7cad1fae9e6` |
-| [Round HUD](round-hud) | `foundation.round-hud` | 1.1.1 | `6fcd165e5a7c80f20b71463393c3948dbbf782d9c20f0e4077d6ba8e55d388f8` |
+| [Round HUD](round-hud) | `foundation.round-hud` | 1.1.2 | `f0a83a9d2dbe19bcceccb8b8deb9fe7fbae989c436ae1920800033e6f423800d` |
 | [Escort HUD](escort-hud) | `foundation.escort-hud` | 1.1.1 | `e24328d719d828efebd82dc34929241e323dcf31fffdb7096480cbaeb130e5d0` |
 | [CTF HUD](ctf-hud) | `foundation.ctf-hud` | 1.1.3 | `bb6c57cb3623b0e69667842e7f57671dca339d8eda3fe645ef225dfe8266ead9` |
 | [Hold Base HUD](hold-base-hud) | `foundation.hold-base-hud` | 1.1.2 | `9896b36b6c4161f11118cc570e6da060a0c228cae28e554e4c29c34a244d7df6` |
