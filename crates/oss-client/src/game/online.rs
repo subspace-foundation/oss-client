@@ -187,8 +187,9 @@ impl fmt::Debug for ServerOptions {
 /// first once the game is pumping. The server's map object toggles and
 /// changes are held the same way, so the first arena's objects get the
 /// server's state, and so are its pack cues, after the packs they play from
-/// (a music loop for an encounter already under way as the player enters). (A live swap of a level file needs no holding: the game
-/// screen starts by wearing the session's level files as they stand.)
+/// (a music loop for an encounter already under way as the player enters).
+/// (A live swap of a level file needs no holding: the game screen starts by
+/// wearing the session's level files as they stand.)
 #[derive(Debug, Default)]
 struct HeldForGame {
     started: bool,

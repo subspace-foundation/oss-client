@@ -451,7 +451,8 @@ pub(super) struct Packs {
     /// Packs with no script that the zone may cue ([`Packs::cue`]), by
     /// pack id, until they stop or the player leaves the arena.
     quiet: BTreeMap<String, cues::Quiet>,
-    /// Cue names a pack lacked, by pack id: each is logged once.
+    /// Cue names a pack lacked, by pack id: each is logged once, up to
+    /// [`cues::MAX_UNKNOWN`] a pack.
     cue_unknown: BTreeSet<(String, String)>,
     /// Pack ids the player muted, so a pack started later is muted from its
     /// first call (`on_load` included).
@@ -770,7 +771,7 @@ impl Packs {
         });
         // The manifest's requests are made as it joins, before its script.
         self.hud_only.remove(&pack.manifest.pack_id);
-        self.quiet.remove(&pack.manifest.pack_id);
+        let was_quiet = self.quiet.remove(&pack.manifest.pack_id).is_some();
         api.set_hud_requests(pack.manifest.hud.requests());
         api.join_hud(
             &self.board,
@@ -820,6 +821,12 @@ impl Packs {
             clock_dropped: false,
         };
         let mut out = Vec::new();
+        // It ran with no script before: what it played from its cues stops.
+        if was_quiet {
+            out.push(Request::StopAudio {
+                pack: pack.manifest.pack_id.clone(),
+            });
+        }
         // The chat gets one "Packs loaded" line for every pack (#405), so
         // this goes to the log.
         if running.script.is_running() {
@@ -832,7 +839,7 @@ impl Packs {
 
     /// Whether a pack with this id was started (running or not).
     pub fn has(&self, pack_id: &str) -> bool {
-        self.list.iter().any(|p| p.pack_id == pack_id)
+        self.list.iter().any(|p| p.pack_id == pack_id) || self.quiet.contains_key(pack_id)
     }
 
     /// Whether this pack's entry here runs on `pack_idx`: a `--pack` pack
@@ -842,6 +849,12 @@ impl Packs {
         self.list
             .iter()
             .any(|p| p.pack_id == pack_id && p.api.pack_idx() == pack_idx)
+            || self.quiet_on(pack_id) == Some(pack_idx)
+    }
+
+    /// The index a pack with no script runs on, if it is one started here.
+    pub fn quiet_on(&self, pack_id: &str) -> Option<u16> {
+        self.quiet.get(pack_id).map(|q| q.pack_idx)
     }
 
     /// Whether this pack's script is running.
@@ -1184,7 +1197,7 @@ impl Packs {
     pub fn set_muted(&mut self, pack_id: &str, muted: bool) {
         if muted {
             self.muted.insert(pack_id.to_string());
-            if self.list.iter().any(|p| p.pack_id == pack_id) {
+            if self.list.iter().any(|p| p.pack_id == pack_id) || self.quiet.contains_key(pack_id) {
                 self.silenced.push(pack_id.to_string());
             }
         } else {
@@ -1195,6 +1208,17 @@ impl Packs {
         for p in self.list.iter_mut().filter(|p| p.pack_id == pack_id) {
             p.muted = muted;
         }
+    }
+
+    /// The stops of packs muted since the last call: what they play stops.
+    /// [`Packs::tick`] sends them too; this is for when no script runs and
+    /// the tick is skipped, as a muted pack with no script still plays the
+    /// zone's cues.
+    pub fn take_silenced(&mut self) -> Vec<Request> {
+        std::mem::take(&mut self.silenced)
+            .into_iter()
+            .map(|pack| Request::StopAudio { pack })
+            .collect()
     }
 
     /// Started packs whose scripts have stopped by themselves, with why.
@@ -2306,6 +2330,7 @@ impl Packs {
         for id in std::mem::take(&mut self.quiet).into_keys() {
             out.push(Request::StopAudio { pack: id });
         }
+        self.cue_unknown.clear();
         self.list.clear();
         out
     }
@@ -3840,6 +3865,47 @@ mod tests {
             "{out:?}"
         );
         assert!(packs.cue(5, &loop_hum, true).is_empty(), "off: dropped");
+    }
+
+    /// #674 review: muting a pack with no script queues its stop, and one
+    /// that starts again with a script stops what its cues played; either
+    /// way it is still the pack on its index.
+    #[test]
+    fn a_pack_with_no_script_stops_on_a_mute_or_a_start_with_a_script() {
+        let mut packs = Packs::default();
+        packs.start(&sound_pack(), 5, reserved());
+        assert!(packs.has("test.sounds") && packs.has_on("test.sounds", 5));
+        packs.set_muted("test.sounds", true);
+        let out = packs.take_silenced();
+        assert!(
+            matches!(&out[..], [Request::StopAudio { pack }] if pack == "test.sounds"),
+            "{out:?}"
+        );
+        packs.set_muted("test.sounds", false);
+        // a missing name is kept until the packs unload
+        assert!(
+            packs
+                .cue(5, &cue(CueOp::Play, CueKind::Sound, "none"), true)
+                .is_empty()
+        );
+        assert_eq!(packs.cue_unknown.len(), 1);
+        packs.unload_all();
+        assert!(packs.cue_unknown.is_empty());
+        packs.start(&sound_pack(), 5, reserved());
+
+        let mut scripted = sound_pack();
+        scripted
+            .files
+            .insert("scripts/main.lua".into(), b"-- nothing".to_vec());
+        scripted.entry = Some("scripts/main.lua".into());
+        let out = packs.start(&scripted, 5, reserved());
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, Request::StopAudio { pack } if pack == "test.sounds")),
+            "{out:?}"
+        );
+        assert_eq!(packs.quiet_on("test.sounds"), None);
+        assert!(packs.has_on("test.sounds", 5));
     }
 
     /// A pack with no script keeps its own limits: 8 sound starts a second.

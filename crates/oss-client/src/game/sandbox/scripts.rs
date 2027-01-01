@@ -208,7 +208,13 @@ impl Sandbox {
         // zone answers on its own index). Only with no entry, or a personal
         // pack with its id on the control index, does this one start afresh,
         // as a `--pack` loaded at start-up replaces a personal copy.
-        if self.pack_host.has(&id) && !self.pack_host.has_on(&id, oss_proto::ext::CONTROL) {
+        if let Some(pack_idx) = self.pack_host.quiet_on(&id)
+            && pack_idx != oss_proto::ext::CONTROL
+        {
+            // One with no script starts again on its index, the zone's
+            // included, with a script now or still without.
+            self.start_pack(&pack, pack_idx);
+        } else if self.pack_host.has(&id) && !self.pack_host.has_on(&id, oss_proto::ext::CONTROL) {
             let out = if quiet {
                 self.pack_host.reload_quiet(&pack)
             } else {
@@ -399,6 +405,8 @@ impl Sandbox {
                     }
                 }
                 Request::StopAudio { pack } => {
+                    #[cfg(test)]
+                    self.test_audio_stops.push(pack.clone());
                     if let Some(a) = self.audio.as_mut() {
                         a.stop_pack(&pack);
                     }
@@ -848,6 +856,9 @@ impl Sandbox {
             .collect();
         self.pack_host.set_required(required);
         if !self.pack_host.any() {
+            // No tick, but a muted pack with no script still stops playing.
+            let out = self.pack_host.take_silenced();
+            self.pack_requests(out);
             return;
         }
         let me_index = self.world.ship_index(self.me_id);
@@ -2156,6 +2167,54 @@ function on_look(changed) say('look', changed) end";
         s.swap_in_pack(plain, true);
         assert!(s.pack_host.is_running("test.look"));
         assert!(!s.pack_list.rows[0].hud_style);
+    }
+
+    /// A pack of sounds alone, with no script, that the zone may cue.
+    fn sound_pack() -> oss_session::pack::Pack {
+        let mut pack = look_pack();
+        pack.manifest.pack_id = "test.sounds".into();
+        pack.files =
+            std::collections::BTreeMap::from([("sounds/hum.wav".to_string(), vec![1; 64])]);
+        pack.entry = None;
+        pack
+    }
+
+    /// #674 review: muting a pack with no script stops the loop a cue
+    /// started, though no script runs and the packs' tick is skipped.
+    #[test]
+    fn muting_a_pack_with_no_script_stops_its_cues_with_no_script_running() {
+        use oss_proto::ext::cues::{Cue, CueKind, CueOp};
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        s.start_pack(&sound_pack(), 5);
+        let hum = Cue {
+            version: 0,
+            op: CueOp::Loop,
+            kind: CueKind::Sound,
+            name: "hum".into(),
+        };
+        let out = s.pack_host.cue(5, &hum, true);
+        assert_eq!(out.len(), 1, "the loop starts: {out:?}");
+        s.pack_requests(out);
+        assert!(!s.pack_host.any(), "no script runs");
+        s.pack_host.set_muted("test.sounds", true);
+        s.tick_packs(0.016);
+        assert_eq!(s.test_audio_stops, ["test.sounds"]);
+        assert!(
+            s.pack_host.cue(5, &hum, true).is_empty(),
+            "muted: none start"
+        );
+    }
+
+    /// #674 review: a preview of a pack with no script that the zone
+    /// serves starts it again on the zone's index, not the `--pack` one.
+    #[test]
+    fn a_previewed_pack_with_no_script_keeps_the_zone_s_index() {
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        s.start_pack(&sound_pack(), 5);
+        s.packs.push(sound_pack());
+        s.swap_in_pack(sound_pack(), true);
+        assert_eq!(s.pack_host.quiet_on("test.sounds"), Some(5));
+        assert_eq!(s.test_audio_stops, ["test.sounds"], "its old audio stopped");
     }
 
     fn look_pack() -> oss_session::pack::Pack {

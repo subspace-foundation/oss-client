@@ -11,6 +11,10 @@ use oss_proto::ext::cues::{Cue, CueKind, CueOp};
 
 use super::{Request, Track, sound_key};
 
+/// The most missing cue names kept (and logged) for one pack: past them a
+/// zone's flood of names costs nothing more.
+pub(super) const MAX_UNKNOWN: usize = 64;
+
 /// A pack with no script that the zone may cue: what its cues play from,
 /// and its own sound and music limits (a pack with a script uses its
 /// sandbox's, counted with its calls).
@@ -96,7 +100,12 @@ pub(super) fn play(
         match find(p.files, &cue.name) {
             Some(f) => Some(f),
             None => {
-                if unknown.insert((pack.clone(), cue.name.clone())) {
+                let kept = unknown
+                    .range((pack.clone(), String::new())..)
+                    .take_while(|(p, _)| *p == pack)
+                    .take(MAX_UNKNOWN)
+                    .count();
+                if kept < MAX_UNKNOWN && unknown.insert((pack.clone(), cue.name.clone())) {
                     log::info!("[{pack}] cue: the pack has no sound {:?}", cue.name);
                 }
                 return None;
@@ -309,6 +318,38 @@ mod tests {
         }
         assert_eq!(starts, 0);
         assert_eq!(unknown.len(), 1, "one entry for the pack and name");
+    }
+
+    /// A flood of names a pack lacks keeps (and logs) at most
+    /// [`MAX_UNKNOWN`] of them for that pack; another pack's still count.
+    #[test]
+    fn missing_names_are_kept_up_to_a_cap_a_pack() {
+        let f = cue_files(&files(&["sounds/a.wav"]));
+        let mut unknown = BTreeSet::new();
+        let mut miss = |pack: &str, name: String| {
+            let (mut s, mut m) = (|| true, || true);
+            let p = Cued {
+                pack_id: pack,
+                generation: 0,
+                files: &f,
+                muted: false,
+                take_sound: &mut s,
+                take_music: &mut m,
+            };
+            play(
+                p,
+                &cue(CueOp::Play, CueKind::Sound, &name),
+                true,
+                &mut unknown,
+            );
+        };
+        for i in 0..MAX_UNKNOWN + 10 {
+            miss("p", format!("n{i}"));
+        }
+        miss("q", "n0".into());
+        let kept = |pack: &str| unknown.iter().filter(|(p, _)| p == pack).count();
+        assert_eq!(kept("p"), MAX_UNKNOWN);
+        assert_eq!(kept("q"), 1);
     }
 
     #[test]
