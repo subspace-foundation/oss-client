@@ -1,6 +1,7 @@
 pack_id = "foundation.round-hud"
-version = "1.1.1"
+version = "1.1.2"
 api_version = 2
+game_hud = "0.2.0"
 name = "Round HUD"
 description = "Timed rounds with a countdown, a round clock, team score bars and a winner banner, or the zone's own game mode from game-hud DATA: its phase, clock, objective, scores, banners and points. A game-mode HUD made by a pack (API 2)."
 authors = ["Open SubSpace contributors"]

@@ -395,3 +395,15 @@ fn payloads_it_does_not_use_change_nothing() {
     }
     assert!(r.played().is_empty());
 }
+
+/// The pack reads game-hud 0.2.0 (the types up to `0x05`), and says so with
+/// `game_hud`, so the client reads its `HUD_STATE` for the game clock
+/// (lua-client-api 0.24.0). A server sends the 0.3.0 types and `HUD_TIMER`
+/// only to a pack with 0.3.0 or 0.4.0 or later, so it sends this pack
+/// nothing new.
+#[test]
+fn the_manifest_declares_game_hud_0_2_0() {
+    let manifest = std::fs::read_to_string(example().join("manifest.toml")).unwrap();
+    assert!(manifest.contains("\ngame_hud = \"0.2.0\"\n"), "{manifest}");
+    assert!(manifest.contains("\napi_version = 2\n"), "{manifest}");
+}

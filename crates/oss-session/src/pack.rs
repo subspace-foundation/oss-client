@@ -92,6 +92,12 @@ pub struct Manifest {
     /// HUD style, which the player picks for the whole HUD and which runs
     /// the HUD part of the client API only. Always optional.
     pub hud_style: bool,
+    /// `game_hud = "major.minor.patch"` (spec page `game-hud`,
+    /// "Compatibility"): the version of the game-hud page a game HUD pack
+    /// reads, as `[major, minor, patch]`. A value of another form counts as
+    /// absent, so it is `None` then too and never makes the pack invalid
+    /// (see [`game_hud_version`]).
+    pub game_hud: Option<[u32; 3]>,
     /// `[files]`: pack path to lower-case hex SHA-256, if present.
     pub files: Option<BTreeMap<String, String>>,
     /// The `[[ship_sheet]]` tables as written. A bad one doesn't make the
@@ -291,6 +297,25 @@ fn chars(s: &str) -> usize {
     s.chars().count()
 }
 
+/// A manifest's `game_hud` value as `[major, minor, patch]`: a string of
+/// three whole numbers joined by dots (game-hud, "Compatibility"). Anything
+/// else, a string of another form or a value that isn't a string, counts as
+/// absent. A number past `u32::MAX` reads as `u32::MAX`, which compares the
+/// same way against the page's versions.
+pub fn game_hud_version(item: Option<&toml_edit::Item>) -> Option<[u32; 3]> {
+    let text = item?.as_str()?;
+    let mut parts = text.split('.');
+    let mut v = [0u32; 3];
+    for n in &mut v {
+        let part = parts.next()?;
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        *n = part.parse().unwrap_or(u32::MAX);
+    }
+    parts.next().is_none().then_some(v)
+}
+
 fn wrong_type(f: &str, t: &str) -> PackError {
     PackError::new("wrong_type", Some(f), format!("{f} must be {t}."))
 }
@@ -480,6 +505,7 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
             .as_bool()
             .ok_or_else(|| wrong_type("hud_style", "true or false"))?,
     };
+    let game_hud = game_hud_version(m.item("game_hud"));
     let files = match m.item("files") {
         None => None,
         Some(item) => {
@@ -549,6 +575,7 @@ pub fn validate_manifest(text: &str, api: u8, ext: u8) -> Result<Manifest, PackE
         conflicts,
         cosmetic,
         hud_style,
+        game_hud,
         files,
         ship_sheets: sheet_decls(doc.as_table()),
         lighting: crate::lighting::LightingDecl::from_manifest(doc.as_table()),
@@ -1768,6 +1795,42 @@ mod tests {
         std::fs::rename(&fifo, &named).unwrap();
         assert_eq!(load_local(&named).unwrap_err().code, "io");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `game_hud` (game-hud, "Compatibility"): three whole numbers, else
+    /// absent, and never a reason to refuse the pack.
+    #[test]
+    fn game_hud_is_three_whole_numbers_or_absent() {
+        let base = "pack_id = \"test.hud\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Hud\"\ndescription = \"A HUD.\"\n";
+        let read = |extra: &str| {
+            validate_manifest(&format!("{base}{extra}"), API_VERSION, 1)
+                .expect("the pack stays valid")
+                .game_hud
+        };
+        assert_eq!(read(""), None);
+        assert_eq!(read("game_hud = \"0.2.0\"\n"), Some([0, 2, 0]));
+        assert_eq!(read("game_hud = \"0.4.12\"\n"), Some([0, 4, 12]));
+        assert_eq!(read("game_hud = \"1.0.0\"\n"), Some([1, 0, 0]));
+        assert_eq!(read("game_hud = \"00.04.0\"\n"), Some([0, 4, 0]));
+        assert_eq!(
+            read("game_hud = \"0.99999999999.0\"\n"),
+            Some([0, u32::MAX, 0])
+        );
+        for bad in [
+            "\"0.4\"",
+            "\"0.4.0.1\"",
+            "\"0.4.\"",
+            "\"v0.4.0\"",
+            "\"0.-4.0\"",
+            "\"0.+4.0\"",
+            "\" 0.4.0\"",
+            "\"\"",
+            "4",
+            "true",
+            "[0, 4, 0]",
+        ] {
+            assert_eq!(read(&format!("game_hud = {bad}\n")), None, "{bad}");
+        }
     }
 
     #[test]
