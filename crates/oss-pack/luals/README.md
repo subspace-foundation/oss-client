@@ -27,8 +27,8 @@ a stub the spec does not back, or a spec change copied in without the stubs,
 fails the tests. To follow a new spec version, copy the pages again, run
 `cargo test -p oss-pack --test luals`, and change the stubs until it passes.
 For the client API it also checks what may be `nil`. The page says that in
-prose, so the test lists each optional field and each read whose first
-return can be `nil`, with the page's words for it, works out the rest from
+prose, so the test lists each optional field and each return (at any
+position) that can be `nil`, with the page's words for it, works out the rest from
 the shapes the page gives (input events, slot sizes, options), and requires
 the stub to match exactly: a `?` on the name or a type that admits `nil`. A
 page change that makes something nullable needs its line in the test as well
