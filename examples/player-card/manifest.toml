@@ -7,6 +7,6 @@ authors = ["Open SubSpace contributors"]
 license = "GPL-2.0-or-later"
 
 [files]
-"scripts/card.lua" = "3ba84fe0812e8ebd7f9bff06296fbfa87577079cffc7ccbf004383039b2dd176"
+"scripts/card.lua" = "2ecfdda47030b929d1d9d8968a029eddc718ede1079cbeb1da0e4fab94909283"
 "scripts/main.lua" = "c53ea9b303c2c29022256f74338b2816ab913ea335accc7b46150a4fecf1d1f5"
 "scripts/wire.lua" = "f5ba7f14e7f1feb1195cc5414283d10b21c29a56f230492158e7993af7e903ba"

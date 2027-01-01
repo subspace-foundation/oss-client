@@ -31,7 +31,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `fb8658ad1ef5c1a74c06852a9ec959df9d80179600860073bd6df56599ccec27` |
 | [HUD Panels](hud-panels) | `example.hud-panels` | 1.0.0 | `08b7f9fbfc500fd1534a81a08f65535909ec12e9da5186f5a012b03b48719b01` |
 | [Compact HUD](compact-hud) | `foundation.compact-hud` | 1.0.0 | `bf9eb9316c3a8be7fc5a2a2d95b12c110d189de4561f4e6f30a330db8804f59d` |
-| [Player Card](player-card) | `example.player-card` | 1.0.0 | `a7e8245583a133a9507cbba523c038d4da9f9db992e37c1a45a21641b41190d2` |
+| [Player Card](player-card) | `example.player-card` | 1.0.0 | `21b4506d984cb2309678a30ea714ccfe2905a98f6a5d2042045d59346c6b0cc7` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a

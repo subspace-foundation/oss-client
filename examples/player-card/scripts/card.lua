@@ -72,7 +72,8 @@ local function content(ui, S, name, own)
     for _, row in ipairs(a.stats) do line(stat_line(row)) end
     if own then
       line('This is your card.', 'green')
-      if a.hidden then line('Hidden from others: ?card on shows it.', 'red') end
+      -- The zone's hidden flag counts only with its own flag (the page).
+      if a.own and a.hidden then line('Hidden from others: ?card on shows it.', 'red') end
     end
   else
     line(NONE[a.reason], a.reason == 'rate' and 'red' or 'white')

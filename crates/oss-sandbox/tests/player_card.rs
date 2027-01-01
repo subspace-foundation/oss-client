@@ -536,8 +536,14 @@ fn hidden_not_here_own_and_stale_answers() {
     r.click("card_refresh");
     assert_eq!(r.sent(), vec![card_req(7, 1)]);
 
+    // A hidden flag without the own flag is ignored, as the page says.
+    r.ext(&card(7, 1, "Pilot", 0b10, &[], &[]));
+    assert!(!r.shows("?card on"));
+    r.click("card_refresh");
+    assert_eq!(r.sent(), vec![card_req(8, 1)]);
+
     // The player's own card, hidden: a way back.
-    r.ext(&card(7, 1, "Pilot", 0b11, &[], &[]));
+    r.ext(&card(8, 1, "Pilot", 0b11, &[], &[]));
     r.sees("This is your card.");
     r.sees("?card on");
     r.sees("No games played yet.");
