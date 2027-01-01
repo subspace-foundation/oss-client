@@ -25,7 +25,7 @@ local S = {
 }
 
 -- Friends are one saved string of names separated by new lines: 16 KiB
--- holds about 500 names of 20 bytes.
+-- holds about 780 names of 20 bytes.
 local KEY = 'friends'
 
 local function load_friends()
@@ -77,17 +77,33 @@ function on_ext(payload)
   S.answer = m
 end
 
--- The selected player's name: the card's, else the one the game shows.
+-- Whether a name can go in the chat line and the friends list: no control
+-- character (a new line would split the saved list).
+local function plain(name)
+  return type(name) == 'string' and name ~= '' and not name:find('[%c\127]')
+end
+
+-- The selected player's name: the one the game shows, which it shows while
+-- the ship is selected; else the card's, if it is plain.
 local function name_of(pid)
-  if S.answer and S.answer.msg == 'card' then return S.answer.name end
   for _, p in ipairs(oss.visible_players()) do
-    if p.pid == pid then return p.name end
+    if p.pid == pid and plain(p.name) then return p.name end
   end
+  if S.answer and S.answer.msg == 'card' and plain(S.answer.name) then return S.answer.name end
+end
+
+-- Whether the selected player is this player: the game says so before the
+-- zone answers, and the card says so too.
+local function own(pid)
+  local me = oss.me()
+  return (me and me.pid == pid) or (S.answer and S.answer.msg == 'card' and S.answer.own)
 end
 
 local function click(id)
   if id == 'card_refresh' then
     ask()
+  elseif own(S.pid) then
+    return
   elseif id == 'card_pm' then
     local name = name_of(S.pid)
     if name then oss.chat_input(':' .. name .. ':') end
@@ -127,7 +143,9 @@ function on_ui_event(ev)
 end
 
 function on_draw_hud(ui)
-  if S.pid and not S.closed then card.draw(ui, S) end
+  if S.pid and not S.closed then
+    card.draw(ui, S, name_of(S.pid), own(S.pid))
+  end
 end
 
 -- A green ring around each friend's ship the game draws. The ring follows

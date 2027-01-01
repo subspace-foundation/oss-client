@@ -31,7 +31,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `fb8658ad1ef5c1a74c06852a9ec959df9d80179600860073bd6df56599ccec27` |
 | [HUD Panels](hud-panels) | `example.hud-panels` | 1.0.0 | `08b7f9fbfc500fd1534a81a08f65535909ec12e9da5186f5a012b03b48719b01` |
 | [Compact HUD](compact-hud) | `foundation.compact-hud` | 1.0.0 | `bf9eb9316c3a8be7fc5a2a2d95b12c110d189de4561f4e6f30a330db8804f59d` |
-| [Player Card](player-card) | `example.player-card` | 1.0.0 | `9a70d69fee21ff11b930a0b8df2b76e5f6f31d6613af56306e869112194970eb` |
+| [Player Card](player-card) | `example.player-card` | 1.0.0 | `a7e8245583a133a9507cbba523c038d4da9f9db992e37c1a45a21641b41190d2` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -400,7 +400,7 @@ nothing is copied. They need a client that supports API 2.
     arena, and asking too often says to wait and Refresh. Your own card says it is yours,
     and, if you hid it, that `?card on` shows it again.
   - **PM** puts `:name:` in the chat line for you to finish and send. **Add friend** keeps
-    the name on this machine with `oss.save` (about 500 names fit); it is never sent. A
+    the name on this machine with `oss.save` (about 780 names fit); it is never sent. A
     friend's ship is ringed in green while the game draws it, and their card says
     "(friend)". Unfriend takes them off.
   - **Keys:** none. Everything is a click, and the card's close box closes it until you
@@ -408,8 +408,8 @@ nothing is copied. They need a client that supports API 2.
   - **Needs:** a zone running a player card module that speaks the page. It draws no
     images and plays no sounds. `oss-pack new player-card <folder>` starts a pack from it.
 
-All twenty-five are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
-Name Effects, Escort HUD, Orbital Exchange, Matchmaking and NPC HUD need nothing from a zone but to be offered (Zone Commands shows an empty list without command
+All twenty-six are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
+Name Effects, Escort HUD, Orbital Exchange, Matchmaking, NPC HUD and Player Card need nothing from a zone but to be offered (Zone Commands shows an empty list without command
 discovery). `scripts/playtest.sh` offers those but Hill to its local zone as optional
 packs, so the Packs menu (Esc, then P) can turn each one off. Hill needs a zone running
 oss-server's `hill` module with an arena that sets `[Hill] Radius` (its

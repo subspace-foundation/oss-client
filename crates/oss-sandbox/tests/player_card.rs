@@ -274,6 +274,11 @@ impl Run {
                 ship(1, "Pilot", 512.0),
                 ship(7, "Vega", 300.0),
                 ship(8, "Rook", 700.0),
+                // A ship the game shows without a name.
+                Player {
+                    name: None,
+                    ..ship(10, "", 800.0)
+                },
                 {
                     let mut p = ship(9, "Orion", 0.0);
                     p.on_screen = Some(false);
@@ -495,33 +500,55 @@ fn hidden_not_here_own_and_stale_answers() {
     r.sees("This pilot keeps their card hidden.");
     assert!(r.has_button("card_pm") && r.has_button("card_friend"));
 
-    // A new selection asks again; the answer to the old one is dropped.
+    // A new selection asks again, and only the answer to the latest request
+    // for the selected player is shown: not an earlier request's for the
+    // same player, nor one for another player with the latest request's id.
     r.select(Some(9));
-    assert_eq!(r.sent(), vec![card_req(2, 9)]);
+    r.select(Some(7));
+    assert_eq!(r.sent(), vec![card_req(2, 9), card_req(3, 7)]);
     r.ext(&card(1, 7, "Vega", 0, &[], &[]));
     r.sees("Asking the zone");
-    // Orion is only on the radar: the card sits at the right of the screen.
-    r.ext(&card_none(2, 9, 0));
-    r.sees("Not in this arena.");
-    let [x, _, w, _] = r.window.unwrap();
-    assert!(x + w >= 1024.0 - 12.0, "{x} {w}");
+    r.ext(&card(3, 9, "Orion", 0, &[], &[]));
+    r.sees("Asking the zone");
 
     // Too many requests: Refresh asks again.
-    r.select(Some(7));
-    r.sent();
     r.ext(&card_none(3, 7, 2));
     r.sees("Asked too often");
     r.click("card_refresh");
     assert_eq!(r.sent(), vec![card_req(4, 7)]);
 
-    // The player's own card, hidden: no PM or Add friend, and a way back.
+    // Orion is only on the radar: the card sits at the right of the screen.
+    r.select(Some(9));
+    assert_eq!(r.sent(), vec![card_req(5, 9)]);
+    r.ext(&card_none(5, 9, 0));
+    r.sees("Not in this arena.");
+    let [x, _, w, _] = r.window.unwrap();
+    assert!(x + w >= 1024.0 - 12.0, "{x} {w}");
+
+    // The player's own ship: no PM or Add friend, from before the zone
+    // answers, and when it answers without a card.
     r.select(Some(1));
-    r.sent();
-    r.ext(&card(5, 1, "Pilot", 0b11, &[], &[]));
+    assert_eq!(r.sent(), vec![card_req(6, 1)]);
+    r.sees("Asking the zone");
+    assert!(!r.has_button("card_pm") && !r.has_button("card_friend"));
+    r.ext(&card_none(6, 1, 2));
+    assert!(!r.has_button("card_pm") && !r.has_button("card_friend"));
+    r.click("card_refresh");
+    assert_eq!(r.sent(), vec![card_req(7, 1)]);
+
+    // The player's own card, hidden: a way back.
+    r.ext(&card(7, 1, "Pilot", 0b11, &[], &[]));
     r.sees("This is your card.");
     r.sees("?card on");
     r.sees("No games played yet.");
     assert!(!r.has_button("card_pm") && !r.has_button("card_friend"));
+    // Nor does a click that reaches the pack anyway add the player as a
+    // friend of their own, or start a message to themselves.
+    for id in ["card_pm", "card_friend"] {
+        let o = r.script.ui_event(&UiEvent::Click { id: id.into() }, r.now);
+        r.take(&o);
+    }
+    assert!(r.chat.is_empty() && r.saved_friends().is_none());
 
     // Closing the card keeps it closed until the selection changes.
     let o = r.script.widget("card", &Action::Close, r.now);
@@ -562,4 +589,75 @@ fn what_the_zone_sends_cannot_stop_the_pack() {
     }
     r.ext(&card(1, 7, "Vega", 0, &["<b>%s</b>"], &[]));
     r.sees("<b>%s</b>");
+
+    // A name with control characters in the card is shown, but PM and Add
+    // friend use the name the game shows: the chat line takes no control
+    // character, and a new line would split the saved friends list.
+    r.select(Some(8));
+    r.sent();
+    r.ext(&card(2, 8, "Ro\nok\t", 0, &[], &[]));
+    r.click("card_pm");
+    assert_eq!(r.chat, vec![":Rook:".to_string()]);
+    r.click("card_friend");
+    assert_eq!(r.saved_friends().as_deref(), Some("Rook"));
+
+    // With no name from the game, the card's is used only if it is plain.
+    r.select(Some(10));
+    r.sent();
+    r.ext(&card(3, 10, "Ne\nw", 0, &[], &[]));
+    assert!(!r.has_button("card_pm"), "no name to message");
+    r.select(Some(8));
+    r.select(Some(10));
+    r.sent();
+    r.ext(&card(5, 10, "Nova", 0, &[], &[]));
+    r.click("card_pm");
+    assert_eq!(r.chat.last().map(String::as_str), Some(":Nova:"));
+}
+
+/// A full set of titles wraps over lines inside the card, rather than
+/// running past it.
+#[test]
+fn many_titles_wrap_inside_the_card() {
+    let mut r = Run::new();
+    r.select(Some(7));
+    r.sent();
+    let title = "Twenty-four byte title!!";
+    assert_eq!(title.len(), 24);
+    r.ext(&card(1, 7, "Vega", 0, &[title; 8], &[]));
+    let lines: Vec<&String> = r.texts.iter().filter(|t| t.contains(title)).collect();
+    assert!(lines.len() > 1, "{lines:?}");
+    assert_eq!(
+        lines
+            .iter()
+            .map(|l| l.matches(title).count())
+            .sum::<usize>(),
+        8
+    );
+    let [x, _, w, _] = r.window.unwrap();
+    assert!(x >= 0.0 && x + w <= 1024.0, "{x} {w}");
+}
+
+/// The encoder refuses a rank of 0 as a number, as it refuses a rating of
+/// 0xFFFF: the decoded shape gives both as no value.
+#[test]
+fn the_encoder_refuses_the_none_values_as_numbers() {
+    let mut w = wire();
+    for (rating, rank) in [(Some(0xFFFF), None), (None, Some(0))] {
+        let mut row = serde_json::json!({
+            "game_type": "2v2", "wins": 1, "losses": 1, "matches": 2,
+        });
+        if let Some(n) = rating {
+            row["rating"] = n.into();
+        }
+        if let Some(n) = rank {
+            row["rank"] = n.into();
+        }
+        let m = serde_json::json!({
+            "msg": "card", "req": 1, "pid": 2, "name": "Vega",
+            "own": false, "hidden": false, "titles": [], "stats": [row],
+        });
+        let got = w.call("encode", &[value(&m)], 0).result.unwrap();
+        assert_eq!(got.first(), Some(&Value::Nil), "{m}");
+        assert_eq!(got.get(1).and_then(Value::as_str), Some("malformed"));
+    }
 }

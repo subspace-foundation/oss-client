@@ -28,6 +28,22 @@ local function stat_line(row)
   return row.game_type .. ': ' .. table.concat(parts, ', ')
 end
 
+-- `words` joined with ", " into lines no wider than `max`, for the titles.
+local function wrap(ui, words, max)
+  local out, cur = {}, nil
+  for _, w in ipairs(words) do
+    local try = cur and (cur .. ', ' .. w) or w
+    if cur and ui.text_width(try) > max then
+      out[#out + 1] = cur .. ','
+      cur = w
+    else
+      cur = try
+    end
+  end
+  out[#out + 1] = cur
+  return out
+end
+
 -- The selected player as the game shows them, or nil.
 local function shown(pid)
   for _, p in ipairs(oss.visible_players()) do
@@ -37,17 +53,21 @@ end
 
 -- The card's title, lines and buttons, built before drawing so the window
 -- can be sized to them.
-local function content(S, player)
+-- `name` is the one PM and Add friend use (nil when it can't be used) and
+-- `own` whether the card is the player's own.
+local function content(ui, S, name, own)
   local a = S.answer
   local lines, buttons = {}, {}
   local function line(text, color) lines[#lines + 1] = { text = text, color = color or 'white' } end
-  local name = player and player.name
-  local own = false
+  local title = name
+  local room = ui.width - 8 - 2 * PAD
   if not a then
     line('Asking the zone...')
   elseif a.msg == 'card' then
-    name, own = a.name, a.own
-    if #a.titles > 0 then line(table.concat(a.titles, ', '), 'yellow') end
+    title = a.name
+    if #a.titles > 0 then
+      for _, l in ipairs(wrap(ui, a.titles, room)) do line(l, 'yellow') end
+    end
     if #a.stats == 0 then line('No games played yet.') end
     for _, row in ipairs(a.stats) do line(stat_line(row)) end
     if own then
@@ -64,14 +84,14 @@ local function content(S, player)
     buttons[#buttons + 1] = { friend and 'Unfriend' or 'Add friend', 'card_friend' }
   end
   buttons[#buttons + 1] = { 'Refresh', 'card_refresh' }
-  local title = name or 'Player'
+  title = title or 'Player'
   if name and S.friends[name:lower()] and not own then title = title .. ' (friend)' end
   return title, lines, buttons
 end
 
-function card.draw(ui, S)
+function card.draw(ui, S, name, own)
   local player = shown(S.pid)
-  local title, lines, buttons = content(S, player)
+  local title, lines, buttons = content(ui, S, name, own)
 
   local w = math.max(MIN_W, ui.text_width(title) + 48)
   for _, l in ipairs(lines) do w = math.max(w, ui.text_width(l.text) + 2 * PAD) end

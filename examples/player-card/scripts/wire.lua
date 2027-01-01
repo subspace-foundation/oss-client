@@ -175,7 +175,9 @@ local function write(m)
       seen[row.game_type] = true
       out[#out + 1] = row.rating == nil and le16(NONE) or u16(row.rating, NONE - 1)
       out[#out + 1] = u16(row.wins) .. u16(row.losses) .. u16(row.matches)
-      -- Rank 0 is "unranked", which the decoded shape gives as no rank.
+      -- Rank 0 is "unranked", which the decoded shape gives as no rank,
+      -- as it gives 0xFFFF as no rating: neither is a number there.
+      check(row.rank ~= 0)
       out[#out + 1] = row.rank == nil and le16(0) or u16(row.rank)
     end
   end
