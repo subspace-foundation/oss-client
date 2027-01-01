@@ -200,6 +200,17 @@ the settings window, decide which you see:
 A zone can also hand out ready-made banners from a banner pack. While "Show cosmetics" is off,
 those show as the wearer's still banner.
 
+### Staff markers
+
+A zone that names its staff (it grants `staff_levels`, spec page `extension-packet`) has them
+tagged M, S or Z beside their names in the player list, as the zone sends them. One switch in
+the `[display]` section, "Staff markers" under Accessibility in the settings window, decides
+whether you see the tags:
+
+| Key | Default | Off |
+|---|---|---|
+| `staff_markers` | on | No staff tags in the player list |
+
 ### Lighting
 
 In a zone whose pack adds lighting, the `[lighting]` section caps it: `light`, `bloom` and

@@ -2509,6 +2509,7 @@ dependencies = [
  "oss-proto",
  "oss-sandbox",
  "oss-sim",
+ "serde",
  "serde_json",
  "sha2",
  "toml_edit",
