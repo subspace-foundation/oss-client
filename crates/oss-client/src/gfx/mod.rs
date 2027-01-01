@@ -466,7 +466,7 @@ fn first_size(inner: (u32, u32), canvas: Option<(f64, f64)>, max: u32) -> (u32, 
     let ok = |v: f64| v.is_finite() && v >= 1.0;
     match canvas {
         Some((w, h)) if ok(w) && ok(h) => fit_texture(w, h, max),
-        _ => inner,
+        _ => within_texture(inner, max),
     }
 }
 
@@ -1673,6 +1673,11 @@ mod tests {
             (1280, 800)
         );
         assert_eq!(first_size((0, 0), None, 8192), (0, 0));
+        assert_eq!(
+            first_size((0, 20000), None, 8192),
+            (0, 8192),
+            "held to the limit"
+        );
         assert_eq!(
             first_size((0, 0), Some((0.0, 1016.0)), 8192),
             (0, 0),
