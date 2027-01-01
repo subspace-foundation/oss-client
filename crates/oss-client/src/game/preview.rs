@@ -1,8 +1,9 @@
 //! Offline pack preview for a web page: the browser build's `start_preview`,
-//! `reload_pack`, `reload_pack_quiet`, `fire` and `set_look` (see
-//! `web/README.md`). The page hands over a pack's zip, preview events and
-//! look values to try. They wait here until the sandbox's next frame takes
-//! them, and once a second the sandbox reports what its packs cost.
+//! `reload_pack`, `reload_pack_quiet`, `fire`, `set_look` and `try_skin` (see
+//! `web/README.md`). The page hands over a pack's zip, preview events, and
+//! look values and skins to try. They wait here until the sandbox's next
+//! frame takes them, and once a second the sandbox reports what its packs
+//! cost.
 //!
 //! Nothing here is the browser's. The queue and the event names are plain Rust,
 //! so they are tested natively.
@@ -29,6 +30,48 @@ pub enum Command {
     /// Look values to try (`set_look`), as [`parse_look`] reads them: they
     /// replace the last ones tried.
     Look(LookValues),
+    /// Skins to try (`try_skin`), as [`parse_skins`] reads them: they
+    /// replace the last ones tried.
+    Skins(TriedSkins),
+    /// `start_preview`'s `"pair"` scene: a second ship, parked in view.
+    Pair,
+}
+
+/// A preview's scene, as `start_preview` names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scene {
+    /// `"solo"` (or `""`): the built-in map, the player's ship alone.
+    Solo,
+    /// `"pair"`: the built-in map, and a second ship parked in view of the
+    /// player's, on its own freq, turning slowly.
+    Pair,
+}
+
+/// Reads `start_preview`'s `scene`.
+pub fn parse_scene(scene: &str) -> Result<Scene, String> {
+    match scene.trim() {
+        "" | "solo" => Ok(Scene::Solo),
+        "pair" => Ok(Scene::Pair),
+        other => Err(format!(
+            "no preview scene '{other}': use \"solo\" or \"pair\""
+        )),
+    }
+}
+
+/// One skin to try: the ship (0-7) that wears it and the `id` of one of
+/// the previewed pack's `[[ship_sheet]]` tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TriedSkin {
+    pub ship: u8,
+    pub sheet: u16,
+}
+
+/// The skins `try_skin` puts on: the player's ship's, and the second
+/// ship's (the `"pair"` scene's). `None` wears none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TriedSkins {
+    pub me: Option<TriedSkin>,
+    pub other: Option<TriedSkin>,
 }
 
 /// Setting keys to values in an arena's `look.` text form, as `set_look`
@@ -57,6 +100,8 @@ pub enum Fired {
 /// ships start at 0, so these sit well clear of them.
 pub const RIVAL_PID: i64 = 1000;
 pub const BYSTANDER_PID: i64 = 1001;
+/// The `"pair"` scene's second ship's pid, clear of both.
+pub const PAIR_PID: i64 = 1002;
 
 static QUEUE: Mutex<Vec<Command>> = Mutex::new(Vec::new());
 
@@ -191,11 +236,7 @@ pub struct Stat {
 /// lone surrogate escape (`"\ud800"`), which is no text at all. Anything but
 /// an object, or text that is not JSON, is an error.
 pub fn parse_look(json: &str) -> Result<LookValues, String> {
-    let mut r = JsonReader {
-        s: json.as_bytes(),
-        at: 0,
-        lone: false,
-    };
+    let mut r = JsonReader::new(json, "set_look");
     let fields = match r.value(0)? {
         Json::Object(fields) => fields,
         _ => return Err("set_look takes a JSON object of setting keys to values".into()),
@@ -218,6 +259,66 @@ pub fn parse_look(json: &str) -> Result<LookValues, String> {
         out.insert(key, text);
     }
     Ok(out)
+}
+
+/// Reads `try_skin(json)`: `{"me": {"ship": 0-7, "sheet": <id>}, "other":
+/// {...}}`, either part left out (or `null`) for no skin, so `{}` takes
+/// every skin off. `ship` and `sheet` are whole numbers. Text that is not
+/// JSON, anything but an object, a part that is not an object, another
+/// part's name, or a part without a good `ship` and `sheet`, is an error.
+pub fn parse_skins(json: &str) -> Result<TriedSkins, String> {
+    let mut r = JsonReader::new(json, "try_skin");
+    let fields = match r.value(0)? {
+        Json::Object(fields) => fields,
+        _ => {
+            return Err(
+                "try_skin takes a JSON object: {\"me\": {\"ship\": 0, \"sheet\": 1}}".into(),
+            );
+        }
+    };
+    r.space();
+    if r.at != r.s.len() {
+        return Err(format!("try_skin: unexpected text at byte {}", r.at));
+    }
+    let mut out = TriedSkins::default();
+    for (part, value) in fields {
+        let slot = match part.as_str() {
+            "me" => &mut out.me,
+            "other" => &mut out.other,
+            _ => {
+                return Err(format!(
+                    "try_skin: no part {part:?}: use \"me\" or \"other\""
+                ));
+            }
+        };
+        *slot = match value {
+            Json::Null => None,
+            Json::Object(fields) => Some(tried_skin(&part, &fields)?),
+            _ => return Err(format!("try_skin: \"{part}\" is not an object")),
+        };
+    }
+    Ok(out)
+}
+
+/// One part of `try_skin`'s JSON: its `ship` and `sheet`.
+fn tried_skin(part: &str, fields: &[(String, Json)]) -> Result<TriedSkin, String> {
+    let number = |key: &str, max: u16| {
+        let text = fields
+            .iter()
+            .rev()
+            .find(|(k, _)| k == key)
+            .and_then(|(_, v)| match v {
+                Json::Text(t) => Some(t.as_str()),
+                _ => None,
+            });
+        text.and_then(|t| t.parse::<u16>().ok())
+            .filter(|&n| n <= max)
+            .ok_or_else(|| format!("try_skin: \"{part}\" needs a \"{key}\" from 0 to {max}"))
+    };
+    Ok(TriedSkin {
+        ship: number("ship", 7)? as u8,
+        sheet: number("sheet", u16::MAX)?,
+    })
 }
 
 /// The keys of `values` that `look` drops: not one of its settings, or not
@@ -254,13 +355,14 @@ pub fn next_revision() -> u32 {
     LOOK_REVISION.fetch_add(1, Ordering::Relaxed) + 1
 }
 
-/// One JSON value, as [`parse_look`] reads it; nested 32 deep at most.
+/// One JSON value, as [`parse_look`] and [`parse_skins`] read it; nested
+/// 32 deep at most.
 enum Json {
     Null,
     Bool(bool),
     /// A string, or a number as written.
     Text(String),
-    /// A list, or an object that isn't the top one.
+    /// A list.
     Other,
     Object(Vec<(String, Json)>),
 }
@@ -270,9 +372,20 @@ struct JsonReader<'a> {
     at: usize,
     /// The last string read had a lone surrogate escape, read as U+FFFD.
     lone: bool,
+    /// The export reading it, for its errors.
+    name: &'static str,
 }
 
-impl JsonReader<'_> {
+impl<'a> JsonReader<'a> {
+    fn new(json: &'a str, name: &'static str) -> Self {
+        Self {
+            s: json.as_bytes(),
+            at: 0,
+            lone: false,
+            name,
+        }
+    }
+
     fn space(&mut self) {
         while self.s.get(self.at).is_some_and(|c| c.is_ascii_whitespace()) {
             self.at += 1;
@@ -280,7 +393,7 @@ impl JsonReader<'_> {
     }
 
     fn bad(&self) -> String {
-        format!("set_look: not JSON at byte {}", self.at)
+        format!("{}: not JSON at byte {}", self.name, self.at)
     }
 
     fn eat(&mut self, c: u8) -> Result<(), String> {
@@ -304,7 +417,7 @@ impl JsonReader<'_> {
 
     fn value(&mut self, depth: usize) -> Result<Json, String> {
         if depth > 32 {
-            return Err("set_look: nested too deeply".into());
+            return Err(format!("{}: nested too deeply", self.name));
         }
         self.space();
         match self.s.get(self.at) {
@@ -331,11 +444,7 @@ impl JsonReader<'_> {
                         }
                     }
                 }
-                Ok(if depth == 0 {
-                    Json::Object(fields)
-                } else {
-                    Json::Other
-                })
+                Ok(Json::Object(fields))
             }
             Some(b'[') => {
                 self.at += 1;
@@ -627,7 +736,7 @@ mod tests {
     fn look_values_are_read_from_a_json_object() {
         let got = parse_look(
             r##" { "team_colors": "#000000;#111111", "size": 1.5, "arrows": false,
-                 "list": [1, {"a": "b"}], "gone": null, "esc": "a\"\\\u00e9\ud83d\ude00\n" } "##,
+                 "list": [1, {"a": "b"}], "obj": {"a": "b"}, "gone": null, "esc": "a\"\\\u00e9\ud83d\ude00\n" } "##,
         )
         .unwrap();
         let want: LookValues = [
@@ -635,6 +744,7 @@ mod tests {
             ("size", Some("1.5")),
             ("arrows", Some("0")),
             ("list", None),
+            ("obj", None),
             ("esc", Some("a\"\\\u{e9}\u{1f600}\n")),
         ]
         .into_iter()
@@ -682,6 +792,87 @@ mod tests {
         let deep = format!("{{\"a\":{}1{}}}", "[".repeat(40), "]".repeat(40));
         assert!(parse_look(&deep).unwrap_err().contains("deeply"));
         assert!(parse_look("[]").unwrap_err().contains("JSON object"));
+    }
+
+    /// website#606: `try_skin`'s JSON, a part for each ship.
+    #[test]
+    fn tried_skins_are_read_by_part() {
+        let skin = |ship, sheet| Some(TriedSkin { ship, sheet });
+        assert_eq!(
+            parse_skins(r#"{"me": {"ship": 2, "sheet": 7}, "other": {"sheet": 65535, "ship": 7}}"#),
+            Ok(TriedSkins {
+                me: skin(2, 7),
+                other: skin(7, 65535),
+            })
+        );
+        assert_eq!(
+            parse_skins(r#" {"other": {"ship": 0, "sheet": 1}} "#),
+            Ok(TriedSkins {
+                me: None,
+                other: skin(0, 1),
+            })
+        );
+        // Left out, or null: no skin; `{}` takes them all off.
+        assert_eq!(parse_skins("{}"), Ok(TriedSkins::default()));
+        assert_eq!(
+            parse_skins(r#"{"me": null, "other": null}"#),
+            Ok(TriedSkins::default())
+        );
+    }
+
+    #[test]
+    fn a_bad_try_skin_is_an_error() {
+        for (json, error) in [
+            ("", "try_skin: not JSON at byte 0"),
+            ("{\"me\": ", "try_skin: not JSON at byte 7"),
+            ("[]", "try_skin takes a JSON object"),
+            ("{} {}", "try_skin: unexpected text at byte 3"),
+            (r#"{"me": 3}"#, r#"try_skin: "me" is not an object"#),
+            (r#"{"me": [1, 2]}"#, r#"try_skin: "me" is not an object"#),
+            (r#"{"you": {}}"#, r#"try_skin: no part "you""#),
+            (
+                r#"{"me": {}}"#,
+                r#"try_skin: "me" needs a "ship" from 0 to 7"#,
+            ),
+            (
+                r#"{"me": {"ship": 8, "sheet": 1}}"#,
+                r#"try_skin: "me" needs a "ship" from 0 to 7"#,
+            ),
+            (
+                r#"{"other": {"ship": -1, "sheet": 1}}"#,
+                r#"try_skin: "other" needs a "ship" from 0 to 7"#,
+            ),
+            (
+                r#"{"me": {"ship": 1}}"#,
+                r#"try_skin: "me" needs a "sheet" from 0 to 65535"#,
+            ),
+            (
+                r#"{"me": {"ship": 1, "sheet": 1.5}}"#,
+                r#"try_skin: "me" needs a "sheet" from 0 to 65535"#,
+            ),
+            (
+                r#"{"me": {"ship": 1, "sheet": 65536}}"#,
+                r#"try_skin: "me" needs a "sheet" from 0 to 65535"#,
+            ),
+            (
+                r#"{"me": {"ship": 1, "sheet": true}}"#,
+                r#"try_skin: "me" needs a "sheet" from 0 to 65535"#,
+            ),
+        ] {
+            let got = parse_skins(json).expect_err(json);
+            assert!(got.starts_with(error), "{json}: {got}");
+        }
+    }
+
+    #[test]
+    fn scenes_are_read_by_name() {
+        assert_eq!(parse_scene(""), Ok(Scene::Solo));
+        assert_eq!(parse_scene(" solo "), Ok(Scene::Solo));
+        assert_eq!(parse_scene("pair"), Ok(Scene::Pair));
+        assert_eq!(
+            parse_scene("crowd"),
+            Err("no preview scene 'crowd': use \"solo\" or \"pair\"".into())
+        );
     }
 
     #[test]

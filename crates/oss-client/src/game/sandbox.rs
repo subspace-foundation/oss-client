@@ -166,10 +166,11 @@ pub struct Sandbox {
     pack_sheets: std::collections::HashMap<(u16, u16), art::PackSheet>,
     /// Set when `pack_sheets` changed and the atlas needs rebuilding.
     pack_sheets_changed: bool,
-    /// Tests only: `SHIP_VISUAL`s by player id, standing in for a zone's, so
-    /// the drawing decisions can be tested without a connection.
-    #[cfg(test)]
-    test_visuals: std::collections::HashMap<u16, oss_proto::ext::ShipVisual>,
+    /// `SHIP_VISUAL`s by player id that come before the zone's: the skins a
+    /// browser preview's page tries (`try_skin`), and in tests a zone's
+    /// stand-in, so the drawing decisions can be tested without a
+    /// connection. Empty otherwise.
+    tried_visuals: std::collections::HashMap<u16, oss_proto::ext::ShipVisual>,
     /// Tests only: every pack whose script was started, in order, so a test
     /// can tell a script that never ran from one started and stopped again.
     #[cfg(test)]
@@ -200,6 +201,12 @@ pub struct Sandbox {
     /// The browser preview (`start_preview`): when its stats were last
     /// reported. `None` outside a preview.
     preview: Option<web_time::Instant>,
+    /// The browser preview's pack whose ship sheets skins are tried from:
+    /// the first pack its page handed over. `None` until then.
+    preview_sheets_of: Option<String>,
+    /// The browser preview's `"pair"` scene: its second ship is kept in
+    /// view, turning. Off outside a preview.
+    preview_pair: bool,
     /// The Packs menu: every pack, its state, and the player's choices.
     pack_list: PackList,
     /// The player's personal packs read from the folder, by entry name.
@@ -732,8 +739,7 @@ impl Sandbox {
             packs: Vec::new(),
             pack_sheets: std::collections::HashMap::new(),
             pack_sheets_changed: false,
-            #[cfg(test)]
-            test_visuals: std::collections::HashMap::new(),
+            tried_visuals: std::collections::HashMap::new(),
             #[cfg(test)]
             test_starts: Vec::new(),
             #[cfg(test)]
@@ -755,6 +761,8 @@ impl Sandbox {
             packs_late: BTreeSet::new(),
             pack_watch: None,
             preview: None,
+            preview_sheets_of: None,
+            preview_pair: false,
             flags: Flags::new(flag_tiles),
             flag_deadline: None,
             dropped_for_silence: false,
@@ -961,8 +969,7 @@ impl Sandbox {
 
     /// The `SHIP_VISUAL` that applies to player `id` now, if any.
     fn ship_visual(&self, id: u16) -> Option<oss_proto::ext::ShipVisual> {
-        #[cfg(test)]
-        if let Some(v) = self.test_visuals.get(&id) {
+        if let Some(v) = self.tried_visuals.get(&id) {
             return Some(*v);
         }
         self.net.as_ref()?.session.ship_visual(id as i16)
@@ -5796,7 +5803,7 @@ mod tests {
         .expect("the atlas with the sheets");
         s.art = art;
         let wear = |s: &mut super::Sandbox, sprite_id: u16, radius_px: u16| {
-            s.test_visuals.insert(
+            s.tried_visuals.insert(
                 0,
                 ShipVisual {
                     pid: 0,
