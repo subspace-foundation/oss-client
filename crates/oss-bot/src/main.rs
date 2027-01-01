@@ -673,6 +673,16 @@ impl Bot {
         ));
     }
 
+    /// The `COMPRESSED` frames this bot received and sent (spec page
+    /// `compression`), for logs and end-to-end checks.
+    fn log_compression(&self) {
+        let c = self.session.compression();
+        self.log(format_args!(
+            "compressed: {} frame(s) in, {} B on the wire for {} B; {} out, {} B for {} B; {} dropped",
+            c.frames_in, c.wire_in, c.raw_in, c.frames_out, c.wire_out, c.raw_out, c.dropped
+        ));
+    }
+
     fn handle_events(&mut self, opts: &Options, cache: &MapCache) {
         while let Some(ev) = self.session.poll_event() {
             match ev {
@@ -790,6 +800,11 @@ impl Bot {
                     match grant.caps.max_datagram {
                         Some(n) => self.log(format_args!("max_datagram {n} granted")),
                         None => self.log("max_datagram not granted"),
+                    }
+                    if grant.caps.compress.is_empty() {
+                        self.log("compress not granted");
+                    } else {
+                        self.log("compress (zstd) granted");
                     }
                     self.log_limits();
                 }
@@ -967,7 +982,8 @@ impl Bot {
                     }
                 }
                 SessionEvent::Closed(reason) => {
-                    log::warn!("[{}] disconnected: {reason:?}", self.label)
+                    log::warn!("[{}] disconnected: {reason:?}", self.label);
+                    self.log_compression();
                 }
                 // The session has already hung up. A bot is pointed at one zone
                 // on purpose, so it says where it was sent rather than going.
@@ -1691,6 +1707,7 @@ fn main() {
         }
         if opts.duration.is_some_and(|d| start.elapsed() >= d) {
             for bot in &mut bots {
+                bot.log_compression();
                 bot.session.disconnect();
                 let _ = bot.driver.send_pending(&mut bot.session);
             }
