@@ -407,6 +407,37 @@ fn the_energy_bar_drawn_own_keeps_its_energy_below_ref() {
     assert_eq!(energy_half_width(&r), 0);
 }
 
+/// `size.scale` through `oss.hud_take` (lua-client-api 0.21.0): the status
+/// slot at scale 2 is its classic rect doubled, its top right where it was;
+/// asked for 9 it gets the largest that fits, 4; and the energy bar, which
+/// has its own size field, ignores it.
+#[test]
+fn hud_take_scales_a_slot_by_its_size_scale() {
+    let b = board();
+    let mut p = pack(
+        &b,
+        "test.scale",
+        1,
+        Rank::Pack,
+        "function take_at(n) return say(oss.hud_take('status', { draw = 'own', size = { scale = n } })) end\n\
+         function bar() return say(oss.hud_take('energy_bar', { size = { scale = 3 } })) end",
+    );
+    let status = |b: &Board| resolve(&classic(), &b.state()).slots[Slot::Status as usize].clone();
+    assert_eq!(text(&mut p, "take_at", &[Value::Number(2.0)]), "true");
+    let s = status(&b);
+    assert_eq!((s.rect, s.scale), (Rect::new(404, 60, 232, 80), 2));
+    assert_eq!(
+        draw_seen(&mut p, &["status"]),
+        "status 404 60 232 80 true you"
+    );
+    assert_eq!(text(&mut p, "take_at", &[Value::Number(9.0)]), "true");
+    let s = status(&b);
+    assert_eq!((s.rect, s.scale), (Rect::new(172, 60, 464, 160), 4));
+    assert_eq!(text(&mut p, "bar", &[]), "true");
+    let bar = resolve(&classic(), &b.state()).slots[Slot::EnergyBar as usize].clone();
+    assert_eq!((bar.rect, bar.scale), (Rect::new(200, 4, 240, 24), 1));
+}
+
 #[test]
 fn a_panel_is_kept_clear_of_the_energy_bar_and_the_status_lines_then_pinned() {
     let b = board();

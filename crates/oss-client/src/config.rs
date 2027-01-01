@@ -200,7 +200,7 @@ impl Hud {
              boxed = {}\n\
              ; Your own places for HUD parts, which beat every pack: `?hud` sets them.\n\
              ; pin.<part> = at=<anchor>,<dx>,<dy> and any of half=, side=, lines=,\n\
-             ; width=, w=, h=, row, hidden. Anchors: tl tc tr ml mc mr bl bc br.\n\
+             ; width=, w=, h=, scale=, row, hidden. Anchors: tl tc tr ml mc mr bl bc br.\n\
              ; Parts: {}, or <pack id>:<panel> for a pack's panel.\n",
             self.packs_on,
             self.boxed,
@@ -240,8 +240,9 @@ pub fn pin_slot(slot: &str) -> Result<(), String> {
 /// Whether `pin` changes something on `part` (a name [`pin_slot`] took):
 /// each field is one the part has, so a pin never takes a part from the
 /// client only to leave it as it was. `half` is the energy bar's, `side`
-/// the radar's, `lines` and `width` the chat's, `row` the item and weapon
-/// columns', `w` and `h` a panel's; a place and `hidden` go on any part.
+/// the radar's, `lines` and `width` the chat's, `scale` every other slot's,
+/// `row` the item and weapon columns', `w` and `h` a panel's; a place and
+/// `hidden` go on any part.
 pub fn pin_fits(part: &str, pin: &Pin) -> Result<(), String> {
     let slot = Slot::from_name(part);
     let z = &pin.size;
@@ -250,6 +251,7 @@ pub fn pin_fits(part: &str, pin: &Pin) -> Result<(), String> {
         ("side", z.side.is_some(), slot == Some(Slot::Radar)),
         ("lines", z.lines.is_some(), slot == Some(Slot::Chat)),
         ("width", z.width.is_some(), slot == Some(Slot::Chat)),
+        ("scale", z.scale.is_some(), slot.is_some_and(Slot::scales)),
         (
             "row",
             pin.row,
@@ -278,6 +280,7 @@ pub fn pin_text(pin: &Pin) -> String {
         ("width", z.width),
         ("w", z.w),
         ("h", z.h),
+        ("scale", z.scale),
     ] {
         if let Some(v) = v {
             parts.push(format!("{key}={v}"));
@@ -338,6 +341,14 @@ pub fn parse_pin(v: &str) -> Result<Pin, String> {
             Some(("width", n)) => pin.size.width = Some(size(n)?),
             Some(("w", n)) => pin.size.w = Some(size(n)?),
             Some(("h", n)) => pin.size.h = Some(size(n)?),
+            Some(("scale", n)) => {
+                pin.size.scale = Some(
+                    n.parse::<i32>()
+                        .ok()
+                        .filter(|n| (1..=4).contains(n))
+                        .ok_or_else(|| format!("expected a scale 1-4, got `{n}`"))?,
+                );
+            }
             _ => return Err(format!("unknown pin field `{word}`")),
         }
     }
@@ -1416,19 +1427,33 @@ mod tests {
             "half=0",
             "half=x",
             "sideways",
+            "scale=0",
+            "scale=5",
         ] {
             assert!(parse_pin(bad).is_err(), "{bad}");
         }
+        // a whole scale, 1 to 4, on the parts with no size of their own
+        let scaled = parse_pin("at=tr,0,26 scale=2").expect("read");
+        assert_eq!(scaled.size.scale, Some(2));
+        assert_eq!(pin_text(&scaled), "at=tr,0,26 scale=2");
+        assert!(pin_fits("status", &scaled).is_ok());
+        assert!(pin_fits("radar", &scaled).is_err(), "the radar has `side`");
+        assert!(
+            pin_fits("pack:ok_1", &scaled).is_err(),
+            "a panel has w and h"
+        );
         let (c, warnings) = Config::parse(
             "[hud]\npin.radar = at=bl,0,0\npin.nonsense = hidden\n\
              pin.pack:bad-name = hidden\npin.pack:ok_1 = w=40\npin.chat = \n\
-             pin.radar = row\npin.items = w=10\n",
+             pin.radar = row\npin.items = w=10\npin.stat_box = scale=3\n\
+             pin.chat = scale=2\n",
         );
-        assert_eq!(warnings.len(), 5, "{warnings:?}");
+        assert_eq!(warnings.len(), 6, "{warnings:?}");
         assert_eq!(
             c.hud.pins.keys().collect::<Vec<_>>(),
-            ["pack:ok_1", "radar"]
+            ["pack:ok_1", "radar", "stat_box"]
         );
+        assert_eq!(c.hud.pins["stat_box"].size.scale, Some(3));
     }
 
     /// The Esc menu's display switches are on by default, and a file with

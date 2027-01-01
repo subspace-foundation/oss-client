@@ -3700,6 +3700,7 @@ fn take_how(v: &LuaValue, slot: crate::hud_slots::Slot) -> mlua::Result<crate::h
                 width: field("width")?,
                 w: None,
                 h: None,
+                scale: field("scale")?,
             }
         }
         _ => return Err(bad("oss.hud_take: how.size", "must be a table")),

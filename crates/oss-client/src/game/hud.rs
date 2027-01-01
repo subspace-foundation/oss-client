@@ -141,6 +141,29 @@ impl Layout {
         self.slot(slot).is_some_and(|p| p.row)
     }
 
+    /// The whole scale the part is drawn at (lua-client-api 0.21.0): 1
+    /// unless the player or a pack gave its slot a `scale`.
+    pub fn scale(&self, slot: Slot) -> i32 {
+        self.slot(slot).map_or(1, |p| p.scale.max(1))
+    }
+
+    /// `r`, drawing the part at its [scale](Layout::scale): each quad
+    /// grown about the slot's top left, which is where the part's own top
+    /// left is drawn ([`Layout::offset`]). At scale 1 it changes nothing.
+    pub fn scaled<'a, Q: Quads + ?Sized>(
+        &self,
+        slot: Slot,
+        c: &Canvas,
+        r: &'a mut Q,
+    ) -> Scaled<'a, Q> {
+        let by = self.scale(slot);
+        let at = match self.moved(slot) {
+            Some(m) if by > 1 => (m.x as f32, m.y as f32),
+            _ => (0.0, 0.0),
+        };
+        Scaled::new(r, c, at, by)
+    }
+
     /// How far a part of fixed size moved from its classic rect, in HUD
     /// units: (0, 0) while it is classic.
     pub fn offset(&self, slot: Slot) -> (f32, f32) {
@@ -297,6 +320,66 @@ pub fn box_of(r: Rect, pad: i32) -> Rect {
     Rect::new(r.x - pad, r.y - pad, r.w + 2 * pad, r.h + 2 * pad)
 }
 
+/// Quads drawn at a whole scale: each one's place and size grown `by` times
+/// about a point, in physical pixels. The canvas puts every quad on whole
+/// pixels, so a whole `by` about a whole point keeps each pixel of art and
+/// text an exact square of `by` by `by`.
+pub struct Scaled<'a, Q: Quads + ?Sized> {
+    inner: &'a mut Q,
+    at: (f32, f32),
+    by: f32,
+}
+
+impl<'a, Q: Quads + ?Sized> Scaled<'a, Q> {
+    /// Grows what is drawn `by` times about `at`, in HUD units.
+    pub fn new(inner: &'a mut Q, c: &Canvas, at: (f32, f32), by: i32) -> Self {
+        Scaled {
+            inner,
+            at: ((at.0 * c.scale).round(), (at.1 * c.scale).round()),
+            by: by.max(1) as f32,
+        }
+    }
+}
+
+impl<Q: Quads + ?Sized> Quads for Scaled<'_, Q> {
+    fn quad(
+        &mut self,
+        texture: TextureId,
+        region: Region,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: [f32; 4],
+    ) {
+        let (ax, ay) = self.at;
+        let by = self.by;
+        self.inner.quad(
+            texture,
+            region,
+            ax + (x - ax) * by,
+            ay + (y - ay) * by,
+            w * by,
+            h * by,
+            color,
+        );
+    }
+
+    fn renderer(&mut self) -> Option<&mut Renderer> {
+        self.inner.renderer()
+    }
+}
+
+/// `r` grown `by` times about `at`, as [`Scaled`] grows what is drawn.
+fn grown(r: Rect, at: (i32, i32), by: i32) -> Rect {
+    Rect::new(
+        at.0 + (r.x - at.0) * by,
+        at.1 + (r.y - at.1) * by,
+        r.w * by,
+        r.h * by,
+    )
+}
+
 /// Where an item's count is drawn beside its icon in the column, from the
 /// icon's top left, and the count's size (an `icondoor` frame).
 pub(super) const ITEM_COUNT_AT: (f32, f32) = (23.0, 5.0);
@@ -333,11 +416,13 @@ pub(super) fn item_column(s: &Sandbox, c: &Canvas) -> oss_sandbox::item_rows::Co
         .then(|| layout.rect(Slot::Chat))
         .flatten()
         .map(spot);
+    // at the column's scale, as its own icons are (lua-client-api 0.21.0)
+    let by = f64::from(layout.scale(Slot::Items));
     Column {
         width: c.view_w as f64,
         height: c.view_h as f64,
         items,
-        frame: ITEM_FRAME,
+        frame: (ITEM_FRAME.0 * by, ITEM_FRAME.1 * by),
         chat,
     }
 }
@@ -354,7 +439,9 @@ pub(super) fn item_row_tint(at: &oss_sandbox::item_rows::Placed) -> [f32; 4] {
 /// The client's part of an item row placed at `at`: the marker it draws for
 /// an empty item slot, at the row's left, and the count tab, an `icondoor`
 /// frame where it draws its own items' counts (beside the icon in a column,
-/// inside it in a row), capped at frame 10 as theirs are.
+/// inside it in a row), capped at frame 10 as theirs are. A row is the item
+/// frame at the column's scale ([`item_column`]), and its marker and tab
+/// are drawn at that scale too.
 pub(super) fn item_row_frame<Q: Quads + ?Sized>(
     c: &Canvas,
     r: &mut Q,
@@ -363,6 +450,8 @@ pub(super) fn item_row_frame<Q: Quads + ?Sized>(
 ) {
     let tint = item_row_tint(at);
     let (x, y) = (at.at.x as f32, at.at.y as f32);
+    let by = ((at.at.w / ITEM_FRAME.0).round() as i32).clamp(1, 4);
+    let r = &mut Scaled::new(r, c, (x, y), by);
     c.ui_tex(r, art.atlas, art.marker, x, y, None, tint);
     if let Some(n) = at.tab
         && art.tab.w > 0
@@ -421,6 +510,15 @@ pub(super) fn reach(slot: Slot, rect: Rect, classic: &Classic, row: bool) -> Rec
     }
 }
 
+/// All a part at `rect`, drawn at the whole scale `by`, draws: its
+/// [`reach`] at scale 1 from the slot's top left, grown about that corner
+/// as the part is drawn ([`Layout::scaled`]).
+pub(super) fn scaled_reach(slot: Slot, rect: Rect, by: i32, classic: &Classic, row: bool) -> Rect {
+    let by = by.max(1);
+    let one = Rect::new(rect.x, rect.y, rect.w / by, rect.h / by);
+    grown(reach(slot, one, classic, row), (rect.x, rect.y), by)
+}
+
 /// Whether two boxes are less than [`BOX_GAP`] apart.
 fn crowd(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w + BOX_GAP
@@ -432,9 +530,10 @@ fn crowd(a: Rect, b: Rect) -> bool {
 /// The classic rects moved where Boxed HUD puts the parts the client
 /// places: each part's box ([`box_of`], [`BOX_PAD`] round all it draws,
 /// [`reach`]; the player list's own panel) on screen and at least
-/// [`BOX_GAP`] from every other part's box, and from every part the player
-/// pinned or a pack placed, and every panel the player pinned, where
-/// `state` puts them. Those keep their places, and a part placed elsewhere
+/// [`BOX_GAP`] from every other part's box, and from all that every part
+/// the player pinned or a pack placed draws ([`scaled_reach`], at its
+/// scale, the item column's counts included), and every panel the player
+/// pinned, where `state` puts them. Those keep their places, and a part placed elsewhere
 /// reserves nothing where the client would have put it. Pack panels the
 /// client places are placed after, clear of the boxes
 /// (`State::margin`). A part with an empty rect (a closed list, the radar
@@ -474,11 +573,11 @@ pub fn boxed(classic: &Classic, state: &State) -> Classic {
             })
     };
     let now = resolve(classic, state);
-    let mut taken: Vec<Rect> = now
-        .slots
-        .iter()
-        .filter(|p| p.shown && p.by != By::Classic)
-        .map(|p| p.rect)
+    let mut taken: Vec<Rect> = Slot::ALL
+        .into_iter()
+        .map(|slot| (slot, &now.slots[slot as usize]))
+        .filter(|(_, p)| p.shown && p.by != By::Classic)
+        .map(|(slot, p)| scaled_reach(slot, p.rect, p.scale, classic, p.row))
         .chain(
             now.panels
                 .iter()
@@ -568,9 +667,17 @@ pub(super) fn boxes(s: &Sandbox) -> Vec<(Slot, Rect)> {
         if rect.w <= 0 || rect.h <= 0 || !layout.drawn(slot) || !has_content(s, slot) {
             continue;
         }
+        // What the part draws at scale 1 from the slot's top left, grown
+        // as the part is drawn (`Layout::scaled`), so the box is round all
+        // of it at any scale.
+        let by = layout.scale(slot);
         let all = match slot {
-            Slot::Status => status_reach(rect, s.spectating, widest_status_line(s)),
-            _ => reach(slot, rect, &layout.placed, layout.row(slot)),
+            Slot::Status => {
+                let one = Rect::new(rect.x, rect.y, rect.w / by, rect.h / by);
+                let line = status_reach(one, s.spectating, widest_status_line(s));
+                grown(line, (rect.x, rect.y), by)
+            }
+            _ => scaled_reach(slot, rect, by, &layout.placed, layout.row(slot)),
         };
         out.push((slot, box_of(all, BOX_PAD)));
     }
@@ -1014,14 +1121,16 @@ fn bar_pinned(s: &Sandbox) -> bool {
 }
 
 /// The player list's box where it was last drawn, `(x, y, w, h)`: moved with
-/// its slot, and `None` while it is closed or hidden.
+/// its slot, at its slot's whole scale (drawn grown about its top left,
+/// [`Layout::scaled`]), and `None` while it is closed or hidden.
 pub(super) fn statbox_drawn(s: &Sandbox) -> Option<(f32, f32, f32, f32)> {
     let (x, y, w, h) = s.statbox_rect?;
     if !s.hud_layout.drawn(Slot::StatBox) {
         return None;
     }
     let (dx, dy) = s.hud_layout.offset(Slot::StatBox);
-    Some((x + dx, y + dy, w, h))
+    let by = s.hud_layout.scale(Slot::StatBox) as f32;
+    Some((x + dx, y + dy, w * by, h * by))
 }
 
 /// What of a gauge in the slot `bar` there is room to draw while the player
@@ -1175,6 +1284,7 @@ fn draw_energy(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) -> f32 {
 
     // Energy number, right-aligned at the top right.
     if a.engyfont.w > 0 && layout.drawn(Slot::EnergyNumber) {
+        let r = &mut layout.scaled(Slot::EnergyNumber, c, &mut *r);
         let (dx, dy) = layout.offset(Slot::EnergyNumber);
         let mut value = energy as u32;
         let mut i = 1.0;
@@ -1261,6 +1371,7 @@ fn draw_items(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
 
     // Left column: counted items.
     if layout.drawn(Slot::Items) {
+        let r = &mut layout.scaled(Slot::Items, c, &mut *r);
         let (mut x, mut y, row) = start(Slot::Items, 0.0);
         let items = &me.items;
         for (count, index) in [
@@ -1296,6 +1407,7 @@ fn draw_items(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
 
     // Right column: guns, bombs, then the four toggles.
     if layout.drawn(Slot::Weapons) {
+        let r = &mut layout.scaled(Slot::Weapons, c, &mut *r);
         let (mut x, mut y, row) = start(Slot::Weapons, c.view_w - ICON_W);
         let mut slot = |index: Option<u32>, x: &mut f32, y: &mut f32| {
             match index {
@@ -1328,6 +1440,7 @@ fn draw_effects(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
     if a.icons.w == 0 || !me.is_alive() || !s.hud_layout.drawn(Slot::Effects) {
         return;
     }
+    let r = &mut s.hud_layout.scaled(Slot::Effects, c, r);
     let (dx, dy) = s.hud_layout.offset(Slot::Effects);
     let right = c.view_w + dx;
     let tick = s.world.tick;
@@ -1600,6 +1713,7 @@ fn draw_panel(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
     let me = s.me();
     let a = &s.art;
     let layout = &s.hud_layout;
+    let r = &mut layout.scaled(Slot::Status, c, r);
     let (left, top) = panel_at(s, c);
     // The band belongs with the energy number: drawn only while both are
     // the client's, unmoved, and not boxed apart.
@@ -1654,6 +1768,7 @@ fn status_lines(s: &Sandbox) -> Vec<((f32, f32, u32), u32, String)> {
 
 /// The status lines, right-aligned 4 left of the panel.
 fn draw_status(s: &Sandbox, c: &Canvas, r: &mut dyn Quads) {
+    let r = &mut s.hud_layout.scaled(Slot::Status, c, r);
     let (left, top) = panel_at(s, c);
     for (cells, colour, line) in status_lines(s) {
         c.text_right(r, left - 4.0, top + cells.1 - 1.0, colour, &line);
@@ -2080,6 +2195,24 @@ mod tests {
             assert_eq!(items.at, spot(s.hud_layout.rect(Slot::Items).unwrap()));
             assert!(item_art(&s, &c).row);
 
+            // At scale 2 the rows are the item frame twice over, as the
+            // column's own icons are (lua-client-api 0.21.0).
+            let mut s = fresh();
+            s.hud.pins.insert(
+                "items".into(),
+                crate::config::parse_pin("at=tl,300,40 scale=2").unwrap(),
+            );
+            let col = laid_out(&mut s);
+            assert_eq!(
+                (col.items.unwrap().at.w, col.items.unwrap().at.h),
+                (52.0, 350.0)
+            );
+            assert_eq!(
+                col.frame,
+                (2.0 * ITEM_FRAME.0, 2.0 * ITEM_FRAME.1),
+                "{size:?}"
+            );
+
             // Dead, then spectating: no column, the chat still there.
             let mut s = fresh();
             let i = s.me_index();
@@ -2244,6 +2377,29 @@ mod tests {
                         None => assert_eq!(rec.quads.len(), 1, "no tab"),
                     }
                 }
+                // In a column at scale 2, a row's marker and tab are
+                // twice their size, from the row's top left.
+                let twice = Spot {
+                    x: at.x,
+                    y: at.y,
+                    w: 2.0 * ITEM_FRAME.0,
+                    h: 2.0 * ITEM_FRAME.1,
+                };
+                let mut rec = crate::game::view::Recorder::default();
+                let row_at = Placed {
+                    at: twice,
+                    dim: false,
+                    tab: Some(3),
+                };
+                item_row_frame(&c, &mut rec, art, &row_at);
+                let (x, y) = (at.x as f32, at.y as f32);
+                assert_eq!(rec.quads[0].rect, [x, y, 8.0, 48.0], "the marker");
+                let (tx, ty) = if row { ROW_COUNT_AT } else { ITEM_COUNT_AT };
+                assert_eq!(
+                    rec.quads[1].rect,
+                    [x + 2.0 * tx, y + 2.0 * ty, 22.0, 26.0],
+                    "the tab"
+                );
             }
         }
     }
@@ -2953,6 +3109,123 @@ mod tests {
         assert!(q.rect[0] >= 1280.0 - 84.0 && q.rect[1] < 5.0 + 24.0);
     }
 
+    /// A scaled status part (lua-client-api 0.21.0): at scale 2 every quad
+    /// of the panel, its `led` digits and its lines is the scale-1 quad
+    /// grown twice about the slot's top left, on whole pixels, so each
+    /// pixel of the sheet's art is an exact 2 by 2 square; and the panel
+    /// fills the slot's rect, twice its size.
+    #[test]
+    fn a_scaled_status_part_is_drawn_at_its_whole_scale() {
+        let (one, l1) = status_drawn(&[("status", "at=tl,300,200")], false, 12, 345, 3);
+        let (two, l2) = status_drawn(&[("status", "at=tl,300,200 scale=2")], false, 12, 345, 3);
+        let (r1, r2) = (
+            l1.rect(Slot::Status).unwrap(),
+            l2.rect(Slot::Status).unwrap(),
+        );
+        assert_eq!((r2.x, r2.y), (r1.x, r1.y), "the same top left");
+        assert_eq!((r2.w, r2.h), (2 * r1.w, 2 * r1.h));
+        assert_eq!((l1.scale(Slot::Status), l2.scale(Slot::Status)), (1, 2));
+        assert_eq!(one.len(), two.len());
+        let (ox, oy) = (r1.x as f32, r1.y as f32);
+        for (a, b) in one.iter().zip(&two) {
+            assert_eq!(a.region, b.region, "the same art");
+            let want = [
+                ox + (a.rect[0] - ox) * 2.0,
+                oy + (a.rect[1] - oy) * 2.0,
+                a.rect[2] * 2.0,
+                a.rect[3] * 2.0,
+            ];
+            assert_eq!(b.rect, want);
+            assert!(b.rect.iter().all(|v| v.fract() == 0.0), "{:?}", b.rect);
+        }
+        // a digit is its 7 x 10 cell at twice the size
+        let d = two
+            .iter()
+            .find(|q| q.region == digit(2))
+            .expect("the frequency's 2");
+        assert_eq!((d.rect[2], d.rect[3]), (14.0, 20.0));
+        // the panel (without the band, the slot being moved) fills the
+        // slot's right end, down to its bottom
+        let panel = two[0].rect;
+        assert_eq!(panel[0] + panel[2], (r2.x + r2.w) as f32);
+        assert_eq!(panel[1] + panel[3], (r2.y + r2.h) as f32);
+    }
+
+    /// The energy number at scale 3, as a pack may ask for it: its
+    /// `engyfont` digits three times their 16 x 24, right-aligned in the
+    /// slot's rect.
+    #[test]
+    fn a_scaled_energy_number_grows_its_digits() {
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+        let engyfont = Region {
+            x: 200,
+            y: 0,
+            w: 160,
+            h: 24,
+        };
+        s.art.engyfont = engyfont;
+        s.hud.pins.insert(
+            "energy_number".into(),
+            crate::config::parse_pin("at=tc,0,40 scale=3").unwrap(),
+        );
+        let (classic, _) = s.classic_hud(&c);
+        s.hud_layout = Layout::new(classic, &s.hud_state());
+        let slot = s.hud_layout.rect(Slot::EnergyNumber).unwrap();
+        let mut rec = crate::game::view::Recorder::default();
+        draw(&mut s, &c, &mut rec);
+        let digits: Vec<_> = rec
+            .quads
+            .iter()
+            .filter(|q| q.region.x >= engyfont.x && q.region.x < engyfont.x + engyfont.w)
+            .collect();
+        assert!(!digits.is_empty(), "the energy number is drawn");
+        for q in &digits {
+            assert_eq!((q.rect[2], q.rect[3]), (48.0, 72.0), "{:?}", q.rect);
+            assert_eq!(q.rect[1], slot.y as f32, "at the slot's top");
+        }
+        let right = digits
+            .iter()
+            .map(|q| q.rect[0] + q.rect[2])
+            .fold(0.0, f32::max);
+        assert_eq!(right, (slot.x + slot.w) as f32, "right-aligned in it");
+    }
+
+    /// Boxed HUD boxes a scaled part round what it draws: the status box at
+    /// scale 2 is the scale-1 box's reach grown twice about the slot's top
+    /// left, with the same padding.
+    #[test]
+    fn boxed_hud_boxes_a_scaled_part_round_what_it_draws() {
+        let box_at = |pin: &str| {
+            let art = crate::game::art::Art::default();
+            let mut s = crate::game::sandbox::Sandbox::for_test();
+            let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+            s.hud.boxed = true;
+            s.hud
+                .pins
+                .insert("status".into(), crate::config::parse_pin(pin).unwrap());
+            for _ in 0..2 {
+                let (classic, _) = s.classic_hud(&c);
+                s.lay_out_hud(classic);
+            }
+            let rect = s.hud_layout.rect(Slot::Status).unwrap();
+            let b = boxes(&s)
+                .into_iter()
+                .find(|(k, _)| *k == Slot::Status)
+                .map(|(_, b)| b)
+                .expect("the status part is boxed");
+            (rect, b)
+        };
+        let (r1, b1) = box_at("at=tl,300,200");
+        let (r2, b2) = box_at("at=tl,300,200 scale=2");
+        assert_eq!((r1.x, r1.y), (r2.x, r2.y));
+        let reach1 = box_of(b1, -BOX_PAD);
+        let want = box_of(grown(reach1, (r1.x, r1.y), 2), BOX_PAD);
+        assert_eq!(b2, want);
+        assert_eq!((b2.w, b2.h), (b1.w + reach1.w, b1.h + reach1.h));
+    }
+
     /// While spectating the panel is not drawn, as the energy number is not.
     #[test]
     fn the_status_panel_is_not_drawn_while_spectating() {
@@ -3063,6 +3336,51 @@ mod tests {
             lay_out(&mut s);
             assert_eq!(fps_list_bottom(&s, 1280.0), bottom, "{pin}");
         }
+    }
+
+    /// The player list at scale 2 is drawn twice its size, and what makes
+    /// room for it goes by that: the frame-rate line (and the net graph and
+    /// spectating line under it) drops under its doubled height, and a
+    /// gauge pinned beside it gives way to its doubled width.
+    #[test]
+    fn what_gives_way_to_the_list_goes_by_its_scaled_size() {
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+        s.statbox_rect = Some((0.0, 0.0, 200.0, 60.0));
+        s.statbox_corner = (200.0, 60.0);
+        s.hud.pins.insert(
+            "energy_bar".into(),
+            crate::config::parse_pin("at=tl,260,0").unwrap(),
+        );
+        let lay_out = |s: &mut crate::game::sandbox::Sandbox| {
+            for _ in 0..2 {
+                let (classic, _) = s.classic_hud(&c);
+                s.hud_layout = Layout::new(classic, &s.hud_state());
+            }
+        };
+        let mut seen = Vec::new();
+        for (pin, bottom) in [("at=tl,0,10", 70.0), ("at=tl,0,10 scale=2", 130.0)] {
+            s.hud
+                .pins
+                .insert("stat_box".into(), crate::config::parse_pin(pin).unwrap());
+            lay_out(&mut s);
+            assert_eq!(fps_list_bottom(&s, 1280.0), bottom, "{pin}");
+            let list = statbox_drawn(&s).expect("drawn");
+            let m = s.hud_layout.moved(Slot::EnergyBar).expect("pinned");
+            let centre = (m.x + m.w / 2) as f32;
+            let room = centre - (list.0 + list.2) - STATBOX_GAP;
+            let fit = pinned_gauge(m, Some(list));
+            let half = (m.w / 2) as f32;
+            let want = if room >= half { Some(half) } else { Some(room) };
+            assert_eq!(fit.bar_half, want.filter(|&h| h >= BAR_HALF_MIN), "{pin}");
+            seen.push((list.2, fit.bar_half));
+        }
+        assert_eq!((seen[0].0, seen[1].0), (200.0, 400.0), "twice as wide");
+        assert!(
+            seen[1].1.unwrap_or(0.0) < seen[0].1.expect("room at 1"),
+            "the gauge gives way further at 2: {seen:?}"
+        );
     }
 
     #[test]
@@ -3482,6 +3800,39 @@ mod tests {
             items(&unpinned),
             "the items moved for the radar"
         );
+    }
+
+    /// A scaled part the player pinned reserves all it draws at its scale:
+    /// the item column at 2, its counts reaching twice as far past its right
+    /// edge, pinned at each anchor in turn, has every box Boxed HUD places
+    /// kept clear of it, counts included, as at scale 1.
+    #[test]
+    fn boxed_parts_keep_clear_of_a_scaled_pinned_part_and_its_counts() {
+        for anchor in ["tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br"] {
+            for scale in [1, 2] {
+                let mut state = State::default();
+                let pin = format!("at={anchor},40,0 scale={scale}");
+                state
+                    .pins
+                    .insert("items".into(), crate::config::parse_pin(&pin).unwrap());
+                let (_, boxed) = boxed_at((1280, 720), Some((0.0, 0.0, 300.0, 120.0)), &state);
+                let p = resolve(&boxed, &state).slots[Slot::Items as usize].clone();
+                assert_eq!(p.scale, scale);
+                let items = scaled_reach(Slot::Items, p.rect, p.scale, &boxed, false);
+                assert!(items.w > p.rect.w, "the counts reach past the column");
+                for (slot, _) in BOXED {
+                    let r = boxed.rects[slot as usize];
+                    if slot == Slot::Items || r.w == 0 || r.h == 0 {
+                        continue;
+                    }
+                    let b = box_of(reach(slot, r, &boxed, false), box_pad(slot));
+                    assert!(
+                        !crowd(b, items),
+                        "{pin}: {slot:?} {b:?} on the items {items:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// The same for a part a pack placed: a pack that takes the radar,
