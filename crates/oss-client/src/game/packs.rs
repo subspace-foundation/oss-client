@@ -857,6 +857,16 @@ impl Packs {
         self.quiet.get(pack_id).map(|q| q.pack_idx)
     }
 
+    /// How many times this pack's entry here took a new version of its
+    /// files, if it is one started here with a script: a reload whose new
+    /// script failed leaves it as it was.
+    pub fn generation(&self, pack_id: &str) -> Option<u32> {
+        self.list
+            .iter()
+            .find(|p| p.pack_id == pack_id)
+            .map(|p| p.generation)
+    }
+
     /// Whether this pack's script is running.
     pub fn any_running(&self, pack_id: &str) -> bool {
         self.list

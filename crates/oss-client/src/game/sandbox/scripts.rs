@@ -303,7 +303,10 @@ impl Sandbox {
             self.tried_visuals.insert(me, visual(me, skin));
             let flying = self.world.ship_index(me).map(|i| self.world.ships[i].kind);
             if self.spectating || flying != Some(skin.ship) {
+                // The new ship spawns where the arena puts it: the second
+                // ship parks beside it again.
                 self.request_ship(skin.ship);
+                self.world.remove_ship(preview::PAIR_PID as u16);
             }
         }
         if let Some(skin) = skins.other {
@@ -313,7 +316,8 @@ impl Sandbox {
     }
 
     /// The `"pair"` scene's second ship: parked in view of the player's
-    /// once they fly, as the ship its tried skin is for (a Warbird with
+    /// once they fly (and again when a tried skin changes their ship), as
+    /// the ship its tried skin is for (a Warbird with
     /// none), on its own freq, and turned a step every quarter second so
     /// each of its frames shows. It has a pid clear of the sandbox's own, as
     /// the preview events' rivals do, but unlike them it is a ship in the
@@ -418,8 +422,15 @@ impl Sandbox {
                 return;
             }
         };
-        self.preview_sheets(&pack);
+        // Its sheets follow the version that runs: a new version whose
+        // script failed leaves the old one running, with its old sheets.
+        let id = pack.manifest.pack_id.clone();
+        let before = self.pack_host.generation(&id);
+        let sheets = pack.clone();
         self.swap_in_pack(pack, quiet);
+        if self.pack_host.quiet_on(&id).is_some() || self.pack_host.generation(&id) != before {
+            self.preview_sheets(&sheets);
+        }
     }
 
     /// The ship sheets skins are tried from (`try_skin`): the first pack the
@@ -2552,6 +2563,11 @@ function on_look(changed) say('look', changed) end";
     /// A pack of ship skins, as a zip: sheet `id` is a skin for the ships
     /// in `ships`, one for each of `sheets`, every frame opaque.
     fn skins(sheets: &[(u16, &[u8])]) -> Vec<u8> {
+        scripted_skins(sheets, None)
+    }
+
+    /// [`skins`], with `script` as `scripts/main.lua` if there is one.
+    fn scripted_skins(sheets: &[(u16, &[u8])], script: Option<&str>) -> Vec<u8> {
         let mut png = Vec::new();
         {
             let mut enc = png::Encoder::new(&mut png, 360, 144);
@@ -2576,10 +2592,79 @@ function on_look(changed) say('look', changed) end";
             "\n[files]\n\"assets/ships/skin.png\" = \"{}\"\n",
             hash(&png)
         );
-        zip(&[
-            ("manifest.toml", manifest.into_bytes()),
-            ("assets/ships/skin.png", png),
-        ])
+        let mut files = vec![("assets/ships/skin.png", png)];
+        if let Some(script) = script {
+            let script = script.as_bytes().to_vec();
+            manifest += &format!("\"scripts/main.lua\" = \"{}\"\n", hash(&script));
+            files.push(("scripts/main.lua", script));
+        }
+        files.insert(0, ("manifest.toml", manifest.into_bytes()));
+        zip(&files)
+    }
+
+    /// #677 review: a new version whose script fails leaves the old one
+    /// running, and its sheets with it; the next good version brings its
+    /// own.
+    #[test]
+    fn a_reload_whose_script_fails_keeps_the_old_sheets() {
+        let mut s = Sandbox::for_test();
+        s.preview();
+        s.run_preview(vec![
+            Command::Pack(scripted_skins(&[(1, &[0])], Some("print('one')"))),
+            tried_skins(r#"{"me": {"ship": 0, "sheet": 1}}"#),
+        ]);
+        redraw(&mut s);
+        let me = s.me_id;
+        assert_eq!(drawn(&s, me, 0), Some(1));
+        let sheets = |s: &Sandbox| {
+            let mut ids: Vec<u16> = s.pack_sheets.keys().map(|&(_, id)| id).collect();
+            ids.sort();
+            ids
+        };
+
+        s.run_preview(vec![Command::QuietPack(scripted_skins(
+            &[(2, &[0])],
+            Some("error('broken')"),
+        ))]);
+        redraw(&mut s);
+        assert_eq!(sheets(&s), [1], "the old version's sheets");
+        assert_eq!(drawn(&s, me, 0), Some(1));
+
+        s.run_preview(vec![Command::QuietPack(scripted_skins(
+            &[(2, &[0])],
+            Some("print('two')"),
+        ))]);
+        redraw(&mut s);
+        assert_eq!(sheets(&s), [2], "the new version's");
+        assert_eq!(drawn(&s, me, 0), None, "sheet 1 is gone");
+    }
+
+    /// #677 review: trying the player's skin on another ship respawns
+    /// them where the arena puts the new ship; the second ship parks beside
+    /// them again.
+    #[test]
+    fn the_second_ship_follows_the_player_to_a_new_ship() {
+        use crate::game::preview::PAIR_PID;
+        let mut s = Sandbox::for_test();
+        s.preview();
+        s.run_preview(vec![Command::Pair, Command::Pack(skins(&[(1, &[2])]))]);
+        s.keep_pair();
+        let pid = PAIR_PID as u16;
+        // Far from where the player's new ship will spawn.
+        let i = s.world.ship_index(pid).expect("parked");
+        let far = oss_sim::fixed::Pos::new(
+            s.world.ships[i].pos.x + 2000 * oss_sim::fixed::POS_SCALE,
+            s.world.ships[i].pos.y,
+        );
+        s.world.ships[i].pos = far;
+
+        s.run_preview(vec![tried_skins(r#"{"me": {"ship": 2, "sheet": 1}}"#)]);
+        s.keep_pair();
+        assert_eq!(s.me().kind, 2);
+        let i = s.world.ship_index(pid).expect("parked again");
+        let (mx, my) = s.me().pos.to_f32();
+        let (x, y) = s.world.ships[i].pos.to_f32();
+        assert!((x - mx).hypot(y - my) <= 100.0, "beside the player");
     }
 
     fn tried_skins(json: &str) -> Command {

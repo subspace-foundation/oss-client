@@ -127,8 +127,8 @@ game.try_skin('{"me": {"ship": 0, "sheet": 1}}'); // a skin from the pack to try
   from its new sheets; one whose sheet is gone is drawn stock. Only the player's own ship is
   drawn rolled, as in a zone, so the second ship shows the 40 directions but no roll frames.
   Nothing is sent anywhere. Text that is not JSON, a part that is not an object, another part
-  name, or a part without a whole-number `ship` (0-7) and `sheet` (0-65535), throws. Builds
-  before it don't have it: `typeof game.try_skin === "function"`.
+  name, or a part without a `ship` (0-7) and `sheet` (0-65535) given as whole numbers (not
+  strings) throws. Builds before it don't have it: `typeof game.try_skin === "function"`.
 - **`globalThis.ossPreviewLook(json)`**, if the page defines it, gets the result of each
   `set_look` once the game's next frame has run: a JSON array, one object per previewed pack, of
   `pack_id` and `dropped` (the keys it dropped, `[]` when none).

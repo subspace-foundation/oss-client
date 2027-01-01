@@ -252,7 +252,7 @@ pub fn parse_look(json: &str) -> Result<LookValues, String> {
                 out.remove(&key);
                 continue;
             }
-            Json::Text(s) => Some(s),
+            Json::Text(s) | Json::Number(s) => Some(s),
             Json::Bool(b) => Some(if b { "1" } else { "0" }.to_string()),
             Json::Other | Json::Object(_) => None,
         };
@@ -263,9 +263,10 @@ pub fn parse_look(json: &str) -> Result<LookValues, String> {
 
 /// Reads `try_skin(json)`: `{"me": {"ship": 0-7, "sheet": <id>}, "other":
 /// {...}}`, either part left out (or `null`) for no skin, so `{}` takes
-/// every skin off. `ship` and `sheet` are whole numbers. Text that is not
-/// JSON, anything but an object, a part that is not an object, another
-/// part's name, or a part without a good `ship` and `sheet`, is an error.
+/// every skin off. `ship` and `sheet` are JSON whole numbers, not strings.
+/// Text that is not JSON, anything but an object, a part that is not an
+/// object, another part's name, or a part without a good `ship` and
+/// `sheet`, is an error.
 pub fn parse_skins(json: &str) -> Result<TriedSkins, String> {
     let mut r = JsonReader::new(json, "try_skin");
     let fields = match r.value(0)? {
@@ -308,7 +309,7 @@ fn tried_skin(part: &str, fields: &[(String, Json)]) -> Result<TriedSkin, String
             .rev()
             .find(|(k, _)| k == key)
             .and_then(|(_, v)| match v {
-                Json::Text(t) => Some(t.as_str()),
+                Json::Number(t) => Some(t.as_str()),
                 _ => None,
             });
         text.and_then(|t| t.parse::<u16>().ok())
@@ -360,8 +361,10 @@ pub fn next_revision() -> u32 {
 enum Json {
     Null,
     Bool(bool),
-    /// A string, or a number as written.
+    /// A string.
     Text(String),
+    /// A number, as written.
+    Number(String),
     /// A list.
     Other,
     Object(Vec<(String, Json)>),
@@ -492,7 +495,7 @@ impl<'a> JsonReader<'a> {
                 if text.parse::<f64>().is_err() {
                     return Err(self.bad());
                 }
-                Ok(Json::Text(text.to_string()))
+                Ok(Json::Number(text.to_string()))
             }
             _ => Err(self.bad()),
         }
@@ -856,6 +859,14 @@ mod tests {
             ),
             (
                 r#"{"me": {"ship": 1, "sheet": true}}"#,
+                r#"try_skin: "me" needs a "sheet" from 0 to 65535"#,
+            ),
+            (
+                r#"{"me": {"ship": "1", "sheet": 1}}"#,
+                r#"try_skin: "me" needs a "ship" from 0 to 7"#,
+            ),
+            (
+                r#"{"me": {"ship": 1, "sheet": "1"}}"#,
                 r#"try_skin: "me" needs a "sheet" from 0 to 65535"#,
             ),
         ] {
