@@ -894,8 +894,9 @@ images are drawn as if the pack weren't there. A HUD style replaces HUD sheets o
 `engyfont`, `icons`, `icondoor`, `led`, `radarh` and `radarv`). Its entry for any other
 sheet is left out, and the player is told. A ship comes from the first of these that replaces its own sheet or `ships`, and is
 drawn level, with no roll frames, since the stock roll images match only the stock art.
-A pack whose only job is new graphics should say `cosmetic = true`: its graphics then go
-away while Show cosmetics is off. Nothing is sent to the zone, and other players keep
+A zone's pack whose only job is new graphics should say `cosmetic = true`: its graphics
+then go away while Show cosmetics is off. A personal pack's graphics stay, since the player
+chose it. Nothing is sent to the zone, and other players keep
 seeing the standard images. The HUD sheets `led`, `radarh` and `radarv` are accepted but
 not drawn yet: this client draws its radar and LEDs itself.
 

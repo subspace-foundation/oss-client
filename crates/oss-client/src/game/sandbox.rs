@@ -6082,6 +6082,98 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #681 review: a personal pack's sheets, drawn under an `all` grant,
+    /// leave the atlas when the player is redirected to a zone that sends no
+    /// grant, and when a new grant covers HUD styles only.
+    #[cfg(feature = "scripts")]
+    #[test]
+    fn a_redirect_or_a_hud_style_grant_drops_personal_sheets() {
+        use crate::game::input::InputState;
+        use oss_proto::ext::{Capabilities, Grant, personal_scope};
+        use oss_session::SessionEvent;
+        use oss_session::stock_sheets::StockSheetsDecl;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let dir = std::env::temp_dir().join(format!("oss-personal-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("personal-packs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(examples.join("arena-clock.zip"), folder.join("mine.zip")).unwrap();
+        let red = oss_assets::Image::filled(360, 144, [200, 0, 0, 255]).unwrap();
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 360, 144);
+            enc.set_color(png::ColorType::Rgba);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&red.rgba)
+                .unwrap();
+        }
+        let grant = |s: &mut super::Sandbox, scope: u8| {
+            let grant = Grant {
+                ext_protocol: 1,
+                caps: Capabilities {
+                    personal_packs: vec![scope],
+                    ..Capabilities::default()
+                },
+                max_frame: 1200,
+            };
+            s.session_events(
+                vec![SessionEvent::ExtGranted {
+                    grant,
+                    packs: Vec::new(),
+                }],
+                0,
+                0,
+                &mut Vec::new(),
+            );
+        };
+        // In a zone that grants every personal pack, the pack's ship3.
+        let granted = || {
+            let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+            let mut net = crate::game::online::Online::detached(session);
+            net.set_server("a.example:5000");
+            let mut s = super::Sandbox::for_test();
+            s.net = Some(net);
+            s.load_personal_packs(&folder);
+            let (_, pack) = s
+                .personal_packs
+                .iter_mut()
+                .find(|(name, _)| name == "mine.zip")
+                .expect("read from the folder");
+            pack.files.insert("assets/ship3.png".into(), png.clone());
+            pack.manifest.stock_sheets = StockSheetsDecl::Table(
+                [("ship3".to_string(), Some("assets/ship3.png".to_string()))].into(),
+            );
+            s.update(&mut InputState::default());
+            grant(&mut s, personal_scope::ALL);
+            assert!(s.note_sheet_packs(), "granted");
+            assert!(s.sheet_overrides().0.contains_key("ship3"));
+            s
+        };
+
+        // Redirected to another zone, which sends no grant.
+        let mut s = granted();
+        s.net.as_mut().unwrap().set_server("b.example:5000");
+        s.session_events(
+            vec![SessionEvent::EnteredArena { pid: 0 }],
+            0,
+            0,
+            &mut Vec::new(),
+        );
+        assert!(s.note_sheet_packs(), "redirected: the set changed");
+        assert!(!s.sheet_overrides().0.contains_key("ship3"), "redirected");
+
+        // A grant of HUD styles only: the pack isn't one.
+        let mut s = granted();
+        grant(&mut s, personal_scope::HUD_STYLE);
+        assert!(s.note_sheet_packs(), "hud_style: the set changed");
+        assert!(
+            !s.sheet_overrides().0.contains_key("ship3"),
+            "hud_style only"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A zone pack's stock sheets (here a `--pack`, which runs like one)
     /// replace the stock ones, and the LVZ's; a cosmetic pack's go away while
     /// "Show cosmetics" is off and come back when it is on; a wrong-size
