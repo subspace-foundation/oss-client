@@ -1507,6 +1507,7 @@ impl Sandbox {
         match &self.centre_note {
             Some((text, colour, until)) if self.clock < *until => {
                 if self.hud_layout.drawn(Slot::CentreNote) {
+                    let r = &mut self.hud_layout.scaled(Slot::CentreNote, c, r);
                     let (dx, dy) = self.hud_layout.offset(Slot::CentreNote);
                     let (x, y) = (c.view_w / 2.0 + dx, c.view_h / 2.0 - 60.0 + dy);
                     c.text_center(r, x, y, *colour, text);
@@ -4570,6 +4571,8 @@ impl Sandbox {
     }
 
     fn draw_statbox_from(&self, l: &statbox::Layout, c: &Canvas, r: &mut dyn Quads) {
+        // at its slot's whole scale (lua-client-api 0.21.0)
+        let r: &mut dyn Quads = &mut self.hud_layout.scaled(Slot::StatBox, c, r);
         let (x, y, w, h) = l.rect;
         // Moved as a whole while the player or a pack has its slot.
         let (dx, dy) = self.hud_layout.offset(Slot::StatBox);
@@ -5224,6 +5227,65 @@ fn buffer_update(
 
 #[cfg(test)]
 mod tests {
+
+    /// The kill notice and the player list at their slots' whole scale
+    /// (lua-client-api 0.21.0): pinned at the same top left, each quad at
+    /// scale 2 is the scale-1 quad grown twice about the slot's top left.
+    #[test]
+    fn the_kill_notice_and_player_list_draw_at_their_scale() {
+        use super::{Canvas, Sandbox, Slot, slots};
+        use crate::game::view::{Recorded, Recorder};
+        use crate::gfx::{Region, TextureId};
+        let region = |y, w, h| Region { x: 0, y, w, h };
+        let art = crate::game::art::Art {
+            // the 8 x 12 font's grid, a white texel and the panel's colours
+            tallfont: region(0, 768, 96),
+            white: region(100, 1, 1),
+            colors: region(110, 64, 64),
+            ..Default::default()
+        };
+        let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+        let drawn = |scale: &str| -> (Vec<Recorded>, Vec<Recorded>, [slots::Rect; 2]) {
+            let mut s = Sandbox::for_test();
+            for part in ["centre_note", "stat_box"] {
+                s.hud.pins.insert(
+                    part.into(),
+                    crate::config::parse_pin(&format!("at=tl,100,300 {scale}")).unwrap(),
+                );
+            }
+            s.centre_note = Some(("Killed by a test".into(), 0, s.clock + 5.0));
+            s.lay_out_frame(&c);
+            s.lay_out_frame(&c);
+            let mut note = Recorder::default();
+            s.draw_centre_note(&c, &mut note);
+            let mut list = Recorder::default();
+            s.draw_statbox(&c, &mut list);
+            let at = [Slot::CentreNote, Slot::StatBox].map(|k| s.hud_layout.rect(k).unwrap());
+            (note.quads, list.quads, at)
+        };
+        let (note1, list1, at1) = drawn("");
+        let (note2, list2, at2) = drawn("scale=2");
+        for (one, two, a1, a2) in [
+            (&note1, &note2, at1[0], at2[0]),
+            (&list1, &list2, at1[1], at2[1]),
+        ] {
+            assert!(!one.is_empty(), "drawn");
+            assert_eq!((a1.x, a1.y), (a2.x, a2.y), "the same top left");
+            assert_eq!((a2.w, a2.h), (2 * a1.w, 2 * a1.h));
+            assert_eq!(one.len(), two.len());
+            let (ox, oy) = (a1.x as f32, a1.y as f32);
+            for (a, b) in one.iter().zip(two) {
+                assert_eq!(a.region, b.region);
+                let want = [
+                    ox + (a.rect[0] - ox) * 2.0,
+                    oy + (a.rect[1] - oy) * 2.0,
+                    a.rect[2] * 2.0,
+                    a.rect[3] * 2.0,
+                ];
+                assert_eq!(b.rect, want);
+            }
+        }
+    }
 
     /// Boxed HUD (#633): the status box `hud::boxes` gives is round what the
     /// status part draws now, read from the sandbox. With no line it is the

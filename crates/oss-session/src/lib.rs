@@ -249,12 +249,14 @@ pub struct SessionConfig {
     /// classic client.
     ///
     /// The default offers the extension protocol, `positions_ext`,
-    /// `position_rate` and `max_datagram`, the optional capabilities the
-    /// session implements itself: a granted `POS_EXT` moves players exactly as
-    /// the original position packets do, a granted `position_rate` makes
-    /// [`Session::position_interval`] shorter, and a granted `max_datagram`
-    /// lets the transport send larger datagrams with more reliable packets in
-    /// flight ([`MAX_DATAGRAM_OFFER`]). For the
+    /// `position_rate`, `max_datagram` and `compress` (zstd), the optional
+    /// capabilities the session implements itself: a granted `POS_EXT` moves
+    /// players exactly as the original position packets do, a granted
+    /// `position_rate` makes [`Session::position_interval`] shorter, a granted
+    /// `max_datagram` lets the transport send larger datagrams with more
+    /// reliable packets in flight ([`MAX_DATAGRAM_OFFER`]), and a granted
+    /// `compress` has large reliable packets travel as `COMPRESSED` frames both
+    /// ways ([`Session::compression`]). For the
     /// others the session only reports what a server sends
     /// ([`SessionEvent::ExtGranted`] and the events after it); a front end
     /// that draws tile layers or ship visuals offers those flags. A server
@@ -330,6 +332,7 @@ impl Default for SessionConfig {
                 level_file_swap: true,
                 staff_levels: true,
                 hud_layout: true,
+                compress: vec![ext::compression::ZSTD],
                 ..ext::Capabilities::default()
             }),
         }
@@ -994,6 +997,8 @@ pub struct Session {
     ext_offer: Option<ext::Caps>,
     /// What the server granted, once a valid `CAPS_ACK` arrived.
     ext_grant: Option<ExtGrant>,
+    /// `COMPRESSED` frames received and sent ([`Session::compression`]).
+    compression: CompressionStats,
     /// What the session sent, for tests.
     #[cfg(test)]
     sent_log: Vec<Vec<u8>>,
@@ -1014,6 +1019,41 @@ pub struct Session {
     /// When the last slice of any sized transfer arrived (ms), the progress
     /// that keeps a `PACK_WANT` from being given up on ([`PACK_WANT_QUIET_MS`]).
     last_transfer_ms: u64,
+}
+
+/// `COMPRESSED` frames this session received and sent ([`Session::compression`]).
+/// `wire` counts a frame's bytes with its extension header, `raw` the packet
+/// inside it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompressionStats {
+    /// Frames received, decompressed and handled.
+    pub frames_in: u64,
+    /// Their bytes on the wire.
+    pub wire_in: u64,
+    /// The bytes of the packets they held.
+    pub raw_in: u64,
+    /// Frames sent in place of a larger packet.
+    pub frames_out: u64,
+    /// Their bytes on the wire.
+    pub wire_out: u64,
+    /// The bytes of the packets they held.
+    pub raw_out: u64,
+    /// Frames received with the grant that failed a check and were dropped.
+    pub dropped: u64,
+}
+
+impl CompressionStats {
+    fn received(&mut self, wire: usize, raw: usize) {
+        self.frames_in += 1;
+        self.wire_in += wire as u64;
+        self.raw_in += raw as u64;
+    }
+
+    fn sent(&mut self, wire: usize, raw: usize) {
+        self.frames_out += 1;
+        self.wire_out += wire as u64;
+        self.raw_out += raw as u64;
+    }
 }
 
 /// A valid handshake: the terms and the packs the server listed.
@@ -1174,6 +1214,7 @@ impl Session {
             mechanism: None,
             ext_offer: None,
             ext_grant: None,
+            compression: CompressionStats::default(),
             #[cfg(test)]
             sent_log: Vec::new(),
             commands: Default::default(),
@@ -1501,6 +1542,12 @@ impl Session {
         }
     }
 
+    /// `COMPRESSED` frames received and sent so far: zero unless the zone
+    /// granted `compress`.
+    pub fn compression(&self) -> CompressionStats {
+        self.compression
+    }
+
     /// Feeds one received datagram.
     pub fn handle_datagram(&mut self, now_ms: u64, data: &[u8]) {
         self.last_now_ms = now_ms;
@@ -1689,9 +1736,29 @@ impl Session {
         if let Some(r) = self.recorder.as_mut() {
             r.client_packet(self.last_now_ms, &data);
         }
-        self.net.packet_out(data.len(), reliable);
-        self.conn.send(&data, reliable);
+        let wire = self.compressed(&data, reliable);
+        let out = wire.as_deref().unwrap_or(&data);
+        self.net.packet_out(out.len(), reliable);
+        self.conn.send(out, reliable);
         self.buf = data;
+    }
+
+    /// The `COMPRESSED` frame to send in place of `data`, a packet about to go
+    /// to the zone, when `compress` was granted and the spec allows it
+    /// (reliable, at least [`ext::compress::MIN_LEN`] bytes, not a packet that
+    /// is never compressed), the frame is shorter than the packet, and it fits
+    /// the session's datagram frame limit. Otherwise `None`: the packet goes
+    /// as it is, exactly as without the grant.
+    fn compressed(&mut self, data: &[u8], reliable: bool) -> Option<Vec<u8>> {
+        let g = self.ext_grant.as_ref()?;
+        let granted = g.grant.caps.compress.contains(&ext::compression::ZSTD);
+        if !ext::compress::may_compress(ext::compress::Dir::C2S, granted, reliable, data) {
+            return None;
+        }
+        let frame = ext::compress::compress(ext::compress::Dir::C2S, data)?;
+        let wire = frame.encode(g.grant.via()).ok()?;
+        self.compression.sent(wire.len(), data.len());
+        Some(wire)
     }
 
     /// A reliable packet that is drawn on arrival (the death report, a weapon):
@@ -1723,10 +1790,12 @@ impl Session {
         if let Some(r) = self.recorder.as_mut() {
             r.client_packet(self.last_now_ms, data);
         }
-        self.net.packet_out(data.len(), reliable);
+        let wire = self.compressed(data, reliable);
+        let out = wire.as_deref().unwrap_or(data);
+        self.net.packet_out(out.len(), reliable);
         #[cfg(test)]
-        self.sent_log.push(data.to_vec());
-        self.conn.send(data, reliable);
+        self.sent_log.push(out.to_vec());
+        self.conn.send(out, reliable);
     }
 
     /// A slice of a sized transfer from the zone arrived: the zone is still
@@ -1836,14 +1905,26 @@ impl Session {
     }
 
     fn handle_packet(&mut self, now_ms: u64, data: &[u8]) {
-        if let Some(r) = self.recorder.as_mut() {
+        // A `COMPRESSED` frame is recorded as the packet inside it, once it
+        // has been decompressed ([`Session::on_compressed`]): playback then
+        // needs no grant to read it, and players that predate compression
+        // read the recording too.
+        let compressed =
+            data.first() == Some(&ext::TYPE) && data.get(2) == Some(&ext::msg::COMPRESSED);
+        if let Some(r) = self.recorder.as_mut().filter(|_| !compressed) {
             r.server_packet(now_ms, data);
         }
         self.net.packet_in(data);
         if data.first() == Some(&ext::TYPE) {
-            self.on_ext(data);
+            self.on_ext(now_ms, data, false);
             return;
         }
+        self.on_game_packet(now_ms, data);
+    }
+
+    /// A game packet other than an extension frame, as it arrived or as a
+    /// `COMPRESSED` frame held it.
+    fn on_game_packet(&mut self, now_ms: u64, data: &[u8]) {
         let packet = match S2CPacket::decode(data) {
             Ok(p) => p,
             Err(e) => {
@@ -2386,10 +2467,50 @@ impl Session {
         }
     }
 
+    /// A `COMPRESSED` frame's body (`wire` bytes with its header), in a session
+    /// that granted `algorithm` (`None`: `compress` not granted). The packet
+    /// inside is handled as if it had arrived reliably at this point, an
+    /// extension frame as if by sized transfer. Nothing here disconnects:
+    /// without the grant the frame is ignored, and one that fails any check
+    /// (a bomb, a cut or corrupt zstd frame, a packet that is never
+    /// compressed) is dropped whole. The output is bounded by the frame's
+    /// `raw_len`, itself at most [`ext::compress::MAX_RAW`], before anything
+    /// is allocated for it.
+    fn on_compressed(&mut self, now_ms: u64, algorithm: Option<u8>, body: &[u8], wire: usize) {
+        let inner = match ext::compress::decompress(ext::compress::Dir::S2C, algorithm, body) {
+            Ok(Some(inner)) => inner,
+            Ok(None) => {
+                log::debug!("ignored COMPRESSED: compress not granted");
+                return;
+            }
+            Err(e) => {
+                self.compression.dropped += 1;
+                log::debug!("dropped COMPRESSED: {e}");
+                return;
+            }
+        };
+        self.compression.received(wire, inner.len());
+        if let Some(r) = self.recorder.as_mut() {
+            r.server_packet(now_ms, &inner);
+        }
+        log::debug!(
+            "COMPRESSED: packet type {:#04x}, {} B in {wire} B",
+            inner.first().copied().unwrap_or_default(),
+            inner.len()
+        );
+        if inner.first() == Some(&ext::TYPE) {
+            self.on_ext(now_ms, &inner, true);
+        } else {
+            self.on_game_packet(now_ms, &inner);
+        }
+    }
+
     /// An extension frame (type [`ext::TYPE`]). Nothing here disconnects: a
     /// frame that does not decode, or that the handshake did not allow, is
     /// dropped, and an unknown `proto` or `msg` is ignored without complaint.
-    fn on_ext(&mut self, data: &[u8]) {
+    /// `sized`: the frame came out of a `COMPRESSED` frame, and is decoded as
+    /// if it had arrived in a sized transfer (spec page `compression`).
+    fn on_ext(&mut self, now_ms: u64, data: &[u8], sized: bool) {
         let max_frame = self
             .ext_grant
             .as_ref()
@@ -2398,7 +2519,7 @@ impl Session {
         // nothing to tell them from datagrams. A frame with the long flag, or one
         // larger than any datagram may be, can only have come as a sized transfer.
         let long = data.get(3).is_some_and(|f| f & 0x01 != 0);
-        let via = if long || data.len() > max_frame {
+        let via = if sized || long || data.len() > max_frame {
             ext::Via::Sized
         } else {
             ext::Via::Datagram { max_frame }
@@ -2433,6 +2554,11 @@ impl Session {
             );
             return;
         };
+        if let ext::Message::Compressed(body) = &frame.message {
+            let algorithm = granted.grant.caps.compress.first().copied();
+            self.on_compressed(now_ms, algorithm, body, data.len());
+            return;
+        }
         let positions_ext = granted.grant.caps.positions_ext;
         let event = match frame.message {
             ext::Message::PosExt(p) if positions_ext => {
@@ -7170,6 +7296,7 @@ mod tests {
                 level_file_swap: true,
                 staff_levels: true,
                 hud_layout: true,
+                compress: vec![ext::compression::ZSTD],
                 ..Default::default()
             },
             "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands, pack_list, pack_settings, animated_banners, pack_signatures, level_file_swap, staff_levels and hud_layout, which the session implements"
@@ -7667,5 +7794,365 @@ mod tests {
         let bad = [quickfix::Change::new("Bo:mb", "K", "1")];
         assert!(s.send_setting_changes(&bad, true).is_err());
         assert!(sent(&mut s).is_empty());
+    }
+
+    // --- compress (spec page `compression`) ---
+
+    fn zstd_caps() -> ext::Capabilities {
+        ext::Capabilities {
+            compress: vec![ext::compression::ZSTD],
+            ..ext::Capabilities::default()
+        }
+    }
+
+    /// About `n` bytes of invented, repetitive text.
+    fn chatter(n: usize) -> String {
+        let mut text = String::new();
+        let mut i = 0;
+        while text.len() < n {
+            text.push_str(&format!(
+                "Outpost {i:03}: cargo bay open, 3 ships waiting. "
+            ));
+            i += 1;
+        }
+        text.truncate(n);
+        text
+    }
+
+    fn arena_chat(text: &str) -> Vec<u8> {
+        let mut data = Vec::new();
+        s2c::S2CChat(ChatBody {
+            kind: chat_type::ARENA,
+            sound: 0,
+            pid: -1,
+            text: text.as_bytes().to_vec(),
+        })
+        .encode(&mut data);
+        data
+    }
+
+    /// `packet` as the zone would send it compressed.
+    fn compressed_wire(packet: &[u8]) -> Vec<u8> {
+        ext::compress::compress(ext::compress::Dir::S2C, packet)
+            .expect("compressible")
+            .encode(ext::Via::Sized)
+            .unwrap()
+    }
+
+    /// A `COMPRESSED` frame around `body`, whatever it holds.
+    fn compressed_frame(body: Vec<u8>) -> Vec<u8> {
+        ext::Frame {
+            long: body.len() > usize::from(u16::MAX),
+            ..ext::Frame::control(ext::Message::Compressed(body))
+        }
+        .encode(ext::Via::Sized)
+        .unwrap()
+    }
+
+    /// A `COMPRESSED` body holding `inner` (at most 255 bytes) in one raw
+    /// zstd block: a way to send what no encoder would compress.
+    fn raw_body(inner: &[u8]) -> Vec<u8> {
+        let n = u8::try_from(inner.len()).unwrap();
+        let mut body = vec![ext::compression::ZSTD];
+        body.extend_from_slice(&u32::from(n).to_le_bytes());
+        body.extend_from_slice(&ext::compress::ZSTD_MAGIC);
+        // Single segment, one-byte content size.
+        body.extend_from_slice(&[0x20, n]);
+        let h = (u32::from(n) << 3) | 1; // raw block, last
+        body.extend_from_slice(&h.to_le_bytes()[..3]);
+        body.extend_from_slice(inner);
+        body
+    }
+
+    /// With the grant, a `COMPRESSED` game packet is handled as the packet
+    /// itself, and an inner extension frame as if it came by sized transfer,
+    /// long flag and all.
+    #[test]
+    fn a_granted_session_handles_the_packet_inside() {
+        let mut s = granted(zstd_caps());
+        let text = chatter(1500);
+        let chat = arena_chat(&text);
+        let wire = compressed_wire(&chat);
+        assert!(wire.len() < chat.len() / 2);
+        s.handle_packet(0, &wire);
+        assert!(matches!(
+            drained(&mut s).as_slice(),
+            [SessionEvent::Chat { text: t, .. }] if *t == text
+        ));
+
+        let payload = chatter(70_000).into_bytes();
+        let data = ext::Frame {
+            pack_idx: 0,
+            long: true,
+            message: ext::Message::Data(payload.clone()),
+        }
+        .encode(ext::Via::Sized)
+        .unwrap();
+        let wire2 = compressed_wire(&data);
+        s.handle_packet(0, &wire2);
+        assert_eq!(
+            drained(&mut s),
+            [SessionEvent::ExtData {
+                pack_idx: 0,
+                payload
+            }]
+        );
+
+        let stats = s.compression();
+        assert_eq!(stats.frames_in, 2);
+        assert_eq!(stats.wire_in, (wire.len() + wire2.len()) as u64);
+        assert_eq!(stats.raw_in, (chat.len() + data.len()) as u64);
+        assert_eq!(stats.dropped, 0);
+    }
+
+    /// Without the grant, `COMPRESSED` is ignored: in a session whose zone
+    /// granted other things, and in one with no handshake at all.
+    #[test]
+    fn without_the_grant_compressed_is_ignored() {
+        let wire = compressed_wire(&arena_chat(&chatter(1500)));
+        let mut others = granted(ext::Capabilities {
+            commands: true,
+            ..ext::Capabilities::default()
+        });
+        others.handle_packet(0, &wire);
+        assert!(drained(&mut others).is_empty());
+        assert_eq!(others.compression(), CompressionStats::default());
+
+        let mut classic = Session::new(SessionConfig::default(), 0, 1);
+        classic.handle_packet(0, &wire);
+        assert!(drained(&mut classic).is_empty());
+        assert_eq!(classic.compression(), CompressionStats::default());
+    }
+
+    /// Hostile and broken frames are dropped whole: nothing inside is
+    /// handled, nothing panics, the session stays open, and a good frame
+    /// after them still works.
+    #[test]
+    fn hostile_compressed_frames_are_dropped() {
+        let mut s = granted(zstd_caps());
+        let chat = arena_chat(&chatter(1500));
+        let good = compressed_wire(&chat);
+        let ext::Message::Compressed(good_body) =
+            ext::Frame::decode(&good, ext::Via::Sized).unwrap().message
+        else {
+            panic!("not COMPRESSED")
+        };
+
+        // A bomb: raw_len 1100, then 200 RLE blocks of 1 KiB each (about
+        // 200 KiB from a few hundred bytes). Refused once past raw_len.
+        let mut bomb = vec![ext::compression::ZSTD];
+        bomb.extend_from_slice(&1100u32.to_le_bytes());
+        bomb.extend_from_slice(&ext::compress::ZSTD_MAGIC);
+        bomb.extend_from_slice(&[0x00, 0x00]); // window descriptor: 1 KiB
+        for i in 0..200 {
+            let last = u32::from(i == 199);
+            let h = (1024u32 << 3) | (1 << 1) | last;
+            bomb.extend_from_slice(&h.to_le_bytes()[..3]);
+            bomb.push(0x61);
+        }
+        let mut huge = good_body.clone();
+        huge[1..5].copy_from_slice(&(ext::compress::MAX_RAW + 1).to_le_bytes());
+        let mut zero = good_body.clone();
+        zero[1..5].copy_from_slice(&0u32.to_le_bytes());
+        let mut other_algorithm = good_body.clone();
+        other_algorithm[0] = 0x02;
+        let cut = good_body[..good_body.len() - 3].to_vec();
+        let mut trailing = good_body.clone();
+        trailing.push(0);
+        let mut corrupt = good_body.clone();
+        let mid = corrupt.len() / 2;
+        corrupt[mid] ^= 0xff;
+        let caps_ack = ext::Frame::control(ext::Message::CapsAck(ext::CapsAck {
+            ext_protocol: 1,
+            caps: zstd_caps(),
+            packs: Vec::new(),
+        }))
+        .encode(ext::Via::DATAGRAM)
+        .unwrap();
+        let nested = compressed_frame(raw_body(&[0x61; 8]));
+        let bodies = [
+            bomb,
+            huge,
+            zero,
+            other_algorithm,
+            cut,
+            trailing,
+            corrupt,
+            Vec::new(),
+            vec![ext::compression::ZSTD, 1, 0],
+            // Packets that are never compressed: the map file, a core
+            // packet, a position, CAPS_ACK, and COMPRESSED itself.
+            raw_body(&[0x2A, 0, 0, 0, 0]),
+            raw_body(&[0x00, 0x03, 0, 0, 0, 0]),
+            raw_body(&[0x28; 16]),
+            raw_body(&caps_ack),
+            raw_body(&nested),
+        ];
+        let dropped = bodies.len() as u64;
+        for body in bodies {
+            s.handle_packet(0, &compressed_frame(body));
+            assert!(drained(&mut s).is_empty());
+            assert_ne!(s.state(), State::Closed);
+        }
+        assert_eq!(s.compression().dropped, dropped);
+        assert_eq!(s.compression().frames_in, 0);
+
+        s.handle_packet(0, &good);
+        assert!(matches!(
+            drained(&mut s).as_slice(),
+            [SessionEvent::Chat { .. }]
+        ));
+    }
+
+    /// With the grant, a reliable packet of at least 1024 bytes goes as a
+    /// `COMPRESSED` frame when that is shorter and fits a datagram; every
+    /// other packet goes as it is.
+    #[test]
+    fn large_reliables_are_sent_compressed_with_the_grant() {
+        let data = |n: usize| {
+            ext::Frame {
+                pack_idx: 0,
+                long: false,
+                message: ext::Message::Data(chatter(n).into_bytes()),
+            }
+            .encode(ext::Via::Sized)
+            .unwrap()
+        };
+        let mut s = granted(zstd_caps());
+        sent(&mut s);
+        let big = data(2000);
+        s.send_bytes(&big, true);
+        let out = sent(&mut s);
+        let [wire] = out.as_slice() else {
+            panic!("one packet: {out:?}")
+        };
+        assert!(wire.len() < big.len() && wire.len() <= 480);
+        let ext::Message::Compressed(body) = ext::Frame::decode(wire, ext::Via::DATAGRAM)
+            .unwrap()
+            .message
+        else {
+            panic!("not COMPRESSED")
+        };
+        assert_eq!(
+            ext::compress::decompress(ext::compress::Dir::C2S, Some(ext::compression::ZSTD), &body)
+                .unwrap(),
+            Some(big.clone())
+        );
+        let stats = s.compression();
+        assert_eq!(
+            (stats.frames_out, stats.wire_out, stats.raw_out),
+            (1, wire.len() as u64, big.len() as u64)
+        );
+
+        // Unreliable, or under 1024 bytes: as it is.
+        s.send_bytes(&big, false);
+        let small = data(900);
+        assert!(small.len() < ext::compress::MIN_LEN);
+        s.send_bytes(&small, true);
+        assert_eq!(sent(&mut s), [big.clone(), small]);
+
+        // Shorter compressed, but too large for a datagram: as it is.
+        let mut x = 0x2545_f491u32;
+        let mut noise: Vec<u8> = (0..3000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x as u8
+            })
+            .collect();
+        noise.extend_from_slice(&[0; 3000]);
+        let mixed = ext::Frame {
+            pack_idx: 0,
+            long: false,
+            message: ext::Message::Data(noise),
+        }
+        .encode(ext::Via::Sized)
+        .unwrap();
+        assert!(ext::compress::compress(ext::compress::Dir::C2S, &mixed).is_some());
+        s.send_bytes(&mixed, true);
+        assert_eq!(sent(&mut s), [mixed]);
+        assert_eq!(s.compression().frames_out, 1);
+
+        // No grant: as it is.
+        let mut others = granted(ext::Capabilities {
+            commands: true,
+            ..ext::Capabilities::default()
+        });
+        sent(&mut others);
+        others.send_bytes(&big, true);
+        assert_eq!(sent(&mut others), [big]);
+        assert_eq!(others.compression(), CompressionStats::default());
+    }
+
+    /// A recording holds the packet a `COMPRESSED` frame carried, not the
+    /// frame, so it plays back without the grant: here the zone also granted
+    /// `personal_packs`, which a default playback session never offered, so
+    /// the replayed `CAPS_ACK` does not validate there.
+    #[test]
+    fn a_recording_holds_the_packet_inside_compressed() {
+        #[derive(Clone, Default)]
+        struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Shared {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let caps = ext::Capabilities {
+            personal_packs: vec![ext::personal_scope::ALL],
+            ..zstd_caps()
+        };
+        let mut s = Session::new(
+            SessionConfig {
+                extensions: Some(caps.clone()),
+                ..SessionConfig::default()
+            },
+            0,
+            1,
+        );
+        let out = Shared::default();
+        s.record_to(
+            replay::Recorder::new(Box::new(out.clone()), 0, &[]).unwrap(),
+            0,
+        );
+        s.offer_extensions();
+        let ack = ext::Frame::control(ext::Message::CapsAck(ext::CapsAck {
+            ext_protocol: 1,
+            caps,
+            packs: Vec::new(),
+        }))
+        .encode(ext::Via::DATAGRAM)
+        .unwrap();
+        s.handle_packet(0, &ack);
+        let text = chatter(1500);
+        let chat = arena_chat(&text);
+        s.handle_packet(10, &compressed_wire(&chat));
+        assert_eq!(s.compression().frames_in, 1);
+        s.stop_recording();
+
+        let bytes = out.0.lock().unwrap().clone();
+        let mut player = replay::Player::from_bytes(&bytes).unwrap();
+        let records = player.due(u32::MAX).to_vec();
+        let mut p = Session::playback(SessionConfig::default(), 0);
+        for r in &records {
+            p.feed(u64::from(r.time_ms), r);
+        }
+        assert!(
+            drained(&mut p)
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Chat { text: t, .. } if *t == text))
+        );
+
+        let server: Vec<&[u8]> = records
+            .iter()
+            .filter(|r| r.kind == oss_formats::replay::RecordKind::ServerPacket)
+            .map(|r| &r.data[..])
+            .collect();
+        assert_eq!(server, [&ack[..], &chat[..]]);
     }
 }

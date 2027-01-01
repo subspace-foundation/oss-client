@@ -95,6 +95,14 @@ offers `examples/voice-menu.zip` in its catalog, and checks that:
 It stops at the first failed check, naming the log to read; the zone's and every bot's logs stay
 in the work directory. `VOICE_E2E_PORT` picks the zone's port (default 5350).
 
+`examples/voice-menu.zip` is the `examples/voice-menu` directory zipped, and a test checks they
+hold the same files. After changing a file there, put its new SHA-256 in the manifest's
+`[files]` table and zip the directory again from inside it:
+
+```sh
+cd examples/voice-menu && zip -X -D -r ../voice-menu.zip manifest.toml scripts sounds
+```
+
 ### Larger datagrams (`max_datagram`) end to end
 
 `scripts/max-datagram-e2e.sh` checks the negotiated `max_datagram` (spec page
@@ -118,13 +126,26 @@ It checks that:
 `MAXDG_E2E_PORT` picks the zone's port (default 5360; the proxy listens 10 above it) and
 `MAXDG_E2E_LOSS` the loss (default 2%).
 
-`examples/voice-menu.zip` is the `examples/voice-menu` directory zipped, and a test checks they
-hold the same files. After changing a file there, put its new SHA-256 in the manifest's
-`[files]` table and zip the directory again from inside it:
+### Compressed large reliables (`compress`) end to end
+
+`scripts/compress-e2e.sh` checks `compress` (spec page `compression`) between bots and a local
+oss-server. It needs an oss-server checkout, as above:
 
 ```sh
-cd examples/voice-menu && zip -X -D -r ../voice-menu.zip manifest.toml scripts sounds
+OSS_SERVER_DIR=../oss-server scripts/compress-e2e.sh /tmp/compress-e2e
 ```
+
+It checks that:
+
+1. a bot offering `compress` (the default) is granted zstd; the zone's large reliable packets,
+   the arena settings among them, reach it as `COMPRESSED` frames, each smaller on the wire than
+   the packet inside; the `scf` arena's map still arrives as the original zlib transfer, intact
+   and never compressed; and no frame is dropped. The bot's counts line (`compressed: …`) agrees
+   with the frames the session logged;
+2. a `--no-extensions` bot is granted nothing, sees no `COMPRESSED` frame at all, and gets the
+   same map.
+
+`COMPRESS_E2E_PORT` picks the zone's port (default 5380).
 
 ### Movement and combat latency
 
