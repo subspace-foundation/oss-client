@@ -408,23 +408,41 @@ fn forced_size() -> Option<(u32, u32)> {
     (64..=8192).contains(&w).then_some((w, h))
 }
 
+/// A size of `w` by `h` pixels (finite, at least 1) kept within `max` (the
+/// GPU's largest texture) and rounded: a side over `max` scales both sides by
+/// the same factor, so the surface keeps its shape; no side is ever 0.
+fn fit_texture(w: f64, h: f64, max: u32) -> (u32, u32) {
+    let fit = (max as f64 / w).min(max as f64 / h).min(1.0);
+    let side = |v: f64| ((v * fit).round() as u32).clamp(1, max.max(1));
+    (side(w), side(h))
+}
+
+/// The size a surface is configured at for a window `size` in physical
+/// pixels: kept within `max`, the GPU's largest texture, as [`fit_texture`]
+/// does, since wgpu refuses a surface larger than that. A size within it, or
+/// with a side of 0, is kept as it is.
+fn within_texture(size: (u32, u32), max: u32) -> (u32, u32) {
+    let (w, h) = size;
+    if w == 0 || h == 0 || (w <= max && h <= max) {
+        return size;
+    }
+    fit_texture(f64::from(w), f64::from(h), max)
+}
+
 /// The size a surface starts at: the window's `inner`, or, while that is 0
 /// across (a browser before its first resize), the canvas's `canvas` size
-/// (CSS pixels times the device pixel ratio, see [`canvas_size`]), rounded and
-/// kept within `max` (the GPU's largest texture): a side over `max` scales
-/// both sides by the same factor, so the canvas keeps its shape.
+/// (CSS pixels times the device pixel ratio, see [`canvas_size`]), rounded;
+/// either kept within `max` (the GPU's largest texture) as
+/// [`within_texture`] and [`fit_texture`] keep it, so the canvas keeps its
+/// shape.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn first_size(inner: (u32, u32), canvas: Option<(f64, f64)>, max: u32) -> (u32, u32) {
     if inner.0 > 0 && inner.1 > 0 {
-        return inner;
+        return within_texture(inner, max);
     }
     let ok = |v: f64| v.is_finite() && v >= 1.0;
     match canvas {
-        Some((w, h)) if ok(w) && ok(h) => {
-            let fit = (max as f64 / w).min(max as f64 / h).min(1.0);
-            let side = |v: f64| ((v * fit).round() as u32).clamp(1, max.max(1));
-            (side(w), side(h))
-        }
+        Some((w, h)) if ok(w) && ok(h) => fit_texture(w, h, max),
         _ => inner,
     }
 }
@@ -644,6 +662,17 @@ impl Renderer {
                 log::info!("canvas size {width}x{height} physical");
             } else if width == 0 || height == 0 {
                 log::debug!("no canvas size yet: drawing starts at the first resize");
+            }
+            winit::dpi::PhysicalSize::new(width, height)
+        };
+        // A window larger than the GPU's largest texture starts within it, as
+        // a resize keeps it (oss-client#659).
+        #[cfg(not(target_arch = "wasm32"))]
+        let size = {
+            let max = device.limits().max_texture_dimension_2d;
+            let (width, height) = within_texture((size.width, size.height), max);
+            if (width, height) != (size.width, size.height) {
+                log::info!("window over the largest texture ({max}): drawing at {width}x{height}");
             }
             winit::dpi::PhysicalSize::new(width, height)
         };
@@ -957,13 +986,25 @@ impl Renderer {
         mode
     }
 
+    /// Reconfigures the surface for a window of `width` by `height` physical
+    /// pixels, kept within the GPU's largest texture ([`within_texture`]):
+    /// [`Renderer::size`] and [`Renderer::drawn_size`] are then the size kept.
+    /// A size with a side of 0 (a minimised window), or `OSS_GFX_SIZE`, leaves
+    /// it as it was.
     pub fn resize(&mut self, width: u32, height: u32) {
         if width == 0 || height == 0 || forced_size().is_some() {
             return;
         }
-        self.config.width = width;
-        self.config.height = height;
-        self.drawn = (width, height);
+        let max = self.device.limits().max_texture_dimension_2d;
+        let (w, h) = within_texture((width, height), max);
+        if (w, h) != (width, height) {
+            log::debug!(
+                "window {width}x{height} over the largest texture ({max}): drawing at {w}x{h}"
+            );
+        }
+        self.config.width = w;
+        self.config.height = h;
+        self.drawn = (w, h);
         self.surface.configure(&self.device, &self.config);
     }
 
@@ -1633,6 +1674,32 @@ mod tests {
         assert_eq!(first(16384.0, 12288.0), (8192, 6144), "both over");
         assert_eq!(first(8192.0, 4000.0), (8192, 4000), "at the limit");
         assert_eq!(first(100000.0, 1.0), (8192, 1), "never 0 across");
+        // a window size is kept within it too
+        assert_eq!(
+            first_size((20000, 1016), None, 8192),
+            (8192, 416),
+            "a window too wide"
+        );
+    }
+
+    /// oss-client#659: a resize past the GPU's largest texture keeps the
+    /// surface within it, in the window's shape, as the first size does; a
+    /// size within it, or with a side of 0, is kept as it is.
+    #[test]
+    fn a_resize_keeps_the_surface_within_the_texture_limit() {
+        let resized = |w, h| within_texture((w, h), 8192);
+        assert_eq!(resized(20000, 1016), (8192, 416), "too wide");
+        assert_eq!(resized(1000, 16384), (500, 8192), "too tall");
+        assert_eq!(resized(16384, 12288), (8192, 6144), "both over");
+        assert_eq!(resized(8192, 8192), (8192, 8192), "at the limit");
+        assert_eq!(resized(1920, 1080), (1920, 1080), "within it");
+        assert_eq!(resized(100000, 1), (8192, 1), "never 0 across");
+        assert_eq!(resized(0, 20000), (0, 20000), "a side of 0");
+        // the same fit as the first size's
+        assert_eq!(
+            resized(20000, 1016),
+            first_size((0, 0), Some((20000.0, 1016.0)), 8192)
+        );
     }
 
     /// A look's scale multiplies the area it covers; a turn does not change it.
