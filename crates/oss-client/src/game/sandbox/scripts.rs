@@ -219,12 +219,18 @@ impl Sandbox {
             // included, with a script now or still without.
             self.start_pack(&pack, pack_idx);
         } else if self.pack_host.has(&id) && !self.pack_host.has_on(&id, oss_proto::ext::CONTROL) {
+            let before = self.pack_host.generation(&id);
             let out = if quiet {
                 self.pack_host.reload_quiet(&pack)
             } else {
                 self.pack_host.reload(&pack)
             };
             self.pack_requests(out);
+            // A new script that failed leaves the old version running, and
+            // its sheets with it.
+            if self.pack_host.generation(&id) != before {
+                self.preview_sheets(&pack);
+            }
             if self.pack_host.any_running(&id) {
                 self.pack_list.restarted(&id);
             }
@@ -422,25 +428,23 @@ impl Sandbox {
                 return;
             }
         };
-        // Its sheets follow the version that runs: a new version whose
-        // script failed leaves the old one running, with its old sheets.
-        let id = pack.manifest.pack_id.clone();
-        let before = self.pack_host.generation(&id);
-        let sheets = pack.clone();
+        // Skins are tried from the first pack handed over, in whichever
+        // version of it runs: its sheets change as it starts or reloads.
+        self.preview_sheets_of
+            .get_or_insert_with(|| pack.manifest.pack_id.clone());
         self.swap_in_pack(pack, quiet);
-        if self.pack_host.quiet_on(&id).is_some() || self.pack_host.generation(&id) != before {
-            self.preview_sheets(&sheets);
-        }
     }
 
-    /// The ship sheets skins are tried from (`try_skin`): the first pack the
-    /// preview's page handed over, and each new version of it, on the
-    /// `--pack` index in place of the last version's. A sheet gone from the
-    /// new version is drawn stock; packs run beside it bring none. A HUD
+    /// The ship sheets skins are tried from (`try_skin`), called whenever
+    /// a version of a pack starts running: the first pack the preview's page
+    /// handed over, on the `--pack` index in place of the version that ran
+    /// before. Every start counts (a first one, a HUD style switching,
+    /// turning it back on in the Packs menu), and so does a reload that
+    /// took. A sheet gone from the new version is drawn stock; packs run
+    /// beside it bring none, and nothing changes outside a preview. A HUD
     /// style's sheets are never decoded, as a zone's are not.
-    fn preview_sheets(&mut self, pack: &oss_session::pack::Pack) {
-        let id = &pack.manifest.pack_id;
-        if self.preview_sheets_of.get_or_insert_with(|| id.clone()) != id {
+    pub(super) fn preview_sheets(&mut self, pack: &oss_session::pack::Pack) {
+        if self.preview_sheets_of.as_deref() != Some(pack.manifest.pack_id.as_str()) {
             return;
         }
         self.pack_sheets
@@ -2637,6 +2641,88 @@ function on_look(changed) say('look', changed) end";
         redraw(&mut s);
         assert_eq!(sheets(&s), [2], "the new version's");
         assert_eq!(drawn(&s, me, 0), None, "sheet 1 is gone");
+    }
+
+    /// The previewed pack's sheet ids on the `--pack` index, in order.
+    fn sheet_ids(s: &Sandbox) -> Vec<u16> {
+        let mut ids: Vec<u16> = s
+            .pack_sheets
+            .keys()
+            .filter(|&&(idx, _)| idx == super::LOCAL_PACK_IDX)
+            .map(|&(_, id)| id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// A pack's zip, read as the preview reads one.
+    fn unzipped(bytes: &[u8]) -> oss_session::pack::Pack {
+        oss_session::pack::validate_archive(
+            bytes,
+            oss_session::pack::API_VERSION,
+            oss_proto::ext::PROTO,
+        )
+        .expect("the test pack is valid")
+    }
+
+    /// #677 review: every start of a new version brings its sheets, not
+    /// only a reload that took. A pack at its first version (reloaded
+    /// never) that becomes a HUD style and then a plain pack again starts
+    /// afresh each time, as another version: its sheets follow.
+    #[test]
+    fn a_pack_started_afresh_brings_its_sheets() {
+        let mut s = Sandbox::for_test();
+        s.preview();
+        s.run_preview(vec![Command::Pack(scripted_skins(
+            &[(1, &[0])],
+            Some("print('plain')"),
+        ))]);
+        assert_eq!(sheet_ids(&s), [1]);
+
+        // A HUD style, picked: its sheets are never decoded.
+        let mut style = unzipped(&scripted_skins(&[(1, &[0])], Some("print('style')")));
+        style.manifest.hud_style = true;
+        s.swap_in_pack(style, true);
+        let choices = s.pack_list.pick_style(Some("test.skins".into()));
+        s.apply_switches(choices);
+        assert!(s.pack_host.runs_as_style("test.skins"));
+        assert_eq!(sheet_ids(&s), Vec::<u16>::new(), "a style's");
+
+        // A plain pack again, with another sheet: started afresh.
+        s.swap_in_pack(
+            unzipped(&scripted_skins(&[(2, &[0])], Some("print('plain')"))),
+            true,
+        );
+        assert!(s.pack_host.is_running("test.skins"));
+        assert_eq!(sheet_ids(&s), [2]);
+    }
+
+    /// #677 review: a version handed over while the pack is off in the
+    /// Packs menu brings its sheets when the pack is turned back on.
+    #[test]
+    fn a_pack_turned_back_on_brings_the_sheets_of_its_new_version() {
+        let mut s = Sandbox::for_test();
+        s.preview();
+        s.run_preview(vec![Command::Pack(scripted_skins(
+            &[(1, &[0])],
+            Some("print('one')"),
+        ))]);
+        assert_eq!(sheet_ids(&s), [1]);
+        s.pack_list.selected = 0;
+        let off = s.pack_list.toggle_selected().expect("it switches off");
+        s.apply_switches(vec![off]);
+        assert!(s.pack_list.is_off("test.skins"));
+
+        s.run_preview(vec![Command::QuietPack(scripted_skins(
+            &[(2, &[0])],
+            Some("print('two')"),
+        ))]);
+        assert_eq!(sheet_ids(&s), [1], "off: the new files wait");
+
+        let on = s.pack_list.toggle_selected().expect("it switches on");
+        s.apply_switches(vec![on]);
+        assert!(s.pack_host.is_running("test.skins"));
+        assert_eq!(sheet_ids(&s), [2], "on: the new version's");
     }
 
     /// #677 review: trying the player's skin on another ship respawns
