@@ -53,7 +53,12 @@ editing capture) is from spec commit `3bffac7` (subspace-extensions#212).
 instruction budget) is from spec commit `2ded783` (subspace-extensions#99).
 
 `game-hud/messages.json` (HUD_STATE, HUD_BANNER and HUD_POINT, for
-`tests/round_hud.rs`) is from spec commit `8d300e6`.
+`tests/round_hud.rs` and the client's own decoder in `tests/game_hud.rs`) is
+from spec commit `b22373d` (subspace-extensions#187), where type 0x06 is on
+the page and banner style 3 is `boss`.
+
+`game-hud/timers.json` (the game-hud page at 0.4.0: HUD_TIMER, for
+`tests/game_hud.rs`) is from spec commit `71abb26` (subspace-extensions#368).
 
 `game-hud/npc.json` (the game-hud page at 0.3.0: units, hits, telegraphs,
 progress, loot, dialogue, quests and titles, for `tests/npc_hud_pack.rs`) is
@@ -76,6 +81,11 @@ Refresh by copying the same files again; `tests/vectors.rs` runs every case.
 `lua-client-api/hud-slots.json` (the client API page at 0.23.0: HUD slots and
 the `hud_slots` operation, with a pack panel taking the nearest free place
 before a corner stack) is from spec commit `977fd7b`
-(subspace-extensions#486). Its seven `resize-scale-*` cases, 0.21.0's `scale`
+(subspace-extensions#486). Seven of its `resize-scale-*` cases, 0.21.0's `scale`
 size field, are not passed yet (oss-client#635); `tests/hud_slots.rs` lists
 them exactly.
+
+`lua-client-api/game-clock.json` (the client API page at 0.24.0:
+`oss.game_clock()` and `oss.arena_timers()`, with the test host's `hud_state`,
+`hud_timer` and `hud_drop` game steps) is from spec commit `e0a9a2b`
+(subspace-extensions#492).

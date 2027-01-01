@@ -1,0 +1,1773 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "lua-client-api",
+  "spec_version": "0.24.0",
+  "description": "The game clock (API 2): oss.game_clock() and oss.arena_timers() from the game-hud HUD_STATE and HUD_TIMER messages the client receives for its game HUD packs, with the test host's hud_state, hud_timer and hud_drop game steps. Each read returns its value, compared by value.",
+  "cases": [
+    {
+      "id": "clock-none",
+      "description": "No clock: before any HUD_STATE, and after one whose timer flag is clear, oss.game_clock() is nil and oss.arena_timers() is empty. A HUD_STATE with no clock takes away the clock an earlier one showed, at once.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function clock() return oss.game_clock() end\nfunction timers() return oss.arena_timers() end\nfunction ids()\n  local out = {}\n  for _, t in ipairs(oss.arena_timers()) do out[#out + 1] = t.id end\n  return #out, table.concat(out, ',')\nend",
+        "steps": [
+          {
+            "call": "clock",
+            "args": []
+          },
+          {
+            "call": "timers",
+            "args": []
+          },
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 0,
+              "timer": false,
+              "running": false,
+              "up": false
+            }
+          },
+          {
+            "call": "clock",
+            "args": []
+          },
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 120000,
+              "timer": true,
+              "running": true,
+              "up": false
+            },
+            "at_ms": 1000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 2000
+          },
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 0,
+              "timer": false,
+              "running": false,
+              "up": false
+            },
+            "at_ms": 3000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 3000
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [
+                null
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                []
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                null
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 119,
+                  "up": false,
+                  "running": true
+                }
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                null
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "clock-counting-down",
+      "description": "A running clock that counts down moves from timer_ms by the host time since the HUD_STATE arrived, and stops at 0.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function clock() return oss.game_clock() end\nfunction timers() return oss.arena_timers() end\nfunction ids()\n  local out = {}\n  for _, t in ipairs(oss.arena_timers()) do out[#out + 1] = t.id end\n  return #out, table.concat(out, ',')\nend",
+        "steps": [
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 360000,
+              "timer": true,
+              "running": true,
+              "up": false
+            },
+            "at_ms": 1000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 1000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 3500
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 14000
+          },
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 5000,
+              "timer": true,
+              "running": true,
+              "up": false
+            },
+            "at_ms": 20000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 26000
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 360,
+                  "up": false,
+                  "running": true
+                }
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 357.5,
+                  "up": false,
+                  "running": true
+                }
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 347,
+                  "up": false,
+                  "running": true
+                }
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 0,
+                  "up": false,
+                  "running": true
+                }
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "clock-counting-up",
+      "description": "A running clock that counts up moves on from timer_ms without stopping.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function clock() return oss.game_clock() end\nfunction timers() return oss.arena_timers() end\nfunction ids()\n  local out = {}\n  for _, t in ipairs(oss.arena_timers()) do out[#out + 1] = t.id end\n  return #out, table.concat(out, ',')\nend",
+        "steps": [
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 5000,
+              "timer": true,
+              "running": true,
+              "up": true
+            }
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 2000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 12250
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 7,
+                  "up": true,
+                  "running": true
+                }
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 17.25,
+                  "up": true,
+                  "running": true
+                }
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "clock-stopped",
+      "description": "A stopped clock shows timer_ms however much host time passes, until the next HUD_STATE.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function clock() return oss.game_clock() end\nfunction timers() return oss.arena_timers() end\nfunction ids()\n  local out = {}\n  for _, t in ipairs(oss.arena_timers()) do out[#out + 1] = t.id end\n  return #out, table.concat(out, ',')\nend",
+        "steps": [
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 90000,
+              "timer": true,
+              "running": false,
+              "up": false
+            }
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 10000
+          },
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 90000,
+              "timer": true,
+              "running": true,
+              "up": false
+            },
+            "at_ms": 12000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 13000
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 90,
+                  "up": false,
+                  "running": false
+                }
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 89,
+                  "up": false,
+                  "running": true
+                }
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "clock-expires",
+      "description": "The clock is nil once 15 seconds of host time have passed since the latest HUD_STATE, and comes back with the next one.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function clock() return oss.game_clock() end\nfunction timers() return oss.arena_timers() end\nfunction ids()\n  local out = {}\n  for _, t in ipairs(oss.arena_timers()) do out[#out + 1] = t.id end\n  return #out, table.concat(out, ',')\nend",
+        "steps": [
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 600000,
+              "timer": true,
+              "running": false,
+              "up": false
+            }
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 14999
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 15000
+          },
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 600000,
+              "timer": true,
+              "running": false,
+              "up": false
+            },
+            "at_ms": 16000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 16000
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 600,
+                  "up": false,
+                  "running": false
+                }
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                null
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 600,
+                  "up": false,
+                  "running": false
+                }
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "arena-timers",
+      "description": "The arena timers, in order of id: a set adds or replaces one, a clear takes it away. A running timer counts down and stops at 0, and stays at 0; a stopped one keeps its time. A team's timer gives its freq, a timer for everyone none. Timers do not expire: nothing changes them for 100 seconds and they are all still there.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function clock() return oss.game_clock() end\nfunction timers() return oss.arena_timers() end\nfunction ids()\n  local out = {}\n  for _, t in ipairs(oss.arena_timers()) do out[#out + 1] = t.id end\n  return #out, table.concat(out, ',')\nend",
+        "steps": [
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "wave",
+              "ms": 300000,
+              "total_ms": 300000,
+              "running": true,
+              "label": "Next wave",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "base",
+              "ms": 60000,
+              "total_ms": 120000,
+              "running": false,
+              "label": "Base",
+              "freq": 1
+            }
+          },
+          {
+            "call": "timers",
+            "args": [],
+            "at_ms": 10000
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "wave",
+              "ms": 2000,
+              "total_ms": 300000,
+              "running": true,
+              "label": "Last wave",
+              "freq": null
+            },
+            "at_ms": 10000
+          },
+          {
+            "call": "timers",
+            "args": [],
+            "at_ms": 15000
+          },
+          {
+            "call": "timers",
+            "args": [],
+            "at_ms": 115000
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "clear",
+              "id": "base"
+            },
+            "at_ms": 115000
+          },
+          {
+            "call": "timers",
+            "args": [],
+            "at_ms": 115000
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                [
+                  {
+                    "id": "base",
+                    "label": "Base",
+                    "seconds": 60,
+                    "total": 120,
+                    "running": false,
+                    "freq": 1
+                  },
+                  {
+                    "id": "wave",
+                    "label": "Next wave",
+                    "seconds": 290,
+                    "total": 300,
+                    "running": true
+                  }
+                ]
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                [
+                  {
+                    "id": "base",
+                    "label": "Base",
+                    "seconds": 60,
+                    "total": 120,
+                    "running": false,
+                    "freq": 1
+                  },
+                  {
+                    "id": "wave",
+                    "label": "Last wave",
+                    "seconds": 0,
+                    "total": 300,
+                    "running": true
+                  }
+                ]
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                [
+                  {
+                    "id": "base",
+                    "label": "Base",
+                    "seconds": 60,
+                    "total": 120,
+                    "running": false,
+                    "freq": 1
+                  },
+                  {
+                    "id": "wave",
+                    "label": "Last wave",
+                    "seconds": 0,
+                    "total": 300,
+                    "running": true
+                  }
+                ]
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                [
+                  {
+                    "id": "wave",
+                    "label": "Last wave",
+                    "seconds": 0,
+                    "total": 300,
+                    "running": true
+                  }
+                ]
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "timers-at-most-16",
+      "description": "The client holds at most 16 timers: a set for a seventeenth id is dropped, a set for an id held still replaces it, and once one is cleared a new id is taken.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function clock() return oss.game_clock() end\nfunction timers() return oss.arena_timers() end\nfunction ids()\n  local out = {}\n  for _, t in ipairs(oss.arena_timers()) do out[#out + 1] = t.id end\n  return #out, table.concat(out, ',')\nend",
+        "steps": [
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t00",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T0",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t01",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T1",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t02",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T2",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t03",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T3",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t04",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T4",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t05",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T5",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t06",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T6",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t07",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T7",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t08",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T8",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t09",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T9",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t10",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T10",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t11",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T11",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t12",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T12",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t13",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T13",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t14",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T14",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t15",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T15",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t16",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T16",
+              "freq": null
+            }
+          },
+          {
+            "call": "ids",
+            "args": []
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t03",
+              "ms": 30000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "Three",
+              "freq": null
+            }
+          },
+          {
+            "call": "timers",
+            "args": []
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "clear",
+              "id": "t00"
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "t16",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "T16",
+              "freq": null
+            }
+          },
+          {
+            "call": "ids",
+            "args": []
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                16,
+                "t00,t01,t02,t03,t04,t05,t06,t07,t08,t09,t10,t11,t12,t13,t14,t15"
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                [
+                  {
+                    "id": "t00",
+                    "label": "T0",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t01",
+                    "label": "T1",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t02",
+                    "label": "T2",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t03",
+                    "label": "Three",
+                    "seconds": 30,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t04",
+                    "label": "T4",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t05",
+                    "label": "T5",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t06",
+                    "label": "T6",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t07",
+                    "label": "T7",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t08",
+                    "label": "T8",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t09",
+                    "label": "T9",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t10",
+                    "label": "T10",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t11",
+                    "label": "T11",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t12",
+                    "label": "T12",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t13",
+                    "label": "T13",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t14",
+                    "label": "T14",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  },
+                  {
+                    "id": "t15",
+                    "label": "T15",
+                    "seconds": 60,
+                    "total": 60,
+                    "running": false
+                  }
+                ]
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                16,
+                "t01,t02,t03,t04,t05,t06,t07,t08,t09,t10,t11,t12,t13,t14,t15,t16"
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "dropped-on-leaving-the-arena",
+      "description": "Leaving the arena drops the clock and every timer; a HUD_STATE in the next arena brings the clock back.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function clock() return oss.game_clock() end\nfunction timers() return oss.arena_timers() end\nfunction ids()\n  local out = {}\n  for _, t in ipairs(oss.arena_timers()) do out[#out + 1] = t.id end\n  return #out, table.concat(out, ',')\nend",
+        "steps": [
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 300000,
+              "timer": true,
+              "running": false,
+              "up": false
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "wave",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "Wave",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_drop",
+            "data": {
+              "reason": "arena"
+            },
+            "at_ms": 1000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 1000
+          },
+          {
+            "call": "timers",
+            "args": [],
+            "at_ms": 1000
+          },
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 200000,
+              "timer": true,
+              "running": false,
+              "up": false
+            },
+            "at_ms": 2000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 2000
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                null
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                []
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 200,
+                  "up": false,
+                  "running": false
+                }
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "dropped-when-the-pack-stops",
+      "description": "When the game HUD pack stops, the clock goes and so do its timers.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function clock() return oss.game_clock() end\nfunction timers() return oss.arena_timers() end\nfunction ids()\n  local out = {}\n  for _, t in ipairs(oss.arena_timers()) do out[#out + 1] = t.id end\n  return #out, table.concat(out, ',')\nend",
+        "steps": [
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 300000,
+              "timer": true,
+              "running": false,
+              "up": false
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "wave",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "Wave",
+              "freq": null
+            }
+          },
+          {
+            "game": "hud_drop",
+            "data": {
+              "reason": "stopped"
+            },
+            "at_ms": 1000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 1000
+          },
+          {
+            "call": "timers",
+            "args": [],
+            "at_ms": 1000
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                null
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                []
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "two-game-hud-packs",
+      "description": "With two game HUD packs, the timers are held together by id: b's set for wave replaces a's. When a stops, only the timers a set last go (flag), and the clock stays while the latest HUD_STATE was b's. When b stops, its timers and the clock go. If the pack that stops sent the latest HUD_STATE, the clock goes even though the other sent one before.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function clock() return oss.game_clock() end\nfunction timers() return oss.arena_timers() end\nfunction ids()\n  local out = {}\n  for _, t in ipairs(oss.arena_timers()) do out[#out + 1] = t.id end\n  return #out, table.concat(out, ',')\nend",
+        "steps": [
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 300000,
+              "timer": true,
+              "running": false,
+              "up": false,
+              "pack": "example.hud-a"
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "wave",
+              "ms": 60000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "Wave A",
+              "freq": null,
+              "pack": "example.hud-a"
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "flag",
+              "ms": 30000,
+              "total_ms": 30000,
+              "running": false,
+              "label": "Flag",
+              "freq": null,
+              "pack": "example.hud-a"
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "wave",
+              "ms": 50000,
+              "total_ms": 60000,
+              "running": false,
+              "label": "Wave B",
+              "freq": null,
+              "pack": "example.hud-b"
+            }
+          },
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 200000,
+              "timer": true,
+              "running": false,
+              "up": false,
+              "pack": "example.hud-b"
+            },
+            "at_ms": 1000
+          },
+          {
+            "call": "timers",
+            "args": [],
+            "at_ms": 1000
+          },
+          {
+            "game": "hud_drop",
+            "data": {
+              "reason": "stopped",
+              "pack": "example.hud-a"
+            },
+            "at_ms": 2000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 2000
+          },
+          {
+            "call": "timers",
+            "args": [],
+            "at_ms": 2000
+          },
+          {
+            "game": "hud_drop",
+            "data": {
+              "reason": "stopped",
+              "pack": "example.hud-b"
+            },
+            "at_ms": 3000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 3000
+          },
+          {
+            "call": "timers",
+            "args": [],
+            "at_ms": 3000
+          },
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 100000,
+              "timer": true,
+              "running": false,
+              "up": false,
+              "pack": "example.hud-b"
+            },
+            "at_ms": 4000
+          },
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 50000,
+              "timer": true,
+              "running": false,
+              "up": false,
+              "pack": "example.hud-a"
+            },
+            "at_ms": 5000
+          },
+          {
+            "game": "hud_drop",
+            "data": {
+              "reason": "stopped",
+              "pack": "example.hud-a"
+            },
+            "at_ms": 6000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 6000
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                [
+                  {
+                    "id": "flag",
+                    "label": "Flag",
+                    "seconds": 30,
+                    "total": 30,
+                    "running": false
+                  },
+                  {
+                    "id": "wave",
+                    "label": "Wave B",
+                    "seconds": 50,
+                    "total": 60,
+                    "running": false
+                  }
+                ]
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 200,
+                  "up": false,
+                  "running": false
+                }
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                [
+                  {
+                    "id": "wave",
+                    "label": "Wave B",
+                    "seconds": 50,
+                    "total": 60,
+                    "running": false
+                  }
+                ]
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                null
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                []
+              ],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                null
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "kept-across-a-reload",
+      "description": "The client holds the clock and timers, not the pack reading them: after a reload the pack reads the same, moved on by the time passed.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "function clock() return oss.game_clock() end\nfunction timers() return oss.arena_timers() end\nfunction ids()\n  local out = {}\n  for _, t in ipairs(oss.arena_timers()) do out[#out + 1] = t.id end\n  return #out, table.concat(out, ',')\nend",
+        "steps": [
+          {
+            "game": "hud_state",
+            "data": {
+              "timer_ms": 60000,
+              "timer": true,
+              "running": true,
+              "up": false
+            }
+          },
+          {
+            "game": "hud_timer",
+            "data": {
+              "op": "set",
+              "id": "wave",
+              "ms": 30000,
+              "total_ms": 60000,
+              "running": true,
+              "label": "Wave",
+              "freq": null
+            }
+          },
+          {
+            "reload": "function clock() return oss.game_clock() end\nfunction timers() return oss.arena_timers() end\nfunction ids()\n  local out = {}\n  for _, t in ipairs(oss.arena_timers()) do out[#out + 1] = t.id end\n  return #out, table.concat(out, ',')\nend",
+            "at_ms": 1000
+          },
+          {
+            "call": "clock",
+            "args": [],
+            "at_ms": 2000
+          },
+          {
+            "call": "timers",
+            "args": [],
+            "at_ms": 2000
+          }
+        ],
+        "host": {
+          "api_version": 2
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [],
+            "effects": []
+          },
+          "steps": [
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [],
+              "effects": []
+            },
+            {
+              "values": [
+                {
+                  "seconds": 58,
+                  "up": false,
+                  "running": true
+                }
+              ],
+              "effects": []
+            },
+            {
+              "values": [
+                [
+                  {
+                    "id": "wave",
+                    "label": "Wave",
+                    "seconds": 28,
+                    "total": 60,
+                    "running": true
+                  }
+                ]
+              ],
+              "effects": []
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "clock-api-1",
+      "description": "An API 1 pack has neither function.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "return type(oss.game_clock), type(oss.arena_timers)",
+        "steps": [],
+        "host": {
+          "api_version": 1
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "nil",
+              "nil"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    },
+    {
+      "id": "clock-hud-style",
+      "description": "A HUD style has both functions.",
+      "section": "the-game-clock",
+      "op": "run",
+      "input": {
+        "profile": "client",
+        "source": "return type(oss.game_clock), type(oss.arena_timers)",
+        "steps": [],
+        "host": {
+          "api_version": 2,
+          "hud_style": true
+        }
+      },
+      "expect": {
+        "ok": {
+          "load": {
+            "values": [
+              "function",
+              "function"
+            ],
+            "effects": []
+          },
+          "steps": []
+        }
+      }
+    }
+  ]
+}
