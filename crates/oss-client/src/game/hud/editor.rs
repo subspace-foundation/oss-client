@@ -47,14 +47,11 @@ pub struct Part {
 }
 
 impl Part {
-    /// Whether it has a size the player can change: the energy bar's
-    /// width, the radar's side, the chat's lines and width, a panel's size.
+    /// Whether it has a size the player can change: every slot (the energy
+    /// bar's width, the radar's side, the chat's lines and width, and every
+    /// other part's whole scale), and a panel whose pack gave it a range.
     pub fn resizable(&self) -> bool {
-        matches!(
-            self.kind,
-            Kind::Slot(Slot::EnergyBar | Slot::Radar | Slot::Chat)
-                | Kind::Panel { resizable: true }
-        )
+        matches!(self.kind, Kind::Slot(_) | Kind::Panel { resizable: true })
     }
 
     /// Whether it turns between a column and a row: the items and weapons.
@@ -192,8 +189,20 @@ pub fn place_at(r: Rect, (sw, sh): (i32, i32)) -> Place {
     }
 }
 
-/// Writes `r`'s size into `pin` in the fields `kind` has.
-fn size_pin(pin: &mut Pin, kind: Kind, r: Rect, chat_line: i32) {
+/// The whole scale, 1 to 4, nearest to `r` as a multiple of `base`: of its
+/// width or height, whichever is further out, so a drag along either edge
+/// steps it. Half a step or more goes to the next.
+fn nearest_scale(r: Rect, base: (i32, i32)) -> i32 {
+    let step = |got: i32, one: i32| (2 * got + one) / (2 * one.max(1));
+    step(r.w, base.0).max(step(r.h, base.1)).clamp(1, 4)
+}
+
+/// Writes `r`'s size into `pin` in the fields `kind` has. A part that
+/// scales takes the whole scale nearest `r` against its classic size,
+/// turned as the pin turns it.
+fn size_pin(pin: &mut Pin, kind: Kind, r: Rect, scene: &Scene) {
+    let chat_line = scene.chat_line;
+    let row = pin.row;
     let z = &mut pin.size;
     match kind {
         Kind::Slot(Slot::EnergyBar) => z.half = Some(r.w / 2),
@@ -206,7 +215,12 @@ fn size_pin(pin: &mut Pin, kind: Kind, r: Rect, chat_line: i32) {
             z.w = Some(r.w);
             z.h = Some(r.h);
         }
-        Kind::Slot(_) => {}
+        Kind::Slot(slot) => {
+            let c = scene.classic.rects[slot as usize];
+            let turned = row && matches!(slot, Slot::Items | Slot::Weapons);
+            let base = if turned { (c.h, c.w) } else { (c.w, c.h) };
+            z.scale = Some(nearest_scale(r, base));
+        }
     }
 }
 
@@ -403,7 +417,7 @@ impl Editor {
     /// where it was, so only its far edges move.
     fn resize(&mut self, kind: Kind, key: &str, start: Rect, want: Rect, scene: &Scene) {
         let mut pin = self.pins.get(key).copied().unwrap_or_default();
-        size_pin(&mut pin, kind, want, scene.chat_line);
+        size_pin(&mut pin, kind, want, scene);
         let (w, h) = self
             .laid_out_size(key, &pin, scene)
             .unwrap_or((want.w, want.h));
@@ -716,15 +730,110 @@ mod tests {
         assert_eq!(pin.size.width, Some(520), "flush with the radar's left");
         assert_eq!(pin.size.lines, Some(6), "two lines fewer");
         assert_eq!(rect_of(&e, Slot::Chat), Rect::new(0, 380, 520, 72));
-        // A part with no size to change only moves from its corner.
+    }
+
+    /// A part with no size field of its own (here the player list) resizes
+    /// by whole scales, 1 to 4: the drag steps to the nearest, from its top
+    /// left, never below 1, and R puts it back at 1.
+    #[test]
+    fn a_sheet_drawn_part_resizes_by_whole_scales() {
+        let mut e = Editor::new(&BTreeMap::new());
+        let classic = rect_of(&e, Slot::StatBox);
+        let (w, h) = (classic.w, classic.h);
+        e.pick("stat_box");
+        let corner = |r: Rect| ((r.x + r.w - 2) as f32, (r.y + r.h - 2) as f32);
+        let drag = |e: &mut Editor, by: (f32, f32)| {
+            let s = scene(e);
+            let at = corner(rect_of(e, Slot::StatBox));
+            assert!(e.press(&s, at), "the corner takes hold");
+            e.drag_to(&s, (at.0 + by.0, at.1 + by.1), true);
+            e.release();
+        };
+        // less than half a step more: still 1, and nothing pinned larger
+        drag(&mut e, (w as f32 * 0.4, 0.0));
+        assert_eq!(e.pins()["stat_box"].size.scale, Some(1));
+        assert_eq!(
+            (rect_of(&e, Slot::StatBox).w, rect_of(&e, Slot::StatBox).h),
+            (w, h)
+        );
+        // past half a step: twice the size, top left where it was
+        let top_left = |e: &Editor| (rect_of(e, Slot::StatBox).x, rect_of(e, Slot::StatBox).y);
+        let at = top_left(&e);
+        drag(&mut e, (w as f32 * 0.6, 0.0));
+        assert_eq!(e.pins()["stat_box"].size.scale, Some(2));
+        let r = rect_of(&e, Slot::StatBox);
+        assert_eq!((r.w, r.h), (2 * w, 2 * h));
+        assert_eq!(top_left(&e), at, "only the far edges move");
+        // down along the other edge: 3
+        drag(&mut e, (0.0, h as f32));
+        assert_eq!(e.pins()["stat_box"].size.scale, Some(3));
+        // far past the smallest: 1, never less
+        drag(&mut e, (-(4 * w) as f32, -(4 * h) as f32));
+        assert_eq!(e.pins()["stat_box"].size.scale, Some(1));
+        let r = rect_of(&e, Slot::StatBox);
+        assert_eq!((r.w, r.h), (w, h));
+        // scaled up again, then reset: back to its classic rect, unpinned
+        drag(&mut e, (w as f32 * 3.0, 0.0));
+        assert_eq!(e.pins()["stat_box"].size.scale, Some(4));
         let s = scene(&e);
-        e.press(&s, (10.0, 150.0));
-        e.release();
+        e.key(&s, KeyCode::KeyR, false);
+        assert!(!e.pins().contains_key("stat_box"));
+        assert_eq!(rect_of(&e, Slot::StatBox), classic);
+    }
+
+    /// A scaled part moves and snaps by the size it is drawn at: the
+    /// player list at scale 2 comes flush with the screen's right edge by
+    /// its doubled width, and dragged past it stays wholly on screen.
+    #[test]
+    fn a_scaled_part_moves_and_snaps_by_its_scaled_size() {
+        let mut pins = BTreeMap::new();
+        pins.insert(
+            "stat_box".to_string(),
+            crate::config::parse_pin("scale=2").expect("pin"),
+        );
+        let mut e = Editor::new(&pins);
+        let r = rect_of(&e, Slot::StatBox);
+        assert_eq!((r.w, r.h), (320, 160), "twice 160 x 80");
+        // within snapping distance of the right edge: flush by 320
         let s = scene(&e);
-        e.press(&s, (23.0, 272.0));
-        e.drag_to(&s, (43.0, 272.0), false);
+        e.press(&s, (100.0, 100.0));
+        e.drag_to(&s, (100.0 + 318.0, 100.0), false);
         e.release();
-        assert_eq!(rect_of(&e, Slot::Items).w, 26, "the items keep their size");
+        let r = rect_of(&e, Slot::StatBox);
+        assert_eq!(r.x + r.w, 640, "flush by its scaled width");
+        // far past it: kept on screen, at its scaled size
+        let s = scene(&e);
+        e.press(&s, (400.0, 100.0));
+        e.drag_to(&s, (1000.0, 700.0), true);
+        e.release();
+        let r = rect_of(&e, Slot::StatBox);
+        assert_eq!((r.w, r.h), (320, 160));
+        assert!(
+            r.x >= 0 && r.y >= 0 && r.x + r.w <= 640 && r.y + r.h <= 480,
+            "{r:?}"
+        );
+    }
+
+    /// A turned column scales from its turned size: the row's length and
+    /// height double together.
+    #[test]
+    fn a_turned_column_scales_as_a_row() {
+        let mut e = Editor::new(&BTreeMap::new());
+        let s = scene(&e);
+        e.pick("items");
+        e.key(&s, KeyCode::KeyT, false);
+        let row = rect_of(&e, Slot::Items);
+        assert!(row.w > row.h, "a row");
+        let s = scene(&e);
+        let at = ((row.x + row.w - 2) as f32, (row.y + row.h - 2) as f32);
+        assert!(e.press(&s, at));
+        e.drag_to(&s, (at.0 + row.w as f32, at.1), true);
+        e.release();
+        let pin = e.pins()["items"];
+        assert!(pin.row);
+        assert_eq!(pin.size.scale, Some(2));
+        let r = rect_of(&e, Slot::Items);
+        assert_eq!((r.w, r.h), (2 * row.w, 2 * row.h));
     }
 
     /// The radar stays square and within its range however it is pulled.

@@ -1,7 +1,6 @@
 //! Who owns each HUD slot and where it is: lua-client-api 0.23.0's
 //! [HUD slots](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/lua-client-api.md#hud-slots-api-2)
-//! and its `hud_slots` operation, all but 0.21.0's `scale` size field
-//! (oss-client#635).
+//! and its `hud_slots` operation.
 //!
 //! Everything here is in whole HUD units. [`resolve`] takes the classic
 //! rects the client draws its parts in, the player's pins, the packs'
@@ -72,6 +71,13 @@ impl Slot {
 
     /// The point of its rect that stays put when it is resized or turned
     /// without a place.
+    /// Whether the slot is resized by its whole-number `scale` (1 to 4): the
+    /// slots with no size field of their own. The energy bar, the radar and
+    /// the chat have theirs, and ignore `scale`.
+    pub fn scales(self) -> bool {
+        !matches!(self, Slot::EnergyBar | Slot::Radar | Slot::Chat)
+    }
+
     pub fn home(self) -> Anchor {
         use Anchor::*;
         [TC, TR, TR, TR, ML, MR, BR, TL, BL, MC][self as usize]
@@ -188,6 +194,9 @@ pub struct Size {
     pub width: Option<i32>,
     pub w: Option<i32>,
     pub h: Option<i32>,
+    /// The whole-number scale, 1 to 4, of a slot with no size field of its
+    /// own (lua-client-api 0.21.0): see [`Slot::scales`].
+    pub scale: Option<i32>,
 }
 
 /// A pack's request for a slot (`oss.hud_take`'s `how`).
@@ -365,6 +374,9 @@ pub struct Placed {
     pub row: bool,
     /// A panel with the box frame.
     pub boxed: bool,
+    /// The whole scale the part is drawn at: 1, or for a slot that
+    /// [scales](Slot::scales), the one its rect was worked out at.
+    pub scale: i32,
 }
 
 /// One request's outcome.
@@ -389,10 +401,13 @@ const ENERGY_HALF: (i32, i32) = (80, 240);
 const RADAR_MIN: i32 = 64;
 const CHAT_LINES: (i32, i32) = (1, 16);
 const CHAT_WIDTH_MIN: i32 = 160;
+const SCALE: (i32, i32) = (1, 4);
 /// Kept between a panel that was moved and what it moved for.
 pub const GAP: i32 = 4;
 
-fn sized(slot: Slot, c: &Classic, size: &Size, row: bool) -> (i32, i32, bool) {
+/// The slot's size with `size` and `row`: its width and height, whether it
+/// is turned, and the scale it is drawn at.
+fn sized(slot: Slot, c: &Classic, size: &Size, row: bool) -> (i32, i32, bool, i32) {
     let r = c.rects[slot as usize];
     let (mut w, mut h) = (r.w, r.h);
     match slot {
@@ -422,28 +437,42 @@ fn sized(slot: Slot, c: &Classic, size: &Size, row: bool) -> (i32, i32, bool) {
     if turned {
         (w, h) = (h, w);
     }
-    (w, h, turned)
+    // Turned first, then scaled: the largest whole scale up to the one asked
+    // for at which the rect fits the HUD, and 1 when even 1 does not.
+    let mut scale = 1;
+    if slot.scales()
+        && let Some(want) = size.scale
+    {
+        let (sw, sh) = c.screen;
+        scale = want.clamp(SCALE.0, SCALE.1);
+        while scale > 1 && (w * scale > sw || h * scale > sh) {
+            scale -= 1;
+        }
+        (w, h) = (w * scale, h * scale);
+    }
+    (w, h, turned, scale)
 }
 
+/// The slot's rect, whether it is turned, and its scale.
 fn classic_rect(
     slot: Slot,
     c: &Classic,
     how: Option<(&Option<Place>, &Size, bool)>,
-) -> (Rect, bool) {
+) -> (Rect, bool, i32) {
     let (sw, sh) = c.screen;
     let r = c.rects[slot as usize];
     let Some((place_at, size, row)) = how else {
-        return (r.on_screen(sw, sh), false);
+        return (r.on_screen(sw, sh), false, 1);
     };
-    let (w, h, turned) = sized(slot, c, size, row);
+    let (w, h, turned, scale) = sized(slot, c, size, row);
     if let Some(p) = place_at {
-        return (place(*p, w, h, sw, sh), turned);
+        return (place(*p, w, h, sw, sh), turned, scale);
     }
     let home = slot.home();
     let (hx, hy) = r.point(home);
     let x = hx - [0, w / 2, w][home.col() as usize];
     let y = hy - [0, h / 2, h][home.row() as usize];
-    (Rect::new(x, y, w, h).on_screen(sw, sh), turned)
+    (Rect::new(x, y, w, h).on_screen(sw, sh), turned, scale)
 }
 
 fn panel_size(p: &Panel, size: Option<&Size>) -> (i32, i32) {
@@ -536,7 +565,7 @@ pub fn resolve(c: &Classic, s: &State) -> Resolved {
                     why: Some(Why::Player),
                 };
             }
-            let (rect, row) = classic_rect(slot, c, Some((&pin.place, &pin.size, pin.row)));
+            let (rect, row, scale) = classic_rect(slot, c, Some((&pin.place, &pin.size, pin.row)));
             Placed {
                 rect,
                 shown: !pin.hidden,
@@ -544,6 +573,7 @@ pub fn resolve(c: &Classic, s: &State) -> Resolved {
                 draw: None,
                 row,
                 boxed: false,
+                scale,
             }
         } else {
             let mut live = Vec::new();
@@ -574,7 +604,7 @@ pub fn resolve(c: &Classic, s: &State) -> Resolved {
                         why: Some(Why::lost_to(cl.rank)),
                     };
                 }
-                let (rect, row) =
+                let (rect, row, scale) =
                     classic_rect(slot, c, Some((&cl.how.place, &cl.how.size, cl.how.row)));
                 Placed {
                     rect,
@@ -583,9 +613,10 @@ pub fn resolve(c: &Classic, s: &State) -> Resolved {
                     draw: Some(cl.how.draw),
                     row,
                     boxed: false,
+                    scale,
                 }
             } else {
-                let (rect, _) = classic_rect(slot, c, None);
+                let (rect, _, _) = classic_rect(slot, c, None);
                 Placed {
                     rect,
                     shown: true,
@@ -593,6 +624,7 @@ pub fn resolve(c: &Classic, s: &State) -> Resolved {
                     draw: None,
                     row: false,
                     boxed: false,
+                    scale: 1,
                 }
             }
         };
@@ -639,6 +671,7 @@ pub fn resolve(c: &Classic, s: &State) -> Resolved {
             draw: None,
             row: false,
             boxed: p.boxed,
+            scale: 1,
         });
     }
     // Then each default, kept clear of what is placed.
@@ -684,6 +717,7 @@ pub fn resolve(c: &Classic, s: &State) -> Resolved {
             draw: None,
             row: false,
             boxed: p.boxed,
+            scale: 1,
         });
     }
     Resolved {
