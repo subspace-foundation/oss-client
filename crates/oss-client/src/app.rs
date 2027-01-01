@@ -885,8 +885,12 @@ impl App {
                 let mut z = (**z).clone();
                 apply_settings(&self.options, &mut z);
                 let z = &z;
-                let size = window.inner_size();
-                let res = view::world_rect(size.into(), scale, self.options.view_cap).resolution();
+                let res = zone_resolution(
+                    window.inner_size().into(),
+                    renderer.size(),
+                    scale,
+                    self.options.view_cap,
+                );
                 let net = match Online::connect(z, res, &self.options.supplied) {
                     Ok(n) => n,
                     Err(e) => return self.fail(event_loop, e),
@@ -1591,9 +1595,12 @@ impl App {
                     {
                         ls.login.save(path);
                     }
-                    let size = run.window.inner_size();
-                    let res = view::world_rect(size.into(), run.scale, self.options.view_cap)
-                        .resolution();
+                    let res = zone_resolution(
+                        run.window.inner_size().into(),
+                        run.renderer.size(),
+                        run.scale,
+                        self.options.view_cap,
+                    );
                     match Online::connect(&opts, res, &self.options.supplied) {
                         Ok(net) => {
                             self.zone_names = ls
@@ -2408,9 +2415,44 @@ fn known_servers_path(o: &Options) -> Option<PathBuf> {
         .map(|d| d.join("known_servers.txt"))
 }
 
+/// The resolution a zone is sent on connecting: the view worked out from the
+/// window's `inner` size or, while that is 0 across (a browser before winit's
+/// first resize, about a second after start), from the `surface`'s, which
+/// starts at the canvas as drawn ([`crate::gfx`]'s first size). Never from
+/// 0x0 while the surface knows better (oss-client#646).
+fn zone_resolution(
+    inner: (u32, u32),
+    surface: (u32, u32),
+    scale: u32,
+    cap: (u16, u16),
+) -> (u16, u16) {
+    let drawn = if inner.0 > 0 && inner.1 > 0 {
+        inner
+    } else {
+        surface
+    };
+    view::world_rect(drawn, scale, cap).resolution()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// oss-client#646: before a browser's first resize the window reads 0x0,
+    /// and the zone is sent the resolution of the canvas as drawn, the
+    /// surface's size; once the window has a size, it is the window's.
+    #[test]
+    fn a_connect_before_the_first_resize_sends_the_canvas_resolution() {
+        let cap = (1920, 1080);
+        let drawn = view::world_rect((1810, 1016), 1, cap).resolution();
+        assert_ne!(drawn, view::world_rect((0, 0), 1, cap).resolution());
+        assert_eq!(zone_resolution((0, 0), (1810, 1016), 1, cap), drawn);
+        assert_eq!(zone_resolution((0, 600), (1810, 1016), 1, cap), drawn);
+        assert_eq!(
+            zone_resolution((1280, 800), (1810, 1016), 1, cap),
+            view::world_rect((1280, 800), 1, cap).resolution()
+        );
+    }
 
     /// The page is told the stage, the status line and the download's percent,
     /// `prompt` while the zone waits on a question, and each change once.

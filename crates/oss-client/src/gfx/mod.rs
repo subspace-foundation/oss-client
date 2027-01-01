@@ -411,19 +411,21 @@ fn forced_size() -> Option<(u32, u32)> {
 /// The size a surface starts at: the window's `inner`, or, while that is 0
 /// across (a browser before its first resize), the canvas's `canvas` size
 /// (CSS pixels times the device pixel ratio, see [`canvas_size`]), rounded and
-/// kept within `max` (the GPU's largest texture).
+/// kept within `max` (the GPU's largest texture): a side over `max` scales
+/// both sides by the same factor, so the canvas keeps its shape.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn first_size(inner: (u32, u32), canvas: Option<(f64, f64)>, max: u32) -> (u32, u32) {
     if inner.0 > 0 && inner.1 > 0 {
         return inner;
     }
-    let side = |v: f64| (v.is_finite() && v >= 1.0).then(|| (v.round() as u32).min(max));
+    let ok = |v: f64| v.is_finite() && v >= 1.0;
     match canvas {
-        Some((w, h)) => match (side(w), side(h)) {
-            (Some(w), Some(h)) => (w, h),
-            _ => inner,
-        },
-        None => inner,
+        Some((w, h)) if ok(w) && ok(h) => {
+            let fit = (max as f64 / w).min(max as f64 / h).min(1.0);
+            let side = |v: f64| ((v * fit).round() as u32).clamp(1, max.max(1));
+            (side(w), side(h))
+        }
+        _ => inner,
     }
 }
 
@@ -1572,10 +1574,6 @@ mod tests {
         );
         assert_eq!(first_size((0, 0), Some((905.4, 507.6)), 8192), (905, 508));
         assert_eq!(
-            first_size((0, 0), Some((20000.0, 1016.0)), 8192),
-            (8192, 1016)
-        );
-        assert_eq!(
             first_size((1280, 800), Some((1810.0, 1016.0)), 8192),
             (1280, 800)
         );
@@ -1587,6 +1585,19 @@ mod tests {
         );
         assert_eq!(first_size((0, 0), Some((f64::NAN, 1016.0)), 8192), (0, 0));
         assert_eq!(first_size((0, 600), Some((800.0, 600.0)), 8192), (800, 600));
+    }
+
+    /// oss-client#646: a canvas with a side over the GPU's largest texture
+    /// scales both sides by the same factor, so it starts in its own shape,
+    /// not squashed until the first resize; no side is ever 0.
+    #[test]
+    fn the_first_size_keeps_the_canvas_shape_within_the_texture_limit() {
+        let first = |w, h| first_size((0, 0), Some((w, h)), 8192);
+        assert_eq!(first(20000.0, 1016.0), (8192, 416), "too wide");
+        assert_eq!(first(1000.0, 16384.0), (500, 8192), "too tall");
+        assert_eq!(first(16384.0, 12288.0), (8192, 6144), "both over");
+        assert_eq!(first(8192.0, 4000.0), (8192, 4000), "at the limit");
+        assert_eq!(first(100000.0, 1.0), (8192, 1), "never 0 across");
     }
 
     /// A look's scale multiplies the area it covers; a turn does not change it.
