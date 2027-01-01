@@ -49,8 +49,9 @@ enum Match {
     /// None: the frame is of a file not held.
     None,
     /// No file of the full name, and two or more whose entry-listing names
-    /// start it (a zone that broke zone-link's naming): none is replaced or
-    /// removed, and the frame is taken as one of a file not held, and logged.
+    /// start it, held or listed and still downloading (a zone that broke
+    /// zone-link's naming): none is replaced or removed, and the frame is
+    /// taken as one of a file not held, and logged.
     Ambiguous,
 }
 
@@ -119,8 +120,9 @@ pub struct LevelFiles {
     /// that the entry download brings afterwards, under that name or the
     /// entry listing's short one, is not used.
     decided: BTreeSet<String>,
-    /// Files a swap or removal decided while its name was ambiguous: only a
-    /// copy under the full name loses to it.
+    /// Files a swap or removal decided while two or more of the arena's
+    /// files, listed or arrived, had entry-listing names that start its
+    /// name: only a copy under the full name loses to it.
     decided_full: BTreeSet<String>,
     /// Swaps refused since the session began.
     refused: u32,
@@ -235,8 +237,25 @@ impl LevelFiles {
         self.decided_full.contains(name) || self.decided.iter().any(|d| names_file(name, d))
     }
 
-    fn decide(&mut self, name: &str, ambiguous: bool) {
-        if ambiguous {
+    /// How many of the arena's files, the listed ones whether or not they
+    /// have arrived and the ones held, have a shortened entry-listing name
+    /// that starts `name` ([`names_file`]), the full name itself not counted.
+    fn short_names(&self, name: &str) -> usize {
+        let names: BTreeSet<&str> = self
+            .listed
+            .iter()
+            .chain(self.files.iter().map(|f| &f.name))
+            .map(String::as_str)
+            .filter(|n| *n != name && names_file(n, name))
+            .collect();
+        names.len()
+    }
+
+    /// Records that a swap or removal decided `name`; `full_only` when two
+    /// or more of the arena's files have entry-listing names that start it,
+    /// so that only a copy under the full name loses to the decision.
+    fn decide(&mut self, name: &str, full_only: bool) {
+        if full_only {
             self.decided_full.insert(name.to_owned());
         } else {
             self.decided.insert(name.to_owned());
@@ -265,7 +284,15 @@ impl LevelFiles {
             return Applied::Unchanged;
         }
         let names: Vec<&str> = self.files.iter().map(|f| f.name.as_str()).collect();
-        let found = find(&names, &m.name);
+        // Whether two or more of the arena's files, listed or arrived, have
+        // entry-listing names that start this name: then a decision about
+        // it is about the file of the full name only.
+        let full_only = self.short_names(&m.name) >= 2;
+        let found = match find(&names, &m.name) {
+            Match::One(i) if full_only && self.files[i].name != m.name => Match::Ambiguous,
+            Match::None if full_only => Match::Ambiguous,
+            found => found,
+        };
         let ambiguous = found == Match::Ambiguous;
         let held = match found {
             Match::One(i) => Some(i),
@@ -296,7 +323,7 @@ impl LevelFiles {
                     self.log_ambiguous(&m.name);
                 }
                 self.seqs.insert(m.name.clone(), m.seq);
-                self.decide(&m.name, ambiguous);
+                self.decide(&m.name, full_only);
                 let new = HeldFile {
                     name: m.name.clone(),
                     sha256: *want,
@@ -326,7 +353,7 @@ impl LevelFiles {
                     self.log_ambiguous(&m.name);
                 }
                 self.seqs.insert(m.name.clone(), m.seq);
-                self.decide(&m.name, ambiguous);
+                self.decide(&m.name, full_only);
                 self.added.retain(|n| *n != m.name);
                 match held {
                     Some(i) => {
@@ -668,6 +695,56 @@ mod tests {
         assert!(lf.decided(NAME));
         assert!(!lf.decided(a) && !lf.decided(b));
         assert!(lf.entry_file(a, &level(b"a again")));
+    }
+
+    /// After an ambiguous swap adds the file of the full name, a removal of
+    /// that name takes it away: the decision is still of the full-name file
+    /// only, so a late entry copy under either short name is used.
+    #[test]
+    fn removing_the_full_name_after_an_ambiguous_swap_decides_that_file_only() {
+        let (a, b) = (&NAME[..16], &NAME[..15]);
+        let mut lf = LevelFiles::new();
+        lf.leave();
+        lf.listed([a.to_owned(), b.to_owned()]);
+        lf.entry_file(a, &level(b"a"));
+        lf.entry_file(b, &level(b"b"));
+        lf.entered();
+        assert_eq!(lf.apply(&swap(1, 1, &level(b"added"))), Applied::Changed);
+        assert_eq!(lf.apply(&remove(1, 2)), Applied::Changed);
+        assert_eq!(names(&lf), [a, b], "the full-name file taken away");
+        assert_eq!(lf.logged(), 1, "the removal named one file: not logged");
+        assert!(lf.decided(NAME));
+        assert!(!lf.decided(a) && !lf.decided(b));
+        assert!(lf.entry_file(a, &level(b"a again")));
+        assert!(lf.entry_file(b, &level(b"b again")));
+    }
+
+    /// Ambiguity counts the files the arena listed, not only the ones that
+    /// have arrived: with one of two matching files still downloading, a swap
+    /// replaces neither, and both entry copies are still used.
+    #[test]
+    fn ambiguity_counts_the_listed_files_still_downloading() {
+        let (a, b) = (&NAME[..16], &NAME[..15]);
+        let mut lf = LevelFiles::new();
+        lf.leave();
+        lf.listed([a.to_owned(), b.to_owned()]);
+        lf.entry_file(a, &level(b"a"));
+        lf.entered();
+        assert_eq!(lf.apply(&swap(1, 1, &level(b"added"))), Applied::Changed);
+        assert_eq!(names(&lf), [a, NAME], "a kept, the swap added");
+        assert_eq!(lf.logged(), 1);
+        assert!(!lf.decided(a) && !lf.decided(b));
+        assert!(lf.entry_file(b, &level(b"b")));
+        assert_eq!(names(&lf), [a, b, NAME]);
+        // a removal while neither has arrived is logged and takes nothing
+        let mut lf = LevelFiles::new();
+        lf.leave();
+        lf.listed([a.to_owned(), b.to_owned()]);
+        lf.entered();
+        assert_eq!(lf.apply(&remove(1, 1)), Applied::Unchanged);
+        assert_eq!(lf.logged(), 1);
+        assert!(lf.entry_file(a, &level(b"a")));
+        assert!(lf.entry_file(b, &level(b"b")));
     }
 
     /// Files, kept seqs and decided names are bounded per stay: past the cap
