@@ -74,12 +74,17 @@ game.reload_pack(newZipBytes);          // later: swap in a new version
 game.reload_pack_quiet(newZipBytes);    // the same, saying nothing on success
 game.fire("kill.mine", "");             // a preview event for the pack's hooks
 game.set_look('{"banner": "neon"}');    // look values to try
+game.try_skin('{"me": {"ship": 0, "sheet": 1}}'); // a skin from the pack to try
 ```
 
 - **`start_preview(pack, scene)`** starts the sandbox (as `--sandbox` does) and loads the pack the
   way `--pack` does. The pack is checked like a downloaded one, so a pack that fails is refused
-  with the same message. `scene` is `"solo"` for now: the built-in map, the player's ship alone.
-  Like `start`, it adds the game's canvas to the page and returns at once. Call it once.
+  with the same message. `scene` is `"solo"` (the built-in map, the player's ship alone) or
+  `"pair"` (the same, with a second ship parked a few ship lengths from the player's, clear of
+  walls, on its own freq, turning a step every quarter second so each of its frames shows). The
+  second ship is in the arena as any ship in view is, so `oss.visible_players()` lists it (pid
+  1002, freq 1); it flies nowhere and takes no damage. Builds before `"pair"` refuse it, as they refuse any unknown scene. Like `start`, it
+  adds the game's canvas to the page and returns at once. Call it once.
 - **`reload_pack(pack)`** swaps in a new version of the pack, as `--pack-watch` does. If the new
   version fails its checks or its script, the running one stays and the packs' console says why. A
   zip with another pack id runs beside the first.
@@ -109,6 +114,21 @@ game.set_look('{"banner": "neon"}');    // look values to try
   is an empty table). A key that is not one of a pack's settings, or a value that is not valid
   for it (a string with a lone surrogate escape included), is dropped as a bad zone value is: the
   setting keeps its default. Text that is not a JSON object throws. Builds before it don't have it: `typeof game.set_look === "function"`.
+- **`try_skin(json)`** tries skins from the previewed pack on the ships, with no zone:
+  `{"me": {"ship": 0-7, "sheet": <id>}, "other": {"ship": 0-7, "sheet": <id>}}`, where `sheet` is
+  the `id` of one of the pack's `[[ship_sheet]]` tables. The pack is the first one `start_preview`
+  was handed, in its latest version; packs run beside it bring no sheets. `me` is the player's
+  ship, which changes to `ship`; `other` is the `"pair"` scene's second ship, which becomes
+  `ship` where it is (with the `"solo"` scene there is none, and `other` draws nothing). Either
+  part may be left out or `null`, and `{}` takes every skin off; each call replaces the skins
+  tried before. A skin is drawn as a zone's `SHIP_VISUAL` is (spec page `ship-visual`): a sheet
+  that is not a skin for that ship (its `skin_ships`), or not a usable sheet, is drawn stock, and
+  so is every skin for a player who turned on stock ships. A reloaded pack keeps the skins, drawn
+  from its new sheets; one whose sheet is gone is drawn stock. Only the player's own ship is
+  drawn rolled, as in a zone, so the second ship shows the 40 directions but no roll frames.
+  Nothing is sent anywhere. Text that is not JSON, a part that is not an object, another part
+  name, or a part without a `ship` (0-7) and `sheet` (0-65535) given as whole numbers (not
+  strings) throws. Builds before it don't have it: `typeof game.try_skin === "function"`.
 - **`globalThis.ossPreviewLook(json)`**, if the page defines it, gets the result of each
   `set_look` once the game's next frame has run: a JSON array, one object per previewed pack, of
   `pack_id` and `dropped` (the keys it dropped, `[]` when none).
