@@ -1,0 +1,960 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "game-hud",
+  "spec_version": "0.4.0",
+  "description": "HUD_TIMER (0.4.0): named arena timers, set and clear, with every malformed rule.",
+  "cases": [
+    {
+      "id": "decode-timer-worked-example",
+      "description": "HUD_TIMER: the page's example, a running five-minute clock at the top centre for everyone.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010477617665e0930400e093040001010000300000ffc83cffff094e6578742077617665"
+      },
+      "expect": {
+        "ok": {
+          "msg": "timer",
+          "op": "set",
+          "id": "wave",
+          "ms": 300000,
+          "total_ms": 300000,
+          "running": true,
+          "place": {
+            "anchor": "tc",
+            "dx": 0,
+            "dy": 48
+          },
+          "look": "clock",
+          "colour": "#ffc83c",
+          "freq": null,
+          "label": "Next wave"
+        }
+      }
+    },
+    {
+      "id": "encode-timer-worked-example",
+      "description": "HUD_TIMER: the page's example encodes to its bytes.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "timer",
+          "op": "set",
+          "id": "wave",
+          "ms": 300000,
+          "total_ms": 300000,
+          "running": true,
+          "place": {
+            "anchor": "tc",
+            "dx": 0,
+            "dy": 48
+          },
+          "look": "clock",
+          "colour": "#ffc83c",
+          "freq": null,
+          "label": "Next wave"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0e010477617665e0930400e093040001010000300000ffc83cffff094e6578742077617665"
+        }
+      }
+    },
+    {
+      "id": "decode-timer-bar-team-stopped",
+      "description": "A stopped bar for freq 3 at the bottom right, with negative offsets.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e0106676174652d32d430000060ea00000008f0ff18fc010080ff03000a47617465206f70656e73"
+      },
+      "expect": {
+        "ok": {
+          "msg": "timer",
+          "op": "set",
+          "id": "gate-2",
+          "ms": 12500,
+          "total_ms": 60000,
+          "running": false,
+          "place": {
+            "anchor": "br",
+            "dx": -16,
+            "dy": -1000
+          },
+          "look": "bar",
+          "colour": "#0080ff",
+          "freq": 3,
+          "label": "Gate opens"
+        }
+      }
+    },
+    {
+      "id": "encode-timer-bar-team-stopped",
+      "description": "The same bar encodes to its bytes.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "timer",
+          "op": "set",
+          "id": "gate-2",
+          "ms": 12500,
+          "total_ms": 60000,
+          "running": false,
+          "place": {
+            "anchor": "br",
+            "dx": -16,
+            "dy": -1000
+          },
+          "look": "bar",
+          "colour": "#0080ff",
+          "freq": 3,
+          "label": "Gate opens"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0e0106676174652d32d430000060ea00000008f0ff18fc010080ff03000a47617465206f70656e73"
+        }
+      }
+    },
+    {
+      "id": "decode-timer-clear",
+      "description": "HUD_TIMER clear takes a timer away by id; it ends after the id.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e000477617665"
+      },
+      "expect": {
+        "ok": {
+          "msg": "timer",
+          "op": "clear",
+          "id": "wave"
+        }
+      }
+    },
+    {
+      "id": "encode-timer-clear",
+      "description": "A clear encodes to type, op and id.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "timer",
+          "op": "clear",
+          "id": "wave"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0e000477617665"
+        }
+      }
+    },
+    {
+      "id": "decode-timer-clear-trailing",
+      "description": "Bytes after a clear's id are ignored, as after any message.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e0004776176650001"
+      },
+      "expect": {
+        "ok": {
+          "msg": "timer",
+          "op": "clear",
+          "id": "wave"
+        }
+      }
+    },
+    {
+      "id": "decode-timer-at-zero",
+      "description": "A timer at 0 of its length, stopped, is valid: it stays shown until cleared.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e01017400000000010000000004000000000000000000000178"
+      },
+      "expect": {
+        "ok": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 0,
+          "total_ms": 1,
+          "running": false,
+          "place": {
+            "anchor": "mc",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": 0,
+          "label": "x"
+        }
+      }
+    },
+    {
+      "id": "decode-timer-running-at-zero",
+      "description": "A running timer sent at 0 is valid: it shows 0.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174000000000a00000001000000000000000000ffff0178"
+      },
+      "expect": {
+        "ok": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 0,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "tl",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": null,
+          "label": "x"
+        }
+      }
+    },
+    {
+      "id": "encode-timer-running-at-zero",
+      "description": "A running timer at 0 encodes to its bytes.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 0,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "tl",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": null,
+          "label": "x"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0e010174000000000a00000001000000000000000000ffff0178"
+        }
+      }
+    },
+    {
+      "id": "decode-timer-limits",
+      "description": "Every field at its limit: a 32-byte id, 86400000 ms, offsets of ±1000, freq 9999, a 32-byte label of two-byte characters. 88 bytes in all.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e01206161616161616161616161616161616161616161616161616161616161616161005c2605005c26050100e80318fc010102030f2720c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9"
+      },
+      "expect": {
+        "ok": {
+          "msg": "timer",
+          "op": "set",
+          "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "ms": 86400000,
+          "total_ms": 86400000,
+          "running": true,
+          "place": {
+            "anchor": "tl",
+            "dx": 1000,
+            "dy": -1000
+          },
+          "look": "bar",
+          "colour": "#010203",
+          "freq": 9999,
+          "label": "éééééééééééééééé"
+        }
+      }
+    },
+    {
+      "id": "decode-timer-anchor-tr",
+      "description": "Anchor 2 is tr.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a00000001020000000000000000ffff0178"
+      },
+      "expect": {
+        "ok": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 5,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "tr",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": null,
+          "label": "x"
+        }
+      }
+    },
+    {
+      "id": "decode-timer-anchor-ml",
+      "description": "Anchor 3 is ml.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a00000001030000000000000000ffff0178"
+      },
+      "expect": {
+        "ok": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 5,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "ml",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": null,
+          "label": "x"
+        }
+      }
+    },
+    {
+      "id": "decode-timer-anchor-mr",
+      "description": "Anchor 5 is mr.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a00000001050000000000000000ffff0178"
+      },
+      "expect": {
+        "ok": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 5,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "mr",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": null,
+          "label": "x"
+        }
+      }
+    },
+    {
+      "id": "decode-timer-anchor-bl",
+      "description": "Anchor 6 is bl.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a00000001060000000000000000ffff0178"
+      },
+      "expect": {
+        "ok": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 5,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "bl",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": null,
+          "label": "x"
+        }
+      }
+    },
+    {
+      "id": "decode-timer-anchor-bc",
+      "description": "Anchor 7 is bc.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a00000001070000000000000000ffff0178"
+      },
+      "expect": {
+        "ok": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 5,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "bc",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": null,
+          "label": "x"
+        }
+      }
+    },
+    {
+      "id": "decode-timer-op-2",
+      "description": "An op above 1 is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e020174"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-id-empty",
+      "description": "An empty id is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e0000"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-id-33",
+      "description": "An id over 32 bytes is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e0021616161616161616161616161616161616161616161616161616161616161616161"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-id-upper",
+      "description": "An id with an upper-case letter is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e000154"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-id-space",
+      "description": "An id with a space is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e0003612062"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-ms-over-total",
+      "description": "ms over total_ms is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e0101740b0000000a00000001000000000000000000ffff0178"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-total-zero",
+      "description": "A total_ms of 0 is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174000000000000000001000000000000000000ffff0178"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-total-over-day",
+      "description": "A total_ms over 86400000 is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e01017400000000015c260501000000000000000000ffff0178"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-flag-unknown",
+      "description": "A set flag bit other than running is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a00000002000000000000000000ffff0178"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-anchor-9",
+      "description": "An anchor above 8 is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a00000001090000000000000000ffff0178"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-dx-1001",
+      "description": "A dx above 1000 is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a0000000100e903000000000000ffff0178"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-dy-minus-1001",
+      "description": "A dy below -1000 is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a0000000100000017fc00000000ffff0178"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-look-2",
+      "description": "A look above 1 is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a00000001000000000002000000ffff0178"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-freq-10000",
+      "description": "A freq above 9999 other than 0xFFFF is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a0000000100000000000000000010270178"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-label-empty",
+      "description": "An empty label is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a00000001000000000000000000ffff00"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-label-33",
+      "description": "A label over 32 bytes is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a00000001000000000000000000ffff21787878787878787878787878787878787878787878787878787878787878787878"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-label-not-utf8",
+      "description": "A label that is not valid UTF-8 is malformed.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a00000001000000000000000000ffff01ff"
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-truncated-id",
+      "description": "A payload that ends inside the id is truncated.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e01047761"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-truncated-ms",
+      "description": "A set that ends inside ms is truncated.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e0101740500"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-truncated-label",
+      "description": "A set that ends inside its label is truncated.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e010174050000000a00000001000000000000000000ffff094e6578742077"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "decode-timer-truncated-no-op",
+      "description": "A payload of the type alone is truncated.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0e"
+      },
+      "expect": {
+        "error": "truncated"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-timer-colour-upper",
+      "description": "Encoding refuses a colour in upper case, which would not decode back to itself.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 5,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "tl",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#FFC83C",
+          "freq": null,
+          "label": "x"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-timer-colour-short",
+      "description": "Encoding refuses a colour that is not #rrggbb.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 5,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "tl",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#fc3",
+          "freq": null,
+          "label": "x"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-timer-label-empty",
+      "description": "Encoding refuses an empty label.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 5,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "tl",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": null,
+          "label": ""
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-timer-ms-over-total",
+      "description": "Encoding refuses ms over total_ms.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 11,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "tl",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": null,
+          "label": "x"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-timer-anchor-unknown",
+      "description": "Encoding refuses an anchor that is not one of the nine.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 5,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "top",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": null,
+          "label": "x"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-timer-freq-ffff",
+      "description": "Encoding refuses freq 65535, since null means none.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "timer",
+          "op": "set",
+          "id": "t",
+          "ms": 5,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "tl",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": 65535,
+          "label": "x"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    },
+    {
+      "id": "encode-timer-id-upper",
+      "description": "Encoding refuses an id with an upper-case letter.",
+      "section": "hud_timer-s2c-0x0e",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "timer",
+          "op": "set",
+          "id": "Wave",
+          "ms": 5,
+          "total_ms": 10,
+          "running": true,
+          "place": {
+            "anchor": "tl",
+            "dx": 0,
+            "dy": 0
+          },
+          "look": "clock",
+          "colour": "#000000",
+          "freq": null,
+          "label": "x"
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      },
+      "tags": [
+        "negative"
+      ]
+    }
+  ]
+}
