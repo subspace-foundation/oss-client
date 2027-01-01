@@ -983,6 +983,20 @@ struct Drawing {
 /// the ones that leave a text field, and the modifiers.
 pub const FOCUS_KEYS: [&str; 6] = ["Esc", "Enter", "Tab", "Shift", "Ctrl", "Alt"];
 
+/// Takes one of `limit` uses a second from `counter` (the second it counts,
+/// and its uses so far) at host time `now_ms`: `false` when they are used up.
+pub fn per_second(counter: &mut (u64, u32), now_ms: u64, limit: u32) -> bool {
+    let second = now_ms / 1000;
+    if counter.0 != second {
+        *counter = (second, 0);
+    }
+    if counter.1 >= limit {
+        return false;
+    }
+    counter.1 += 1;
+    true
+}
+
 /// The client profile. Cloning shares the state, so a host can keep a handle
 /// to update the game state each frame.
 #[derive(Clone, Default)]
@@ -1044,6 +1058,25 @@ impl ClientApi {
     /// The pack index sends are stamped with.
     pub fn pack_idx(&self) -> u16 {
         self.0.borrow().state.pack_idx
+    }
+
+    /// Takes one of the pack's [`SOUNDS_PER_SECOND`] sound starts at host
+    /// time `now_ms`, as `oss.sound` does: `false` when this second's are
+    /// used up. The zone's cues for the pack (pack-cues) count with its own
+    /// calls.
+    pub fn take_sound_start(&self, now_ms: u64) -> bool {
+        per_second(&mut self.0.borrow_mut().sounds, now_ms, SOUNDS_PER_SECOND)
+    }
+
+    /// Takes one of the pack's [`crate::sound::MUSIC_PER_SECOND`] music changes at
+    /// host time `now_ms`, as `oss.music` does; see
+    /// [`ClientApi::take_sound_start`].
+    pub fn take_music_change(&self, now_ms: u64) -> bool {
+        per_second(
+            &mut self.0.borrow_mut().music,
+            now_ms,
+            crate::sound::MUSIC_PER_SECOND,
+        )
     }
 
     /// Whether the pack has bound `key`.
@@ -2040,14 +2073,9 @@ impl Api for ClientApi {
                 if !i.state.sounds.contains(&asset) {
                     return Ok(false);
                 }
-                let second = h.now_ms() / 1000;
-                if i.sounds.0 != second {
-                    i.sounds = (second, 0);
-                }
-                if i.sounds.1 >= SOUNDS_PER_SECOND {
+                if !per_second(&mut i.sounds, h.now_ms(), SOUNDS_PER_SECOND) {
                     return Ok(false);
                 }
-                i.sounds.1 += 1;
                 drop(i);
                 h.effect(Effect::Sound {
                     asset,
@@ -2090,14 +2118,9 @@ impl Api for ClientApi {
                     {
                         return Ok(false);
                     }
-                    let second = h.now_ms() / 1000;
-                    if i.music.0 != second {
-                        i.music = (second, 0);
-                    }
-                    if i.music.1 >= sound::MUSIC_PER_SECOND {
+                    if !per_second(&mut i.music, h.now_ms(), sound::MUSIC_PER_SECOND) {
                         return Ok(false);
                     }
-                    i.music.1 += 1;
                     drop(i);
                     h.effect(Effect::Music(Box::new(music)));
                     Ok(true)

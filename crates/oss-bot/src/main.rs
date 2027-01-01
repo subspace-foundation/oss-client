@@ -1551,6 +1551,8 @@ fn main() {
                     .extensions
                     .map(|c| oss_proto::ext::Capabilities {
                         pack_list: c.pack_list && !opts.no_pack_list,
+                        // a bot plays no sound: it takes no pack cues
+                        pack_cues: false,
                         ..c
                     })
             },
