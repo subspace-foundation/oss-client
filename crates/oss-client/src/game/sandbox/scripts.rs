@@ -202,10 +202,13 @@ impl Sandbox {
             // Turned off in the Packs menu: the new files wait until it is on.
             return;
         }
-        // Only this pack's own entry is reloaded. A personal pack with its id
-        // on the control index is replaced by starting this one, as a
-        // `--pack` loaded at start-up replaces it.
-        if self.pack_host.has_on(&id, LOCAL_PACK_IDX) {
+        // The entry under this id is reloaded in place, on the index it runs
+        // on: this `--pack`'s own, or the zone's when the zone serves a pack
+        // with this id (its `PackReady` replaced the `--pack` entry, and the
+        // zone answers on its own index). Only with no entry, or a personal
+        // pack with its id on the control index, does this one start afresh,
+        // as a `--pack` loaded at start-up replaces a personal copy.
+        if self.pack_host.has(&id) && !self.pack_host.has_on(&id, oss_proto::ext::CONTROL) {
             let out = if quiet {
                 self.pack_host.reload_quiet(&pack)
             } else {
@@ -2039,6 +2042,84 @@ function on_look(changed) say('look', changed) end";
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    /// #620 review: a watched `--pack` whose id the zone serves runs as the
+    /// zone's pack, on the zone's index, once that pack arrives. A save then
+    /// reloads it there; it doesn't start again on the `--pack` index, where
+    /// the zone would hear nothing from it.
+    #[test]
+    fn a_watched_pack_the_zone_serves_reloads_on_the_zones_index() {
+        use crate::game::input::InputState;
+        use oss_proto::ext::{AckPack, Capabilities, Grant, PackEntry};
+        use oss_session::SessionEvent;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let id = "example.arena-clock";
+        let dir = std::env::temp_dir().join(format!("oss-watch-zone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let watched = dir.join("arena-clock");
+        std::fs::create_dir_all(watched.join("scripts")).unwrap();
+        for f in ["manifest.toml", "scripts/main.lua"] {
+            std::fs::copy(examples.join("arena-clock").join(f), watched.join(f)).unwrap();
+        }
+        let listing = AckPack {
+            pack_idx: 1,
+            required: false,
+            signature: None,
+            pack: PackEntry {
+                id: id.into(),
+                version: [1, 0, 1],
+                sha256: [1; 32],
+            },
+        };
+
+        let mut s = Sandbox::for_test();
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        let mut net = crate::game::online::Online::detached(session);
+        net.set_server("a.example:5000");
+        s.net = Some(net);
+        s.watch_packs();
+        s.load_local_pack(&watched);
+        let mut input = InputState::default();
+        s.update(&mut input);
+        assert!(s.pack_host.is_running_on(id, super::super::LOCAL_PACK_IDX));
+        let granted = SessionEvent::ExtGranted {
+            grant: Grant {
+                ext_protocol: 1,
+                caps: Capabilities::default(),
+                max_frame: 1200,
+            },
+            packs: vec![listing.clone()],
+        };
+        let ready = SessionEvent::PackReady {
+            listing,
+            pack: Box::new(oss_session::pack::load_local(&watched).unwrap()),
+            cached: false,
+        };
+        s.session_events(vec![granted, ready], 0, 0, &mut Vec::new());
+        s.update(&mut input);
+        assert!(s.pack_host.is_running_on(id, 1), "the zone's pack");
+
+        // A save: the script changes, and the manifest lists its new hash.
+        let script = watched.join("scripts/main.lua");
+        let old = std::fs::read(&script).unwrap();
+        let mut new = old.clone();
+        new.extend_from_slice(b"\n-- saved again\n");
+        std::fs::write(&script, &new).unwrap();
+        let manifest = watched.join("manifest.toml");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let (old_hash, new_hash) = (
+            oss_session::pack::hex(&oss_session::pack::sha256(&old)),
+            oss_session::pack::hex(&oss_session::pack::sha256(&new)),
+        );
+        assert!(text.contains(&old_hash));
+        std::fs::write(&manifest, text.replace(&old_hash, &new_hash)).unwrap();
+        s.reload_local_pack(&watched);
+        assert_eq!(s.test_starts.len(), 2, "reloaded, not started again");
+        s.update(&mut input);
+        assert!(s.pack_host.is_running_on(id, 1), "reloaded where it runs");
+        assert!(!s.pack_host.is_running_on(id, super::super::LOCAL_PACK_IDX));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #623 review: a watched `--pack` that becomes a HUD style isn't
