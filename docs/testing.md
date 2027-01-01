@@ -95,6 +95,14 @@ offers `examples/voice-menu.zip` in its catalog, and checks that:
 It stops at the first failed check, naming the log to read; the zone's and every bot's logs stay
 in the work directory. `VOICE_E2E_PORT` picks the zone's port (default 5350).
 
+`examples/voice-menu.zip` is the `examples/voice-menu` directory zipped, and a test checks they
+hold the same files. After changing a file there, put its new SHA-256 in the manifest's
+`[files]` table and zip the directory again from inside it:
+
+```sh
+cd examples/voice-menu && zip -X -D -r ../voice-menu.zip manifest.toml scripts sounds
+```
+
 ### Larger datagrams (`max_datagram`) end to end
 
 `scripts/max-datagram-e2e.sh` checks the negotiated `max_datagram` (spec page
@@ -138,14 +146,6 @@ It checks that:
    same map.
 
 `COMPRESS_E2E_PORT` picks the zone's port (default 5380).
-
-`examples/voice-menu.zip` is the `examples/voice-menu` directory zipped, and a test checks they
-hold the same files. After changing a file there, put its new SHA-256 in the manifest's
-`[files]` table and zip the directory again from inside it:
-
-```sh
-cd examples/voice-menu && zip -X -D -r ../voice-menu.zip manifest.toml scripts sounds
-```
 
 ### Movement and combat latency
 

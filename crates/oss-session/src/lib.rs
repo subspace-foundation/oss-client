@@ -1905,7 +1905,13 @@ impl Session {
     }
 
     fn handle_packet(&mut self, now_ms: u64, data: &[u8]) {
-        if let Some(r) = self.recorder.as_mut() {
+        // A `COMPRESSED` frame is recorded as the packet inside it, once it
+        // has been decompressed ([`Session::on_compressed`]): playback then
+        // needs no grant to read it, and players that predate compression
+        // read the recording too.
+        let compressed =
+            data.first() == Some(&ext::TYPE) && data.get(2) == Some(&ext::msg::COMPRESSED);
+        if let Some(r) = self.recorder.as_mut().filter(|_| !compressed) {
             r.server_packet(now_ms, data);
         }
         self.net.packet_in(data);
@@ -2484,6 +2490,9 @@ impl Session {
             }
         };
         self.compression.received(wire, inner.len());
+        if let Some(r) = self.recorder.as_mut() {
+            r.server_packet(now_ms, &inner);
+        }
         log::debug!(
             "COMPRESSED: packet type {:#04x}, {} B in {wire} B",
             inner.first().copied().unwrap_or_default(),
@@ -8074,5 +8083,76 @@ mod tests {
         others.send_bytes(&big, true);
         assert_eq!(sent(&mut others), [big]);
         assert_eq!(others.compression(), CompressionStats::default());
+    }
+
+    /// A recording holds the packet a `COMPRESSED` frame carried, not the
+    /// frame, so it plays back without the grant: here the zone also granted
+    /// `personal_packs`, which a default playback session never offered, so
+    /// the replayed `CAPS_ACK` does not validate there.
+    #[test]
+    fn a_recording_holds_the_packet_inside_compressed() {
+        #[derive(Clone, Default)]
+        struct Shared(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Shared {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let caps = ext::Capabilities {
+            personal_packs: vec![ext::personal_scope::ALL],
+            ..zstd_caps()
+        };
+        let mut s = Session::new(
+            SessionConfig {
+                extensions: Some(caps.clone()),
+                ..SessionConfig::default()
+            },
+            0,
+            1,
+        );
+        let out = Shared::default();
+        s.record_to(
+            replay::Recorder::new(Box::new(out.clone()), 0, &[]).unwrap(),
+            0,
+        );
+        s.offer_extensions();
+        let ack = ext::Frame::control(ext::Message::CapsAck(ext::CapsAck {
+            ext_protocol: 1,
+            caps,
+            packs: Vec::new(),
+        }))
+        .encode(ext::Via::DATAGRAM)
+        .unwrap();
+        s.handle_packet(0, &ack);
+        let text = chatter(1500);
+        let chat = arena_chat(&text);
+        s.handle_packet(10, &compressed_wire(&chat));
+        assert_eq!(s.compression().frames_in, 1);
+        s.stop_recording();
+
+        let bytes = out.0.lock().unwrap().clone();
+        let mut player = replay::Player::from_bytes(&bytes).unwrap();
+        let records = player.due(u32::MAX).to_vec();
+        let mut p = Session::playback(SessionConfig::default(), 0);
+        for r in &records {
+            p.feed(u64::from(r.time_ms), r);
+        }
+        assert!(
+            drained(&mut p)
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Chat { text: t, .. } if *t == text))
+        );
+
+        let server: Vec<&[u8]> = records
+            .iter()
+            .filter(|r| r.kind == oss_formats::replay::RecordKind::ServerPacket)
+            .map(|r| &r.data[..])
+            .collect();
+        assert_eq!(server, [&ack[..], &chat[..]]);
     }
 }
