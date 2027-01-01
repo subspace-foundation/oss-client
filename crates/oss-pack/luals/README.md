@@ -26,6 +26,14 @@ repository, `subspace-foundation/subspace-extensions`, at commit `ee69224`:
 a stub the spec does not back, or a spec change copied in without the stubs,
 fails the tests. To follow a new spec version, copy the pages again, run
 `cargo test -p oss-pack --test luals`, and change the stubs until it passes.
+For the client API it also checks what may be `nil`. The page says that in
+prose, so the test lists each optional field and each return (at any
+position) that can be `nil`, with the page's words for it, works out the rest from
+the shapes the page gives (input events, slot sizes, options), and requires
+the stub to match exactly: a `?` on the name or a type that admits `nil`. A
+page change that makes something nullable needs its line in the test as well
+as its `?` in the stub, and one that makes something required needs both
+taken out.
 CI's `luals` job also runs the language server itself over every template,
 example pack and the two files in `check/`, which call the whole API.
 
