@@ -756,7 +756,9 @@ fn visible_rows(h: f32) -> usize {
 fn letter_hint(row: Option<&Row>, fixed: bool) -> &'static str {
     match row {
         Some(row) if row.pack_id.is_empty() => "This pack didn't load, so K has no effect.",
-        Some(row) if row.required => "Required packs cannot use a letter key. K has no effect.",
+        Some(row) if fixed && row.required => {
+            "Required packs cannot use a letter key. K has no effect."
+        }
         Some(_) if fixed => "This zone requires a pack with this id, so K has no effect.",
         Some(row) if row.letter_off => {
             "K: this pack may not open with a letter key; it uses F8-F11"
@@ -1032,6 +1034,11 @@ mod tests {
             super::letter_hint(Some(&required), true),
             "Required packs cannot use a letter key. K has no effect."
         );
+        // #620: one the last zone required, left behind by a redirect, takes K.
+        assert_eq!(
+            super::letter_hint(Some(&required), false),
+            "K: allow or block a letter key for this pack's menu"
+        );
         let mut copy = row(
             "p",
             "Pack",
@@ -1182,6 +1189,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "scripts")]
     fn pack_lines(s: &super::Sandbox) -> Vec<String> {
         shown(s)
             .into_iter()
@@ -1191,6 +1199,7 @@ mod tests {
 
     /// #405: `--pack` packs write one "Packs loaded (N)." line between
     /// them, not a "loaded from <path>" and a "script running" line each.
+    #[cfg(feature = "scripts")]
     #[test]
     fn local_packs_say_packs_loaded_once() {
         use crate::game::input::InputState;
@@ -1214,6 +1223,7 @@ mod tests {
     /// #405: a zone's packs wait until none is still being fetched, then
     /// say one line; one the player left off is counted as off, and a
     /// failed one keeps its own red line and isn't counted.
+    #[cfg(feature = "scripts")]
     #[test]
     fn zone_packs_say_packs_loaded_once_they_have_all_arrived() {
         use crate::game::input::InputState;
@@ -1310,6 +1320,7 @@ mod tests {
     /// #621: a saved pick whose pack the zone now serves as a plain pack
     /// starts that pack as a plain one, with the whole API, and the HUD
     /// menu names no style.
+    #[cfg(feature = "scripts")]
     #[test]
     fn a_saved_pick_that_is_no_longer_a_style_starts_as_a_plain_pack() {
         use oss_session::SessionEvent;
@@ -1343,6 +1354,7 @@ mod tests {
     /// #621: a `--pack` style queued to start on the first frame doesn't
     /// start if the zone connected before then has another pick, and starts
     /// once, not twice, if the pick turns it on again before that frame.
+    #[cfg(feature = "scripts")]
     #[test]
     fn a_queued_local_style_follows_the_pick_before_the_first_frame() {
         use crate::game::input::InputState;
@@ -1433,6 +1445,7 @@ mod tests {
     /// with the HUD menu's S, which starts it as the style and keeps the
     /// pick for the zone; S again steps to none and stops it. A zone with
     /// no style says so.
+    #[cfg(feature = "scripts")]
     #[test]
     fn the_hud_menus_s_picks_the_zones_style_and_none() {
         use crate::game::input::Stroke;
@@ -1514,6 +1527,7 @@ mod tests {
 
     /// "Zone scripts" set in the settings while a zone pack runs: Off stops
     /// its script and says so, leaving the pack loaded; All starts it again.
+    #[cfg(feature = "scripts")]
     #[test]
     fn the_zone_scripts_setting_stops_and_restarts_zone_scripts() {
         use crate::config::ZoneScripts;
@@ -1563,6 +1577,7 @@ mod tests {
     /// together never starts a script either of them holds back: turning
     /// cosmetics on while picking Off leaves a cosmetic zone pack's script
     /// held, and turning them off while picking All leaves it held too.
+    #[cfg(feature = "scripts")]
     #[test]
     fn one_save_of_both_settings_never_starts_a_held_script() {
         use crate::config::ZoneScripts;
@@ -1735,6 +1750,7 @@ mod tests {
     /// #409 review: a pack the zone never sends doesn't hold the line back
     /// for good. After the wait the line is written for what came, and the
     /// straggler gets its own red line, once.
+    #[cfg(feature = "scripts")]
     #[test]
     fn a_pack_that_never_arrives_does_not_hold_the_line_back() {
         use crate::game::input::InputState;
@@ -1773,6 +1789,7 @@ mod tests {
 
     /// #409 review: a pack whose script is missing has its red line and
     /// isn't counted as loaded.
+    #[cfg(feature = "scripts")]
     #[test]
     fn a_pack_whose_script_is_missing_is_not_counted() {
         use crate::game::input::InputState;
@@ -1817,6 +1834,7 @@ mod tests {
     /// #580: offline, the personal-packs folder's packs run; one that fails
     /// its checks is listed as failed, other files are left alone, and the
     /// Packs menu turns a personal pack off and on.
+    #[cfg(feature = "scripts")]
     #[test]
     fn the_personal_packs_folder_runs_offline_and_the_menu_switches_its_packs() {
         use crate::game::input::InputState;
@@ -1864,6 +1882,7 @@ mod tests {
     /// for the zone's CAPS_ACK, runs under its `all` grant with that zone's
     /// saved data, stops for a pack the zone adds under its id, and a
     /// redirect to a zone with no grant stops it.
+    #[cfg(feature = "scripts")]
     #[test]
     fn in_a_session_personal_packs_follow_the_grant_and_the_zones_packs() {
         use crate::game::input::InputState;
@@ -1952,6 +1971,7 @@ mod tests {
     /// A Sandbox in a session at `a.example:5000` whose folder holds
     /// `examples/arena-clock.zip` as `clock.zip`, and the folder's path, to
     /// remove after.
+    #[cfg(feature = "scripts")]
     fn granted_with_clock(tag: &str) -> (super::Sandbox, std::path::PathBuf) {
         use oss_proto::ext::{Capabilities, Grant, personal_scope};
         use oss_session::SessionEvent;
@@ -1991,6 +2011,7 @@ mod tests {
     /// zone's pack with its id runs, leave the zone's pack alone: K doesn't
     /// start the personal copy in its place, and M and D (which go by pack
     /// id) do nothing and say why.
+    #[cfg(feature = "scripts")]
     #[test]
     fn keys_on_an_off_personal_row_leave_the_zones_pack_of_that_id_alone() {
         use oss_session::SessionEvent;
@@ -2041,6 +2062,7 @@ mod tests {
 
     /// #636 review: a zone pack that fails keeps no personal pack off, at
     /// once, through the session's own event.
+    #[cfg(feature = "scripts")]
     #[test]
     fn a_zone_pack_that_fails_lets_the_personal_pack_with_its_id_run() {
         use oss_session::SessionEvent;
@@ -2071,6 +2093,7 @@ mod tests {
     /// #636 review: a personal copy of the zone's HUD style, read from the
     /// folder before the zone lists its packs and off here (no grant), doesn't
     /// stand in for the zone's style in the HUD menu.
+    #[cfg(feature = "scripts")]
     #[test]
     fn the_hud_menu_reports_the_zones_style_not_a_personal_copy() {
         use crate::game::input::Stroke;
@@ -2133,6 +2156,7 @@ mod tests {
     /// put in starts, one taken out stops, an unchanged one isn't started
     /// twice. The heading names the folder and the grant; L opens a
     /// personal pack's Look page.
+    #[cfg(feature = "scripts")]
     #[test]
     fn opening_the_packs_menu_reads_the_folder_again() {
         use crate::game::input::InputState;
@@ -2215,6 +2239,7 @@ mod tests {
 
     /// "Show cosmetics" off stops a running cosmetic pack (`examples/name-fx`)
     /// and leaves another (`examples/arena-clock`) running; on starts it again.
+    #[cfg(feature = "scripts")]
     #[test]
     fn show_cosmetics_stops_and_restarts_cosmetic_packs() {
         use crate::game::input::InputState;
@@ -2250,6 +2275,7 @@ mod tests {
     /// #381: L opens the picked pack's Look page. Its keys set and clear the
     /// player's overrides, which the pack's script sees, R twice puts the
     /// zone's look back, and Esc goes back to the list.
+    #[cfg(feature = "scripts")]
     #[test]
     fn the_look_page_changes_and_resets_a_packs_look() {
         use crate::game::input::{InputState, Stroke};
@@ -2404,6 +2430,7 @@ mod tests {
 
     /// `HUD_POLICY` through a real session: the zone grants `hud_layout`
     /// and sends the arena's policy.
+    #[cfg(feature = "scripts")]
     mod hud_policy {
         use oss_proto::ext::{self, Capabilities, CapsAck, Frame, HudPolicy, Message, Via};
         use oss_proto::s2c::{LoginResponse, PlayerId};

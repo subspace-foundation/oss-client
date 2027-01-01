@@ -175,7 +175,16 @@ impl Sandbox {
         let id = pack.manifest.pack_id.clone();
         match self.packs.iter_mut().find(|p| p.manifest.pack_id == id) {
             Some(old) => *old = pack.clone(),
-            None => self.packs.push(pack.clone()),
+            None => {
+                self.packs.push(pack.clone());
+                // New here (a previewed pack, or a watched one that failed to
+                // load until now): it gets its `--pack` row, and in a zone a
+                // personal pack running under its id stops, both as for a
+                // `--pack` loaded at start-up.
+                self.pack_list.local(&pack, LOCAL_PACK_IDX);
+                let stops = self.pack_list.settle_personal();
+                self.apply_switches(stops);
+            }
         }
         // A pack that becomes, or stops being, a HUD style isn't reloaded:
         // it starts afresh with the API it now gets, or waits for the
@@ -193,7 +202,10 @@ impl Sandbox {
             // Turned off in the Packs menu: the new files wait until it is on.
             return;
         }
-        if self.pack_host.has(&id) {
+        // Only this pack's own entry is reloaded. A personal pack with its id
+        // on the control index is replaced by starting this one, as a
+        // `--pack` loaded at start-up replaces it.
+        if self.pack_host.has_on(&id, LOCAL_PACK_IDX) {
             let out = if quiet {
                 self.pack_host.reload_quiet(&pack)
             } else {
@@ -292,10 +304,6 @@ impl Sandbox {
                 return;
             }
         };
-        let id = pack.manifest.pack_id.clone();
-        if !self.packs.iter().any(|p| p.manifest.pack_id == id) {
-            self.pack_list.local(&pack, LOCAL_PACK_IDX);
-        }
         self.swap_in_pack(pack, quiet);
     }
 
@@ -1957,6 +1965,81 @@ mod preview_tests {
 end
 function on_load() say('load', {}) end
 function on_look(changed) say('look', changed) end";
+
+    /// #620: a watched `--pack` that failed to load, fixed while a personal
+    /// pack with its id runs, gets its own row and runs on the `--pack`
+    /// index, as a `--pack` loaded at start-up does, instead of the personal
+    /// copy's entry being reloaded with the `--pack` files. In a zone the
+    /// personal copy is then off, since the zone's rules count a `--pack`.
+    #[test]
+    fn a_fixed_watched_pack_takes_over_from_a_personal_copy_of_its_id() {
+        use crate::game::input::InputState;
+        use crate::game::pack_list::{Source, State};
+        use oss_proto::ext::{CONTROL, Capabilities, Grant, personal_scope};
+        use oss_session::{SessionEvent, personal::Off};
+        let clock =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/arena-clock.zip");
+        let id = "example.arena-clock";
+        for in_zone in [false, true] {
+            let dir = std::env::temp_dir()
+                .join(format!("oss-watch-fixed-{in_zone}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            let folder = dir.join("personal-packs");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::copy(&clock, folder.join("clock.zip")).unwrap();
+            let watched = dir.join("watched.zip");
+            std::fs::write(&watched, b"not a zip yet").unwrap();
+
+            let mut s = Sandbox::for_test();
+            if in_zone {
+                let session =
+                    oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+                let mut net = crate::game::online::Online::detached(session);
+                net.set_server("a.example:5000");
+                s.net = Some(net);
+            }
+            s.load_personal_packs(&folder);
+            if in_zone {
+                let grant = Grant {
+                    ext_protocol: 1,
+                    caps: Capabilities {
+                        personal_packs: vec![personal_scope::ALL],
+                        ..Capabilities::default()
+                    },
+                    max_frame: 1200,
+                };
+                let granted = SessionEvent::ExtGranted {
+                    grant,
+                    packs: Vec::new(),
+                };
+                s.session_events(vec![granted], 0, 0, &mut Vec::new());
+            }
+            s.watch_packs();
+            s.load_local_pack(&watched);
+            let mut input = InputState::default();
+            s.update(&mut input);
+            assert!(s.pack_host.is_running_on(id, CONTROL), "{in_zone}");
+            assert!(s.pack_list.rows.iter().all(|r| r.source != Source::Local));
+
+            std::fs::copy(&clock, &watched).unwrap();
+            s.reload_local_pack(&watched);
+            let local = s.pack_list.rows.iter().find(|r| r.source == Source::Local);
+            assert!(
+                local.is_some_and(|r| r.pack_id == id && r.state == State::On),
+                "a --pack row ({in_zone})"
+            );
+            assert!(
+                s.pack_host.is_running_on(id, super::super::LOCAL_PACK_IDX),
+                "{in_zone}"
+            );
+            assert!(!s.pack_host.is_running_on(id, CONTROL), "{in_zone}");
+            if in_zone {
+                let copy = s.pack_list.rows.iter().find(|r| r.entry.is_some());
+                assert_eq!(copy.unwrap().state, State::NotHere(Off::ZonePack));
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 
     /// #623 review: a watched `--pack` that becomes a HUD style isn't
     /// reloaded with the whole API: it stops until the player picks it.
