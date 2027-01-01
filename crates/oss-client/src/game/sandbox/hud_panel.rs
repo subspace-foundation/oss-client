@@ -437,12 +437,12 @@ impl Sandbox {
         ));
         lines.push(("E = Edit layout".into(), color::WHITE, Some(Row::Edit)));
         lines.push((
-            "R = Reset to classic: places only".into(),
+            "R = Reset to classic: layout only".into(),
             color::WHITE,
             Some(Row::Reset),
         ));
         lines.push((
-            "C = Clear my changes: places, P and B".into(),
+            "C = Clear my changes: layout, P and B".into(),
             color::WHITE,
             Some(Row::Clear),
         ));
@@ -829,18 +829,45 @@ mod tests {
         );
         assert_eq!(s.hud_clear("C"), "HUD settings put back.");
         assert!(!s.hud.packs_on && s.hud.pins.is_empty());
+        // A reset, then a clear with nothing to clear: the reset's undo is
+        // not the clear's to use, so the reset can still undo.
+        s.hud = crate::config::Hud::default();
+        assert!(s.client_command("?hud pin radar side=96"));
+        s.hud_reset("R");
+        assert_eq!(
+            s.hud_clear("C"),
+            "The HUD settings are already the defaults."
+        );
+        assert_eq!(s.hud_reset("R"), "HUD changes put back.");
+        assert_eq!(s.hud.pins["radar"].size.side, Some(96));
     }
 
-    /// C in the menu is Clear my changes, with its undo; the menu lists it
-    /// below Reset to classic, each saying what it puts back.
+    /// `?hud clear` is Clear my changes, and `?hud clear` again undoes it.
+    #[test]
+    fn hud_clear_command() {
+        let mut s = Sandbox::for_test();
+        assert!(s.client_command("?hud pin radar side=96"));
+        assert!(s.client_command("?hud packs off"));
+        let before = s.hud.clone();
+        s.hud_changed = false;
+        assert!(s.client_command("?hud clear"));
+        assert_eq!(s.hud, crate::config::Hud::default());
+        assert!(std::mem::take(&mut s.hud_changed));
+        assert!(s.client_command("?hud clear"));
+        assert_eq!(s.hud, before, "again: undone");
+    }
+
+    /// C in the menu is Clear my changes, with its undo.
     #[test]
     fn c_in_the_menu_clears_my_changes() {
         let mut s = Sandbox::for_test();
         assert!(s.client_command("?hud pin radar side=96"));
         s.hud.boxed = true;
+        s.hud_changed = false;
         s.open_hud_menu();
         keys(&mut s, &[KeyCode::KeyC]);
         assert_eq!(s.hud, crate::config::Hud::default());
+        assert!(std::mem::take(&mut s.hud_changed));
         keys(&mut s, &[KeyCode::KeyC]);
         assert!(s.hud.boxed, "C again undoes");
         assert_eq!(s.hud.pins["radar"].size.side, Some(96));

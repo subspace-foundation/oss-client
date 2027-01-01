@@ -126,14 +126,17 @@ Esc, then H (or `?hud`) opens the HUD menu. It lists who draws each part of the 
 - S, the HUD style;
 - B, Boxed HUD (above);
 - E, the layout editor, where you move, resize, turn, hide and reset the parts;
-- **R, Reset to classic:** clears the places you gave the parts, so each part goes back to its
-  classic place. Your other HUD settings stay as they are. `?hud reset` does the same.
-- **C, Clear my changes:** puts every HUD setting back to its default. That means the parts'
-  places, "Let packs change my HUD" (back on) and Boxed HUD (back off). `?hud clear` does the
-  same. The HUD style is kept with your Packs menu choices, so it stays.
+- **R, Reset to classic:** clears your layout: every place, size, turn and hide you gave the
+  parts, so hidden parts show again and each part is back where the classic HUD has it. Your
+  other HUD settings stay as they are. `?hud reset` does the same, and so does the `hud_reset`
+  key if you bind one.
+- **C, Clear my changes:** puts every HUD setting back to its default. That means your layout,
+  "Let packs change my HUD" (back on) and Boxed HUD (back off). `?hud clear` does the same. The
+  HUD style is kept with your Packs menu choices, so it stays.
 
-R or C pressed again within 10 seconds undoes it: C puts back every setting it changed,
-including the parts' places.
+The same again within 10 seconds undoes it, whichever way you did it: C puts back every setting
+it changed, your layout included. Change anything in between and there is nothing to undo, and
+only the last reset or clear can be undone.
 
 `ignore_macros` (off by default) hides other players' macro messages; Esc then I flips it.
 `kill_messages` is where "killed by" notices go: `chat` (the default), `center` (the middle of
