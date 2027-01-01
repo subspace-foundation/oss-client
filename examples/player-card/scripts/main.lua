@@ -1,9 +1,10 @@
 -- example.player-card: the reference pack for the player card page (spec
--- page `player-card` 0.1.0). Click a ship and a small card opens near it:
--- the pilot's name, the titles the zone shows, and per game type their
--- rating and record. The card has a PM button, which starts a private
--- message in the chat line, and Add friend, which keeps the name on this
--- machine. Friends on screen are ringed in green.
+-- page `player-card` 0.1.0). Click a ship and a small card opens at the
+-- right of the screen: the pilot's name, the titles the zone shows, and per
+-- game type their rating and record. The card has a PM button, which starts
+-- a private message in the chat line, and Add friend, which keeps the name
+-- on this machine. Friends on screen are ringed in green. The player can
+-- drag the card anywhere, and it opens there from then on.
 --
 -- The zone owns the card: the pack asks for the selected player's card
 -- once per selection (or when the player clicks Refresh) and shows the
@@ -22,7 +23,24 @@ local S = {
   -- Friends by lower-case name; names compare case-blind, as in chat.
   friends = {},
   note = nil,
+  -- Where the player dropped the card ({x, y}), or nil for the default.
+  place = nil,
 }
+
+-- The card's place, kept with `oss.save` so it lasts through reloads.
+local PLACE_X, PLACE_Y = 'card_x', 'card_y'
+
+local function load_place()
+  local x, y = oss.load(PLACE_X), oss.load(PLACE_Y)
+  S.place = (type(x) == 'number' and type(y) == 'number') and { x = x, y = y } or nil
+end
+
+local function save_place(x, y)
+  x, y = math.floor(x + 0.5), math.floor(y + 0.5)
+  S.place = { x = x, y = y }
+  oss.save(PLACE_X, x)
+  oss.save(PLACE_Y, y)
+end
 
 -- Friends are one saved string of names separated by new lines: 16 KiB
 -- holds about 780 names of 20 bytes.
@@ -32,7 +50,15 @@ local function load_friends()
   local saved = oss.load(KEY)
   S.friends = {}
   if type(saved) ~= 'string' then return end
-  for name in saved:gmatch('[^\n]+') do S.friends[name:lower()] = name end
+  -- A plain find, not a pattern: the sandbox runs patterns only on strings
+  -- of up to 2 KiB, and the list grows to 16.
+  local at = 1
+  while at <= #saved do
+    local stop = saved:find('\n', at, true) or #saved + 1
+    local name = saved:sub(at, stop - 1)
+    if name ~= '' then S.friends[name:lower()] = name end
+    at = stop + 1
+  end
 end
 
 local function save_friends()
@@ -56,6 +82,7 @@ end
 
 function on_load()
   load_friends()
+  load_place()
 end
 
 function on_arena_enter()
@@ -92,6 +119,12 @@ local function name_of(pid)
   if S.answer and S.answer.msg == 'card' and plain(S.answer.name) then return S.answer.name end
 end
 
+-- Whether a name can start a private message: the chat line reads
+-- `:name:` up to the first colon, and `:#name:` as a squad.
+local function messageable(name)
+  return name ~= nil and not name:find(':', 1, true) and name:sub(1, 1) ~= '#'
+end
+
 -- Whether the selected player is this player: the game says so before the
 -- zone answers, and the card says so too.
 local function own(pid)
@@ -106,7 +139,7 @@ local function click(id)
     return
   elseif id == 'card_pm' then
     local name = name_of(S.pid)
-    if name then oss.chat_input(':' .. name .. ':') end
+    if messageable(name) then oss.chat_input(':' .. name .. ':') end
   elseif id == 'card_friend' then
     local name = name_of(S.pid)
     if not name then return end
@@ -139,12 +172,15 @@ function on_ui_event(ev)
     click(ev.id or '')
   elseif ev.kind == 'close' and ev.id == 'card' then
     S.closed = true
+  elseif ev.kind == 'move' and ev.id == 'card' then
+    save_place(ev.x, ev.y)
   end
 end
 
 function on_draw_hud(ui)
   if S.pid and not S.closed then
-    card.draw(ui, S, name_of(S.pid), own(S.pid))
+    local name = name_of(S.pid)
+    card.draw(ui, S, name, own(S.pid), messageable(name))
   end
 end
 

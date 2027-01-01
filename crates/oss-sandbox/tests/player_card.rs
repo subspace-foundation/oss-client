@@ -3,9 +3,11 @@
 //! `player-card` 0.1.0) run against the client API. Its decoder and encoder
 //! pass the spec's vectors (`vectors/player-card/`). A scripted session
 //! selects ships and feeds the zone's answers through `on_ext`: a card with
-//! titles and stats beside the ship, "hidden" and "not here", a stale answer
-//! dropped, PM into the chat line, a friend saved and ringed on screen, and
-//! what a zone sends cannot stop the pack. Every name is invented.
+//! titles and stats at the right edge, "hidden" and "not here", a stale
+//! answer dropped, PM into the chat line, a friend saved and ringed on
+//! screen, a full friends list, the card dragged and kept where it was
+//! dropped, and what a zone sends cannot stop the pack. Every name is
+//! invented.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -274,6 +276,9 @@ impl Run {
                 ship(1, "Pilot", 512.0),
                 ship(7, "Vega", 300.0),
                 ship(8, "Rook", 700.0),
+                // Names a private message can't be started to.
+                ship(11, "Ace:Two", 600.0),
+                ship(12, "#squad", 650.0),
                 // A ship the game shows without a name.
                 Player {
                     name: None,
@@ -422,7 +427,7 @@ impl Run {
 }
 
 #[test]
-fn a_card_beside_the_ship_with_pm_and_a_friend() {
+fn a_card_with_pm_and_a_friend() {
     let mut r = Run::new();
     assert!(r.sent().is_empty(), "nothing selected, nothing asked");
     assert!(r.window.is_none());
@@ -449,9 +454,10 @@ fn a_card_beside_the_ship_with_pm_and_a_friend() {
     r.sees("2v2: rating 1234, 12-8, 21 played, #3");
     r.sees("duel: unrated, 65535+-0, 65535+ played");
     assert!(!r.shows("duel: unrated, 65535+-0, 65535+ played, #"));
-    // Beside Vega's name, whose box ends at x 320.
-    let [x, _, w, _] = r.window.expect("the card is drawn");
-    assert!(x >= 320.0 && x + w <= 1024.0, "{x} {w}");
+    // At the right edge, out of the way, not beside the ship.
+    let [x, y, w, _] = r.window.expect("the card is drawn");
+    assert!(x + w >= 1024.0 - 12.0 && x + w <= 1024.0, "{x} {w}");
+    assert_eq!(y, (768.0f64 * 0.3).floor());
 
     // PM starts a private message in the chat line, and sends nothing.
     r.click("card_pm");
@@ -517,7 +523,7 @@ fn hidden_not_here_own_and_stale_answers() {
     r.click("card_refresh");
     assert_eq!(r.sent(), vec![card_req(4, 7)]);
 
-    // Orion is only on the radar: the card sits at the right of the screen.
+    // Orion is only on the radar: the card is where it always is.
     r.select(Some(9));
     assert_eq!(r.sent(), vec![card_req(5, 9)]);
     r.ext(&card_none(5, 9, 0));
@@ -666,4 +672,110 @@ fn the_encoder_refuses_the_none_values_as_numbers() {
         assert_eq!(got.first(), Some(&Value::Nil), "{m}");
         assert_eq!(got.get(1).and_then(Value::as_str), Some("malformed"));
     }
+}
+
+/// The player drags the card, and it stays where they dropped it: for
+/// another selection, while the selected ship moves, and after the pack is
+/// reloaded.
+#[test]
+fn a_dropped_card_stays_put() {
+    let mut r = Run::new();
+    r.select(Some(7));
+    r.sent();
+    r.ext(&card(1, 7, "Vega", 0, &[], &[("2v2", 1234, 12, 8, 21, 3)]));
+    let [x0, y0, _, _] = r.window.unwrap();
+
+    let o = r.script.widget("card", &Action::Drop(120.0, 80.0), r.now);
+    r.take(&o);
+    r.draw();
+    let [x, y, _, _] = r.window.unwrap();
+    assert_eq!((x, y), (120.0, 80.0), "dropped, from ({x0}, {y0})");
+
+    // Another selection, with a card of a different size.
+    r.select(Some(8));
+    r.sent();
+    r.ext(&card(2, 8, "Rook", 0, &["Veteran", "Cup winner"], &[]));
+    let [x, y, _, _] = r.window.unwrap();
+    assert_eq!((x, y), (120.0, 80.0));
+
+    // The selected ship flies across the screen.
+    r.script.api().update(|s| {
+        let rook = s.visible_players.iter_mut().find(|p| p.pid == Some(8));
+        let rook = rook.unwrap();
+        rook.x = Some(100.0);
+        rook.label = Some([80.0, 500.0, 40.0, 12.0]);
+    });
+    r.draw();
+    let [x, y, _, _] = r.window.unwrap();
+    assert_eq!((x, y), (120.0, 80.0));
+
+    // A reload: the pack reads the place it saved.
+    let store = r.script.api().store();
+    let mut again = Run::new();
+    again.script.api().update(|s| s.store = store.clone());
+    let o = again.script.call("on_load", &[], again.now);
+    again.take(&o);
+    again.select(Some(7));
+    let [x, y, _, _] = again.window.unwrap();
+    assert_eq!((x, y), (120.0, 80.0));
+}
+
+/// PM is offered only for a name the chat line reads as one player: not one
+/// with a colon, which ends the name early, nor one starting with `#`, a
+/// squad. Add friend still is.
+#[test]
+fn pm_only_for_a_name_the_chat_line_reads_whole() {
+    let mut r = Run::new();
+    for pid in [11, 12] {
+        r.select(Some(pid));
+        r.sent();
+        assert!(!r.has_button("card_pm"), "pid {pid}: {:?}", r.buttons);
+        assert!(r.has_button("card_friend"));
+        let o = r.script.ui_event(
+            &UiEvent::Click {
+                id: "card_pm".into(),
+            },
+            r.now,
+        );
+        r.take(&o);
+    }
+    assert!(r.chat.is_empty());
+}
+
+/// A full list of friends, well past the 2 KiB a pattern may run on, loads
+/// whole; a friend that would take the saved data past 16 KiB is not added,
+/// and the card says the list is full.
+#[test]
+fn a_full_friends_list_says_so() {
+    let mut r = Run::new();
+    // Names of 20 bytes, Vega's among them, filling 16384 bytes less the key
+    // to the byte.
+    let room = 16384 - "friends".len();
+    let mut names = vec!["Vega".to_string()];
+    let mut len = 4;
+    let mut i = 0;
+    while len + 21 <= room {
+        names.push(format!("Wingmate{i:012}"));
+        len += 21;
+        i += 1;
+    }
+    names.push("z".repeat(room - len - 1));
+    let full = names.join("\n");
+    assert_eq!(full.len(), room);
+    r.script.api().update(|s| {
+        assert!(
+            s.store
+                .set(b"friends", Some(Saved::Text(full.clone().into_bytes())))
+        );
+    });
+    let o = r.script.call("on_load", &[], r.now);
+    r.take(&o);
+    r.draw();
+    assert_eq!(r.rings, vec![7], "Vega, in the full list, is ringed");
+    r.select(Some(8));
+    r.sent();
+    r.click("card_friend");
+    r.sees("Your friends list is full.");
+    assert_eq!(r.label("card_friend"), "Add friend");
+    assert_eq!(r.saved_friends().as_deref(), Some(full.as_str()));
 }

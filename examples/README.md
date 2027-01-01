@@ -31,7 +31,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `fb8658ad1ef5c1a74c06852a9ec959df9d80179600860073bd6df56599ccec27` |
 | [HUD Panels](hud-panels) | `example.hud-panels` | 1.0.0 | `08b7f9fbfc500fd1534a81a08f65535909ec12e9da5186f5a012b03b48719b01` |
 | [Compact HUD](compact-hud) | `foundation.compact-hud` | 1.0.0 | `bf9eb9316c3a8be7fc5a2a2d95b12c110d189de4561f4e6f30a330db8804f59d` |
-| [Player Card](player-card) | `example.player-card` | 1.0.0 | `21b4506d984cb2309678a30ea714ccfe2905a98f6a5d2042045d59346c6b0cc7` |
+| [Player Card](player-card) | `example.player-card` | 1.0.0 | `0045c6047f106be0d014cae9bed196ae16c6086e1c954cbeea6833270c4764c4` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -392,14 +392,17 @@ nothing is copied. They need a client that supports API 2.
   holding the radar ([compact-hud-radar-held.png](screenshots/compact-hud-radar-held.png)).
 
 - **Player Card** (API 2): the client side of the [`player-card`](https://github.com/subspace-foundation/subspace-extensions/blob/main/spec/player-card.md)
-  page at 0.1.0. Click a ship, on screen or on the radar, and a small card opens beside it
-  (at the right of the screen for a radar dot): the pilot's name, the titles the zone shows,
-  and for each game type their rating, wins and losses, matches played and rank. The zone
+  page at 0.1.0. Click a ship, on screen or on the radar, and a small card opens at the
+  right of the screen: the pilot's name, the titles the zone shows, and for each game type
+  their rating, wins and losses, matches played and rank. Drag the card by its title bar to
+  put it anywhere; it opens there from then on, for every ship and after a restart. The zone
   decides what a card holds; the pack asks once per selection, and again on Refresh.
   - **Answers:** a player who hides their card shows as hidden, one who left as not in this
     arena, and asking too often says to wait and Refresh. Your own card says it is yours,
     and, if you hid it, that `?card on` shows it again.
-  - **PM** puts `:name:` in the chat line for you to finish and send. **Add friend** keeps
+  - **PM** puts `:name:` in the chat line for you to finish and send; it isn't offered for a
+    name the chat line would read otherwise (one with a colon, or starting with `#`, a
+    squad). **Add friend** keeps
     the name on this machine with `oss.save` (about 780 names fit); it is never sent. A
     friend's ship is ringed in green while the game draws it, and their card says
     "(friend)". Unfriend takes them off.

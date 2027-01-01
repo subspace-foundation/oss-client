@@ -1,7 +1,8 @@
--- What the player card pack draws: one small window beside the selected
--- ship, or at the right edge of the screen when the ship is only on the
--- radar. Every size comes from `ui.text_width`, never from a font's glyph
--- width. Names, titles and game types are drawn as plain text.
+-- What the player card pack draws: one small window, at the right edge of
+-- the screen until the player drags it somewhere else. It stays where it is
+-- across selections, so its buttons never move under the pointer. Every size
+-- comes from `ui.text_width`, never from a font's glyph width. Names, titles
+-- and game types are drawn as plain text.
 local card = {}
 
 local LH, BH, PAD, GAP, CHROME = 16, 18, 8, 6, 28
@@ -44,18 +45,12 @@ local function wrap(ui, words, max)
   return out
 end
 
--- The selected player as the game shows them, or nil.
-local function shown(pid)
-  for _, p in ipairs(oss.visible_players()) do
-    if p.pid == pid then return p end
-  end
-end
-
 -- The card's title, lines and buttons, built before drawing so the window
 -- can be sized to them.
--- `name` is the one PM and Add friend use (nil when it can't be used) and
--- `own` whether the card is the player's own.
-local function content(ui, S, name, own)
+-- `name` is the one PM and Add friend use (nil when it can't be used),
+-- `own` whether the card is the player's own, and `pm` whether the name can
+-- start a private message.
+local function content(ui, S, name, own, pm)
   local a = S.answer
   local lines, buttons = {}, {}
   local function line(text, color) lines[#lines + 1] = { text = text, color = color or 'white' } end
@@ -80,7 +75,7 @@ local function content(ui, S, name, own)
   end
   if S.note then line(S.note, 'green') end
   if name and not own then
-    buttons[#buttons + 1] = { 'PM', 'card_pm' }
+    if pm then buttons[#buttons + 1] = { 'PM', 'card_pm' } end
     local friend = S.friends[name:lower()]
     buttons[#buttons + 1] = { friend and 'Unfriend' or 'Add friend', 'card_friend' }
   end
@@ -90,9 +85,12 @@ local function content(ui, S, name, own)
   return title, lines, buttons
 end
 
-function card.draw(ui, S, name, own)
-  local player = shown(S.pid)
-  local title, lines, buttons = content(ui, S, name, own)
+-- The default place's top, as a share of the HUD's height: below the top
+-- right, clear of the radar at the bottom.
+local TOP = 0.3
+
+function card.draw(ui, S, name, own, pm)
+  local title, lines, buttons = content(ui, S, name, own, pm)
 
   local w = math.max(MIN_W, ui.text_width(title) + 48)
   for _, l in ipairs(lines) do w = math.max(w, ui.text_width(l.text) + 2 * PAD) end
@@ -101,18 +99,18 @@ function card.draw(ui, S, name, own)
   w = math.min(math.max(w, bw - GAP + 2 * PAD), ui.width - 8)
   local h = math.min(CHROME + PAD + #lines * LH + GAP + BH + PAD, ui.height - 8)
 
-  -- Beside the ship's name when the ship is on screen; else at the right.
-  local x, y = ui.width - w - 8, (ui.height - h) / 2
-  local label = player and player.on_screen and player.label
-  if label then
-    x = label.x + label.w + 12
-    if x + w > ui.width - 4 then x = label.x - w - 12 end
-    y = label.y - h / 2
-  end
+  -- Where the player dropped it; else at the right edge. Its top left is
+  -- what is kept, so it doesn't jump when the card grows or shrinks, and
+  -- the client keeps a window on screen.
+  local x, y = ui.width - MIN_W - 8, math.floor(ui.height * TOP)
+  if S.place then x, y = S.place.x, S.place.y end
+  -- A place kept on a larger screen, or a card wider than usual, stays on
+  -- this screen.
   x = math.max(4, math.min(x, ui.width - w - 4))
   y = math.max(4, math.min(y, ui.height - h - 4))
 
-  local cx, cy, cw = ui.window('card', x, y, w, h, { title = title, closable = true })
+  local cx, cy, cw = ui.window('card', x, y, w, h,
+    { title = title, closable = true, draggable = true })
   if not cx then return end
   local tx = cx + PAD
   for i, l in ipairs(lines) do
