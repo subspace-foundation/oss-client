@@ -433,6 +433,26 @@ fn within_texture(size: (u32, u32), max: u32) -> (u32, u32) {
     fit_texture(f64::from(w), f64::from(h), max)
 }
 
+/// The size a pointer's position is measured in: the window's `size` in
+/// physical pixels or, in a browser while that reads 0 across (before winit's
+/// first resize, about a second in), the canvas's size ([`canvas_size`]),
+/// which is what the position is in then. The surface starts at the canvas's
+/// size held to the largest texture ([`first_size`]), so this keeps
+/// [`window_to_surface`] right for a canvas over the limit too. Elsewhere,
+/// and with no usable canvas, `size` as it is.
+pub fn pointer_window(size: (u32, u32), window: &Window) -> (u32, u32) {
+    #[cfg(target_arch = "wasm32")]
+    if size.0 == 0 || size.1 == 0 {
+        let ok = |v: f64| v.is_finite() && v >= 1.0;
+        if let Some((w, h)) = canvas_size(window).filter(|&(w, h)| ok(w) && ok(h)) {
+            return (w.round() as u32, h.round() as u32);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = window;
+    size
+}
+
 /// A point in a window of `window` physical pixels, in the surface's
 /// `surface` pixels: the surface is stretched over the whole window when it
 /// is smaller (one kept within the largest texture, or `OSS_GFX_SIZE`), so a

@@ -1141,10 +1141,13 @@ impl ApplicationHandler<AppEvent> for App {
                 };
                 let scale = run.scale.max(1) as f64;
                 // in the surface's pixels, which may be fewer than the
-                // window's (oss-client#659)
+                // window's (oss-client#659); in a browser before the first
+                // resize the window reads 0x0 and the canvas's size is used
+                let window =
+                    crate::gfx::pointer_window(run.window.inner_size().into(), &run.window);
                 let (x, y) = crate::gfx::window_to_surface(
                     (position.x, position.y),
-                    run.window.inner_size().into(),
+                    window,
                     run.renderer.size(),
                 );
                 let at = ((x / scale) as f32, (y / scale) as f32);
@@ -2509,7 +2512,14 @@ mod tests {
         );
         let pointer = code.split("WindowEvent::CursorMoved").nth(1).unwrap();
         let pointer = pointer.split("WindowEvent::CursorLeft").next().unwrap();
-        assert!(pointer.contains("run.window.inner_size().into()"));
+        for part in [
+            "crate::gfx::pointer_window(run.window.inner_size().into(), &run.window)",
+            "crate::gfx::window_to_surface(",
+            "run.renderer.size()",
+            "let at = ((x / scale) as f32, (y / scale) as f32);",
+        ] {
+            assert!(pointer.contains(part), "the pointer: {part}");
+        }
     }
 
     /// The page is told the stage, the status line and the download's percent,
