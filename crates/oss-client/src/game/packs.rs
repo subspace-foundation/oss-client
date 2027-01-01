@@ -7019,6 +7019,7 @@ end";
             bots,
             matches,
             senses: ArenaSenses::default(),
+            fill_teams: false,
         };
         packs.ext(3, &list.encode().expect("a LIST"));
         packs
@@ -7061,6 +7062,7 @@ end";
             name: name.into(),
             skill: None,
             senses: None,
+            fill: None,
         }
     }
 
@@ -7327,6 +7329,7 @@ end";
                 bots: entries(play),
                 matches: vec![MatchSize { team: 1, size }],
                 senses: ArenaSenses::default(),
+                fill_teams: false,
             }
             .encode()
             .expect("a LIST")
