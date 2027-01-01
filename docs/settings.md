@@ -127,9 +127,9 @@ Esc, then H (or `?hud`) opens the HUD menu. It lists who draws each part of the 
 - B, Boxed HUD (above);
 - E, the layout editor, where you move, resize, turn, hide and reset the parts;
 - **R, Reset to classic:** clears your layout: every place, size, turn and hide you gave the
-  parts, so hidden parts show again and each part is back where the classic HUD has it. Your
-  other HUD settings stay as they are. `?hud reset` does the same, and so does the `hud_reset`
-  key if you bind one.
+  parts, so hidden parts show again and each part is back where the client or a pack puts it.
+  Your other HUD settings stay as they are. `?hud reset` does the same, and so does the
+  `hud_reset` key if you bind one.
 - **C, Clear my changes:** puts every HUD setting back to its default. That means your layout,
   "Let packs change my HUD" (back on) and Boxed HUD (back off). `?hud clear` does the same. The
   HUD style is kept with your Packs menu choices, so it stays.
