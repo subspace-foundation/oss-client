@@ -297,7 +297,7 @@ impl Stub {
                     .take_while(|p| p.starts_with("---"))
                     .filter_map(|p| p.strip_prefix("---@return "))
                     .last()
-                    .map(return_type);
+                    .map(type_of);
                 if let Some(r) = first_return {
                     stub.returns.insert(fname.to_string(), r);
                 }
@@ -306,11 +306,10 @@ impl Stub {
                     .iter()
                     .map_while(|f| f.strip_prefix("---@field "))
                     .map(|f| {
-                        let mut words = f.split_whitespace();
-                        let field = words.next().unwrap();
-                        let ty = words.next().unwrap_or("");
+                        let (field, rest) = f.split_once(' ').unwrap_or((f, ""));
+                        let ty = type_of(rest.trim_start());
                         let bare = field.trim_end_matches('?');
-                        (bare.to_string(), bare != field || nullable(ty))
+                        (bare.to_string(), bare != field || nullable(&ty))
                     })
                     .collect();
                 let fields = declared.iter().map(|(f, _)| f.clone()).collect();
@@ -401,24 +400,29 @@ impl Stub {
     }
 }
 
-/// A LuaLS type that admits `nil`: `T?`, `A|B?`, `A|nil`.
+/// A LuaLS type that admits `nil`: `T?`, `A?|B`, `A|B?`, `A|nil`.
 fn nullable(ty: &str) -> bool {
-    ty.ends_with('?') || ty.split('|').any(|t| t == "nil")
+    ty.split('|').any(|t| t.ends_with('?') || t == "nil")
 }
 
-/// The type of a `---@return` line's text, `table<string, string>? reason`
-/// -> `table<string, string>?`: a type with `<...>` may hold spaces.
-fn return_type(r: &str) -> String {
+/// The type at the start of a `---@field` line's text after the name, or of
+/// a `---@return` line's: `table<string, string>? reason` ->
+/// `table<string, string>?`. A type with `<...>`, `(...)` or `{...}` may
+/// hold spaces, and so may `fun(): T` after its `:`.
+fn type_of(r: &str) -> String {
     let mut depth = 0i32;
+    let mut prev = ' ';
     let end = r
         .char_indices()
         .find(|&(_, c)| {
             match c {
-                '<' | '(' => depth += 1,
-                '>' | ')' => depth -= 1,
+                '<' | '(' | '{' => depth += 1,
+                '>' | ')' | '}' => depth -= 1,
                 _ => {}
             }
-            c == ' ' && depth == 0
+            let ends = c == ' ' && depth == 0 && prev != ':';
+            prev = c;
+            ends
         })
         .map_or(r.len(), |(i, _)| i);
     r[..end].to_string()
@@ -710,8 +714,11 @@ fn the_client_stub_matches_the_spec() {
 /// other, is `?` in the stub (or has a type that admits `nil`). The classes
 /// listed are the ones the page defines field by field; `oss.UiEvent`,
 /// `oss.HudSize` and the options classes are checked from the page's own
-/// shapes below.
+/// shapes, and every other class is in [`NOT_HELD`].
 const OPTIONAL_FIELDS: &[(&str, &[&str], &str)] = &[
+    // Taken literally this covers every field of `oss.me()`; the stub
+    // reads `pid` to `y` as always known once `oss.me()` is not `nil`, and
+    // the rest as what a spectator lacks.
     (
         "oss.Me",
         &["vx", "vy", "rotation", "energy", "bounty", "alive"],
@@ -720,7 +727,7 @@ const OPTIONAL_FIELDS: &[(&str, &[&str], &str)] = &[
     (
         "oss.Me",
         &["flags"],
-        "`flags` | API 2: the flags the player carries",
+        "In an API 1 pack none of it exists: the functions are `nil`, the hooks are never called, and the added fields are absent",
     ),
     (
         "oss.VisiblePlayer",
@@ -730,7 +737,7 @@ const OPTIONAL_FIELDS: &[(&str, &[&str], &str)] = &[
     (
         "oss.VisiblePlayer",
         &["on_screen"],
-        "`on_screen` | `true` if the ship is drawn on screen",
+        "In an API 1 pack none of it exists: the functions are `nil`, the hooks are never called, and the added fields are absent",
     ),
     (
         "oss.VisiblePlayer",
@@ -743,6 +750,11 @@ const OPTIONAL_FIELDS: &[(&str, &[&str], &str)] = &[
         "Only when `on_screen` and the client draws a label",
     ),
     ("oss.Box", &[], "`label` | `{ x, y, w, h }`"),
+    (
+        "oss.Draw",
+        &[],
+        "`ui.width` and `ui.height` are the HUD's size",
+    ),
     (
         "oss.ListedPlayer",
         &["kills", "deaths", "points"],
@@ -837,6 +849,21 @@ const OPTIONAL_FIELDS: &[(&str, &[&str], &str)] = &[
         &["color", "icon"],
         "`text` is required. `color` is a [colour](#more-options), default `\"white\"`. `icon` is a pack path of an image, drawn at the row's start, or `nil`",
     ),
+];
+
+/// The client stub's classes whose fields are not checked for what may be
+/// `nil`: `oss`, the API table itself, and the tables a function takes that
+/// the checks above don't compare with the page field by field.
+/// `oss.Style` and `oss.Transform` are checked through the options classes
+/// that inherit them.
+const NOT_HELD: &[&str] = &[
+    "oss",
+    "oss.BurstSpec",
+    "oss.ActionSpec",
+    "oss.Style",
+    "oss.Transform",
+    "oss.Motion",
+    "oss.Pulse",
 ];
 
 /// The client stub's functions whose (first) return may be `nil`, each with
@@ -948,6 +975,25 @@ fn the_client_stub_marks_what_may_be_nil() {
         stub.optional("oss.HudSize"),
         stub.fields("oss.HudSize"),
         "every size field of oss.HudSize may be nil"
+    );
+
+    // Every class is held, one way or another, or named as not held.
+    let held: BTreeSet<String> = want
+        .keys()
+        .map(|c| c.to_string())
+        .chain(["oss.UiEvent".to_string(), "oss.HudSize".to_string()])
+        .chain(
+            stub.classes
+                .keys()
+                .filter(|c| c.ends_with("Options"))
+                .cloned(),
+        )
+        .collect();
+    let all: BTreeSet<String> = stub.classes.keys().cloned().collect();
+    assert_eq!(
+        &all - &held,
+        set(NOT_HELD.iter().copied()),
+        "a class neither checked for what may be nil nor named in NOT_HELD"
     );
 
     // Options are all optional.
