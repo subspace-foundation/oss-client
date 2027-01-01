@@ -1080,9 +1080,10 @@ impl PackList {
             .iter()
             .filter(|r| matches!(r.state, State::On | State::Stopped(_) | State::ScriptsHeld))
             .filter(|r| !r.hud_style)
-            // Only the zone's packs (and `--pack`s): a personal pack's art
-            // isn't loaded yet (#638), and a running personal row mustn't
-            // match a zone pack left in `packs` under its id.
+            // Only the zone's packs (and `--pack`s): personal packs are
+            // their own source ([`Self::personal_sheet_packs`]), and a
+            // running personal row mustn't match a zone pack left in
+            // `packs` under its id.
             .filter(|r| r.entry.is_none())
             .filter_map(|r| {
                 let pack = packs.iter().find(|p| {
@@ -1093,6 +1094,34 @@ impl PackList {
             .collect();
         found.sort_by_key(|(idx, _)| *idx);
         found.into_iter().map(|(_, pack)| pack).collect()
+    }
+
+    /// The player's personal packs whose `[stock_sheets]` replace stock
+    /// sheets, with their entry names, in the byte order of those names
+    /// (pack-format "Stock sheets": they come after the HUD style and ahead
+    /// of the zone's packs). Only a pack that runs here counts: offline, or
+    /// under the zone's `personal_packs` grant. One the zone doesn't run, the
+    /// player turned off, or that failed, gives nothing, and neither does a
+    /// personal HUD style, whose sheets are the HUD styles work's.
+    pub fn personal_sheet_packs<'a>(
+        &self,
+        personal: &'a [(String, Pack)],
+    ) -> Vec<(&'a str, &'a Pack)> {
+        let mut found: Vec<(&'a str, &'a Pack)> = self
+            .rows
+            .iter()
+            .filter(|r| r.is_running() && !r.hud_style)
+            .filter_map(|r| {
+                let entry = r.entry.as_deref()?;
+                let (name, pack) = personal.iter().find(|(name, _)| name == entry)?;
+                pack.manifest
+                    .stock_sheets
+                    .is_present()
+                    .then_some((name.as_str(), pack))
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        found
     }
 
     /// The player's HUD style, if it runs and has `[stock_sheets]`: its HUD

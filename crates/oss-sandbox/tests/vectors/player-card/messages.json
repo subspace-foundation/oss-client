@@ -1,0 +1,1041 @@
+{
+  "$schema": "../../schema/vectors.schema.json",
+  "spec": "player-card",
+  "spec_version": "0.1.0",
+  "description": "Decoding and encoding every player card message, worked examples first, then the errors.",
+  "cases": [
+    {
+      "id": "decode-card-req-worked-example",
+      "description": "CARD_REQ, req 7, pid 42.",
+      "section": "card_req-c2s-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0107002a00"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card_req",
+          "req": 7,
+          "pid": 42
+        }
+      }
+    },
+    {
+      "id": "encode-card-req-worked-example",
+      "description": "CARD_REQ, req 7, pid 42.",
+      "section": "card_req-c2s-0x01",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card_req",
+          "req": 7,
+          "pid": 42
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "0107002a00"
+        }
+      }
+    },
+    {
+      "id": "decode-card-worked-example",
+      "description": "CARD for req 7, pid 42: \"Alice\", one title, one 2v2 row.",
+      "section": "card-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1107002a0005416c6963650001075665746572616e0103327632d2040c00080015000300"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card",
+          "req": 7,
+          "pid": 42,
+          "name": "Alice",
+          "own": false,
+          "hidden": false,
+          "titles": [
+            "Veteran"
+          ],
+          "stats": [
+            {
+              "game_type": "2v2",
+              "rating": 1234,
+              "wins": 12,
+              "losses": 8,
+              "matches": 21,
+              "rank": 3
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-card-worked-example",
+      "description": "CARD for req 7, pid 42: \"Alice\", one title, one 2v2 row.",
+      "section": "card-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card",
+          "req": 7,
+          "pid": 42,
+          "name": "Alice",
+          "own": false,
+          "hidden": false,
+          "titles": [
+            "Veteran"
+          ],
+          "stats": [
+            {
+              "game_type": "2v2",
+              "rating": 1234,
+              "wins": 12,
+              "losses": 8,
+              "matches": 21,
+              "rank": 3
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1107002a0005416c6963650001075665746572616e0103327632d2040c00080015000300"
+        }
+      }
+    },
+    {
+      "id": "decode-card-empty",
+      "description": "A card with no titles and no statistics.",
+      "section": "card-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110100090002426f000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card",
+          "req": 1,
+          "pid": 9,
+          "name": "Bo",
+          "own": false,
+          "hidden": false,
+          "titles": [],
+          "stats": []
+        }
+      }
+    },
+    {
+      "id": "encode-card-empty",
+      "description": "A card with no titles and no statistics.",
+      "section": "card-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card",
+          "req": 1,
+          "pid": 9,
+          "name": "Bo",
+          "own": false,
+          "hidden": false,
+          "titles": [],
+          "stats": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "110100090002426f000000"
+        }
+      }
+    },
+    {
+      "id": "decode-card-own-hidden",
+      "description": "The asker's own card, hidden from others: own and hidden set.",
+      "section": "card-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11020005000a50696c6f742046697665030000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card",
+          "req": 2,
+          "pid": 5,
+          "name": "Pilot Five",
+          "own": true,
+          "hidden": true,
+          "titles": [],
+          "stats": []
+        }
+      }
+    },
+    {
+      "id": "encode-card-own-hidden",
+      "description": "The asker's own card, hidden from others: own and hidden set.",
+      "section": "card-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card",
+          "req": 2,
+          "pid": 5,
+          "name": "Pilot Five",
+          "own": true,
+          "hidden": true,
+          "titles": [],
+          "stats": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "11020005000a50696c6f742046697665030000"
+        }
+      }
+    },
+    {
+      "id": "decode-card-unrated-unranked",
+      "description": "rating 0xFFFF is null and rank 0 is null.",
+      "section": "card-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110300090002426f00000103317631ffff0000000002000000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card",
+          "req": 3,
+          "pid": 9,
+          "name": "Bo",
+          "own": false,
+          "hidden": false,
+          "titles": [],
+          "stats": [
+            {
+              "game_type": "1v1",
+              "rating": null,
+              "wins": 0,
+              "losses": 0,
+              "matches": 2,
+              "rank": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-card-unrated-unranked",
+      "description": "rating 0xFFFF is null and rank 0 is null.",
+      "section": "card-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card",
+          "req": 3,
+          "pid": 9,
+          "name": "Bo",
+          "own": false,
+          "hidden": false,
+          "titles": [],
+          "stats": [
+            {
+              "game_type": "1v1",
+              "rating": null,
+              "wins": 0,
+              "losses": 0,
+              "matches": 2,
+              "rank": null
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "110300090002426f00000103317631ffff0000000002000000"
+        }
+      }
+    },
+    {
+      "id": "decode-card-largest",
+      "description": "Every list and string at its largest: 445 bytes, inside the cap.",
+      "section": "card-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11ffffffff144e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e00081854303074747474747474747474747474747474747474747418543031747474747474747474747474747474747474747474185430327474747474747474747474747474747474747474741854303374747474747474747474747474747474747474747418543034747474747474747474747474747474747474747474185430357474747474747474747474747474747474747474741854303674747474747474747474747474747474747474747418543037747474747474747474747474747474747474747474081047306767676767676767676767676767feff30753075ffffffff1047316767676767676767676767676767feff30753075ffffffff1047326767676767676767676767676767feff30753075ffffffff1047336767676767676767676767676767feff30753075ffffffff1047346767676767676767676767676767feff30753075ffffffff1047356767676767676767676767676767feff30753075ffffffff1047366767676767676767676767676767feff30753075ffffffff1047376767676767676767676767676767feff30753075ffffffff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card",
+          "req": 65535,
+          "pid": 65535,
+          "name": "NNNNNNNNNNNNNNNNNNNN",
+          "own": false,
+          "hidden": false,
+          "titles": [
+            "T00ttttttttttttttttttttt",
+            "T01ttttttttttttttttttttt",
+            "T02ttttttttttttttttttttt",
+            "T03ttttttttttttttttttttt",
+            "T04ttttttttttttttttttttt",
+            "T05ttttttttttttttttttttt",
+            "T06ttttttttttttttttttttt",
+            "T07ttttttttttttttttttttt"
+          ],
+          "stats": [
+            {
+              "game_type": "G0gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G1gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G2gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G3gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G4gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G5gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G6gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G7gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-card-largest",
+      "description": "Every list and string at its largest: 445 bytes, inside the cap.",
+      "section": "card-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card",
+          "req": 65535,
+          "pid": 65535,
+          "name": "NNNNNNNNNNNNNNNNNNNN",
+          "own": false,
+          "hidden": false,
+          "titles": [
+            "T00ttttttttttttttttttttt",
+            "T01ttttttttttttttttttttt",
+            "T02ttttttttttttttttttttt",
+            "T03ttttttttttttttttttttt",
+            "T04ttttttttttttttttttttt",
+            "T05ttttttttttttttttttttt",
+            "T06ttttttttttttttttttttt",
+            "T07ttttttttttttttttttttt"
+          ],
+          "stats": [
+            {
+              "game_type": "G0gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G1gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G2gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G3gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G4gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G5gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G6gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            },
+            {
+              "game_type": "G7gggggggggggggg",
+              "rating": 65534,
+              "wins": 30000,
+              "losses": 30000,
+              "matches": 65535,
+              "rank": 65535
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "11ffffffff144e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e00081854303074747474747474747474747474747474747474747418543031747474747474747474747474747474747474747474185430327474747474747474747474747474747474747474741854303374747474747474747474747474747474747474747418543034747474747474747474747474747474747474747474185430357474747474747474747474747474747474747474741854303674747474747474747474747474747474747474747418543037747474747474747474747474747474747474747474081047306767676767676767676767676767feff30753075ffffffff1047316767676767676767676767676767feff30753075ffffffff1047326767676767676767676767676767feff30753075ffffffff1047336767676767676767676767676767feff30753075ffffffff1047346767676767676767676767676767feff30753075ffffffff1047356767676767676767676767676767feff30753075ffffffff1047366767676767676767676767676767feff30753075ffffffff1047376767676767676767676767676767feff30753075ffffffff"
+        }
+      }
+    },
+    {
+      "id": "decode-card-saturated",
+      "description": "Counts that do not fit are sent as 0xFFFF; no sum between them is checked, and the rating stops at 0xFFFE.",
+      "section": "card-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1105000c00034d617800000103317631feffffff0100ffffffff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card",
+          "req": 5,
+          "pid": 12,
+          "name": "Max",
+          "own": false,
+          "hidden": false,
+          "titles": [],
+          "stats": [
+            {
+              "game_type": "1v1",
+              "rating": 65534,
+              "wins": 65535,
+              "losses": 1,
+              "matches": 65535,
+              "rank": 65535
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "encode-card-saturated",
+      "description": "Counts that do not fit are sent as 0xFFFF; no sum between them is checked, and the rating stops at 0xFFFE.",
+      "section": "card-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card",
+          "req": 5,
+          "pid": 12,
+          "name": "Max",
+          "own": false,
+          "hidden": false,
+          "titles": [],
+          "stats": [
+            {
+              "game_type": "1v1",
+              "rating": 65534,
+              "wins": 65535,
+              "losses": 1,
+              "matches": 65535,
+              "rank": 65535
+            }
+          ]
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1105000c00034d617800000103317631feffffff0100ffffffff"
+        }
+      }
+    },
+    {
+      "id": "decode-card-hidden-without-own",
+      "description": "hidden without own decodes as sent; a client ignores it (only its own card carries it).",
+      "section": "card-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1106000d0003416e6e020000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card",
+          "req": 6,
+          "pid": 13,
+          "name": "Ann",
+          "own": false,
+          "hidden": true,
+          "titles": [],
+          "stats": []
+        }
+      }
+    },
+    {
+      "id": "encode-card-hidden-without-own",
+      "description": "hidden without own decodes as sent; a client ignores it (only its own card carries it).",
+      "section": "card-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card",
+          "req": 6,
+          "pid": 13,
+          "name": "Ann",
+          "own": false,
+          "hidden": true,
+          "titles": [],
+          "stats": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1106000d0003416e6e020000"
+        }
+      }
+    },
+    {
+      "id": "decode-card-utf8",
+      "description": "Strings are UTF-8; lengths are in bytes.",
+      "section": "card-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1104000b00054ac3b67267000107c389746f696c6500"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card",
+          "req": 4,
+          "pid": 11,
+          "name": "Jörg",
+          "own": false,
+          "hidden": false,
+          "titles": [
+            "Étoile"
+          ],
+          "stats": []
+        }
+      }
+    },
+    {
+      "id": "encode-card-utf8",
+      "description": "Strings are UTF-8; lengths are in bytes.",
+      "section": "card-s2c-0x11",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card",
+          "req": 4,
+          "pid": 11,
+          "name": "Jörg",
+          "own": false,
+          "hidden": false,
+          "titles": [
+            "Étoile"
+          ],
+          "stats": []
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1104000b00054ac3b67267000107c389746f696c6500"
+        }
+      }
+    },
+    {
+      "id": "decode-card-none-not-here",
+      "description": "CARD_NONE with reason not_here.",
+      "section": "card_none-s2c-0x12",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1208002b0000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card_none",
+          "req": 8,
+          "pid": 43,
+          "reason": "not_here"
+        }
+      }
+    },
+    {
+      "id": "encode-card-none-not-here",
+      "description": "CARD_NONE with reason not_here.",
+      "section": "card_none-s2c-0x12",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card_none",
+          "req": 8,
+          "pid": 43,
+          "reason": "not_here"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1208002b0000"
+        }
+      }
+    },
+    {
+      "id": "decode-card-none-hidden",
+      "description": "CARD_NONE with reason hidden.",
+      "section": "card_none-s2c-0x12",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1208002b0001"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card_none",
+          "req": 8,
+          "pid": 43,
+          "reason": "hidden"
+        }
+      }
+    },
+    {
+      "id": "encode-card-none-hidden",
+      "description": "CARD_NONE with reason hidden.",
+      "section": "card_none-s2c-0x12",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card_none",
+          "req": 8,
+          "pid": 43,
+          "reason": "hidden"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1208002b0001"
+        }
+      }
+    },
+    {
+      "id": "decode-card-none-rate",
+      "description": "CARD_NONE with reason rate.",
+      "section": "card_none-s2c-0x12",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1208002b0002"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card_none",
+          "req": 8,
+          "pid": 43,
+          "reason": "rate"
+        }
+      }
+    },
+    {
+      "id": "encode-card-none-rate",
+      "description": "CARD_NONE with reason rate.",
+      "section": "card_none-s2c-0x12",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card_none",
+          "req": 8,
+          "pid": 43,
+          "reason": "rate"
+        }
+      },
+      "expect": {
+        "ok": {
+          "payload_hex": "1208002b0002"
+        }
+      }
+    },
+    {
+      "id": "decode-card-flags-reserved-bits-ignored",
+      "description": "Reserved card_flags bits are ignored.",
+      "section": "card-s2c-0x11",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110100090002426ffc0000"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card",
+          "req": 1,
+          "pid": 9,
+          "name": "Bo",
+          "own": false,
+          "hidden": false,
+          "titles": [],
+          "stats": []
+        }
+      }
+    },
+    {
+      "id": "decode-trailing-bytes-ignored",
+      "description": "Bytes after the last field are ignored.",
+      "section": "card_req-c2s-0x01",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0107002a00ffff"
+      },
+      "expect": {
+        "ok": {
+          "msg": "card_req",
+          "req": 7,
+          "pid": 42
+        }
+      }
+    },
+    {
+      "id": "decode-empty",
+      "description": "An empty payload is truncated.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": ""
+      },
+      "expect": {
+        "error": "truncated"
+      }
+    },
+    {
+      "id": "decode-unknown-type",
+      "description": "An unknown first byte is unknown_msg.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "02"
+      },
+      "expect": {
+        "error": "unknown_msg"
+      }
+    },
+    {
+      "id": "decode-card-req-short",
+      "description": "CARD_REQ missing its pid is truncated.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "010700"
+      },
+      "expect": {
+        "error": "truncated"
+      }
+    },
+    {
+      "id": "decode-card-none-short",
+      "description": "CARD_NONE missing its reason is truncated.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1208002b00"
+      },
+      "expect": {
+        "error": "truncated"
+      }
+    },
+    {
+      "id": "decode-card-none-bad-reason",
+      "description": "A reason over 2 is malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1208002b0003"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "decode-card-empty-name",
+      "description": "An empty name is malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110100090000000000"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "decode-card-name-too-long",
+      "description": "A 21-byte name is malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1101000900154e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e000000"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "decode-card-name-runs-out",
+      "description": "A name longer than the bytes left is truncated.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110100090005416c"
+      },
+      "expect": {
+        "error": "truncated"
+      }
+    },
+    {
+      "id": "decode-card-bad-utf8",
+      "description": "Invalid UTF-8 in a name is malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110100090002c328000000"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "decode-card-nine-titles",
+      "description": "More than 8 titles is malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "110100090001420009"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "decode-card-empty-title",
+      "description": "An empty title is malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1101000900014200010000"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "decode-card-nine-rows",
+      "description": "More than 8 rows is malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "11010009000142000009"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "decode-card-row-short",
+      "description": "A row that ends early is truncated.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1101000900014200000103327632d204"
+      },
+      "expect": {
+        "error": "truncated"
+      }
+    },
+    {
+      "id": "decode-card-duplicate-game-type",
+      "description": "A game type twice is malformed.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "1101000900014200000203327632ffff000000000000000003327632ffff0000000000000000"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "decode-over-472-bytes",
+      "description": "A payload over 472 bytes is malformed, whatever it holds.",
+      "section": "errors",
+      "op": "decode",
+      "input": {
+        "payload_hex": "0107002a00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "encode-name-too-long",
+      "description": "Encoding refuses a 21-byte name.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card",
+          "req": 7,
+          "pid": 42,
+          "name": "NNNNNNNNNNNNNNNNNNNNN",
+          "own": false,
+          "hidden": false,
+          "titles": [
+            "Veteran"
+          ],
+          "stats": [
+            {
+              "game_type": "2v2",
+              "rating": 1234,
+              "wins": 12,
+              "losses": 8,
+              "matches": 21,
+              "rank": 3
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "encode-nine-titles",
+      "description": "Encoding refuses more than 8 titles.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card",
+          "req": 7,
+          "pid": 42,
+          "name": "Alice",
+          "own": false,
+          "hidden": false,
+          "titles": [
+            "t",
+            "t",
+            "t",
+            "t",
+            "t",
+            "t",
+            "t",
+            "t",
+            "t"
+          ],
+          "stats": [
+            {
+              "game_type": "2v2",
+              "rating": 1234,
+              "wins": 12,
+              "losses": 8,
+              "matches": 21,
+              "rank": 3
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    },
+    {
+      "id": "encode-duplicate-game-type",
+      "description": "Encoding refuses a game type twice.",
+      "section": "errors",
+      "op": "encode",
+      "input": {
+        "message": {
+          "msg": "card",
+          "req": 7,
+          "pid": 42,
+          "name": "Alice",
+          "own": false,
+          "hidden": false,
+          "titles": [
+            "Veteran"
+          ],
+          "stats": [
+            {
+              "game_type": "2v2",
+              "rating": 1234,
+              "wins": 12,
+              "losses": 8,
+              "matches": 21,
+              "rank": 3
+            },
+            {
+              "game_type": "2v2",
+              "rating": 1234,
+              "wins": 12,
+              "losses": 8,
+              "matches": 21,
+              "rank": 3
+            }
+          ]
+        }
+      },
+      "expect": {
+        "error": "malformed"
+      }
+    }
+  ]
+}
