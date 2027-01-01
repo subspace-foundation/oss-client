@@ -1,7 +1,7 @@
 ---
 id: lua-client-api
 title: Lua client pack API
-version: 0.20.0
+version: 0.24.1
 status: draft
 ops: [run, hud_slots, item_rows]
 errors: []
@@ -109,6 +109,8 @@ its listed values, is a runtime error.
 | `oss.flags()` | API 2: the [flags the client draws](#what-a-pack-can-see). |
 | `oss.balls()` | API 2: the [balls the client draws](#what-a-pack-can-see). |
 | `oss.scores()` | API 2: the [scores the client shows](#what-a-pack-can-see). |
+| `oss.game_clock()` | API 2, since 0.24.0: the game mode's [clock](#the-game-clock), or `nil`. |
+| `oss.arena_timers()` | API 2, since 0.24.0: the arena's [named timers](#the-game-clock). |
 | `oss.stop_sound(key)` | API 2: nothing; stops the pack's [keyed sound](#sound-options). |
 | `oss.music(asset, opts?)` | API 2: `true` if the pack's [music](#music) changed, `false` otherwise. |
 | `oss.hud_take(name, how)` | API 2: `true` if the pack [has the HUD slot](#reading-and-taking-a-slot) now, or `false` and a reason. |
@@ -573,6 +575,7 @@ every frame, and runs it again:
 - on every tick while the hook's last run read something the client may
   change without any of the above: `oss.me()`, `oss.visible_players()`,
   `oss.players()`, `oss.flags()`, `oss.balls()`, `oss.scores()`,
+  `oss.game_clock()`, `oss.arena_timers()` (since 0.24.0),
   `oss.selected()`, `oss.arena_name()`, or, in the HUD context,
   `ui.from_world`;
 - on every tick while the hook's last run failed;
@@ -592,7 +595,11 @@ called from any hook. It does not draw, so a draw hook that runs again does
 not repeat it. It returns `true`, or `false` without error:
 - after 8 bursts in a second of host time, counted as for
   [sounds](#sound);
-- for an `image` the pack does not have.
+- for an `image` the pack does not have;
+- in a [HUD style](#hud-styles), for `layer` `"world"` or `"under"` (since
+  0.22.0).
+
+A burst that returns `false` starts nothing and does not count toward the 8.
 
 | Member | Values | Default |
 |---|---|---|
@@ -665,6 +672,7 @@ empty, the field `nil`.
 | `oss.flags()` | Flags drawn on screen or on the radar, in their owner's colour. |
 | `oss.balls()` | Balls drawn on screen or on the radar, and the ship drawn carrying one. |
 | `oss.scores()` | The scoreboard and timer the client draws for the arena. |
+| `oss.game_clock()`, `oss.arena_timers()` | The game mode's clock and the arena's timers, which the zone's game HUD pack draws from the [game-hud](game-hud.md) messages it is sent (since 0.24.0). |
 | `oss.me().flags` | The carried-flags count on the HUD. |
 | `on_goal`, `on_flag_victory` | The arena message the client writes for them. |
 
@@ -704,7 +712,87 @@ with the team scores the client's scoreboard shows (an empty `teams` when it
 shows none) and the arena timer's remaining seconds when the client shows a
 timer, else `nil`.
 
+**`oss.game_clock()`** and **`oss.arena_timers()`** (since 0.24.0) are
+described in [The game clock](#the-game-clock).
+
 Every list holds at most 255 entries. All of these return copies.
+
+### The game clock
+
+A game mode the zone runs sends its state as [game-hud](game-hud.md)
+messages to one pack, the zone's game HUD pack, which parses them itself.
+Since 0.24.0 the client also reads the clock and the arena timers out of
+those messages, so any API 2 pack can show them without parsing anything:
+a pack's own timer, say, can offer "the game mode's clock".
+
+The client reads them from the `DATA` it receives for a running pack whose
+manifest has a valid `game_hud` field ([game-hud
+Compatibility](game-hud.md#compatibility)): each `HUD_STATE` and, for a
+`game_hud` of 0.4.0 or later with the same major number, each `HUD_TIMER`. A
+message that is `malformed` or not decoded changes nothing. The `DATA` still
+goes to that pack as before. No new message is sent.
+
+The zone sends them to one such pack. Should more than one receive them, the
+clock is the latest `HUD_STATE`'s, whichever pack it came for, and the timers
+of all of them are held together by `id`: a `set` replaces the timer with its
+`id` whichever pack set it before, and a `clear` takes it away.
+
+**`oss.game_clock()`** returns `{ seconds, up, running }` for the clock of
+the latest `HUD_STATE`, or `nil`:
+
+| Field | Value |
+|---|---|
+| `seconds` | The clock now, in seconds: `timer_ms / 1000` moved on by the host time since the message arrived, while `running`. Down, it stops at 0; up, it keeps counting. Stopped, it is `timer_ms / 1000`. |
+| `up` | `true` if it counts up (time played), `false` if down (time left). |
+| `running` | Whether the clock is moving. |
+
+It is `nil` when no `HUD_STATE` has arrived, when the latest one shows no
+clock (its `timer` flag clear), once 15 seconds of host time have passed
+since the latest one arrived (three refreshes missed, as in [game-hud
+Client behaviour](game-hud.md#client-behaviour)), after the player leaves
+the arena, and when the pack the latest one came for stops: it is disabled
+or unloaded (a reload of that pack is not a stop). A new `HUD_STATE` brings
+it back, and a later `HUD_STATE` or `HUD_TIMER` for a pack that stopped means
+that pack runs again.
+
+**`oss.arena_timers()`** returns a list of
+`{ id, label, seconds, total, running, freq }`, one for each arena timer the
+client holds, in order of `id` (by bytes, lowest first), as the timer panel
+stacks them:
+
+| Field | Value |
+|---|---|
+| `id`, `label` | As the `HUD_TIMER` gave them. |
+| `seconds` | The time left now, in seconds: `ms / 1000` counted down by the host time since the message arrived, while `running`, and stopping at 0. |
+| `total` | `total_ms / 1000`. |
+| `running` | Whether the timer is counting down. |
+| `freq` | The team it is for, or `nil` for everyone. |
+
+A `set` adds a timer or replaces the one with its `id`; a `clear` takes it
+away. The client holds at most 16, as game-hud's [security
+considerations](game-hud.md#security-considerations) say: a `set` for a new
+`id` while 16 are held is dropped, and a `set` for one held still replaces
+it. A timer at 0 stays in the list, at 0, until a `clear` for it or the next
+`set`. With none, the list is empty. A timer for a team is in the list only
+because the zone sent it to this player.
+
+Timers do not expire as the clock does. A server sends `HUD_STATE` again at
+least every 5 seconds while the mode is running, so a running clock not heard
+of for 15 is stale; it sends
+`HUD_TIMER` only when a timer changes, never to refresh one, so a timer
+nothing has changed for is as current as when it came.
+
+The client drops all the timers when the player leaves the arena. When a
+pack they came for stops (disabled or unloaded, not reloaded), it drops the
+timers that pack set last, and keeps those another pack set since.
+
+The client holds all of this, not the pack reading it: a pack that is
+[reloaded](lua-sandbox.md#reload), or starts, reads what the client holds
+then.
+
+Both are API 2 only: in an API 1 pack they are `nil`. A
+[HUD style](#hud-styles) has them. A draw hook that reads either runs again
+on every tick ([When draw hooks run](#when-draw-hooks-run)).
 
 ### Events (API 2)
 
@@ -974,6 +1062,9 @@ by the sandbox's [instruction budget](lua-sandbox.md#instruction-budget).
 - The 8 sounds a second of [Sound](#sound) count every start, keyed or not.
 - At most 16 of a pack's sounds play at once. Starting a 17th stops the
   pack's sound that started longest ago.
+- A server's [pack cues](pack-cues.md#playing-a-cue) for the pack count
+  toward these limits and the music limit below, together with the pack's
+  own calls.
 
 Any of the pack's sounds may be played: `wav`, `wa2` or `ogg`
 ([pack format](pack-format.md#file-types)). A sound the client cannot decode,
@@ -1029,15 +1120,15 @@ With nothing pinned or taken, the HUD is classic.
 | Slot | Bit | What the client draws there | Home | Refs on it | Size |
 |---|---|---|---|---|---|
 | `energy_bar` | 0 | The energy gauge at the top centre. | `tc` | `energy_below`: bottom centre | `half`: half its width, 80–240 |
-| `energy_number` | 1 | The energy number at the top right. | `tr` | | |
-| `effects` | 2 | The timed effects under the energy number. | `tr` | | |
-| `status` | 3 | The status lines at the top right: flags carried, team flags, the crown, recording. | `tr` | | |
-| `items` | 4 | The item column down the left. | `ml` | `specials_top`: top right; `specials_bottom`: bottom right | `row` |
-| `weapons` | 5 | The weapon column down the right. | `mr` | `weapons_top`: top left; `weapons_bottom`: bottom left | `row` |
+| `energy_number` | 1 | The energy number at the top right. | `tr` | | `scale` |
+| `effects` | 2 | The timed effects under the energy number. | `tr` | | `scale` |
+| `status` | 3 | The status lines at the top right: flags carried, team flags, the crown, recording. | `tr` | | `scale` |
+| `items` | 4 | The item column down the left. | `ml` | `specials_top`: top right; `specials_bottom`: bottom right | `row`, `scale` |
+| `weapons` | 5 | The weapon column down the right. | `mr` | `weapons_top`: top left; `weapons_bottom`: bottom left | `row`, `scale` |
 | `radar` | 6 | The radar. | `br` | `radar`: top left; `radar_text` | `side`: 64 to 1.5 × its classic side, rounded down; 64 when that is less |
-| `stat_box` | 7 | The player list. | `tl` | `stat_box`: bottom right | |
+| `stat_box` | 7 | The player list. | `tl` | `stat_box`: bottom right | `scale` |
 | `chat` | 8 | The chat lines. | `bl` | `chat_top`: top left | `lines`: 1–16, each the client's line height; `width`: 160 to the HUD's width |
-| `centre_note` | 9 | The kill notice in the middle of the screen. | `mc` | | |
+| `centre_note` | 9 | The kill notice in the middle of the screen. | `mc` | | `scale` |
 
 - **Rects.** A slot's rect is `{ x, y, w, h }` in [HUD units](#units),
   whole numbers, always all on screen. Its **classic rect** is where the
@@ -1051,6 +1142,15 @@ With nothing pinned or taken, the HUD is classic.
 - **Home.** The point of a slot's rect that stays where it is when the slot
   is resized or turned without being given a place: the energy bar stays
   centred, the radar stays in its corner.
+- **Scale.** Since 0.21.0, the slots with `scale` in the table are resized
+  by whole steps: `scale` is a whole number from 1 to 4 (default 1), and
+  the slot's rect is its classic rect, turned if it is a turned column,
+  with `w` and `h` each multiplied by it. The client draws the part at that
+  scale, every pixel of its art and text an exact square, so art drawn from
+  sheets stays sharp. The scale used is the largest whole number up to the
+  one asked for at which that rect is no wider and no taller than the HUD,
+  and 1 when even 1 is not. A turned column is turned first and then
+  scaled.
 - **Refs.** The [`ui.ref`](#the-games-hud-places) points on a slot are on
   its rect, at the corner the table gives, so they follow a slot that was
   moved, resized or turned. `radar_text` keeps its classic offset from the
@@ -1207,7 +1307,8 @@ rest of the HUD.
   3. the other panels, in the order their packs load and then the order they
      were added. Each starts at its default place, and if that overlaps a
      shown slot already placed, it moves to the nearest free place along its
-     anchor's edge.
+     anchor's edge or, failing that (since 0.23.0), the nearest free place
+     over both axes.
 
   A hidden slot takes no room. Two rects overlap when they share any area;
   rects that only touch do not. Moving a panel goes like this:
@@ -1218,13 +1319,33 @@ rest of the HUD.
     slot already placed, the places just past either of its edges with a gap
     of 4 HUD units between, each kept on screen. The nearest free one wins;
     of two as near, the one with the lower coordinate.
-  - **No free place.** The panel goes to a corner stack: the top corner for
+  - **The nearest free place over both axes** (since 0.23.0). When no
+    place along its edge is free, the panel takes the nearest free one of
+    these candidates. The candidate `x`s are the default place's `x` and,
+    for each shown slot and panel already placed, the `x`s just past either
+    of its edges
+    with the gap of 4 between, each kept on screen (a candidate past an
+    edge moves onto it, never dropped); the candidate `y`s are
+    made the same way from the default place's `y` and the slots' and
+    panels' top and bottom edges. Every candidate `x` is paired with every
+    candidate `y`. The free pairing nearest the default place by
+    `|dx| + |dy|` wins; of two as near, the one with the lower `y`, and of
+    those the one with the lower `x`. A panel placed this way can be off its
+    anchor's edge: a `tc` panel can end up under the energy bar rather than
+    along the top, and a corner panel in from its side. It moves only the
+    panel: pins and `oss.hud_take` places, already placed, are never moved
+    for it. Every candidate keeps the gap of 4 from what it moved for, so a
+    free hole less than 4 larger than the panel can be missed, and the panel
+    then stacks though it would fit there.
+  - **No free candidate.** Only when none of these candidate pairings is
+    free does the panel go to a corner stack: the top corner for
     a `t` or `m` anchor and the bottom one for `b`, on the left for an `l`
     anchor and the right otherwise. Panels in a stack sit against that left
     or right edge, one under the other from a top corner (one above the
     other from a bottom corner): the first at the corner, and each next one
     4 units past the one before. A stacked panel may overlap other slots: it
-    is the one case where a default does.
+    is the one case where a default does, and only when none of the
+    candidates above is free.
 
   This runs again whenever what it depends on changes, so a panel can move
   when, for example, the chat gains lines.
@@ -1245,7 +1366,7 @@ than a look-alike.
   | Option | Values |
   |---|---|
   | `count` | A whole number from 0 to 9999, shown in the frame's count tab as the client shows its own items' counts. Absent, the tab shows no count. |
-  | `cooldown` | A number of seconds greater than 0, counted down from the hook run that asked, as `spin` counts from the run that drew: while time is left the row is drawn dimmed, as the client draws an item it cannot use yet, and the count tab shows the seconds left rounded up to a whole number, in place of `count`. At 0 the row is drawn undimmed, with its `count`, or with no count if it was given none, without the hook running again. |
+  | `cooldown` | A number of seconds greater than 0, counted down from the hook run that asked, as `spin` counts from the run that drew: while time is left the row is drawn dimmed, as the client draws an item it cannot use yet, and the count tab shows the seconds left rounded up to a whole number, in place of `count`. At 0 the row is drawn undimmed, with its `count`, or with no count if it was given none, without the hook running again. Every run of the hook that passes `cooldown` restarts the countdown from the value passed, so a pack passes the time remaining, not the full duration, on each run. |
   | `id` | A string of 1 to 64 bytes: a click on the row sends `on_ui_event({ kind = "click", id = id })`, as a click on a button does, and selects no ship. Absent, the row takes no clicks. |
 
   An `icon` that is not a string, or not one of the pack's images, an `opts`
@@ -1262,7 +1383,8 @@ than a look-alike.
   end of the slot's rect: under it and right-aligned with its right edge for
   a column, or to its right and aligned with its bottom edge when it is
   turned. Each next row is one row further on, touching the one before. A
-  row is the size of the client's item frame, as its own rows are.
+  row is the size of the client's item frame, as its own rows are: at the
+  column's [scale](#the-slots), that many times its size.
 - **Kept and placed.** As for all drawing in API 2, the client keeps the
   rows of a pack's last hook run ([When draw hooks
   run](#when-draw-hooks-run)), and places them again in every frame by the
@@ -1298,11 +1420,22 @@ A **HUD style** is a pack the player picks for the whole HUD. The pick is
 saved for each zone, and the style ranks third in the
 [owner order](#who-owns-a-slot). A style runs the HUD part of this page only:
 
-- its hooks are `on_load`, `on_unload`, `on_arena_enter`, `on_arena_leave`,
-  `on_tick`, `on_draw_hud`, `on_hud_slot`, `on_look` and `on_settings`;
-- it has no `on_draw_world`, `on_draw_under`, `on_ext` or `on_ui_event`, and
-  no `oss.send`, `oss.configure`, `oss.chat_input`, key binding, key capture,
-  menu key or widgets. These functions are `nil` in a style.
+- its only hooks are `on_load`, `on_unload`, `on_arena_enter`,
+  `on_arena_leave`, `on_tick`, `on_draw_hud`, `on_hud_slot`, `on_look` and
+  `on_settings`. No other hook is ever called in a style, whatever the style
+  defines: not `on_draw_world`, `on_draw_under`, `on_ext` or `on_ui_event`,
+  nor `on_kill`, `on_chat`, `on_commands`, `on_configured`, `on_goal`,
+  `on_flag_victory` or a hook a later version adds;
+- it has no `oss.send`, `oss.configure` or `oss.chat_input`, no key binding
+  (`oss.bind_key`, and the [actions](#actions) `oss.action`,
+  `oss.remove_action` and `oss.action_key`, which bind keys too), no key
+  capture (`oss.capture_keys`, `oss.release_keys`), no menu key
+  (`oss.bind_menu_key`) and no widgets. These functions are `nil` in a
+  style;
+- since 0.22.0, its [particles](#particles) stay on the HUD: `oss.burst`
+  with `layer` `"world"` or `"under"` returns `false` without error, from any
+  hook, as for an image the pack does not have. A `"hud"` burst works as in
+  any pack.
 
 So a style can show the player's own HUD as they like it, and can never
 reach the zone. A zone's `HUD_POLICY` says whether the player's personal
@@ -1846,6 +1979,7 @@ The [`run`](lua-sandbox.md#operations) operation with `profile` `"client"`.
 | `windows` | Optional, API 2: the window places the client remembers at start, an object of window `id` to `[x, y]`. Absent means none. |
 | `chat_open` | Optional, API 2, default `false`: whether the chat line is open at start. A field's click closes it and `oss.chat_input` opens it. |
 | `settings` | Optional: the [pack settings](#pack-settings) the client holds at start, `{ "revision", "entries", "can_configure" }` with `entries` an object of key to value. Absent or `null` means none held. |
+| `hud_style` | Optional, since 0.22.0, default `false`: the pack runs as a [HUD style](#hud-styles). The functions a style lacks are `nil`. No step calls a hook outside the nine a style has: such a `call` or `game` step's outcome is empty values with no effects, as for a hook that is not defined, though a `commands` game step still changes the list `oss.commands()` returns. `oss.burst` refuses the `"world"` and `"under"` layers. |
 | `look` | Optional: the pack's [look](#look), `{ "settings", "variants", "files", "overrides" }`. `settings` and `variants` are as pack-format's `load_look` gives them; `files` is the list of the pack's file paths; `overrides` is the player's overrides at start, an object of key to a value in `load_look`'s form of a default. Absent means the pack has no look and no overrides. |
 
 The load step runs the main chunk, then `on_load`, then `on_arena_enter` with
@@ -1963,7 +2097,8 @@ Since 0.20.0, for [item rows](#item-rows), a HUD context may also have:
 wherever the player or a pack put it, or `null` while the client draws no
 item column (absent: `{ x = sx - fw, y = sy, w = fw, h = 0, row = false }`,
 with `sx, sy` the context's `specials_bottom` and `fw` the frame's width);
-`item_frame`, the item frame's `[w, h]` (default `[24, 25]`); `rows_before`,
+`item_frame`, the item frame's `[w, h]` as drawn this frame, at the
+`items` slot's scale (default `[24, 25]`); `rows_before`,
 the rows earlier packs drew this frame (default 0); and `chat`, the shown
 `chat` slot's rect `{ x, y, w, h }` (absent: when `refs` gives `chat_top`,
 the rect from it to the context's bottom right corner, and otherwise no chat
@@ -2062,6 +2197,24 @@ effects.
   have from then on. If one of the pack's actions held it, that action
   becomes unbound, saved as unbound, and the host calls `on_ui_event` with
   `{ kind = "rebind", id }`; otherwise nothing is delivered.
+- `{ "game": "hud_state", "data": { "timer_ms", "timer", "running", "up", "pack" } }`
+  (since 0.24.0, API 2): a `HUD_STATE` arrived for a game HUD pack, at the
+  step's host time, with that clock and those flags. `pack` is that pack's
+  id; absent, it is `"game"`. The host holds it for
+  [`oss.game_clock()`](#the-game-clock). Nothing is delivered.
+- `{ "game": "hud_timer", "data": { "op", "id", "pack", ... } }` (since
+  0.24.0, API 2): a `HUD_TIMER` arrived for the pack `pack` (absent,
+  `"game"`) at the step's host time: `op` `"set"` with `ms`, `total_ms`,
+  `running`, `label` and `freq` (`null` for everyone), or `"clear"`. The host
+  holds it for [`oss.arena_timers()`](#the-game-clock). Nothing is
+  delivered.
+- `{ "game": "hud_drop", "data": { "reason", "pack" } }` (since 0.24.0,
+  API 2): `reason` `"arena"`, the player left the arena; or `"stopped"`, the
+  game HUD pack `pack` (absent, `"game"`) stopped. `pack` is ignored when
+  `reason` is `"arena"`. The host drops what [The game
+  clock](#the-game-clock) says each drops. A later `hud_state` or
+  `hud_timer` for a pack that stopped means that pack runs again. Nothing is
+  delivered.
 - `{ "game": "chat", "data": { "kind", "from", "text" } }`. `kind` is any of
   the client's message kinds: `"public"`, `"team"`, `"freq"`, `"arena"`,
   `"private"`, `"remote"`, `"channel"` or `"moderator"`. `from` is a player
@@ -2248,6 +2401,66 @@ never an error.
 
 ## Changes
 
+- **0.24.1**: wording: pack cues share a pack's sound and music limits, and
+  an item row's `cooldown` restarts from the value each hook run passes, so
+  a pack passes the time remaining. The game clock: a game HUD pack stops
+  when it is disabled or unloaded, not when it is reloaded, and a later
+  `HUD_STATE` or `HUD_TIMER` (`hud_state` or `hud_timer`) for a stopped pack
+  means it runs again; a server refreshes `HUD_STATE` every 5 seconds while
+  the mode is running; `hud_drop`'s `pack` is ignored when `reason` is
+  `"arena"`.
+- **0.24.0**: [The game clock](#the-game-clock): `oss.game_clock()` gives
+  the game mode's clock (`seconds`, `up`, `running`) and
+  `oss.arena_timers()` the arena's named timers, read by the client from the
+  [game-hud](game-hud.md) `HUD_STATE` and `HUD_TIMER` messages its game HUD
+  pack is sent, for every API 2 pack. The clock is `nil` with no clock shown,
+  after 15 seconds with no `HUD_STATE`, after leaving the arena and when that
+  pack stops; the timers do not expire, since `HUD_TIMER` is never sent to
+  refresh one. At most 16 timers are held; with two game HUD packs the timers
+  are held together by `id`. A draw hook reading either runs on every tick.
+  The test host gains the `hud_state`, `hud_timer` and `hud_drop` game
+  steps. Vectors `game-clock.json`.
+- **0.23.0**: [Where slots go](#where-slots-go): a pack panel at its
+  default place with no free place along its anchor's edge takes the
+  nearest free place over both axes (every candidate `x` paired with every
+  candidate `y`, nearest by `|dx| + |dy|`, then the lower `y`, then the
+  lower `x`) before any corner stack, so a panel stacks, and may overlap,
+  only when none of those candidate pairings is free; such a panel can be
+  off its anchor's edge.
+  Pins and `oss.hud_take` places are still never moved. The reference
+  resolver does it. New `hud-slots.json` vectors `panel-nearest-top-right`,
+  `panel-nearest-top-centre`, `panel-stage-slides-left`,
+  `panel-stage-slides-down` (a 764 × 428 HUD with the gauge drawn),
+  `panel-nearest-tie` (the lower `y`), `panel-nearest-tie-x` (the lower
+  `x`), `panel-nearest-on-screen` (a candidate past an
+  edge is kept on screen), `panel-nearest-full-screen` and
+  `panel-nearest-keeps-pins`; `panel-corner-stack`, `panel-bottom-stack` and
+  `panel-stack-right` now find free places instead of stacking.
+  [HUD styles](#hud-styles) now names the functions that are `nil` in a
+  style, the actions (`oss.action`, `oss.remove_action`, `oss.action_key`)
+  among the key binding, as clients already do; `style-functions-nil` checks
+  them. New `hud-styles.json` vector `style-other-hook-call`: a `call` step
+  to a hook outside the nine gives empty values with no effects.
+- **0.22.0**: [HUD styles](#hud-styles). A style's nine hooks are its
+  only ones: no other hook is ever called in a style, those a later version
+  adds included. In a style, `oss.burst` with `layer` `"world"` or
+  `"under"` returns `false` without error (it returned `true` before), so a
+  style's particles stay on the HUD; [Particles](#particles) lists it, and
+  says that a burst that returns `false` does not count toward the 8 a
+  second. The test host gains `hud_style`, which runs the pack as a style.
+  Vectors in `hud-styles.json`: `style-burst-world-under-refused`,
+  `style-refused-burst-not-counted`, `style-game-hooks-not-called` and
+  `style-functions-nil`.
+- **0.21.0**: [Scale](#the-slots): the slots with no size field of their
+  own (`energy_number`, `effects`, `status`, `items`, `weapons`,
+  `stat_box`, `centre_note`) gain `scale`, a whole number from 1 to 4 that
+  multiplies the slot's classic rect, turned if it is, about its home; the
+  largest scale up to the one asked for at which the rect fits the HUD is
+  used. The client draws the part at that scale, so the player can resize
+  every slot, as this section promised, and parts drawn from sheets stay
+  sharp. `scale` is a size field like any other: in pins, in
+  `oss.hud_take`'s `size` and in the manifest's `[[hud_slot]]`. Item rows
+  are drawn at the column's scale. Vectors in `hud-slots.json`.
 - **0.20.0**: [Item rows](#item-rows): `ui.item_row(icon, opts)` adds a row
   to the client's item column, drawn in the client's own item frame and
   count tab with one of the pack's images, a count, a cooldown and a click

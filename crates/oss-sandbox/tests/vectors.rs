@@ -594,6 +594,7 @@ fn client_api(host: &Json) -> ClientApi {
         flags: flags_seen(&host["flags"]),
         balls: balls_seen(&host["balls"]),
         scores: scores(&host["scores"]),
+        game_clock: Default::default(),
         windows: Places::new(
             host["windows"]
                 .as_object()
@@ -842,6 +843,12 @@ impl Runner for Script<ClientApi> {
         if kind == "settings" {
             return self.settings_arrived(settings(&data["settings"]), now);
         }
+        // The game clock (0.24.0): a HUD_STATE or HUD_TIMER arrived for a
+        // game HUD pack (`pack`, "game" when absent), or the host dropped
+        // what it holds. The host holds it; nothing is delivered.
+        if let Some(outcome) = game_clock_step(self.api(), kind, data, now) {
+            return outcome;
+        }
         // Actions (0.19.0): a press, the player's rebind, and a key the
         // player gave another holder, which keeps it from then on.
         let key = data["key"].as_str();
@@ -1031,5 +1038,59 @@ fn client_pack_api() {
         "lua-client-api/look.json",
         "lua-client-api/item-rows.json",
         "lua-client-api/actions.json",
+        "lua-client-api/game-clock.json",
     ]);
+}
+
+/// The `hud_state`, `hud_timer` and `hud_drop` game steps (lua-client-api
+/// 0.24.0), on what the host holds for `oss.game_clock()` and
+/// `oss.arena_timers()`; `None` for any other step.
+fn game_clock_step(api: &ClientApi, kind: &str, data: &Json, now: u64) -> Option<Outcome> {
+    use oss_sandbox::game_hud::{ClockMsg, TimerSet};
+    let pack = data["pack"].as_str().unwrap_or("game");
+    let ms = |k: &str| data[k].as_u64().map(|v| v as u32);
+    let flag = |k: &str| data[k].as_bool() == Some(true);
+    match kind {
+        "hud_state" => {
+            let timer = flag("timer").then(|| ClockMsg {
+                ms: ms("timer_ms").unwrap(),
+                running: flag("running"),
+                up: flag("up"),
+            });
+            api.update(|s| s.game_clock.state(pack, timer, now));
+        }
+        "hud_timer" => {
+            let id = data["id"].as_str().unwrap();
+            match data["op"].as_str() {
+                Some("set") => {
+                    let t = TimerSet {
+                        id: id.to_string(),
+                        ms: ms("ms").unwrap(),
+                        total_ms: ms("total_ms").unwrap(),
+                        running: flag("running"),
+                        anchor: 0,
+                        dx: 0,
+                        dy: 0,
+                        look: 0,
+                        colour: [0; 3],
+                        freq: data["freq"].as_u64().map(|f| f as u16),
+                        label: data["label"].as_str().unwrap().to_string(),
+                    };
+                    api.update(|s| s.game_clock.timer_set(pack, &t, now));
+                }
+                Some("clear") => api.update(|s| s.game_clock.timer_clear(id)),
+                op => panic!("hud_timer op {op:?}"),
+            }
+        }
+        "hud_drop" => match data["reason"].as_str() {
+            Some("arena") => api.update(|s| s.game_clock.leave_arena()),
+            Some("stopped") => api.update(|s| s.game_clock.pack_stopped(pack)),
+            r => panic!("hud_drop reason {r:?}"),
+        },
+        _ => return None,
+    }
+    Some(Outcome {
+        result: Ok(Vec::new()),
+        effects: Vec::new(),
+    })
 }
