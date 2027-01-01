@@ -135,8 +135,8 @@ Esc, then H (or `?hud`) opens the HUD menu. It lists who draws each part of the 
   HUD style is kept with your Packs menu choices, so it stays.
 
 The same again within 10 seconds undoes it, whichever way you did it: C puts back every setting
-it changed, your layout included. Change anything in between and there is nothing to undo, and
-only the last reset or clear can be undone.
+it changed, your layout included. Change your layout in between (for C, any of these settings)
+and there is nothing to undo, and only the last reset or clear can be undone.
 
 `ignore_macros` (off by default) hides other players' macro messages; Esc then I flips it.
 `kill_messages` is where "killed by" notices go: `chat` (the default), `center` (the middle of
