@@ -32,6 +32,10 @@ pub(super) const LOCAL_PACK_IDX: u16 = 0xFFFE;
 /// How often `--pack-watch` looks at the packs' files.
 const WATCH_EVERY: Duration = Duration::from_millis(500);
 
+/// Ticks (of 10 ms) the `"pair"` scene's second ship faces each of its 40
+/// directions: a quarter second, a full turn in 10.
+const PAIR_TICKS_PER_STEP: u32 = 25;
+
 /// What a pack path looks like on disk without reading it: how many files,
 /// their total size and the newest change. A change to any file changes it.
 type Stamp = (u64, u64, Option<SystemTime>);
@@ -215,12 +219,18 @@ impl Sandbox {
             // included, with a script now or still without.
             self.start_pack(&pack, pack_idx);
         } else if self.pack_host.has(&id) && !self.pack_host.has_on(&id, oss_proto::ext::CONTROL) {
+            let before = self.pack_host.generation(&id);
             let out = if quiet {
                 self.pack_host.reload_quiet(&pack)
             } else {
                 self.pack_host.reload(&pack)
             };
             self.pack_requests(out);
+            // A new script that failed leaves the old version running, and
+            // its sheets with it.
+            if self.pack_host.generation(&id) != before {
+                self.preview_sheets(&pack);
+            }
             if self.pack_host.any_running(&id) {
                 self.pack_list.restarted(&id);
             }
@@ -240,6 +250,7 @@ impl Sandbox {
     pub(super) fn poll_preview(&mut self) {
         let Some(last) = self.preview else { return };
         self.run_preview(preview::take());
+        self.keep_pair();
         if last.elapsed() >= Duration::from_secs(1) {
             self.preview = Some(Instant::now());
             let stats = self.pack_host.take_stats();
@@ -268,8 +279,112 @@ impl Sandbox {
                     let report = self.preview_look(&values);
                     preview::report_look(&report);
                 }
+                preview::Command::Skins(skins) => self.try_skins(skins),
+                preview::Command::Pair => self.preview_pair = true,
             }
         }
+    }
+
+    /// Skins the preview's page tries (`try_skin`), in place of the last
+    /// ones tried: each is a `SHIP_VISUAL` for that player, with the
+    /// previewed pack's sheet on the `--pack` index, so it is drawn as a
+    /// zone's would be (spec page `ship-visual`, "Drawing a skin"): a sheet
+    /// that is not a skin for the ship, or not loaded, is drawn stock. The
+    /// player changes to the ship theirs is tried on, and the `"pair"`
+    /// scene's second ship to the ship its own is. A reloaded pack keeps
+    /// them; they resolve to its new sheets.
+    fn try_skins(&mut self, skins: preview::TriedSkins) {
+        let visual = |pid: u16, skin: preview::TriedSkin| oss_proto::ext::ShipVisual {
+            pid,
+            radius_px: 0,
+            ship_kind: skin.ship,
+            sprite: Some(oss_proto::ext::ShipSprite {
+                sprite_id: skin.sheet,
+                sheet_pack_idx: LOCAL_PACK_IDX,
+            }),
+        };
+        self.tried_visuals.clear();
+        if let Some(skin) = skins.me {
+            let me = self.me_id;
+            self.tried_visuals.insert(me, visual(me, skin));
+            let flying = self.world.ship_index(me).map(|i| self.world.ships[i].kind);
+            if self.spectating || flying != Some(skin.ship) {
+                // The new ship spawns where the arena puts it: the second
+                // ship parks beside it again.
+                self.request_ship(skin.ship);
+                self.world.remove_ship(preview::PAIR_PID as u16);
+            }
+        }
+        if let Some(skin) = skins.other {
+            let pid = preview::PAIR_PID as u16;
+            self.tried_visuals.insert(pid, visual(pid, skin));
+        }
+    }
+
+    /// The `"pair"` scene's second ship: parked in view of the player's
+    /// once they fly (and again when a tried skin changes their ship), as
+    /// the ship its tried skin is for (a Warbird with
+    /// none), on its own freq, and turned a step every quarter second so
+    /// each of its frames shows. It has a pid clear of the sandbox's own, as
+    /// the preview events' rivals do, but unlike them it is a ship in the
+    /// world, so packs see it among the visible players.
+    fn keep_pair(&mut self) {
+        if !self.preview_pair {
+            return;
+        }
+        let pid = preview::PAIR_PID as u16;
+        let kind = self.tried_visuals.get(&pid).map_or(0, |v| v.ship_kind);
+        let i = match self.world.ship_index(pid) {
+            Some(i) if self.world.ships[i].kind == kind => i,
+            found => {
+                let at = match found {
+                    Some(i) => Some(self.world.ships[i].pos.to_f32()),
+                    None => self.pair_spot(),
+                };
+                let Some((x, y)) = at else { return };
+                let i = self.world.add_remote_ship(pid, kind, 1);
+                let st = oss_sim::RemoteState {
+                    x: x as i32,
+                    y: y as i32,
+                    x_speed: 0,
+                    y_speed: 0,
+                    direction: 0,
+                    toggles: 0,
+                    bounty: 0,
+                    energy: None,
+                };
+                self.world.set_remote_state(i, &st, 0);
+                i
+            }
+        };
+        let direction = self.world.tick / PAIR_TICKS_PER_STEP % 40;
+        self.world.ships[i].rotation = direction * 1000;
+    }
+
+    /// Where the `"pair"` scene's second ship parks: a few ship lengths from
+    /// the player's, clear of walls. `None` until the player flies, or with
+    /// no clear spot near.
+    fn pair_spot(&self) -> Option<(f32, f32)> {
+        let me = &self.world.ships[self.world.ship_index(self.me_id)?];
+        if self.spectating || !me.is_alive() {
+            return None;
+        }
+        let (x, y) = me.pos.to_f32();
+        let clear = |(x, y): (f32, f32)| {
+            let (tx, ty) = ((x / 16.0).floor() as i32, (y / 16.0).floor() as i32);
+            (-2..=2).all(|dx| (-2..=2).all(|dy| !self.world.map.is_solid(tx + dx, ty + dy)))
+        };
+        [
+            (96.0, 0.0),
+            (-96.0, 0.0),
+            (0.0, 96.0),
+            (0.0, -96.0),
+            (64.0, 64.0),
+            (-64.0, -64.0),
+        ]
+        .into_iter()
+        .map(|(dx, dy)| (x + dx, y + dy))
+        .find(|&at| clear(at))
     }
 
     /// Look values the preview's page tries (`set_look`): the previewed
@@ -313,7 +428,31 @@ impl Sandbox {
                 return;
             }
         };
+        // Skins are tried from the first pack handed over, in whichever
+        // version of it runs: its sheets change as it starts or reloads.
+        self.preview_sheets_of
+            .get_or_insert_with(|| pack.manifest.pack_id.clone());
         self.swap_in_pack(pack, quiet);
+    }
+
+    /// The ship sheets skins are tried from (`try_skin`), called whenever
+    /// a version of a pack starts running: the first pack the preview's page
+    /// handed over, on the `--pack` index in place of the version that ran
+    /// before. Every start counts (a first one, a HUD style switching,
+    /// turning it back on in the Packs menu), and so does a reload that
+    /// took. A sheet gone from the new version is drawn stock; packs run
+    /// beside it bring none, and nothing changes outside a preview. A HUD
+    /// style's sheets are never decoded, as a zone's are not.
+    pub(super) fn preview_sheets(&mut self, pack: &oss_session::pack::Pack) {
+        if self.preview_sheets_of.as_deref() != Some(pack.manifest.pack_id.as_str()) {
+            return;
+        }
+        self.pack_sheets
+            .retain(|&(idx, _), _| idx != LOCAL_PACK_IDX);
+        self.pack_sheets_changed = true;
+        if !pack.manifest.hud_style {
+            self.add_pack_sheets(pack, LOCAL_PACK_IDX);
+        }
     }
 
     /// The player is in an arena whose map is in: packs hear
@@ -2423,6 +2562,342 @@ function on_look(changed) say('look', changed) end";
             ("manifest.toml", manifest.into_bytes()),
             ("scripts/main.lua", script),
         ])
+    }
+
+    /// A pack of ship skins, as a zip: sheet `id` is a skin for the ships
+    /// in `ships`, one for each of `sheets`, every frame opaque.
+    fn skins(sheets: &[(u16, &[u8])]) -> Vec<u8> {
+        scripted_skins(sheets, None)
+    }
+
+    /// [`skins`], with `script` as `scripts/main.lua` if there is one.
+    fn scripted_skins(sheets: &[(u16, &[u8])], script: Option<&str>) -> Vec<u8> {
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 360, 144);
+            enc.set_color(png::ColorType::Rgba);
+            let mut wr = enc.write_header().unwrap();
+            wr.write_image_data(&[200u8; 360 * 144 * 4]).unwrap();
+        }
+        let hash = |d: &[u8]| oss_session::pack::hex(&oss_session::pack::sha256(d));
+        let mut manifest = "pack_id = \"test.skins\"\nversion = \"1.0.0\"\napi_version = 1\n\
+             name = \"Skins\"\ndescription = \"A test.\"\nauthors = [\"Tester\"]\n\
+             license = \"MIT\"\n"
+            .to_string();
+        for (id, ships) in sheets {
+            let ships: Vec<String> = ships.iter().map(u8::to_string).collect();
+            manifest += &format!(
+                "\n[[ship_sheet]]\nid = {id}\nasset = \"assets/ships/skin.png\"\nframe_width = 36\n\
+                 frame_height = 36\nskin_ships = [{}]\n",
+                ships.join(", ")
+            );
+        }
+        manifest += &format!(
+            "\n[files]\n\"assets/ships/skin.png\" = \"{}\"\n",
+            hash(&png)
+        );
+        let mut files = vec![("assets/ships/skin.png", png)];
+        if let Some(script) = script {
+            let script = script.as_bytes().to_vec();
+            manifest += &format!("\"scripts/main.lua\" = \"{}\"\n", hash(&script));
+            files.push(("scripts/main.lua", script));
+        }
+        files.insert(0, ("manifest.toml", manifest.into_bytes()));
+        zip(&files)
+    }
+
+    /// #677 review: a new version whose script fails leaves the old one
+    /// running, and its sheets with it; the next good version brings its
+    /// own.
+    #[test]
+    fn a_reload_whose_script_fails_keeps_the_old_sheets() {
+        let mut s = Sandbox::for_test();
+        s.preview();
+        s.run_preview(vec![
+            Command::Pack(scripted_skins(&[(1, &[0])], Some("print('one')"))),
+            tried_skins(r#"{"me": {"ship": 0, "sheet": 1}}"#),
+        ]);
+        redraw(&mut s);
+        let me = s.me_id;
+        assert_eq!(drawn(&s, me, 0), Some(1));
+        let sheets = |s: &Sandbox| {
+            let mut ids: Vec<u16> = s.pack_sheets.keys().map(|&(_, id)| id).collect();
+            ids.sort();
+            ids
+        };
+
+        s.run_preview(vec![Command::QuietPack(scripted_skins(
+            &[(2, &[0])],
+            Some("error('broken')"),
+        ))]);
+        redraw(&mut s);
+        assert_eq!(sheets(&s), [1], "the old version's sheets");
+        assert_eq!(drawn(&s, me, 0), Some(1));
+
+        s.run_preview(vec![Command::QuietPack(scripted_skins(
+            &[(2, &[0])],
+            Some("print('two')"),
+        ))]);
+        redraw(&mut s);
+        assert_eq!(sheets(&s), [2], "the new version's");
+        assert_eq!(drawn(&s, me, 0), None, "sheet 1 is gone");
+    }
+
+    /// The previewed pack's sheet ids on the `--pack` index, in order.
+    fn sheet_ids(s: &Sandbox) -> Vec<u16> {
+        let mut ids: Vec<u16> = s
+            .pack_sheets
+            .keys()
+            .filter(|&&(idx, _)| idx == super::LOCAL_PACK_IDX)
+            .map(|&(_, id)| id)
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    /// A pack's zip, read as the preview reads one.
+    fn unzipped(bytes: &[u8]) -> oss_session::pack::Pack {
+        oss_session::pack::validate_archive(
+            bytes,
+            oss_session::pack::API_VERSION,
+            oss_proto::ext::PROTO,
+        )
+        .expect("the test pack is valid")
+    }
+
+    /// #677 review: every start of a new version brings its sheets, not
+    /// only a reload that took. A pack at its first version (reloaded
+    /// never) that becomes a HUD style and then a plain pack again starts
+    /// afresh each time, as another version: its sheets follow.
+    #[test]
+    fn a_pack_started_afresh_brings_its_sheets() {
+        let mut s = Sandbox::for_test();
+        s.preview();
+        s.run_preview(vec![Command::Pack(scripted_skins(
+            &[(1, &[0])],
+            Some("print('plain')"),
+        ))]);
+        assert_eq!(sheet_ids(&s), [1]);
+
+        // A HUD style, picked: its sheets are never decoded.
+        let mut style = unzipped(&scripted_skins(&[(1, &[0])], Some("print('style')")));
+        style.manifest.hud_style = true;
+        s.swap_in_pack(style, true);
+        let choices = s.pack_list.pick_style(Some("test.skins".into()));
+        s.apply_switches(choices);
+        assert!(s.pack_host.runs_as_style("test.skins"));
+        assert_eq!(sheet_ids(&s), Vec::<u16>::new(), "a style's");
+
+        // A plain pack again, with another sheet: started afresh.
+        s.swap_in_pack(
+            unzipped(&scripted_skins(&[(2, &[0])], Some("print('plain')"))),
+            true,
+        );
+        assert!(s.pack_host.is_running("test.skins"));
+        assert_eq!(sheet_ids(&s), [2]);
+    }
+
+    /// #677 review: a version handed over while the pack is off in the
+    /// Packs menu brings its sheets when the pack is turned back on.
+    #[test]
+    fn a_pack_turned_back_on_brings_the_sheets_of_its_new_version() {
+        let mut s = Sandbox::for_test();
+        s.preview();
+        s.run_preview(vec![Command::Pack(scripted_skins(
+            &[(1, &[0])],
+            Some("print('one')"),
+        ))]);
+        assert_eq!(sheet_ids(&s), [1]);
+        s.pack_list.selected = 0;
+        let off = s.pack_list.toggle_selected().expect("it switches off");
+        s.apply_switches(vec![off]);
+        assert!(s.pack_list.is_off("test.skins"));
+
+        s.run_preview(vec![Command::QuietPack(scripted_skins(
+            &[(2, &[0])],
+            Some("print('two')"),
+        ))]);
+        assert_eq!(sheet_ids(&s), [1], "off: the new files wait");
+
+        let on = s.pack_list.toggle_selected().expect("it switches on");
+        s.apply_switches(vec![on]);
+        assert!(s.pack_host.is_running("test.skins"));
+        assert_eq!(sheet_ids(&s), [2], "on: the new version's");
+    }
+
+    /// #677 review: trying the player's skin on another ship respawns
+    /// them where the arena puts the new ship; the second ship parks beside
+    /// them again.
+    #[test]
+    fn the_second_ship_follows_the_player_to_a_new_ship() {
+        use crate::game::preview::PAIR_PID;
+        let mut s = Sandbox::for_test();
+        s.preview();
+        s.run_preview(vec![Command::Pair, Command::Pack(skins(&[(1, &[2])]))]);
+        s.keep_pair();
+        let pid = PAIR_PID as u16;
+        // Far from where the player's new ship will spawn.
+        let i = s.world.ship_index(pid).expect("parked");
+        let far = oss_sim::fixed::Pos::new(
+            s.world.ships[i].pos.x + 2000 * oss_sim::fixed::POS_SCALE,
+            s.world.ships[i].pos.y,
+        );
+        s.world.ships[i].pos = far;
+
+        s.run_preview(vec![tried_skins(r#"{"me": {"ship": 2, "sheet": 1}}"#)]);
+        s.keep_pair();
+        assert_eq!(s.me().kind, 2);
+        let i = s.world.ship_index(pid).expect("parked again");
+        let (mx, my) = s.me().pos.to_f32();
+        let (x, y) = s.world.ships[i].pos.to_f32();
+        assert!((x - mx).hypot(y - my) <= 100.0, "beside the player");
+    }
+
+    fn tried_skins(json: &str) -> Command {
+        Command::Skins(crate::game::preview::parse_skins(json).unwrap())
+    }
+
+    /// Rebuilds the atlas with the loaded sheets, as the next frame drawn
+    /// does.
+    fn redraw(s: &mut Sandbox) {
+        let (art, _, _) = crate::game::art::load_full(
+            &s.asset_dirs,
+            None,
+            &std::collections::HashMap::new(),
+            &s.pack_sheets,
+        )
+        .expect("the atlas with the sheets");
+        s.art = art;
+    }
+
+    /// Player `id`'s ship as drawn, a `kind` facing direction 7: the
+    /// previewed pack's sheet `Some(id)`, or `None` for the stock ship.
+    fn drawn(s: &Sandbox, id: u16, kind: u8) -> Option<u16> {
+        let frame = s.ship_frame(id, kind, 7, 0);
+        if frame == s.art.ship_rolled(kind, 7, 0) {
+            return None;
+        }
+        (0..8).find(|&sheet| {
+            s.art.pack_ship_rolled(super::LOCAL_PACK_IDX, sheet, 7, 0) == Some(frame)
+        })
+    }
+
+    /// website#606: a tried skin is drawn through the zone's skin path:
+    /// the previewed pack's sheet on the player's ship, which changes to
+    /// the ship it is tried on; a sheet that is not a skin for that ship,
+    /// or no such sheet, is drawn stock; `{}` takes it off.
+    #[test]
+    fn a_tried_skin_draws_the_previewed_pack_s_sheet() {
+        let mut s = Sandbox::for_test();
+        s.preview();
+        s.run_preview(vec![Command::Pack(skins(&[(1, &[0]), (2, &[1, 3])]))]);
+        redraw(&mut s);
+        let me = s.me_id;
+        assert_eq!(drawn(&s, me, 0), None, "nothing tried");
+
+        s.run_preview(vec![tried_skins(r#"{"me": {"ship": 0, "sheet": 1}}"#)]);
+        assert_eq!(drawn(&s, me, 0), Some(1));
+
+        // Tried on a Javelin, the player flies one, wearing it.
+        s.run_preview(vec![tried_skins(r#"{"me": {"ship": 1, "sheet": 2}}"#)]);
+        assert_eq!(s.me().kind, 1);
+        assert_eq!(drawn(&s, me, 1), Some(2));
+
+        // Not a skin for a Warbird, or no such sheet: stock.
+        s.run_preview(vec![tried_skins(r#"{"me": {"ship": 0, "sheet": 2}}"#)]);
+        assert_eq!(s.me().kind, 0);
+        assert_eq!(drawn(&s, me, 0), None, "not in skin_ships");
+        s.run_preview(vec![tried_skins(r#"{"me": {"ship": 0, "sheet": 9}}"#)]);
+        assert_eq!(drawn(&s, me, 0), None, "no such sheet");
+
+        s.run_preview(vec![tried_skins(r#"{"me": {"ship": 0, "sheet": 1}}"#)]);
+        assert_eq!(drawn(&s, me, 0), Some(1));
+        s.run_preview(vec![tried_skins("{}")]);
+        assert_eq!(drawn(&s, me, 0), None, "taken off");
+        assert!(s.tried_visuals.is_empty());
+    }
+
+    /// website#606: a reloaded pack keeps the tried skins, drawn from its
+    /// new sheets: a sheet gone from the new version is drawn stock, and
+    /// back when it returns. A pack run beside it brings no sheets.
+    #[test]
+    fn a_reloaded_pack_keeps_its_tried_skins() {
+        let mut s = Sandbox::for_test();
+        s.preview();
+        s.run_preview(vec![
+            Command::Pack(skins(&[(1, &[0])])),
+            tried_skins(r#"{"me": {"ship": 0, "sheet": 1}}"#),
+        ]);
+        redraw(&mut s);
+        let me = s.me_id;
+        assert_eq!(drawn(&s, me, 0), Some(1));
+
+        s.run_preview(vec![Command::QuietPack(skins(&[(2, &[0])]))]);
+        redraw(&mut s);
+        assert_eq!(drawn(&s, me, 0), None, "sheet 1 is gone");
+        assert!(s.tried_visuals.contains_key(&me), "still tried");
+
+        s.run_preview(vec![Command::QuietPack(skins(&[(1, &[0]), (2, &[0])]))]);
+        redraw(&mut s);
+        assert_eq!(drawn(&s, me, 0), Some(1), "back");
+
+        s.run_preview(vec![Command::Pack(versioned(1))]);
+        redraw(&mut s);
+        assert_eq!(drawn(&s, me, 0), Some(1), "another pack beside it");
+    }
+
+    /// website#606: the `"pair"` scene parks a second ship near the
+    /// player's, on its own freq, turning a step every quarter second. It
+    /// becomes the ship its tried skin is for, where it was, and wears it.
+    #[test]
+    fn the_pair_scene_parks_a_second_ship_that_wears_its_skin() {
+        use crate::game::preview::PAIR_PID;
+        let mut s = Sandbox::for_test();
+        s.preview();
+        s.run_preview(vec![Command::Pair, Command::Pack(skins(&[(1, &[3])]))]);
+        redraw(&mut s);
+        s.keep_pair();
+        let pid = PAIR_PID as u16;
+        let i = s.world.ship_index(pid).expect("the second ship is there");
+        let other = &s.world.ships[i];
+        assert!(other.is_alive());
+        assert_eq!((other.kind, other.freq), (0, 1));
+        assert_ne!(other.freq, s.me().freq);
+        let (mx, my) = s.me().pos.to_f32();
+        let (x, y) = other.pos.to_f32();
+        let at = other.pos;
+        assert!((x - mx).hypot(y - my) <= 100.0, "in view");
+        assert_eq!(drawn(&s, pid, 0), None, "no skin tried");
+
+        let before = s.world.ships[i].direction();
+        s.world.tick += super::PAIR_TICKS_PER_STEP;
+        s.keep_pair();
+        assert_eq!(s.world.ships[i].direction(), (before + 1) % 40, "turning");
+
+        s.run_preview(vec![tried_skins(r#"{"other": {"ship": 3, "sheet": 1}}"#)]);
+        s.keep_pair();
+        let i = s.world.ship_index(pid).unwrap();
+        assert_eq!(s.world.ships[i].kind, 3);
+        assert_eq!(s.world.ships[i].pos, at, "where it was");
+        assert_eq!(drawn(&s, pid, 3), Some(1));
+        assert_eq!(
+            drawn(&s, s.me_id, s.me().kind),
+            None,
+            "the player wears none"
+        );
+    }
+
+    /// The `"solo"` scene has no second ship, though a skin is tried on it.
+    #[test]
+    fn the_solo_scene_has_no_second_ship() {
+        let mut s = Sandbox::for_test();
+        s.preview();
+        s.run_preview(vec![
+            Command::Pack(skins(&[(1, &[0])])),
+            tried_skins(r#"{"other": {"ship": 0, "sheet": 1}}"#),
+        ]);
+        s.keep_pair();
+        assert_eq!(s.world.ships.len(), 1);
     }
 
     fn reloaded_lines(s: &Sandbox) -> usize {

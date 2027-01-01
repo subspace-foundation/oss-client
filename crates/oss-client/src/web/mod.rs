@@ -135,28 +135,27 @@ pub fn start(name: &str, password: &str, arena: &str) -> Result<(), JsValue> {
 
 /// Starts the game offline on a pack the page hands over, for a preview:
 /// no zone, no network. `pack` is the pack's zip, checked like a downloaded
-/// pack; `scene` is `"solo"` (the built-in map, the player's ship alone).
-/// The game draws on a canvas it adds to the page and returns at once.
+/// pack; `scene` is `"solo"` (the built-in map, the player's ship alone)
+/// or `"pair"` (the same, with a second ship parked in view of the player's,
+/// on its own freq, turning slowly). The game draws on a canvas it adds to
+/// the page and returns at once.
 ///
 /// While it runs, [`reload_pack`] (or [`reload_pack_quiet`]) swaps in a new
 /// version of the pack, [`fire`] sends its hooks preview events, [`set_look`]
-/// tries look values on it, and about
-/// once a second the page's `globalThis.ossPreviewStats(json)`, if there is
-/// one, gets what each pack cost: a JSON array of `{pack_id, draws, keyed,
-/// particles, area, sounds, errors, overruns, disabled, music, last_sound}`.
+/// tries look values on it, [`try_skin`] tries its skins on the ships, and
+/// about once a second the page's `globalThis.ossPreviewStats(json)`, if
+/// there is one, gets what each pack cost: a JSON array of `{pack_id, draws,
+/// keyed, particles, area, sounds, errors, overruns, disabled, music,
+/// last_sound}`.
 /// `music` counts the times it started or stopped music in that second;
 /// `last_sound` is the pack path of the last sound it started (kept across
 /// seconds and reloads), or `null`.
 #[wasm_bindgen]
 pub fn start_preview(pack: &[u8], scene: &str) -> Result<(), JsValue> {
     log::install();
-    match scene.trim() {
-        "" | "solo" => {}
-        other => {
-            return Err(JsValue::from_str(&format!(
-                "no preview scene '{other}': use \"solo\""
-            )));
-        }
+    let scene = crate::preview::parse_scene(scene).map_err(|e| JsValue::from_str(&e))?;
+    if scene == crate::preview::Scene::Pair {
+        crate::preview::push(crate::preview::Command::Pair);
     }
     crate::preview::set_sink(preview_stats);
     crate::preview::set_look_sink(preview_look);
@@ -213,6 +212,26 @@ pub fn fire(kind: &str, arg: &str) -> Result<(), JsValue> {
 pub fn set_look(json: &str) -> Result<(), JsValue> {
     let values = crate::preview::parse_look(json).map_err(|e| JsValue::from_str(&e))?;
     crate::preview::push(crate::preview::Command::Look(values));
+    Ok(())
+}
+
+/// Skins from the previewed pack to try on the ships, without a zone:
+/// `json` is `{"me": {"ship": 0-7, "sheet": <id>}, "other": {...}}`, `sheet`
+/// the `id` of one of the pack's `[[ship_sheet]]` tables (the first pack
+/// [`start_preview`] was handed, and its reloads). `me` is the player's
+/// ship, which changes to `ship`; `other` is the `"pair"` scene's second
+/// ship, which becomes that ship. Either part may be left out, and `{}`
+/// takes every skin off. They replace the last ones tried. Each is drawn as
+/// a zone's skin is (spec page `ship-visual`): a sheet that is not a skin
+/// for that ship, or not a usable sheet, is drawn stock. A reloaded pack
+/// keeps them, drawn from its new sheets. Nothing is sent anywhere. Text
+/// that is not JSON, a part that is not an object, or a part without a
+/// good `ship` and `sheet`, is an error. A page can test for it with
+/// `typeof try_skin === "function"`.
+#[wasm_bindgen]
+pub fn try_skin(json: &str) -> Result<(), JsValue> {
+    let skins = crate::preview::parse_skins(json).map_err(|e| JsValue::from_str(&e))?;
+    crate::preview::push(crate::preview::Command::Skins(skins));
     Ok(())
 }
 

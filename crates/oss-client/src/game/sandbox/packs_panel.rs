@@ -268,6 +268,7 @@ impl Sandbox {
             self.pack_host
                 .start_as(pack, pack_idx, self.pack_reserved.clone(), letter_key);
         self.pack_requests(started);
+        self.preview_sheets(pack);
     }
 
     /// Points packs' saved data at this game's zone (its address and port,
