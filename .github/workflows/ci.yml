@@ -202,6 +202,11 @@ jobs:
       - name: clippy, oss-client without default features, all targets
         if: needs.changes.outputs.code != 'false' && matrix.os == 'ubuntu-latest'
         run: cargo clippy -p oss-client --no-default-features --all-targets -- -D warnings
+      # Its tests run too, so a test that needs the engine and lost its
+      # `scripts` gate fails here (#620).
+      - name: tests, oss-client without default features
+        if: needs.changes.outputs.code != 'false' && matrix.os == 'ubuntu-latest'
+        run: cargo test -p oss-client --no-default-features --lib
       - run: cargo test --workspace
         if: needs.changes.outputs.code != 'false'
       # The shipped pack zip must be the folder beside it, byte for byte:

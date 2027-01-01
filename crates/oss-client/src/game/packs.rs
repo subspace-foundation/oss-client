@@ -793,6 +793,15 @@ impl Packs {
         self.list.iter().any(|p| p.pack_id == pack_id)
     }
 
+    /// Whether this pack's entry here runs on `pack_idx`: a `--pack` pack
+    /// on its own index, say, not a personal pack with its id on the control
+    /// index.
+    pub fn has_on(&self, pack_id: &str, pack_idx: u16) -> bool {
+        self.list
+            .iter()
+            .any(|p| p.pack_id == pack_id && p.api.pack_idx() == pack_idx)
+    }
+
     /// Whether this pack's script is running.
     pub fn any_running(&self, pack_id: &str) -> bool {
         self.list
@@ -802,7 +811,7 @@ impl Packs {
 
     /// Whether the pack's script runs on `pack_idx`: a zone pack on its
     /// own, a personal pack on the control index.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "scripts"))]
     pub fn is_running_on(&self, pack_id: &str, pack_idx: u16) -> bool {
         self.list
             .iter()
@@ -858,7 +867,7 @@ impl Packs {
     }
 
     /// The zone packs save for now: its address and port, or `offline`.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "scripts"))]
     pub fn zone(&self) -> &str {
         &self.zone
     }
@@ -1435,7 +1444,7 @@ impl Packs {
     }
 
     /// Whether `pack_id` runs as the player's HUD style.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "scripts"))]
     pub fn runs_as_style(&self, pack_id: &str) -> bool {
         self.style.as_deref() == Some(pack_id) && self.is_running(pack_id)
     }
