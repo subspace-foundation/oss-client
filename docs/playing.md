@@ -227,8 +227,12 @@ choice is kept by its file name in `packs.txt`, as `personal_off = <name>`. M (m
 its pack id, which a zone's pack can share. Your packs
 never talk to the zone: what their scripts send goes nowhere. "Show cosmetics" and "Zone
 scripts" are about the zone's packs, and leave yours alone. A pack of yours that is a HUD
-style is listed, but the HUD menu doesn't offer your own styles yet. Only your packs'
-scripts run for now: their art (ship and stock sheets, banners, lighting) isn't loaded yet.
+style is listed, but the HUD menu doesn't offer your own styles yet. A pack of yours that
+replaces the game's standard images (its stock sheets: ships, bombs and the like) shows them
+only on your screen, and only where your packs run: offline, or in a zone that allows all
+personal packs (a zone that allows HUD styles only doesn't run it). Its images come ahead of the zone's packs and the zone's own graphics;
+nobody else sees them. Your packs' other art (ship visuals, banners, lighting) isn't loaded
+yet.
 The browser has no personal-packs folder.
 
 ### Look page

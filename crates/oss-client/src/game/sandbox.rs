@@ -326,10 +326,12 @@ pub struct Sandbox {
     /// the rebuild worked: a failed rebuild is not retried every frame.
     lit_wanted: Option<(String, [u8; 32])>,
     /// The packs the last atlas rebuild was asked to take stock sheets from:
-    /// the zone packs ([`PackList::sheet_packs`]) in order, then the
-    /// player's HUD style ([`PackList::style_sheet_pack`]), each with
-    /// whether it is the style, its id and its content hash.
-    sheets_wanted: Vec<(bool, String, [u8; 32])>,
+    /// the zone packs ([`PackList::sheet_packs`]) in order, the running
+    /// personal packs ([`PackList::personal_sheet_packs`]), then the
+    /// player's HUD style ([`PackList::style_sheet_pack`]), each with where
+    /// it comes from, its id (a personal pack's entry name) and its content
+    /// hash.
+    sheets_wanted: Vec<(oss_session::stock_sheets::Origin, String, [u8; 32])>,
     /// The ignored stock sheet entries already named to the player: pack,
     /// content hash, sheet and code. Each is named once.
     sheets_reported: std::collections::HashSet<(String, [u8; 32], Option<String>, &'static str)>,
@@ -3227,8 +3229,9 @@ impl Sandbox {
     }
 
     /// Rebuilds the atlas with the replacement sheets: the LVZ's, over them
-    /// the running zone packs' stock sheets, and over all of them the HUD
-    /// style's HUD sheets (pack-format "Stock sheets"). If
+    /// the running zone packs' stock sheets, over those the running personal
+    /// packs', and over all of them the HUD style's HUD sheets (pack-format
+    /// "Stock sheets"). If
     /// the packs' sheets don't fit the atlas, it is built without them; on
     /// any other failure the current art stays.
     fn rebuild_art(&mut self, r: &mut Renderer) {
@@ -3273,9 +3276,11 @@ impl Sandbox {
     }
 
     /// The sheets to draw in place of the stock ones: the LVZ's, with the
-    /// running zone packs' stock sheets over them and the HUD style's HUD
-    /// sheets ahead of both (see [`art::stock_overrides`]), and the pack
-    /// entries that are ignored.
+    /// running zone packs' stock sheets over them, the running personal
+    /// packs' over those, and the HUD style's HUD sheets ahead of all of
+    /// them (see [`art::stock_overrides`]), and the pack entries that are
+    /// ignored. A personal pack counts only while it runs: offline, or under
+    /// the zone's `personal_packs` grant.
     fn sheet_overrides(
         &self,
     ) -> (
@@ -3295,8 +3300,17 @@ impl Sandbox {
             .into_iter()
             .map(sheet_pack)
             .collect();
+        let personal: Vec<art::SheetPack<'_>> = self
+            .pack_list
+            .personal_sheet_packs(&self.personal_packs)
+            .into_iter()
+            .map(|(entry, p)| art::SheetPack {
+                pack_id: entry,
+                ..sheet_pack(p)
+            })
+            .collect();
         let style = self.pack_list.style_sheet_pack(&self.packs).map(sheet_pack);
-        art::stock_overrides(&self.lvz.art_overrides, &packs, style.as_ref())
+        art::stock_overrides(&self.lvz.art_overrides, &packs, &personal, style.as_ref())
     }
 
     /// The chat lines for the ignored entries not named to the player yet:
@@ -3305,10 +3319,17 @@ impl Sandbox {
     fn sheet_notices(&mut self, ignored: &[oss_session::stock_sheets::Ignored]) -> Vec<String> {
         let mut fresh = Vec::new();
         for i in ignored {
+            // A personal pack is named by its entry name.
             let hash = self
                 .packs
                 .iter()
                 .find(|p| p.manifest.pack_id == i.source)
+                .or_else(|| {
+                    self.personal_packs
+                        .iter()
+                        .find(|(name, _)| *name == i.source)
+                        .map(|(_, p)| p)
+                })
                 .map_or([0; 32], |p| p.content_hash);
             if self
                 .sheets_reported
@@ -3333,17 +3354,26 @@ impl Sandbox {
     }
 
     /// Notes which packs stock sheets come from now (packs starting or
-    /// stopping, "Show cosmetics" included, and the HUD style picked). True
+    /// stopping, "Show cosmetics" included, a personal pack turned on or off
+    /// or stopped by a session without the grant, and the HUD style picked).
+    /// True
     /// when that changed since the last call: the atlas needs rebuilding.
     fn note_sheet_packs(&mut self) -> bool {
+        use oss_session::stock_sheets::Origin;
         let style = self.pack_list.style_sheet_pack(&self.packs);
-        let now: Vec<(bool, String, [u8; 32])> = self
+        let now: Vec<(Origin, String, [u8; 32])> = self
             .pack_list
             .sheet_packs(&self.packs)
             .into_iter()
-            .map(|p| (false, p))
-            .chain(style.map(|p| (true, p)))
-            .map(|(is_style, p)| (is_style, p.manifest.pack_id.clone(), p.content_hash))
+            .map(|p| (Origin::ZonePack, p.manifest.pack_id.as_str(), p))
+            .chain(
+                self.pack_list
+                    .personal_sheet_packs(&self.personal_packs)
+                    .into_iter()
+                    .map(|(entry, p)| (Origin::Personal, entry, p)),
+            )
+            .chain(style.map(|p| (Origin::Style, p.manifest.pack_id.as_str(), p)))
+            .map(|(from, name, p)| (from, name.to_string(), p.content_hash))
             .collect();
         if now == self.sheets_wanted {
             return false;
@@ -5937,6 +5967,211 @@ mod tests {
         assert!(s.note_sheet_packs(), "no style now");
         let (sheets, _) = s.sheet_overrides();
         assert!(!sheets.contains_key("hlthbar"));
+    }
+
+    /// #577: a personal pack's stock sheets apply only while it runs. Its
+    /// ship3 replaces the stock one offline, and turning the pack off takes
+    /// it away. In a session whose zone grants no personal packs, the zone's
+    /// choice (here the LVZ's) stays; under the grant the personal pack's is
+    /// drawn over it.
+    #[cfg(feature = "scripts")]
+    #[test]
+    fn a_personal_packs_stock_sheets_apply_only_while_it_runs() {
+        use crate::game::input::InputState;
+        use oss_proto::ext::{Capabilities, Grant, personal_scope};
+        use oss_session::SessionEvent;
+        use oss_session::stock_sheets::StockSheetsDecl;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let dir = std::env::temp_dir().join(format!("oss-personal-sheets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("personal-packs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(examples.join("arena-clock.zip"), folder.join("mine.zip")).unwrap();
+        let red = oss_assets::Image::filled(360, 144, [200, 0, 0, 255]).unwrap();
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 360, 144);
+            enc.set_color(png::ColorType::Rgba);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&red.rgba)
+                .unwrap();
+        }
+        // The example pack, given a ship3 sheet as the folder's copy of it.
+        let give = |s: &mut super::Sandbox| {
+            let (_, pack) = s
+                .personal_packs
+                .iter_mut()
+                .find(|(name, _)| name == "mine.zip")
+                .expect("read from the folder");
+            pack.files.insert("assets/ship3.png".into(), png.clone());
+            pack.manifest.stock_sheets = StockSheetsDecl::Table(
+                [("ship3".to_string(), Some("assets/ship3.png".to_string()))].into(),
+            );
+        };
+        let mut input = InputState::default();
+
+        // Offline: the pack runs, and its ship3 is drawn.
+        let mut s = super::Sandbox::for_test();
+        s.load_personal_packs(&folder);
+        give(&mut s);
+        s.update(&mut input);
+        assert!(
+            s.note_sheet_packs(),
+            "a personal pack with stock sheets runs"
+        );
+        let (sheets, ignored) = s.sheet_overrides();
+        assert!(ignored.is_empty(), "{ignored:?}");
+        assert_eq!(sheets["ship3"].pixel(0, 0).unwrap(), [200, 0, 0, 255]);
+
+        // Turned off in the Packs menu: the stock ship3 again.
+        s.pack_list.selected = s
+            .pack_list
+            .rows
+            .iter()
+            .position(|r| r.entry.as_deref() == Some("mine.zip"))
+            .unwrap();
+        let choice = s.pack_list.toggle_selected().unwrap();
+        s.apply_switches(vec![choice]);
+        assert!(s.note_sheet_packs(), "turned off");
+        assert!(!s.sheet_overrides().0.contains_key("ship3"));
+        let choice = s.pack_list.toggle_selected().unwrap();
+        s.apply_switches(vec![choice]);
+        assert!(s.note_sheet_packs(), "on again");
+        assert!(s.sheet_overrides().0.contains_key("ship3"));
+
+        // In a session: until the zone grants personal packs, the LVZ's
+        // ship3; under the grant, the personal pack's over it.
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        let mut net = crate::game::online::Online::detached(session);
+        net.set_server("a.example:5000");
+        let mut s = super::Sandbox::for_test();
+        s.net = Some(net);
+        s.load_personal_packs(&folder);
+        give(&mut s);
+        let blue = oss_assets::Image::filled(360, 144, [0, 0, 200, 255]).unwrap();
+        s.lvz.art_overrides.insert("ship3".into(), blue);
+        s.update(&mut input);
+        s.note_sheet_packs();
+        let (sheets, _) = s.sheet_overrides();
+        assert_eq!(
+            sheets["ship3"].pixel(0, 0).unwrap(),
+            [0, 0, 200, 255],
+            "no grant: the zone's choice"
+        );
+        let grant = Grant {
+            ext_protocol: 1,
+            caps: Capabilities {
+                personal_packs: vec![personal_scope::ALL],
+                ..Capabilities::default()
+            },
+            max_frame: 1200,
+        };
+        s.session_events(
+            vec![SessionEvent::ExtGranted {
+                grant,
+                packs: Vec::new(),
+            }],
+            0,
+            0,
+            &mut Vec::new(),
+        );
+        assert!(s.note_sheet_packs(), "granted");
+        let (sheets, _) = s.sheet_overrides();
+        assert_eq!(sheets["ship3"].pixel(0, 0).unwrap(), [200, 0, 0, 255]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #681 review: a personal pack's sheets, drawn under an `all` grant,
+    /// leave the atlas when the player is redirected to a zone that sends no
+    /// grant, and when a new grant covers HUD styles only.
+    #[cfg(feature = "scripts")]
+    #[test]
+    fn a_redirect_or_a_hud_style_grant_drops_personal_sheets() {
+        use crate::game::input::InputState;
+        use oss_proto::ext::{Capabilities, Grant, personal_scope};
+        use oss_session::SessionEvent;
+        use oss_session::stock_sheets::StockSheetsDecl;
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let dir = std::env::temp_dir().join(format!("oss-personal-drop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let folder = dir.join("personal-packs");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::copy(examples.join("arena-clock.zip"), folder.join("mine.zip")).unwrap();
+        let red = oss_assets::Image::filled(360, 144, [200, 0, 0, 255]).unwrap();
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 360, 144);
+            enc.set_color(png::ColorType::Rgba);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&red.rgba)
+                .unwrap();
+        }
+        let grant = |s: &mut super::Sandbox, scope: u8| {
+            let grant = Grant {
+                ext_protocol: 1,
+                caps: Capabilities {
+                    personal_packs: vec![scope],
+                    ..Capabilities::default()
+                },
+                max_frame: 1200,
+            };
+            s.session_events(
+                vec![SessionEvent::ExtGranted {
+                    grant,
+                    packs: Vec::new(),
+                }],
+                0,
+                0,
+                &mut Vec::new(),
+            );
+        };
+        // In a zone that grants every personal pack, the pack's ship3.
+        let granted = || {
+            let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+            let mut net = crate::game::online::Online::detached(session);
+            net.set_server("a.example:5000");
+            let mut s = super::Sandbox::for_test();
+            s.net = Some(net);
+            s.load_personal_packs(&folder);
+            let (_, pack) = s
+                .personal_packs
+                .iter_mut()
+                .find(|(name, _)| name == "mine.zip")
+                .expect("read from the folder");
+            pack.files.insert("assets/ship3.png".into(), png.clone());
+            pack.manifest.stock_sheets = StockSheetsDecl::Table(
+                [("ship3".to_string(), Some("assets/ship3.png".to_string()))].into(),
+            );
+            s.update(&mut InputState::default());
+            grant(&mut s, personal_scope::ALL);
+            assert!(s.note_sheet_packs(), "granted");
+            assert!(s.sheet_overrides().0.contains_key("ship3"));
+            s
+        };
+
+        // Redirected to another zone, which sends no grant.
+        let mut s = granted();
+        s.net.as_mut().unwrap().set_server("b.example:5000");
+        s.session_events(
+            vec![SessionEvent::EnteredArena { pid: 0 }],
+            0,
+            0,
+            &mut Vec::new(),
+        );
+        assert!(s.note_sheet_packs(), "redirected: the set changed");
+        assert!(!s.sheet_overrides().0.contains_key("ship3"), "redirected");
+
+        // A grant of HUD styles only: the pack isn't one.
+        let mut s = granted();
+        grant(&mut s, personal_scope::HUD_STYLE);
+        assert!(s.note_sheet_packs(), "hud_style: the set changed");
+        assert!(
+            !s.sheet_overrides().0.contains_key("ship3"),
+            "hud_style only"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A zone pack's stock sheets (here a `--pack`, which runs like one)
