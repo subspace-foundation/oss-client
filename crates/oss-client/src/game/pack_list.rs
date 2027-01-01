@@ -1636,6 +1636,7 @@ mod tests {
                 conflicts: Vec::new(),
                 cosmetic: false,
                 hud_style: false,
+                game_hud: None,
                 files: None,
                 ship_sheets: Vec::new(),
                 lighting: None,

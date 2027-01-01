@@ -21,6 +21,7 @@ use oss_sandbox::client::{
     ClientApi, ClientState, Command, GameEvent, Pack as Script, PackSettings, Player, Screen,
     UiEvent, Walls,
 };
+use oss_sandbox::game_hud::GameClock;
 use oss_sandbox::graphics::{self, Blend, Paint, Style};
 use oss_sandbox::hud_slots::{Board, Rank};
 use oss_sandbox::item_rows::{self, Column, Placed, Row};
@@ -406,6 +407,9 @@ struct Running {
     /// The player's look overrides for it in this zone, which its look
     /// resolves from.
     overrides: Rc<RefCell<look::Overrides>>,
+    /// Its manifest's `game_hud`: whether, and which of, its `DATA` the
+    /// client reads for the game clock.
+    game_hud: Option<[u32; 3]>,
 }
 
 mod widgets;
@@ -514,6 +518,10 @@ pub(super) struct Packs {
     chat_open: bool,
     /// Which packs had a focused field before the HUD hooks ran.
     focus_before: Vec<bool>,
+    /// The game clock and arena timers, read from game HUD packs' `DATA`
+    /// (lua-client-api 0.24.0). Held here, not by a pack: every pack's
+    /// `ClientState` gets a copy when it starts and whenever this changes.
+    game_clock: GameClock,
 }
 
 /// The most bytes of a kept file of saved data read back: the largest a
@@ -603,6 +611,7 @@ impl Default for Packs {
             widgets_hidden: false,
             chat_open: false,
             focus_before: Vec::new(),
+            game_clock: GameClock::default(),
         }
     }
 }
@@ -727,6 +736,7 @@ impl Packs {
             no_letter_menu_key: !letter_key,
             windows: self.read_places(&pack.manifest.pack_id),
             bindings: self.read_bindings(&pack.manifest.pack_id),
+            game_clock: self.game_clock.clone(),
             ..Default::default()
         });
         // The manifest's requests are made as it joins, before its script.
@@ -776,6 +786,7 @@ impl Packs {
             unsaved: None,
             written: None,
             overrides,
+            game_hud: pack.manifest.game_hud,
         };
         let mut out = Vec::new();
         // The chat gets one "Packs loaded" line for every pack (#405), so
@@ -835,6 +846,10 @@ impl Packs {
         }
         if let Some(i) = self.list.iter().position(|p| p.pack_id == pack_id) {
             let mut p = self.list.remove(i);
+            // A pack turned off stops: what it set last goes from the game
+            // clock (a reload is not a stop).
+            self.game_clock.pack_stopped(&p.pack_id);
+            self.share_game_clock();
             // Said by the menu instead: this stop is the player's.
             p.told_disabled = true;
             let o = p.script.unload(now);
@@ -1216,6 +1231,7 @@ impl Packs {
                 p.fx.clear();
                 p.buttons.clear();
                 p.api2 = pack.manifest.api_version >= graphics::API_GRAPHICS;
+                p.game_hud = pack.manifest.game_hud;
                 p.image_sizes = oss_session::pack::image_sizes(&pack.files);
                 log_look_problems(pack);
                 let sizes = p.image_sizes.clone();
@@ -1899,6 +1915,17 @@ impl Packs {
     pub fn ext(&mut self, pack_idx: u16, payload: &[u8]) -> Vec<Request> {
         let now = self.now();
         let mut out = Vec::new();
+        // The game clock, from a running game HUD pack's DATA, before the
+        // pack hears it: it reads the same clock in its `on_ext`.
+        let mut changed = false;
+        for p in &self.list {
+            if p.script.is_running() && p.api.pack_idx() == pack_idx {
+                changed |= self.game_clock.data(&p.pack_id, p.game_hud, payload, now);
+            }
+        }
+        if changed {
+            self.share_game_clock();
+        }
         for p in &mut self.list {
             if p.script.is_running() && p.api.pack_idx() == pack_idx {
                 let o = p.script.ext(payload, now);
@@ -2098,6 +2125,8 @@ impl Packs {
         self.arena = entered.map(String::from);
         if entered.is_none() {
             self.between_maps = true;
+            self.game_clock.leave_arena();
+            self.share_game_clock();
         }
         let now = self.now();
         for p in &mut self.list {
@@ -2122,6 +2151,7 @@ impl Packs {
         let now = self.now();
         let mut out = Vec::new();
         for p in &mut self.list {
+            self.game_clock.pack_stopped(&p.pack_id);
             let o = p.script.unload(now);
             p.take(&o, now, &mut out, &mut self.console);
             p.told_disabled = true;
@@ -2139,6 +2169,15 @@ impl Packs {
         }
         self.list.clear();
         out
+    }
+
+    /// Gives every pack, running or not, a copy of the game clock held now,
+    /// for `oss.game_clock()` and `oss.arena_timers()`.
+    fn share_game_clock(&self) {
+        for p in &self.list {
+            let held = self.game_clock.clone();
+            p.api.update(|s| s.game_clock = held);
+        }
     }
 
     /// Calls each pack's draw hook for `layer`, if it is due, and keeps what
@@ -3287,6 +3326,155 @@ mod tests {
         );
         // DATA for another index is not this pack's.
         assert!(packs.ext(8, &[0x02, 0x01]).is_empty());
+    }
+
+    /// `HUD_STATE`, the game-hud page's worked example: six minutes left,
+    /// running, counting down.
+    const HUD_STATE: &str = "01020300407e05000316436170747572652074686520656e656d7920666c616702010002000000000001000000";
+    /// `HUD_TIMER` `set` of "wave", the page's worked example.
+    const HUD_TIMER: &str =
+        "0e010477617665e0930400e093040001010000300000ffc83cffff094e6578742077617665";
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// An API 2 pack `id`, with `game_hud` as its manifest gives it.
+    fn game_hud_pack(id: &str, game_hud: Option<[u32; 3]>) -> Pack {
+        let mut pack = script_pack("function on_load() end");
+        pack.manifest.pack_id = id.into();
+        pack.manifest.api_version = 2;
+        pack.manifest.game_hud = game_hud;
+        pack
+    }
+
+    /// The clock and timers pack `id` reads now, as `oss.game_clock()` and
+    /// `oss.arena_timers()` give them: (seconds, running), and the timers' ids.
+    fn reads(packs: &Packs, id: &str, now: u64) -> (Option<(f64, bool)>, Vec<String>) {
+        let p = packs
+            .list
+            .iter()
+            .find(|p| p.pack_id == id)
+            .expect("started");
+        let mut held = None;
+        p.api.update(|s| held = Some(s.game_clock.clone()));
+        let held = held.unwrap();
+        (
+            held.clock(now).map(|c| (c.seconds, c.running)),
+            held.timers(now).into_iter().map(|t| t.id).collect(),
+        )
+    }
+
+    /// lua-client-api 0.24.0, "The game clock": the client reads the clock
+    /// from a running game HUD pack's `DATA` and every pack reads it, those
+    /// that start later too. Another pack's `DATA` is not read, and
+    /// `HUD_TIMER` only from a pack with game_hud 0.4.0 or later.
+    #[test]
+    fn every_pack_reads_the_clock_from_the_game_hud_pack_s_data() {
+        let mut packs = Packs::default();
+        packs.test_now = Some(1_000);
+        packs.start(
+            &game_hud_pack("test.game-hud", Some([0, 4, 0])),
+            5,
+            reserved(),
+        );
+        packs.start(&game_hud_pack("test.other", None), 6, reserved());
+        packs.start(
+            &game_hud_pack("test.old-hud", Some([0, 3, 0])),
+            7,
+            reserved(),
+        );
+        assert_eq!(reads(&packs, "test.other", 1_000), (None, vec![]));
+
+        // DATA for a pack without game_hud is its own: nothing is read.
+        packs.ext(6, &hex(HUD_STATE));
+        packs.ext(6, &hex(HUD_TIMER));
+        assert_eq!(reads(&packs, "test.other", 1_000), (None, vec![]));
+        // A 0.3 game HUD pack: its HUD_STATE is read, its HUD_TIMER not.
+        packs.ext(7, &hex(HUD_TIMER));
+        assert_eq!(reads(&packs, "test.other", 1_000), (None, vec![]));
+        packs.ext(7, &hex(HUD_STATE));
+        assert_eq!(reads(&packs, "test.other", 1_000).0, Some((360.0, true)));
+
+        // The 0.4 pack's messages: every pack reads them, moving with host
+        // time.
+        packs.test_now = Some(2_000);
+        packs.ext(5, &hex(HUD_STATE));
+        packs.ext(5, &hex(HUD_TIMER));
+        let wave = vec!["wave".to_string()];
+        for id in ["test.game-hud", "test.other", "test.old-hud"] {
+            assert_eq!(
+                reads(&packs, id, 3_000),
+                (Some((359.0, true)), wave.clone()),
+                "{id}"
+            );
+        }
+        // A pack that starts now reads what is held.
+        packs.start(&game_hud_pack("test.late", None), 8, reserved());
+        assert_eq!(
+            reads(&packs, "test.late", 3_000),
+            (Some((359.0, true)), wave.clone())
+        );
+        // The clock goes after 15 s without a HUD_STATE; the timer stays.
+        assert_eq!(reads(&packs, "test.late", 16_999).0, Some((345.001, true)));
+        assert_eq!(reads(&packs, "test.late", 17_000), (None, wave));
+    }
+
+    /// lua-client-api 0.24.1: a game HUD pack turned off (or unloaded with
+    /// the rest) takes its clock and its timers with it, but a reload keeps
+    /// them; leaving the arena drops everything; a HUD_STATE for a pack that
+    /// stopped, once it runs again, counts as before.
+    #[test]
+    fn the_clock_goes_when_its_pack_stops_or_the_player_leaves() {
+        let mut packs = Packs::default();
+        packs.test_now = Some(1_000);
+        let hud = game_hud_pack("test.game-hud", Some([0, 4, 0]));
+        packs.start(&hud, 5, reserved());
+        packs.start(&game_hud_pack("test.other", None), 6, reserved());
+        packs.ext(5, &hex(HUD_STATE));
+        packs.ext(5, &hex(HUD_TIMER));
+        let held = (Some((360.0, true)), vec!["wave".to_string()]);
+        assert_eq!(reads(&packs, "test.other", 1_000), held);
+
+        // A reload is not a stop.
+        packs.reload(&hud);
+        assert_eq!(reads(&packs, "test.other", 1_000), held);
+        assert_eq!(reads(&packs, "test.game-hud", 1_000), held);
+        // And the reloaded pack's DATA is still read.
+        packs.test_now = Some(1_500);
+        packs.ext(5, &hex(HUD_STATE));
+        assert_eq!(reads(&packs, "test.other", 1_500).0, Some((360.0, true)));
+        packs.test_now = Some(1_000);
+
+        // Turned off: both go, for every pack.
+        packs.stop("test.game-hud");
+        assert_eq!(reads(&packs, "test.other", 1_000), (None, vec![]));
+        // Running again, its next HUD_STATE counts.
+        packs.start(&hud, 5, reserved());
+        packs.ext(5, &hex(HUD_STATE));
+        assert_eq!(reads(&packs, "test.other", 1_000).0, Some((360.0, true)));
+
+        // Leaving the arena drops the clock and the timers.
+        packs.ext(5, &hex(HUD_TIMER));
+        packs.arena(Some("Arena One"));
+        assert_eq!(
+            reads(&packs, "test.other", 1_000),
+            held,
+            "entering keeps them"
+        );
+        packs.arena(None);
+        assert_eq!(reads(&packs, "test.other", 1_000), (None, vec![]));
+
+        // Unloading every pack (leaving the zone) stops the game HUD pack
+        // too: a pack started after reads nothing.
+        packs.ext(5, &hex(HUD_STATE));
+        packs.ext(5, &hex(HUD_TIMER));
+        packs.unload_all();
+        packs.start(&game_hud_pack("test.next", None), 6, reserved());
+        assert_eq!(reads(&packs, "test.next", 1_000), (None, vec![]));
     }
 
     /// The Packs menu's switches: a muted pack plays nothing until unmuted,

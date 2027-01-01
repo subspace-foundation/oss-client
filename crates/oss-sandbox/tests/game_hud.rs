@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use oss_sandbox::game_hud::{ANCHORS, LOOKS, Message, PHASES, decode};
+use oss_sandbox::game_hud::{ANCHORS, GameClock, LOOKS, Message, PHASES, decode, reads_timers};
 use serde_json::{Value as Json, json};
 
 fn cases(file: &str) -> Vec<Json> {
@@ -88,6 +88,76 @@ fn hud_state_and_the_payload_rules() {
         check("messages.json") >= 20,
         "the HUD_STATE cases were read"
     );
+}
+
+/// `HUD_STATE`, the page's worked example: six minutes left, running.
+const STATE: &str =
+    "01020300407e05000316436170747572652074686520656e656d7920666c616702010002000000000001000000";
+/// `HUD_TIMER` `set`, the page's worked example: "wave", five minutes.
+const TIMER_SET: &str =
+    "0e010477617665e0930400e093040001010000300000ffc83cffff094e6578742077617665";
+/// `HUD_TIMER` `clear` of "wave".
+const TIMER_CLEAR: &str = "0e000477617665";
+
+/// Which packs' `DATA` the client reads (lua-client-api 0.24.0, "The game
+/// clock"; game-hud, "Compatibility"): `HUD_STATE` from a pack with a valid
+/// `game_hud` field, whatever its version; `HUD_TIMER` only from one with
+/// 0.4.0 or later and the page's major number. No vector covers this: the
+/// run host has no manifest.
+#[test]
+fn only_a_game_hud_pack_s_data_is_read() {
+    let state = hex(STATE);
+    let set = hex(TIMER_SET);
+    // No field, or one of another form (the manifest reads it as None):
+    // nothing is read.
+    let mut g = GameClock::default();
+    assert!(!g.data("p", None, &state, 0));
+    assert!(!g.data("p", None, &set, 0));
+    assert_eq!(g.clock(0), None);
+    assert!(g.timers(0).is_empty());
+
+    // Any valid version reads HUD_STATE.
+    for v in [[0, 1, 0], [0, 2, 0], [0, 3, 9], [1, 0, 0]] {
+        let mut g = GameClock::default();
+        assert!(g.data("p", Some(v), &state, 0), "{v:?}");
+        let c = g.clock(1000).expect("a clock");
+        assert_eq!((c.seconds, c.up, c.running), (359.0, false, true), "{v:?}");
+    }
+
+    // HUD_TIMER: 0.4.0 and later with major 0 only.
+    for (v, reads) in [
+        ([0, 3, 0], false),
+        ([0, 3, 99], false),
+        ([0, 4, 0], true),
+        ([0, 4, 2], true),
+        ([0, 12, 0], true),
+        ([1, 4, 0], false),
+        ([1, 0, 0], false),
+    ] {
+        assert_eq!(reads_timers(Some(v)), reads, "{v:?}");
+        let mut g = GameClock::default();
+        assert_eq!(g.data("p", Some(v), &set, 0), reads, "{v:?}");
+        assert_eq!(g.timers(0).len(), usize::from(reads), "{v:?}");
+    }
+    assert!(!reads_timers(None));
+
+    // A clear is read on the same terms.
+    let mut g = GameClock::default();
+    g.data("p", Some([0, 4, 0]), &set, 0);
+    assert!(!g.data("p", Some([0, 3, 0]), &hex(TIMER_CLEAR), 0));
+    assert_eq!(g.timers(0).len(), 1, "a 0.3 pack's clear is not read");
+    assert!(g.data("p", Some([0, 4, 0]), &hex(TIMER_CLEAR), 0));
+    assert!(g.timers(0).is_empty());
+
+    // Not decoded, or another type: nothing changes.
+    let mut g = GameClock::default();
+    assert!(!g.data("p", Some([0, 4, 0]), &state[..5], 0), "truncated");
+    assert!(
+        !g.data("p", Some([0, 4, 0]), &[0x02, 0x00], 0),
+        "another type"
+    );
+    assert!(!g.data("p", Some([0, 4, 0]), &[], 0), "empty");
+    assert_eq!(g, GameClock::default());
 }
 
 #[test]

@@ -19,6 +19,11 @@ pub const MAX_TIMERS: usize = 16;
 /// Host time after the latest `HUD_STATE` at which its clock is gone: three
 /// missed refreshes (game-hud, client behaviour).
 pub const CLOCK_STALE_MS: u64 = 15_000;
+/// The game-hud page's major version: a pack's `game_hud` with another major
+/// reads none of this page's messages.
+pub const PAGE_MAJOR: u32 = 0;
+/// The first minor version with `HUD_TIMER` (game-hud 0.4.0).
+pub const TIMER_MINOR: u32 = 4;
 
 /// The message types on the game-hud page that [`decode`] leaves to the pack.
 const OTHER_TYPES: [u8; 13] = [
@@ -304,7 +309,41 @@ pub struct GameClock {
     timers: BTreeMap<String, HeldTimer>,
 }
 
+/// Whether the client reads `HUD_TIMER` for a pack whose manifest's
+/// `game_hud` is `game_hud`: 0.4.0 or later with the page's major number
+/// (game-hud, "Compatibility").
+pub fn reads_timers(game_hud: Option<[u32; 3]>) -> bool {
+    game_hud.is_some_and(|[major, minor, _]| major == PAGE_MAJOR && minor >= TIMER_MINOR)
+}
+
 impl GameClock {
+    /// `DATA` arrived at host time `now` for the running pack `pack`, whose
+    /// manifest's `game_hud` is `game_hud` (lua-client-api 0.24.0, "The game
+    /// clock"). The client reads a `HUD_STATE` from it when the pack has a
+    /// valid `game_hud` field, and a `HUD_TIMER` when that is 0.4.0 or later
+    /// with the page's major number ([`reads_timers`]). A payload that is not
+    /// decoded, or another message type, changes nothing. Returns whether
+    /// what is held changed.
+    pub fn data(
+        &mut self,
+        pack: &str,
+        game_hud: Option<[u32; 3]>,
+        payload: &[u8],
+        now: u64,
+    ) -> bool {
+        if game_hud.is_none() {
+            return false;
+        }
+        let before = self.clone();
+        match decode(payload) {
+            Ok(Message::State(s)) => self.state(pack, s.timer, now),
+            Ok(Message::TimerSet(t)) if reads_timers(game_hud) => self.timer_set(pack, &t, now),
+            Ok(Message::TimerClear { id }) if reads_timers(game_hud) => self.timer_clear(&id),
+            _ => {}
+        }
+        *self != before
+    }
+
     /// A `HUD_STATE` for `pack` arrived at host time `now`: its clock, or
     /// none, replaces the one held, whichever pack it came for.
     pub fn state(&mut self, pack: &str, timer: Option<ClockMsg>, now: u64) {
