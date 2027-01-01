@@ -332,6 +332,7 @@ impl Default for SessionConfig {
                 level_file_swap: true,
                 staff_levels: true,
                 hud_layout: true,
+                pack_cues: true,
                 compress: vec![ext::compression::ZSTD],
                 ..ext::Capabilities::default()
             }),
@@ -836,6 +837,14 @@ pub enum SessionEvent {
     ExtData {
         pack_idx: u16,
         payload: Vec<u8>,
+    },
+    /// A `CUE` for the granted pack at `pack_idx` (pack-cues): play, loop or
+    /// stop one of its own sounds or its music track. Only reported when
+    /// `pack_cues` was granted, and never for `pack_idx` the zone did not
+    /// assign.
+    Cue {
+        pack_idx: u16,
+        cue: ext::cues::Cue,
     },
     /// A tile overlay (`TILE_LAYER`), opaque in this version of the spec.
     /// Only reported when `tile_layer` was granted.
@@ -2579,6 +2588,15 @@ impl Session {
                 SessionEvent::ExtData {
                     pack_idx: frame.pack_idx,
                     payload,
+                }
+            }
+            ext::Message::Cue(cue)
+                if granted.grant.caps.pack_cues
+                    && granted.packs.iter().any(|p| p.pack_idx == frame.pack_idx) =>
+            {
+                SessionEvent::Cue {
+                    pack_idx: frame.pack_idx,
+                    cue,
                 }
             }
             ext::Message::CmdList(body) if granted.grant.caps.commands => {
@@ -6473,6 +6491,51 @@ mod tests {
         assert!(wanted(&sent(&mut s)).is_empty());
     }
 
+    /// A `CUE` as the server sends it: a datagram on the pack's `pack_idx`.
+    fn cue_frame(pack_idx: u16, name: &str) -> Vec<u8> {
+        ext::Frame {
+            pack_idx,
+            long: false,
+            message: ext::Message::Cue(ext::cues::Cue {
+                version: 0,
+                op: ext::cues::CueOp::Loop,
+                kind: ext::cues::CueKind::Music,
+                name: name.into(),
+            }),
+        }
+        .encode(ext::Via::DATAGRAM)
+        .unwrap()
+    }
+
+    /// A granted `CUE` on an assigned pack's index is reported; without the
+    /// grant, or on an index the zone did not assign, it is dropped.
+    #[test]
+    fn a_cue_is_reported_only_when_granted_and_on_an_assigned_pack() {
+        let mut s = granted(ext::Capabilities {
+            pack_cues: true,
+            ..ext::Capabilities::default()
+        });
+        drained(&mut s);
+        s.handle_packet(0, &cue_frame(0, "vesper-1"));
+        let events = drained(&mut s);
+        let [SessionEvent::Cue { pack_idx: 0, cue }] = &events[..] else {
+            panic!("expected a cue, got {events:?}");
+        };
+        assert_eq!(cue.name, "vesper-1");
+        assert_eq!(cue.op, ext::cues::CueOp::Loop);
+        // pack_idx 3 was never assigned in this session
+        s.handle_packet(0, &cue_frame(3, "vesper-1"));
+        assert!(drained(&mut s).is_empty());
+
+        let mut s = granted(ext::Capabilities {
+            positions_ext: true,
+            ..ext::Capabilities::default()
+        });
+        drained(&mut s);
+        s.handle_packet(0, &cue_frame(0, "vesper-1"));
+        assert!(drained(&mut s).is_empty(), "pack_cues not granted");
+    }
+
     fn pack_list_add_frames(packs: &[ext::AckPack]) -> Vec<Vec<u8>> {
         ext::split_pack_list_add(packs, 480)
             .unwrap()
@@ -7296,10 +7359,11 @@ mod tests {
                 level_file_swap: true,
                 staff_levels: true,
                 hud_layout: true,
+                pack_cues: true,
                 compress: vec![ext::compression::ZSTD],
                 ..Default::default()
             },
-            "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands, pack_list, pack_settings, animated_banners, pack_signatures, level_file_swap, staff_levels and hud_layout, which the session implements"
+            "the default offers positions_ext, position_rate, max_datagram, ship_visual, commands, pack_list, pack_settings, animated_banners, pack_signatures, level_file_swap, staff_levels, hud_layout and pack_cues, which the session implements"
         );
         assert!(offer.packs.is_empty());
         s.offer_extensions();

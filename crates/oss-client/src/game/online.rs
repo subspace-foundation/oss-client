@@ -186,8 +186,10 @@ impl fmt::Debug for ServerOptions {
 /// [`Online::game_started`] these are held, in arrival order, and handed over
 /// first once the game is pumping. The server's map object toggles and
 /// changes are held the same way, so the first arena's objects get the
-/// server's state. (A live swap of a level file needs no holding: the game
-/// screen starts by wearing the session's level files as they stand.)
+/// server's state, and so are its pack cues, after the packs they play from
+/// (a music loop for an encounter already under way as the player enters).
+/// (A live swap of a level file needs no holding: the game screen starts by
+/// wearing the session's level files as they stand.)
 #[derive(Debug, Default)]
 struct HeldForGame {
     started: bool,
@@ -207,6 +209,7 @@ impl HeldForGame {
                 | SessionEvent::PackConfigured { .. }
                 | SessionEvent::Commands
                 | SessionEvent::ExtData { .. }
+                | SessionEvent::Cue { .. }
                 | SessionEvent::TileLayer(_)
                 | SessionEvent::ShipVisual(_)
                 | SessionEvent::ObjectsToggled(_)
@@ -1475,6 +1478,41 @@ mod tests {
         assert_eq!(payloads, [1, 2], "in arrival order");
         assert!(held.release().is_empty(), "handed over once");
         assert!(held.offer(data(3)).is_some(), "passed straight on in game");
+    }
+
+    /// A pack cue sent during login (an encounter's music as the player
+    /// enters) waits for the game screen behind the pack it plays from, as the
+    /// pack's data does, instead of being dropped by the connecting screen.
+    #[test]
+    fn a_cue_during_login_waits_for_the_game_screen() {
+        use oss_proto::ext::cues::{Cue, CueKind, CueOp};
+        let cue = SessionEvent::Cue {
+            pack_idx: 2,
+            cue: Cue {
+                version: 0,
+                op: CueOp::Loop,
+                kind: CueKind::Music,
+                name: "vesper-1".into(),
+            },
+        };
+        let mut held = HeldForGame::default();
+        let data = SessionEvent::ExtData {
+            pack_idx: 2,
+            payload: vec![1],
+        };
+        assert!(held.offer(data).is_none());
+        assert!(held.offer(cue.clone()).is_none(), "held while connecting");
+        held.started = true;
+        let out = held.release();
+        assert!(
+            matches!(
+                &out[..],
+                [SessionEvent::ExtData { pack_idx: 2, .. }, SessionEvent::Cue { pack_idx: 2, cue }]
+                    if cue.name == "vesper-1"
+            ),
+            "{out:?}"
+        );
+        assert!(held.offer(cue).is_some(), "passed straight on in game");
     }
 
     /// What the zone sends a pack on entering the first arena reaches the game

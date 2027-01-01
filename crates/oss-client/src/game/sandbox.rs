@@ -174,6 +174,9 @@ pub struct Sandbox {
     /// can tell a script that never ran from one started and stopped again.
     #[cfg(test)]
     test_starts: Vec<String>,
+    /// Tests only: every pack whose audio a request stopped, in order.
+    #[cfg(test)]
+    test_audio_stops: Vec<String>,
     /// Every ship's drawn roll (spec page `ship-visual`): drawing only.
     rolls: super::roll::Rolls,
     /// Other players' ships a "dead" position report hid while they were
@@ -733,6 +736,8 @@ impl Sandbox {
             test_visuals: std::collections::HashMap::new(),
             #[cfg(test)]
             test_starts: Vec::new(),
+            #[cfg(test)]
+            test_audio_stops: Vec::new(),
             rolls: super::roll::Rolls::default(),
             hidden_alive: std::collections::HashMap::new(),
             pack_host: Packs::default(),
@@ -3130,6 +3135,11 @@ impl Sandbox {
                 }
                 SessionEvent::ExtData { pack_idx, payload } => {
                     let out = self.pack_host.ext(pack_idx, &payload);
+                    self.pack_requests(out);
+                }
+                SessionEvent::Cue { pack_idx, cue } => {
+                    let allowed = crate::audio::pack_music_allowed();
+                    let out = self.pack_host.cue(pack_idx, &cue, allowed);
                     self.pack_requests(out);
                 }
                 SessionEvent::TileLayer(bytes) => {
