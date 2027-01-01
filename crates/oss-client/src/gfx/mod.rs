@@ -429,6 +429,16 @@ fn first_size(inner: (u32, u32), canvas: Option<(f64, f64)>, max: u32) -> (u32, 
     }
 }
 
+/// [`Renderer::drawn_size`] at start: the surface's `size` (the window's, or
+/// [`first_size`]'s), or `forced` (`OSS_GFX_SIZE`); 0 x 0 when it has none.
+fn drawn_at_start(size: (u32, u32), forced: Option<(u32, u32)>) -> (u32, u32) {
+    match forced {
+        Some(f) => f,
+        None if size.0 > 0 && size.1 > 0 => size,
+        None => (0, 0),
+    }
+}
+
 /// [`Renderer::set_area_budget`] for a surface `size` pixels: puts in `area` a
 /// budget of `px` for that surface, and returns what was left of the one it
 /// replaces and whether that one dropped a quad.
@@ -468,6 +478,10 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
+    /// The surface's size once it has a real one, else 0 x 0: the surface
+    /// itself is never 0 across, so it is 1 x 1 until then (see
+    /// [`Renderer::drawn_size`]).
+    drawn: (u32, u32),
     sprite_pipeline: wgpu::RenderPipeline,
     /// The sprite pipeline with an additive blend, for API 2 packs' glows.
     add_pipeline: wgpu::RenderPipeline,
@@ -871,7 +885,9 @@ impl Renderer {
             sprite_fs(),
         );
 
+        let drawn = drawn_at_start((size.width, size.height), forced_px);
         Ok(Self {
+            drawn,
             surface,
             device,
             queue,
@@ -919,6 +935,13 @@ impl Renderer {
         (self.config.width, self.config.height)
     }
 
+    /// The size the surface is drawn at, in physical pixels, or 0 x 0 while
+    /// it has none yet: a browser with no window or canvas size, whose
+    /// surface [`Renderer::size`] gives as 1 x 1 until the first resize.
+    pub fn drawn_size(&self) -> (u32, u32) {
+        self.drawn
+    }
+
     /// Turns vsync on or off now, by reconfiguring the surface with the
     /// present mode [`pick_present_mode`] chooses. Swapchain settings may be
     /// changed at any time between frames, so no restart is needed. Returns the
@@ -940,6 +963,7 @@ impl Renderer {
         }
         self.config.width = width;
         self.config.height = height;
+        self.drawn = (width, height);
         self.surface.configure(&self.device, &self.config);
     }
 
@@ -1585,6 +1609,17 @@ mod tests {
         );
         assert_eq!(first_size((0, 0), Some((f64::NAN, 1016.0)), 8192), (0, 0));
         assert_eq!(first_size((0, 600), Some((800.0, 600.0)), 8192), (800, 600));
+    }
+
+    /// oss-client#646: the surface has a drawn size only once it has a real
+    /// one; with no window or canvas size yet it is 0 x 0, though the surface
+    /// itself is configured at 1 x 1.
+    #[test]
+    fn the_drawn_size_is_0x0_until_the_surface_has_a_real_size() {
+        assert_eq!(drawn_at_start((0, 0), None), (0, 0));
+        assert_eq!(drawn_at_start((0, 768), None), (0, 0));
+        assert_eq!(drawn_at_start((1810, 1016), None), (1810, 1016));
+        assert_eq!(drawn_at_start((0, 0), Some((640, 480))), (640, 480));
     }
 
     /// oss-client#646: a canvas with a side over the GPU's largest texture
