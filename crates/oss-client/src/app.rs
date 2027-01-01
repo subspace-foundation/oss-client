@@ -2523,6 +2523,17 @@ mod tests {
         ] {
             assert!(focus.contains(part), "focus_canvas: {part}");
         }
+        // and the pages that focus the canvas themselves do so too
+        for (name, page) in [
+            ("play.mjs", include_str!("../../../web/play.mjs")),
+            ("preview.mjs", include_str!("../../../web/preview.mjs")),
+        ] {
+            assert!(
+                !page.contains(".focus()"),
+                "{name} focuses without preventScroll"
+            );
+            assert!(page.contains(".focus({ preventScroll: true })"), "{name}");
+        }
     }
 
     /// Both ways into a zone (one named at start, and the login screen's

@@ -332,10 +332,11 @@ form.addEventListener("submit", async (event) => {
     try { localStorage.setItem(NAME_KEY, name); } catch {}
     entry.hidden = true;
     document.body.classList.add("playing");
-    // The game adds its canvas to the page; give it the keyboard.
+    // The game adds its canvas to the page; give it the keyboard, without
+    // scrolling the page to it (oss-client#665).
     new MutationObserver((_, observer) => {
       const canvas = document.querySelector("body > canvas");
-      if (canvas) { canvas.tabIndex = 0; canvas.focus(); observer.disconnect(); }
+      if (canvas) { canvas.tabIndex = 0; canvas.focus({ preventScroll: true }); observer.disconnect(); }
     }).observe(document.body, { childList: true });
     const password = $("password").value;
     $("password").value = "";
