@@ -885,8 +885,12 @@ left out, and the player is told which pack, which sheet and why. The pack and i
 entries still work.
 
 For each sheet the client draws the first of these that replaces it: the player's HUD
-style, then a running pack the zone offered, the first in the zone's order, then the zone's
-level files, then the stock image. A HUD style replaces HUD sheets only (`hlthbar`,
+style, then one of the player's own personal packs that runs here, the first by the byte
+order of its file or folder name, then a running pack the zone offered, the first in the
+zone's order, then the zone's level files, then the stock image. A personal pack's
+replacements are drawn only while it runs: offline, or in a zone whose grant covers it (`all`;
+`hud_style` runs HUD styles only). In a zone that grants none they change nothing, and the zone's packs, level files and stock
+images are drawn as if the pack weren't there. A HUD style replaces HUD sheets only (`hlthbar`,
 `engyfont`, `icons`, `icondoor`, `led`, `radarh` and `radarv`). Its entry for any other
 sheet is left out, and the player is told. A ship comes from the first of these that replaces its own sheet or `ships`, and is
 drawn level, with no roll frames, since the stock roll images match only the stock art.
@@ -940,8 +944,10 @@ overrides are kept per zone, as a zone pack's are.
 
 The folder is read again each time the Packs menu opens, so you can try a change to a
 personal pack without restarting: save it in the folder and open the menu. A personal
-pack's art isn't loaded yet; only its script runs. Stock sheets from personal packs are
-oss-client#577, and ship visuals, banners and lighting oss-client#638. A personal HUD style
+pack's [stock sheets](#stock-sheets) are drawn while it runs, ahead of the zone's packs,
+on the player's screen only: no zone or other player sees them, and the pack is never
+listed in `CAPS`. Its ship visuals, banners and lighting aren't loaded yet
+(oss-client#638). A personal HUD style
 is listed but not started until the HUD menu offers it (oss-client#624).
 
 ## Limits
