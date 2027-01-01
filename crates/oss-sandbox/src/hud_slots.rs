@@ -69,8 +69,6 @@ impl Slot {
         Slot::ALL.into_iter().find(|s| s.name() == name)
     }
 
-    /// The point of its rect that stays put when it is resized or turned
-    /// without a place.
     /// Whether the slot is resized by its whole-number `scale` (1 to 4): the
     /// slots with no size field of their own. The energy bar, the radar and
     /// the chat have theirs, and ignore `scale`.
@@ -78,6 +76,8 @@ impl Slot {
         !matches!(self, Slot::EnergyBar | Slot::Radar | Slot::Chat)
     }
 
+    /// The point of its rect that stays put when it is resized or turned
+    /// without a place.
     pub fn home(self) -> Anchor {
         use Anchor::*;
         [TC, TR, TR, TR, ML, MR, BR, TL, BL, MC][self as usize]

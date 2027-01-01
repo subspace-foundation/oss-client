@@ -510,6 +510,15 @@ pub(super) fn reach(slot: Slot, rect: Rect, classic: &Classic, row: bool) -> Rec
     }
 }
 
+/// All a part at `rect`, drawn at the whole scale `by`, draws: its
+/// [`reach`] at scale 1 from the slot's top left, grown about that corner
+/// as the part is drawn ([`Layout::scaled`]).
+pub(super) fn scaled_reach(slot: Slot, rect: Rect, by: i32, classic: &Classic, row: bool) -> Rect {
+    let by = by.max(1);
+    let one = Rect::new(rect.x, rect.y, rect.w / by, rect.h / by);
+    grown(reach(slot, one, classic, row), (rect.x, rect.y), by)
+}
+
 /// Whether two boxes are less than [`BOX_GAP`] apart.
 fn crowd(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w + BOX_GAP
@@ -521,9 +530,10 @@ fn crowd(a: Rect, b: Rect) -> bool {
 /// The classic rects moved where Boxed HUD puts the parts the client
 /// places: each part's box ([`box_of`], [`BOX_PAD`] round all it draws,
 /// [`reach`]; the player list's own panel) on screen and at least
-/// [`BOX_GAP`] from every other part's box, and from every part the player
-/// pinned or a pack placed, and every panel the player pinned, where
-/// `state` puts them. Those keep their places, and a part placed elsewhere
+/// [`BOX_GAP`] from every other part's box, and from all that every part
+/// the player pinned or a pack placed draws ([`scaled_reach`], at its
+/// scale, the item column's counts included), and every panel the player
+/// pinned, where `state` puts them. Those keep their places, and a part placed elsewhere
 /// reserves nothing where the client would have put it. Pack panels the
 /// client places are placed after, clear of the boxes
 /// (`State::margin`). A part with an empty rect (a closed list, the radar
@@ -563,11 +573,11 @@ pub fn boxed(classic: &Classic, state: &State) -> Classic {
             })
     };
     let now = resolve(classic, state);
-    let mut taken: Vec<Rect> = now
-        .slots
-        .iter()
-        .filter(|p| p.shown && p.by != By::Classic)
-        .map(|p| p.rect)
+    let mut taken: Vec<Rect> = Slot::ALL
+        .into_iter()
+        .map(|slot| (slot, &now.slots[slot as usize]))
+        .filter(|(_, p)| p.shown && p.by != By::Classic)
+        .map(|(slot, p)| scaled_reach(slot, p.rect, p.scale, classic, p.row))
         .chain(
             now.panels
                 .iter()
@@ -661,12 +671,15 @@ pub(super) fn boxes(s: &Sandbox) -> Vec<(Slot, Rect)> {
         // as the part is drawn (`Layout::scaled`), so the box is round all
         // of it at any scale.
         let by = layout.scale(slot);
-        let one = Rect::new(rect.x, rect.y, rect.w / by, rect.h / by);
         let all = match slot {
-            Slot::Status => status_reach(one, s.spectating, widest_status_line(s)),
-            _ => reach(slot, one, &layout.placed, layout.row(slot)),
+            Slot::Status => {
+                let one = Rect::new(rect.x, rect.y, rect.w / by, rect.h / by);
+                let line = status_reach(one, s.spectating, widest_status_line(s));
+                grown(line, (rect.x, rect.y), by)
+            }
+            _ => scaled_reach(slot, rect, by, &layout.placed, layout.row(slot)),
         };
-        out.push((slot, box_of(grown(all, (rect.x, rect.y), by), BOX_PAD)));
+        out.push((slot, box_of(all, BOX_PAD)));
     }
     out
 }
@@ -1108,14 +1121,16 @@ fn bar_pinned(s: &Sandbox) -> bool {
 }
 
 /// The player list's box where it was last drawn, `(x, y, w, h)`: moved with
-/// its slot, and `None` while it is closed or hidden.
+/// its slot, at its slot's whole scale (drawn grown about its top left,
+/// [`Layout::scaled`]), and `None` while it is closed or hidden.
 pub(super) fn statbox_drawn(s: &Sandbox) -> Option<(f32, f32, f32, f32)> {
     let (x, y, w, h) = s.statbox_rect?;
     if !s.hud_layout.drawn(Slot::StatBox) {
         return None;
     }
     let (dx, dy) = s.hud_layout.offset(Slot::StatBox);
-    Some((x + dx, y + dy, w, h))
+    let by = s.hud_layout.scale(Slot::StatBox) as f32;
+    Some((x + dx, y + dy, w * by, h * by))
 }
 
 /// What of a gauge in the slot `bar` there is room to draw while the player
@@ -3323,6 +3338,51 @@ mod tests {
         }
     }
 
+    /// The player list at scale 2 is drawn twice its size, and what makes
+    /// room for it goes by that: the frame-rate line (and the net graph and
+    /// spectating line under it) drops under its doubled height, and a
+    /// gauge pinned beside it gives way to its doubled width.
+    #[test]
+    fn what_gives_way_to_the_list_goes_by_its_scaled_size() {
+        let art = crate::game::art::Art::default();
+        let mut s = crate::game::sandbox::Sandbox::for_test();
+        let c = Canvas::new(&art, TextureId::for_test(0), (1280, 720), 1, (0.0, 0.0));
+        s.statbox_rect = Some((0.0, 0.0, 200.0, 60.0));
+        s.statbox_corner = (200.0, 60.0);
+        s.hud.pins.insert(
+            "energy_bar".into(),
+            crate::config::parse_pin("at=tl,260,0").unwrap(),
+        );
+        let lay_out = |s: &mut crate::game::sandbox::Sandbox| {
+            for _ in 0..2 {
+                let (classic, _) = s.classic_hud(&c);
+                s.hud_layout = Layout::new(classic, &s.hud_state());
+            }
+        };
+        let mut seen = Vec::new();
+        for (pin, bottom) in [("at=tl,0,10", 70.0), ("at=tl,0,10 scale=2", 130.0)] {
+            s.hud
+                .pins
+                .insert("stat_box".into(), crate::config::parse_pin(pin).unwrap());
+            lay_out(&mut s);
+            assert_eq!(fps_list_bottom(&s, 1280.0), bottom, "{pin}");
+            let list = statbox_drawn(&s).expect("drawn");
+            let m = s.hud_layout.moved(Slot::EnergyBar).expect("pinned");
+            let centre = (m.x + m.w / 2) as f32;
+            let room = centre - (list.0 + list.2) - STATBOX_GAP;
+            let fit = pinned_gauge(m, Some(list));
+            let half = (m.w / 2) as f32;
+            let want = if room >= half { Some(half) } else { Some(room) };
+            assert_eq!(fit.bar_half, want.filter(|&h| h >= BAR_HALF_MIN), "{pin}");
+            seen.push((list.2, fit.bar_half));
+        }
+        assert_eq!((seen[0].0, seen[1].0), (200.0, 400.0), "twice as wide");
+        assert!(
+            seen[1].1.unwrap_or(0.0) < seen[0].1.expect("room at 1"),
+            "the gauge gives way further at 2: {seen:?}"
+        );
+    }
+
     #[test]
     fn lvz_energy_matches_the_ui_ref_vectors() {
         let art = crate::game::art::Art::default();
@@ -3740,6 +3800,39 @@ mod tests {
             items(&unpinned),
             "the items moved for the radar"
         );
+    }
+
+    /// A scaled part the player pinned reserves all it draws at its scale:
+    /// the item column at 2, its counts reaching twice as far past its right
+    /// edge, pinned at each anchor in turn, has every box Boxed HUD places
+    /// kept clear of it, counts included, as at scale 1.
+    #[test]
+    fn boxed_parts_keep_clear_of_a_scaled_pinned_part_and_its_counts() {
+        for anchor in ["tl", "tc", "tr", "ml", "mc", "mr", "bl", "bc", "br"] {
+            for scale in [1, 2] {
+                let mut state = State::default();
+                let pin = format!("at={anchor},40,0 scale={scale}");
+                state
+                    .pins
+                    .insert("items".into(), crate::config::parse_pin(&pin).unwrap());
+                let (_, boxed) = boxed_at((1280, 720), Some((0.0, 0.0, 300.0, 120.0)), &state);
+                let p = resolve(&boxed, &state).slots[Slot::Items as usize].clone();
+                assert_eq!(p.scale, scale);
+                let items = scaled_reach(Slot::Items, p.rect, p.scale, &boxed, false);
+                assert!(items.w > p.rect.w, "the counts reach past the column");
+                for (slot, _) in BOXED {
+                    let r = boxed.rects[slot as usize];
+                    if slot == Slot::Items || r.w == 0 || r.h == 0 {
+                        continue;
+                    }
+                    let b = box_of(reach(slot, r, &boxed, false), box_pad(slot));
+                    assert!(
+                        !crowd(b, items),
+                        "{pin}: {slot:?} {b:?} on the items {items:?}"
+                    );
+                }
+            }
+        }
     }
 
     /// The same for a part a pack placed: a pack that takes the radar,

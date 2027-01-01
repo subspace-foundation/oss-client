@@ -189,18 +189,26 @@ pub fn place_at(r: Rect, (sw, sh): (i32, i32)) -> Place {
     }
 }
 
-/// The whole scale, 1 to 4, nearest to `r` as a multiple of `base`: of its
-/// width or height, whichever is further out, so a drag along either edge
-/// steps it. Half a step or more goes to the next.
-fn nearest_scale(r: Rect, base: (i32, i32)) -> i32 {
-    let step = |got: i32, one: i32| (2 * got + one) / (2 * one.max(1));
-    step(r.w, base.0).max(step(r.h, base.1)).clamp(1, 4)
+/// The whole scale, 1 to 4, nearest to `r` as a multiple of `base`, by the
+/// edge that moved further from `from` (in steps of `base`): a drag along
+/// either edge steps it, up or down. Half a step or more goes to the next.
+fn nearest_scale(r: Rect, from: Rect, base: (i32, i32)) -> i32 {
+    let (bw, bh) = (base.0.max(1), base.1.max(1));
+    let step = |got: i32, one: i32| (2 * got + one) / (2 * one);
+    // |dw| / bw against |dh| / bh, without dividing
+    let by_width = (r.w - from.w).abs() * bh >= (r.h - from.h).abs() * bw;
+    let got = if by_width {
+        step(r.w, bw)
+    } else {
+        step(r.h, bh)
+    };
+    got.clamp(1, 4)
 }
 
-/// Writes `r`'s size into `pin` in the fields `kind` has. A part that
-/// scales takes the whole scale nearest `r` against its classic size,
-/// turned as the pin turns it.
-fn size_pin(pin: &mut Pin, kind: Kind, r: Rect, scene: &Scene) {
+/// Writes `r`'s size, resized from `from`, into `pin` in the fields `kind`
+/// has. A part that scales takes the whole scale nearest `r` against its
+/// classic size, turned as the pin turns it ([`nearest_scale`]).
+fn size_pin(pin: &mut Pin, kind: Kind, r: Rect, from: Rect, scene: &Scene) {
     let chat_line = scene.chat_line;
     let row = pin.row;
     let z = &mut pin.size;
@@ -219,7 +227,7 @@ fn size_pin(pin: &mut Pin, kind: Kind, r: Rect, scene: &Scene) {
             let c = scene.classic.rects[slot as usize];
             let turned = row && matches!(slot, Slot::Items | Slot::Weapons);
             let base = if turned { (c.h, c.w) } else { (c.w, c.h) };
-            z.scale = Some(nearest_scale(r, base));
+            z.scale = Some(nearest_scale(r, from, base));
         }
     }
 }
@@ -417,7 +425,7 @@ impl Editor {
     /// where it was, so only its far edges move.
     fn resize(&mut self, kind: Kind, key: &str, start: Rect, want: Rect, scene: &Scene) {
         let mut pin = self.pins.get(key).copied().unwrap_or_default();
-        size_pin(&mut pin, kind, want, scene);
+        size_pin(&mut pin, kind, want, start, scene);
         let (w, h) = self
             .laid_out_size(key, &pin, scene)
             .unwrap_or((want.w, want.h));
@@ -766,6 +774,27 @@ mod tests {
         assert_eq!(top_left(&e), at, "only the far edges move");
         // down along the other edge: 3
         drag(&mut e, (0.0, h as f32));
+        assert_eq!(e.pins()["stat_box"].size.scale, Some(3));
+        // back along one edge only: either edge steps it down as well
+        drag(&mut e, (-(w as f32) * 1.6, 0.0));
+        assert_eq!(
+            e.pins()["stat_box"].size.scale,
+            Some(1),
+            "3w - 1.6w is nearest w"
+        );
+        drag(&mut e, (0.0, h as f32 * 1.2));
+        assert_eq!(
+            e.pins()["stat_box"].size.scale,
+            Some(2),
+            "h + 1.2h is nearest 2h"
+        );
+        drag(&mut e, (0.0, -(h as f32) * 0.6));
+        assert_eq!(
+            e.pins()["stat_box"].size.scale,
+            Some(1),
+            "up the bottom edge alone"
+        );
+        drag(&mut e, (w as f32 * 2.0, 0.0));
         assert_eq!(e.pins()["stat_box"].size.scale, Some(3));
         // far past the smallest: 1, never less
         drag(&mut e, (-(4 * w) as f32, -(4 * h) as f32));
