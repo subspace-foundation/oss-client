@@ -1,7 +1,7 @@
 -- What the player card pack draws: one small window of a fixed width, at
 -- the right edge of the screen until the player drags it somewhere else.
 -- The pack always asks for the same place, so the client keeps the one the
--- player dropped it at, for every selection and in every zone, and the card
+-- player dropped it at, in each zone, across selections and restarts, and the card
 -- doesn't jump about as its contents change. Lines wrap to the card's
 -- width; only its height follows them. Every size comes from
 -- `ui.text_width`, never from a font's glyph width. Names, titles and game
@@ -36,13 +36,17 @@ local function stat_parts(row)
 end
 
 -- `parts` joined with `sep` into lines no wider than `max`, breaking only
--- between parts (a part wider than `max` gets a line of its own).
+-- between parts (a part wider than `max` gets a line of its own). A line
+-- broken after a part keeps the separator's comma, so a line that more
+-- parts follow keeps room for it.
 local function wrap(ui, parts, sep, max)
   local out, cur = {}, nil
-  for _, p in ipairs(parts) do
+  local tail = sep:gsub(' $', '')
+  for i, p in ipairs(parts) do
     local try = cur and (cur .. sep .. p) or p
-    if cur and ui.text_width(try) > max then
-      out[#out + 1] = sep == ' ' and cur or (cur .. sep:gsub(' $', ''))
+    local room_for = i < #parts and tail or ''
+    if cur and ui.text_width(try .. room_for) > max then
+      out[#out + 1] = cur .. tail
       cur = p
     else
       cur = try

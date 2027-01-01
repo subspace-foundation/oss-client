@@ -683,7 +683,8 @@ fn the_encoder_refuses_the_none_values_as_numbers() {
 
 /// The player drags the card, and it stays where they dropped it: for
 /// another selection, while the selected ship moves, and after the pack is
-/// loaded again with the places the client keeps for it. The pack keeps no
+/// loaded again in the same zone with the places the client keeps for the
+/// pack there (the client keeps them per zone and pack). The pack keeps no
 /// place of its own.
 #[test]
 fn a_dropped_card_stays_put() {
@@ -725,7 +726,7 @@ fn a_dropped_card_stays_put() {
         .take_window_places()
         .expect("the drop is kept");
 
-    // Loaded again, in this zone or another, with the places the client
+    // Loaded again in the same zone, with the places the client
     // keeps for the pack.
     let mut again = Run::new();
     again.script.api().update(|s| s.windows = places.clone());
@@ -803,6 +804,24 @@ fn every_line_fits_inside_the_card() {
         &[("a game type 16ch", 65534, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFE)],
     ));
     assert!(r.texts.len() > 1, "{:?}", r.texts);
+    fits(&r);
+
+    // Two titles that fill a line to the last column (14 + 2 + 22 = 38, the
+    // 304 units inside the card): the comma a break leaves would be the
+    // 39th, so the second title starts the next line instead.
+    r.ext(&card(
+        1,
+        7,
+        "Vega",
+        0,
+        &["Fourteen chars", "Twenty-two characters!", "Third"],
+        &[],
+    ));
+    assert!(
+        r.texts.iter().any(|t| t == "Fourteen chars,"),
+        "{:?}",
+        r.texts
+    );
     fits(&r);
 
     let mut small = Run::new();

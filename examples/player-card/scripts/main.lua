@@ -4,7 +4,8 @@
 -- game type their rating and record. The card has a PM button, which starts
 -- a private message in the chat line, and Add friend, which keeps the name
 -- on this machine. Friends on screen are ringed in green. The player can
--- drag the card anywhere; the client remembers where, in every zone.
+-- drag the card anywhere; the client remembers where for each zone, across
+-- selections and restarts.
 --
 -- The zone owns the card: the pack asks for the selected player's card
 -- once per selection (or when the player clicks Refresh) and shows the
