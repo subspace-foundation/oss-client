@@ -126,6 +126,9 @@ impl Sandbox {
     /// - `?hud unpin <part>` gives it back to packs and the client;
     /// - `?hud reset` clears every pin: the classic HUD; again within ten
     ///   seconds, it puts them back;
+    /// - `?hud clear` puts every `[hud]` setting back to its default, the
+    ///   pins, packs and Boxed HUD; again within ten seconds, it puts them
+    ///   back;
     /// - `?hud packs on|off` lets packs change the HUD, or not.
     ///
     /// A part is a slot's name (`energy_bar`, `radar`...) or a pack's panel,
@@ -159,7 +162,7 @@ impl Sandbox {
                 };
                 return format!(
                     "HUD: packs may change it: {packs}. Pinned: {pins}. \
-                     ?hud pin|hide|show|unpin <part>, ?hud reset, ?hud packs on|off"
+                     ?hud pin|hide|show|unpin <part>, ?hud reset, ?hud clear, ?hud packs on|off"
                 );
             }
             "pin" => checked().and_then(|part| {
@@ -186,6 +189,7 @@ impl Sandbox {
             }),
             // As the reset key: again soon after puts the pins back.
             "reset" if args.is_empty() => return self.hud_reset("?hud reset"),
+            "clear" if args.is_empty() => return self.hud_clear("?hud clear"),
             "packs" => match crate::config::Hud::packs_word(args.trim()) {
                 Some(on) => {
                     self.hud.packs_on = on;
@@ -196,7 +200,10 @@ impl Sandbox {
                 }
                 None => Err("?hud packs on or ?hud packs off".to_string()),
             },
-            _ => Err("?hud pin|hide|show|unpin <part>, ?hud reset, ?hud packs on|off".to_string()),
+            _ => Err(
+                "?hud pin|hide|show|unpin <part>, ?hud reset, ?hud clear, ?hud packs on|off"
+                    .to_string(),
+            ),
         };
         match reply {
             Ok(text) => {

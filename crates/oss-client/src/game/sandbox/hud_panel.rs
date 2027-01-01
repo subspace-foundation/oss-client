@@ -2,8 +2,9 @@
 //! the HUD menu, the layout editor in the game, and the reset.
 //!
 //! - **The HUD menu**, from the Esc menu (H) or `?hud`: who draws each part,
-//!   "Let packs change my HUD", the HUD style, Edit layout and Reset to
-//!   classic. A click on a part's row opens the editor on that part.
+//!   "Let packs change my HUD", the HUD style, Boxed HUD, Edit layout,
+//!   Reset to classic and Clear my changes. A click on a part's row opens
+//!   the editor on that part.
 //!   The style (S) steps through the zone's HUD styles and none
 //!   (lua-client-api "HUD styles"); the player's pins still win over it.
 //! - **The layout editor** ([`crate::game::hud::editor`]) edits a copy of the
@@ -12,6 +13,11 @@
 //! - **The reset** (the menu's R, `?hud reset`, or `hud_reset` once the
 //!   player binds a key to it; it has none by default, as Ctrl is the gun)
 //!   clears every pin, and the same again within 10 seconds puts them back.
+//! - **Clear my changes** (the menu's C, `?hud clear`) puts every `[hud]`
+//!   setting back to its default ([`crate::config::Hud::default`]): the
+//!   pins, "Let packs change my HUD" and Boxed HUD. The same again within
+//!   10 seconds puts the whole previous `[hud]` back. The HUD style is kept
+//!   with the Packs menu's choices, so it is not one of them.
 //!
 //! While the menu or the editor is up they are drawn over every pack, no
 //! pack gets a key, a click or the wheel, and the gamepad flies nothing;
@@ -29,8 +35,17 @@ use crate::game::start_spots::Rect;
 use crate::game::view::{Canvas, color};
 use crate::gfx::Renderer;
 
-/// How long the reset key's undo lasts, in seconds.
+/// How long the undo of a reset or a clear lasts, in seconds.
 pub const UNDO_SECS: f32 = 10.0;
+
+/// What the last reset or clear took away, for its undo.
+#[derive(Debug)]
+enum Undo {
+    /// Reset to classic: the pins it cleared.
+    Pins(BTreeMap<String, Pin>),
+    /// Clear my changes: the whole `[hud]` as it was.
+    Hud(crate::config::Hud),
+}
 
 /// The HUD menu and editor's state in the game.
 #[derive(Debug, Default)]
@@ -39,8 +54,9 @@ pub struct HudEdit {
     menu: Option<HudMenu>,
     /// The layout editor, while it is up.
     editor: Option<Editor>,
-    /// The pins a reset cleared, and until when the reset key puts them back.
-    undo: Option<(BTreeMap<String, Pin>, f32)>,
+    /// What the last reset or clear took away, and until when doing the
+    /// same again puts it back.
+    undo: Option<(Undo, f32)>,
     /// The reset key's name, for the message a reset leaves.
     pub reset_key: String,
     /// Shift is held: a drag in the editor doesn't snap.
@@ -74,6 +90,7 @@ enum Row {
     Boxed,
     Edit,
     Reset,
+    Clear,
     Close,
 }
 
@@ -88,8 +105,9 @@ struct HudMenu {
 }
 
 /// The menu's rows below the parts: a gap, Let packs change my HUD, HUD
-/// style, Boxed HUD, Edit layout, Reset to classic and the closing line.
-const MENU_TAIL: usize = 7;
+/// style, Boxed HUD, Edit layout, Reset to classic, Clear my changes and
+/// the closing line.
+const MENU_TAIL: usize = 8;
 
 /// Of `parts` part rows, which the menu shows in a screen `view_h` high:
 /// the first and how many, with `scroll` kept in range. When they don't all
@@ -209,6 +227,7 @@ impl Sandbox {
             KeyCode::KeyB => Row::Boxed,
             KeyCode::KeyE => Row::Edit,
             KeyCode::KeyR => Row::Reset,
+            KeyCode::KeyC => Row::Clear,
             KeyCode::Escape | KeyCode::KeyH => Row::Close,
             _ => return,
         };
@@ -243,6 +262,10 @@ impl Sandbox {
                 let text = self.hud_reset("R");
                 self.message(text, color::YELLOW);
             }
+            Row::Clear => {
+                let text = self.hud_clear("C");
+                self.message(text, color::YELLOW);
+            }
             Row::Close => self.hud_edit.menu = None,
         }
     }
@@ -253,9 +276,11 @@ impl Sandbox {
     /// undo, as they reset: the key, `?hud reset`, or R in the menu.
     /// Returns what to tell the player.
     pub(super) fn hud_reset(&mut self, again: &str) -> String {
-        if let Some((pins, until)) = self.hud_edit.undo.take()
-            && self.clock < until
-            && self.hud.pins.is_empty()
+        // Only a reset's own undo: a clear's is left for the clear.
+        if self.hud.pins.is_empty()
+            && let Some((Undo::Pins(_), until)) = &self.hud_edit.undo
+            && self.clock < *until
+            && let Some((Undo::Pins(pins), _)) = self.hud_edit.undo.take()
         {
             self.hud.pins = pins;
             self.hud_changed = true;
@@ -265,9 +290,36 @@ impl Sandbox {
             return "The HUD is already classic.".to_string();
         }
         let pins = std::mem::take(&mut self.hud.pins);
-        self.hud_edit.undo = Some((pins, self.clock + UNDO_SECS));
+        self.hud_edit.undo = Some((Undo::Pins(pins), self.clock + UNDO_SECS));
         self.hud_changed = true;
         format!("HUD reset to classic. {again} again to undo.")
+    }
+
+    /// `?hud clear` and the menu's Clear my changes: puts every `[hud]`
+    /// setting back to its default, the pins, "Let packs change my HUD" and
+    /// Boxed HUD, where Reset to classic clears the pins only. Within
+    /// [`UNDO_SECS`] it puts the whole previous `[hud]` back, unless a
+    /// setting has changed since. `again` is what the player presses to
+    /// undo. Returns what to tell the player.
+    pub(super) fn hud_clear(&mut self, again: &str) -> String {
+        let default = crate::config::Hud::default();
+        // Only a clear's own undo: a reset's is left for the reset.
+        if self.hud == default
+            && let Some((Undo::Hud(_), until)) = &self.hud_edit.undo
+            && self.clock < *until
+            && let Some((Undo::Hud(before), _)) = self.hud_edit.undo.take()
+        {
+            self.hud = before;
+            self.hud_changed = true;
+            return "HUD settings put back.".to_string();
+        }
+        if self.hud == default {
+            return "The HUD settings are already the defaults.".to_string();
+        }
+        let before = std::mem::replace(&mut self.hud, default);
+        self.hud_edit.undo = Some((Undo::Hud(before), self.clock + UNDO_SECS));
+        self.hud_changed = true;
+        format!("HUD settings back to the defaults. {again} again to undo.")
     }
 
     /// A left press while the HUD menu or editor is up: they have the
@@ -385,9 +437,14 @@ impl Sandbox {
         ));
         lines.push(("E = Edit layout".into(), color::WHITE, Some(Row::Edit)));
         lines.push((
-            "R = Reset to classic".into(),
+            "R = Reset to classic: layout only".into(),
             color::WHITE,
             Some(Row::Reset),
+        ));
+        lines.push((
+            "C = Clear my changes: layout, P and B".into(),
+            color::WHITE,
+            Some(Row::Clear),
         ));
         lines.push((
             "Click a part to move it. Esc closes".into(),
@@ -439,14 +496,14 @@ mod tests {
     #[test]
     fn the_hud_menu_scrolls_when_its_rows_overflow() {
         use super::menu_window;
-        // 480 high: room for 37 rows, 30 of them parts. Ten fit whole.
+        // 480 high: room for 37 rows, 29 of them parts. Ten fit whole.
         assert_eq!(menu_window(10, 0, 480.0), (0, 10, false));
-        // 120 high: 7 rows, all the menu's own: still one part, and the
-        // "which" line.
+        // 120 high: 7 rows, fewer than the menu's own 8: still one part,
+        // and the "which" line.
         assert_eq!(menu_window(26, 0, 120.0), (0, 1, true));
         assert_eq!(menu_window(26, 99, 120.0), (25, 1, true), "kept in range");
-        // 240 high: 17 rows, 10 for parts: nine, and the "which" line.
-        assert_eq!(menu_window(40, 3, 240.0), (3, 9, true));
+        // 240 high: 17 rows, 9 for parts: eight, and the "which" line.
+        assert_eq!(menu_window(40, 3, 240.0), (3, 8, true));
 
         let mut s = Sandbox::for_test();
         s.open_hud_menu();
@@ -700,6 +757,120 @@ mod tests {
         keys(&mut s, &[KeyCode::KeyH, KeyCode::Enter]);
         assert!(!s.hud_edit.open());
         assert!(s.hud.pins["radar"].hidden && s.hud_changed);
+    }
+
+    /// Clear my changes puts the whole `[hud]` back to its defaults, pins,
+    /// "Let packs change my HUD" and Boxed HUD, where the reset clears the
+    /// pins only; the same within ten seconds puts back every setting as it
+    /// was, pins included, and after that the undo is gone.
+    #[test]
+    fn clear_then_undo_puts_back_the_whole_hud() {
+        let mut s = Sandbox::for_test();
+        let c = "?hud clear";
+        assert_eq!(s.hud_clear(c), "The HUD settings are already the defaults.");
+        assert!(s.client_command("?hud pin radar side=96"));
+        assert!(s.client_command("?hud packs off"));
+        s.hud.boxed = true;
+        let before = s.hud.clone();
+        s.hud_changed = false;
+        assert_eq!(
+            s.hud_clear(c),
+            "HUD settings back to the defaults. ?hud clear again to undo."
+        );
+        assert_eq!(s.hud, crate::config::Hud::default());
+        assert!(std::mem::take(&mut s.hud_changed));
+        s.clock += 9.0;
+        assert_eq!(s.hud_clear(c), "HUD settings put back.");
+        assert_eq!(s.hud, before, "every setting, the pins included");
+        assert_eq!(s.hud.pins["radar"].size.side, Some(96));
+        assert!(s.hud_changed);
+        // Clear again, and wait out the undo.
+        s.hud_clear(c);
+        s.clock += super::UNDO_SECS + 0.1;
+        assert_eq!(s.hud_clear(c), "The HUD settings are already the defaults.");
+        assert_eq!(s.hud, crate::config::Hud::default(), "the undo has gone");
+    }
+
+    /// Only what was cleared comes back: a setting changed after a clear
+    /// ends its undo, and the reset never undoes a clear (nor the clear a
+    /// reset).
+    #[test]
+    fn a_clear_and_a_reset_undo_only_themselves() {
+        let mut s = Sandbox::for_test();
+        assert!(s.client_command("?hud pin radar side=96"));
+        s.hud.boxed = true;
+        s.hud_clear("C");
+        s.hud.boxed = true;
+        assert_eq!(
+            s.hud_clear("C"),
+            "HUD settings back to the defaults. C again to undo."
+        );
+        assert_eq!(s.hud_clear("C"), "HUD settings put back.");
+        assert!(
+            s.hud.boxed && s.hud.pins.is_empty(),
+            "the later change only"
+        );
+        // A clear, then the reset: no pins to reset, and the clear's undo
+        // is not the reset's to use, so the clear can still undo.
+        assert!(s.client_command("?hud pin chat lines=4"));
+        s.hud_clear("C");
+        assert_eq!(s.hud_reset("R"), "The HUD is already classic.");
+        assert_eq!(s.hud_clear("C"), "HUD settings put back.");
+        assert!(s.hud.boxed && s.hud.pins.contains_key("chat"));
+        s.hud = crate::config::Hud::default();
+        // A reset, then the clear: it clears what is left, and its own undo
+        // brings back only that.
+        assert!(s.client_command("?hud pin chat lines=4"));
+        assert!(s.client_command("?hud packs off"));
+        s.hud_reset("R");
+        assert_eq!(
+            s.hud_clear("C"),
+            "HUD settings back to the defaults. C again to undo."
+        );
+        assert_eq!(s.hud_clear("C"), "HUD settings put back.");
+        assert!(!s.hud.packs_on && s.hud.pins.is_empty());
+        // A reset, then a clear with nothing to clear: the reset's undo is
+        // not the clear's to use, so the reset can still undo.
+        s.hud = crate::config::Hud::default();
+        assert!(s.client_command("?hud pin radar side=96"));
+        s.hud_reset("R");
+        assert_eq!(
+            s.hud_clear("C"),
+            "The HUD settings are already the defaults."
+        );
+        assert_eq!(s.hud_reset("R"), "HUD changes put back.");
+        assert_eq!(s.hud.pins["radar"].size.side, Some(96));
+    }
+
+    /// `?hud clear` is Clear my changes, and `?hud clear` again undoes it.
+    #[test]
+    fn hud_clear_command() {
+        let mut s = Sandbox::for_test();
+        assert!(s.client_command("?hud pin radar side=96"));
+        assert!(s.client_command("?hud packs off"));
+        let before = s.hud.clone();
+        s.hud_changed = false;
+        assert!(s.client_command("?hud clear"));
+        assert_eq!(s.hud, crate::config::Hud::default());
+        assert!(std::mem::take(&mut s.hud_changed));
+        assert!(s.client_command("?hud clear"));
+        assert_eq!(s.hud, before, "again: undone");
+    }
+
+    /// C in the menu is Clear my changes, with its undo.
+    #[test]
+    fn c_in_the_menu_clears_my_changes() {
+        let mut s = Sandbox::for_test();
+        assert!(s.client_command("?hud pin radar side=96"));
+        s.hud.boxed = true;
+        s.hud_changed = false;
+        s.open_hud_menu();
+        keys(&mut s, &[KeyCode::KeyC]);
+        assert_eq!(s.hud, crate::config::Hud::default());
+        assert!(std::mem::take(&mut s.hud_changed));
+        keys(&mut s, &[KeyCode::KeyC]);
+        assert!(s.hud.boxed, "C again undoes");
+        assert_eq!(s.hud.pins["radar"].size.side, Some(96));
     }
 
     /// R in the menu is the reset, with its undo.
