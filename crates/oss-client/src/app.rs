@@ -1140,7 +1140,14 @@ impl ApplicationHandler<AppEvent> for App {
                     return;
                 };
                 let scale = run.scale.max(1) as f64;
-                let at = ((position.x / scale) as f32, (position.y / scale) as f32);
+                // in the surface's pixels, which may be fewer than the
+                // window's (oss-client#659)
+                let (x, y) = crate::gfx::window_to_surface(
+                    (position.x, position.y),
+                    run.window.inner_size().into(),
+                    run.renderer.size(),
+                );
+                let at = ((x / scale) as f32, (y / scale) as f32);
                 self.cursor = Some(at);
                 if matches!(run.screen, Screen::Login(_)) || self.settings.is_some() {
                     run.window.request_redraw();
@@ -2411,8 +2418,9 @@ fn known_servers_path(o: &Options) -> Option<PathBuf> {
 }
 
 /// The resolution a zone is sent on connecting, for both ways in: the
-/// window's size, or the surface's drawn size while the window reads 0 x 0
-/// ([`zone_resolution`]).
+/// window's size as the surface is configured for it (kept within the GPU's
+/// largest texture, [`Renderer::within_limit`]), or the surface's drawn size
+/// while the window reads 0 x 0 ([`zone_resolution`]).
 fn connect_resolution(
     window: &Window,
     renderer: &Renderer,
@@ -2420,7 +2428,7 @@ fn connect_resolution(
     cap: (u16, u16),
 ) -> (u16, u16) {
     zone_resolution(
-        window.inner_size().into(),
+        renderer.within_limit(window.inner_size().into()),
         renderer.drawn_size(),
         scale,
         cap,
@@ -2474,7 +2482,8 @@ mod tests {
 
     /// Both ways into a zone (one named at start, and the login screen's
     /// connect) work out its resolution with [`connect_resolution`], which
-    /// alone reads the window's size for it: neither reads
+    /// alone reads the window's size for it, kept within the largest texture
+    /// as the surface is (oss-client#659): neither reads
     /// `window.inner_size()` on its own (oss-client#646).
     #[test]
     fn every_connect_takes_the_drawn_resolution() {
@@ -2489,14 +2498,18 @@ mod tests {
                 "connect {i} works out res with connect_resolution"
             );
         }
-        assert_eq!(
-            code.matches("inner_size()").count(),
-            1,
-            "read once, in connect_resolution"
-        );
+        // read twice: in connect_resolution, and to scale the pointer to the
+        // surface (oss-client#659)
+        assert_eq!(code.matches("inner_size()").count(), 2);
         let helper = code.split("fn connect_resolution(").nth(1).unwrap();
         let body = helper.split("\n}\n").next().unwrap();
-        assert!(body.contains("window.inner_size()") && body.contains("renderer.drawn_size()"));
+        assert!(
+            body.contains("renderer.within_limit(window.inner_size().into())")
+                && body.contains("renderer.drawn_size()")
+        );
+        let pointer = code.split("WindowEvent::CursorMoved").nth(1).unwrap();
+        let pointer = pointer.split("WindowEvent::CursorLeft").next().unwrap();
+        assert!(pointer.contains("run.window.inner_size().into()"));
     }
 
     /// The page is told the stage, the status line and the download's percent,

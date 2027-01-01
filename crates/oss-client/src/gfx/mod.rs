@@ -419,14 +419,37 @@ fn fit_texture(w: f64, h: f64, max: u32) -> (u32, u32) {
 
 /// The size a surface is configured at for a window `size` in physical
 /// pixels: kept within `max`, the GPU's largest texture, as [`fit_texture`]
-/// does, since wgpu refuses a surface larger than that. A size within it, or
-/// with a side of 0, is kept as it is.
+/// does, since wgpu refuses a surface larger than that. A size within it is
+/// kept as it is; one with a side of 0 (no size yet) keeps that 0 and has
+/// the other side held to `max`.
 fn within_texture(size: (u32, u32), max: u32) -> (u32, u32) {
     let (w, h) = size;
-    if w == 0 || h == 0 || (w <= max && h <= max) {
+    if w == 0 || h == 0 {
+        return (w.min(max), h.min(max));
+    }
+    if w <= max && h <= max {
         return size;
     }
     fit_texture(f64::from(w), f64::from(h), max)
+}
+
+/// A point in a window of `window` physical pixels, in the surface's
+/// `surface` pixels: the surface is stretched over the whole window when it
+/// is smaller (one kept within the largest texture, or `OSS_GFX_SIZE`), so a
+/// pointer there is scaled by the same ratio. A window with a side of 0 leaves
+/// the point as it is.
+pub fn window_to_surface(point: (f64, f64), window: (u32, u32), surface: (u32, u32)) -> (f64, f64) {
+    let ratio = |s: u32, w: u32| {
+        if w > 0 {
+            f64::from(s) / f64::from(w)
+        } else {
+            1.0
+        }
+    };
+    (
+        point.0 * ratio(surface.0, window.0),
+        point.1 * ratio(surface.1, window.1),
+    )
 }
 
 /// The size a surface starts at: the window's `inner`, or, while that is 0
@@ -969,6 +992,13 @@ impl Renderer {
     /// surface [`Renderer::size`] gives as 1 x 1 until the first resize.
     pub fn drawn_size(&self) -> (u32, u32) {
         self.drawn
+    }
+
+    /// A window size of `size` physical pixels as the surface would be
+    /// configured for it: kept within the GPU's largest texture, as
+    /// [`Renderer::resize`] keeps it.
+    pub fn within_limit(&self, size: (u32, u32)) -> (u32, u32) {
+        within_texture(size, self.device.limits().max_texture_dimension_2d)
     }
 
     /// Turns vsync on or off now, by reconfiguring the surface with the
@@ -1694,12 +1724,58 @@ mod tests {
         assert_eq!(resized(8192, 8192), (8192, 8192), "at the limit");
         assert_eq!(resized(1920, 1080), (1920, 1080), "within it");
         assert_eq!(resized(100000, 1), (8192, 1), "never 0 across");
-        assert_eq!(resized(0, 20000), (0, 20000), "a side of 0");
+        assert_eq!(resized(0, 20000), (0, 8192), "a side of 0 stays 0");
+        assert_eq!(resized(0, 600), (0, 600));
         // the same fit as the first size's
         assert_eq!(
             resized(20000, 1016),
             first_size((0, 0), Some((20000.0, 1016.0)), 8192)
         );
+        // `Renderer::resize` and `Renderer::within_limit` go through it, with
+        // the device's limit, and the surface and its drawn size take what it
+        // gives (the renderer itself needs a GPU, so its source is read)
+        let source = include_str!("mod.rs");
+        let body = |f: &str| {
+            let at = source.split(f).nth(1).expect(f);
+            at.split("\n    }\n").next().unwrap().to_string()
+        };
+        let resize = body("pub fn resize(&mut self, width: u32, height: u32) {");
+        assert!(resize.contains("let (w, h) = within_texture((width, height), max);"));
+        assert!(resize.contains("self.device.limits().max_texture_dimension_2d"));
+        for set in [
+            "self.config.width = w;",
+            "self.config.height = h;",
+            "self.drawn = (w, h);",
+        ] {
+            assert!(resize.contains(set), "resize: {set}");
+        }
+        assert!(!resize.contains("= width") && !resize.contains("= height"));
+        let limit = body("pub fn within_limit(&self, size: (u32, u32)) -> (u32, u32) {");
+        assert!(
+            limit.contains("within_texture(size, self.device.limits().max_texture_dimension_2d)")
+        );
+    }
+
+    /// oss-client#659: a pointer over a window larger than its surface (kept
+    /// within the largest texture, or `OSS_GFX_SIZE`) is scaled to the
+    /// surface, which is stretched over the window.
+    #[test]
+    fn a_pointer_is_scaled_to_a_surface_smaller_than_its_window() {
+        let (window, surface) = ((20000, 1016), within_texture((20000, 1016), 8192));
+        assert_eq!(
+            window_to_surface((20000.0, 1016.0), window, surface),
+            (8192.0, 416.0)
+        );
+        assert_eq!(
+            window_to_surface((10000.0, 508.0), window, surface),
+            (4096.0, 208.0)
+        );
+        assert_eq!(
+            window_to_surface((640.0, 480.0), (1280, 960), (1280, 960)),
+            (640.0, 480.0),
+            "the same size"
+        );
+        assert_eq!(window_to_surface((5.0, 7.0), (0, 0), (1, 1)), (5.0, 7.0));
     }
 
     /// A look's scale multiplies the area it covers; a turn does not change it.
