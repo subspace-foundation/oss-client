@@ -30,6 +30,31 @@ function kit.icon(item)
   return 'assets/icons/ability.png'
 end
 
+-- `ui.ref(name)` (lua-client-api 0.16.0): where a part of the client's own
+-- HUD is, or nil where the client hasn't it or doesn't say. It is newer
+-- than the editor stubs, so it is read by name.
+local REF = 'ref'
+function kit.ref(ui, name)
+  local f = ui[REF]
+  if type(f) ~= 'function' then return nil end
+  local ok, x, y = pcall(f, name)
+  if ok and type(x) == 'number' and type(y) == 'number' then return x, y end
+  return nil
+end
+
+-- The top of the space a window may use: below the player list (the
+-- client's stat box) where the client says where the list ends, but never
+-- lower than a quarter of the way down, so a long list doesn't squeeze the
+-- window away; a window over a long list is the price.
+function kit.window_top(ui)
+  local top = 6
+  local _, list_bottom = kit.ref(ui, 'stat_box')
+  if list_bottom then
+    top = math.max(top, math.min(math.floor(list_bottom) + 4, math.floor(ui.height / 4)))
+  end
+  return top
+end
+
 function kit.signed(n)
   return string.format('%+.0f', n)
 end

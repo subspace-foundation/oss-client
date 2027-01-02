@@ -365,6 +365,11 @@ struct Run {
     /// and how many client panels (`ui.panel`) it drew.
     labels: Vec<(String, Option<String>)>,
     panels: usize,
+    /// The last HUD run's client panels (`ui.panel`): `x, y, w, h`.
+    panel_boxes: Vec<[f64; 4]>,
+    /// Where the client's player list ends (`ui.ref("stat_box")`, its
+    /// bottom right corner).
+    stat_box: (f32, f32),
     /// The HUD's size in HUD units, and the player's UI scale (`ui.scale`).
     screen: (f64, f64),
     ui_scale: f64,
@@ -471,6 +476,9 @@ impl Run {
             text_boxes: Vec::new(),
             labels: Vec::new(),
             panels: 0,
+            panel_boxes: Vec::new(),
+            // The list with one player in it, at the classic HUD's size.
+            stat_box: (116.0, 33.0),
             screen: (1024.0, 768.0),
             ui_scale: 1.0,
             hud_runs: 0,
@@ -515,6 +523,7 @@ impl Run {
         let (w, h) = self.screen;
         let (left, _, bottom) = weapon_column(w, h);
         let mut refs = [(0.0, 0.0); 12];
+        refs[3] = self.stat_box;
         refs[6] = ((w / 2.0).floor() as f32, 28.0);
         refs[5] = self
             .specials_bottom
@@ -537,6 +546,7 @@ impl Run {
         self.text_boxes.clear();
         self.labels.clear();
         self.panels = 0;
+        self.panel_boxes.clear();
         self.rows = o
             .effects
             .iter()
@@ -572,7 +582,10 @@ impl Run {
                             self.button_boxes.push((id.clone(), [*x, *y, *w, *h]));
                         }
                     }
-                    DrawOp::Panel { .. } => self.panels += 1,
+                    DrawOp::Panel { x, y, w, h, .. } => {
+                        self.panels += 1;
+                        self.panel_boxes.push([*x, *y, *w, *h]);
+                    }
                     DrawOp::Image { asset, x, y, w, h } => self.images.push(Drawn {
                         asset: asset.clone(),
                         at: [*x, *y, w.unwrap_or(0.0), h.unwrap_or(0.0)],
@@ -698,6 +711,69 @@ fn buy(req: u16, item: u16) -> Vec<u8> {
 /// inventory on entry, unasked, and the pack shows the player's money.
 fn in_shop() -> Run {
     in_shop_at((1024.0, 768.0))
+}
+
+/// The open window's bounds, `x0, y0, x1, y1`: every panel, picture and
+/// button the last HUD run drew after opening, less the HUD's own (the
+/// credits line and the item column, drawn closed too).
+fn window_bounds(r: &mut Run) -> [f64; 4] {
+    r.run(10);
+    let closed_images = r.images.len();
+    let closed_buttons = r.button_boxes.len();
+    let closed_panels = r.panel_boxes.len();
+    r.open();
+    r.run(10);
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let mut take = |[x, y, w, h]: [f64; 4]| {
+        b = [b[0].min(x), b[1].min(y), b[2].max(x + w), b[3].max(y + h)];
+    };
+    for d in r.images.iter().skip(closed_images) {
+        take(d.at);
+    }
+    for (_, at) in r.button_boxes.iter().skip(closed_buttons) {
+        take(*at);
+    }
+    for at in r.panel_boxes.iter().skip(closed_panels) {
+        take(*at);
+    }
+    b
+}
+
+/// #704: in both styles, with the catalogue in and without it, the window
+/// lies wholly on screen at 640x480 and 800x600, below the player list (with
+/// one player in it, and with about six) and above the chat.
+#[test]
+fn the_window_lies_on_screen_below_the_player_list() {
+    for style in ["classic", "modern"] {
+        for screen in [(640.0, 480.0), (800.0, 600.0)] {
+            for (catalogue, list) in [false, true]
+                .into_iter()
+                .flat_map(|c| [(c, 33.0), (c, 100.0)])
+            {
+                let mut r = Run::with(move |s| {
+                    s.store
+                        .set(b"style", Some(Saved::Text(style.as_bytes().to_vec())));
+                });
+                r.screen = screen;
+                r.stat_box = (116.0, list);
+                r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+                if catalogue {
+                    r.ext(&shop_catalog());
+                    r.ext(&inventory(1000, 0, &[]));
+                }
+                r.run(100);
+                let [x0, y0, x1, y1] = window_bounds(&mut r);
+                let what = format!("{style} at {screen:?}, catalogue {catalogue}, list to {list}");
+                assert!(x0 < x1 && y0 < y1, "{what}: nothing drawn");
+                assert!(x0 >= 0.0 && x1 <= screen.0, "{what}: {x0}..{x1} across");
+                assert!(
+                    y0 > f64::from(r.stat_box.1) && y1 <= screen.1 - 72.0,
+                    "{what}: {y0}..{y1} down, the list ending at {}",
+                    r.stat_box.1
+                );
+            }
+        }
+    }
 }
 
 /// [`in_shop`] on a HUD `screen` units large.

@@ -154,12 +154,20 @@ end
 -- Rows per page of each list, for `main.lua`'s paging.
 modern.pages = { items = 3, categories = 7 }
 
+-- The window's size in its own units: its frame, which everything is drawn
+-- inside.
+local FW, FH = 784, 446
+
 function modern.draw(ui, S, style_label)
-  local scale = math.min(1, (ui.width - 20) / 792, (ui.height - 72) / 604)
+  -- Scaled down to fit between the player list and the chat (72 units), and
+  -- 10 in from each side; never drawn larger than its own size.
+  local top = kit.window_top(ui)
+  local room = ui.height - 72 - top
+  local scale = math.min(1, (ui.width - 20) / FW, room / FH)
   if scale <= 0 then return end
   local inv = S.inventory
-  local C = kit.canvas(ui, (ui.width - 784 * scale) / 2, (ui.height - 620 * scale - 58) / 2, scale)
-  C.image('frame', 0, 0, 784, 446)
+  local C = kit.canvas(ui, (ui.width - FW * scale) / 2, top + (room - FH * scale) / 2, scale)
+  C.image('frame', 0, 0, FW, FH)
   C.text(24, 20, 'ORBITAL EXCHANGE', 2.4, ink)
   C.text(26, 55, inv and (inv.ship < 8 and hull_names[inv.ship + 1] or 'Spectating') or 'Awaiting arena telemetry', 1, muted, 280)
   if inv then C.text(306, 55, 'This visit ' .. signed_credits(S.earned) .. ' cr', 1, muted, 180) end

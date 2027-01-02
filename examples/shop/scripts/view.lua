@@ -7,17 +7,7 @@ local signed, credits, signed_credits = kit.signed, kit.credits, kit.signed_cred
 view.styles = styles
 view.NAMES = { classic = 'Classic', modern = 'Modern' }
 
--- `ui.ref(name)` (lua-client-api 0.16.0): where a part of the client's own
--- HUD is, or nil where the client hasn't it or doesn't say. It is newer
--- than the editor stubs, so it is read by name.
-local REF = 'ref'
-local function ref(ui, name)
-  local f = ui[REF]
-  if type(f) ~= 'function' then return nil end
-  local ok, x, y = pcall(f, name)
-  if ok and type(x) == 'number' and type(y) == 'number' then return x, y end
-  return nil
-end
+local ref = kit.ref
 
 -- Where the credits hang from: the radar's right edge, and just above the
 -- line of text over the radar. Read each run, since the HUD moves.
