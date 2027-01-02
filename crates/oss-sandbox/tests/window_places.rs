@@ -365,6 +365,28 @@ fn a_reload_compares_nothing_with_the_old_versions_reads() {
     assert_eq!(r.draw(s), (290.0, 490.0));
 }
 
+/// Nor does a grace the old version was in carry over: the radar moves,
+/// the pack reloads in the call after, and the new version moving the
+/// window at once takes it back from the player.
+#[test]
+fn a_reload_ends_the_old_versions_grace() {
+    let mut r = Run::with(REF_SOURCE, Places::default());
+    let s = screen(1024.0, 768.0);
+    radar_at((900.0, 600.0));
+    r.draw(s);
+    r.drop_at((100.0, 100.0));
+    radar_at((900.0, 600.0));
+    assert_eq!(r.draw(s), (100.0, 100.0));
+    radar_at((500.0, 600.0));
+    assert_eq!(r.draw(s), (100.0, 100.0), "the grace's first call");
+    r.now += 10;
+    let o = r.script.reload(REF_SOURCE.as_bytes(), r.now);
+    assert!(o.result.is_ok(), "{o:?}");
+    r.moved(true);
+    radar_at((500.0, 600.0));
+    assert_eq!(r.draw(s), (240.0, 490.0));
+}
+
 /// A point the pack doesn't read moving is nothing to its window: the
 /// radar text's point moves as its clock ticks over, and the pack moving
 /// its window in that very call still takes it back from the player.
