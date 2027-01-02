@@ -311,6 +311,60 @@ fn unchanged_ref_points_dont_keep_a_drop_the_pack_moves() {
     assert_eq!(places.get("w"), None);
 }
 
+/// The grace is that call and the next, no longer: a pack that moves its
+/// window in the second call after the point moved keeps the drop, and one
+/// that moves it in the third takes it back.
+#[test]
+fn a_moved_ref_point_keeps_the_drop_for_two_calls_only() {
+    let mut r = Run::with(REF_SOURCE, Places::default());
+    let s = screen(1024.0, 768.0);
+    radar_at((900.0, 600.0));
+    r.draw(s);
+    r.drop_at((100.0, 100.0));
+    radar_at((900.0, 600.0));
+    assert_eq!(r.draw(s), (100.0, 100.0));
+    assert_eq!(r.stored(), Some((100.0, 100.0)));
+
+    // The radar moves: the first call of the grace.
+    radar_at((500.0, 600.0));
+    assert_eq!(r.draw(s), (100.0, 100.0));
+    // The second: the pack moves its window too, and the drop is kept.
+    r.moved(true);
+    radar_at((500.0, 600.0));
+    assert_eq!(r.draw(s), (100.0, 100.0), "the second call");
+    assert!(
+        r.script.api().take_window_places().is_none(),
+        "the drop stays stored"
+    );
+    // The third: a deliberate move takes it back.
+    r.moved(false);
+    radar_at((500.0, 600.0));
+    assert_eq!(r.draw(s), (290.0, 490.0), "after the grace");
+    let places = r.script.api().take_window_places().expect("forgotten");
+    assert_eq!(places.get("w"), None);
+}
+
+/// A reload is not the HUD moving: what the old version read is not
+/// compared with the new version's first call, so a point that moved
+/// across the reload keeps no drop the new version moves.
+#[test]
+fn a_reload_compares_nothing_with_the_old_versions_reads() {
+    let mut r = Run::with(REF_SOURCE, Places::default());
+    let s = screen(1024.0, 768.0);
+    radar_at((900.0, 600.0));
+    r.draw(s);
+    r.drop_at((100.0, 100.0));
+    for _ in 0..3 {
+        radar_at((900.0, 600.0));
+        assert_eq!(r.draw(s), (100.0, 100.0));
+    }
+    r.now += 10;
+    let o = r.script.reload(REF_SOURCE.as_bytes(), r.now);
+    assert!(o.result.is_ok(), "{o:?}");
+    radar_at((500.0, 600.0));
+    assert_eq!(r.draw(s), (290.0, 490.0));
+}
+
 /// A point the pack doesn't read moving is nothing to its window: the
 /// radar text's point moves as its clock ticks over, and the pack moving
 /// its window in that very call still takes it back from the player.

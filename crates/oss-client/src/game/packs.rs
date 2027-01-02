@@ -1808,8 +1808,11 @@ impl Packs {
     /// Tells every pack whether another running pack holds the key capture,
     /// so `oss.capture_keys` refuses while one does (lua-client-api: it
     /// "returns false, and changes nothing, when another pack holds the
-    /// capture"). Called before each input a pack may answer by capturing.
+    /// capture"), and whether the chat line has text, so it refuses while
+    /// the player is writing a message. Called before each input a pack may
+    /// answer by capturing.
     fn mark_capture_elsewhere(&self) {
+        let chat_open = self.chat_open;
         let held: Vec<bool> = self
             .list
             .iter()
@@ -1817,7 +1820,10 @@ impl Packs {
             .collect();
         for (i, p) in self.list.iter().enumerate() {
             let elsewhere = held.iter().enumerate().any(|(k, h)| *h && k != i);
-            p.api.update(|s| s.capture_elsewhere = elsewhere);
+            p.api.update(|s| {
+                s.capture_elsewhere = elsewhere;
+                s.chat_open = chat_open;
+            });
         }
     }
 

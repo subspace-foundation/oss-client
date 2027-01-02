@@ -717,11 +717,11 @@ function step()
   last_x, last_y = me.x, me.y
 end
 
--- Takes the keyboard's letters for the editor; says so when another pack or
--- a text field has them.
+-- Takes the keyboard's letters for the editor. The client refuses while the
+-- player is writing a message (or another pack or a text field has them).
 local function take_letters(k)
   captured, typed, confirm = oss.capture_keys(), '', false
-  if not captured then show('The keyboard is busy: ' .. k .. ' to try again', 'red', 3) end
+  if not captured then show('Finish your message first, then ' .. k, 'yellow', 3) end
 end
 
 -- The player is writing a message, not editing: what the editor took goes
@@ -818,6 +818,11 @@ function on_ui_event(ev)
     draft[#draft] = nil
   elseif ev.key == 'S' and not confirm then
     confirm = true
+    if setup then
+      show(#draft < 2 and 'S again removes it from the zone' or 'S again saves it for the zone', 'yellow', 3)
+    else
+      show(#draft < 2 and 'S again drops your course' or 'S again saves: your best lap resets', 'yellow', 3)
+    end
   elseif ev.key == 'S' and setup then
     setup, confirm = false, false
     if captured then oss.release_keys() end
@@ -1045,7 +1050,9 @@ local function panel(ui)
   end
   if not course then
     ui.text(cx, y + 24, 'No course in this arena', { align = 'center' })
-    ui.text(cx, y + 40, (KEYS.edit or '?') .. ' lays one', { color = 'yellow', align = 'center' })
+    if KEYS.edit then
+      ui.text(cx, y + 40, KEYS.edit .. ' lays one', { color = 'yellow', align = 'center' })
+    end
     if may_setup() then
       ui.text(cx, y + 54, KEYS.setup .. ' sets one up for the zone', { align = 'center' })
     end
