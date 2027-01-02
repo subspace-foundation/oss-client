@@ -370,6 +370,10 @@ struct Run {
     /// Where the client's player list ends (`ui.ref("stat_box")`, its
     /// bottom right corner).
     stat_box: (f32, f32),
+    /// The radar's top left corner (`ui.ref("radar")`) where the player has
+    /// moved it; `None` is where the client lays it out. Its line of text
+    /// (`ui.ref("radar_text")`) is 16 above it either way.
+    radar: Option<(f64, f64)>,
     /// The HUD's size in HUD units, and the player's UI scale (`ui.scale`).
     screen: (f64, f64),
     ui_scale: f64,
@@ -479,6 +483,7 @@ impl Run {
             panel_boxes: Vec::new(),
             // The list with one player in it, at the classic HUD's size.
             stat_box: (116.0, 33.0),
+            radar: None,
             screen: (1024.0, 768.0),
             ui_scale: 1.0,
             hud_runs: 0,
@@ -528,7 +533,10 @@ impl Run {
         refs[5] = self
             .specials_bottom
             .unwrap_or((26.0, item_column_bottom(h) as f32));
-        refs[9] = (0.0, radar_text_top(w, h).0 as f32);
+        let side = (w / 24.0).floor() * 4.0;
+        let (rx, ry) = self.radar.unwrap_or((w - 6.0 - side, h - 6.0 - side));
+        refs[8] = (rx as f32, ry as f32);
+        refs[9] = ((rx + side) as f32, (ry - 16.0) as f32);
         refs[11] = (left as f32, bottom as f32);
         oss_sandbox::client::publish_hud_refs(refs, 240.0);
         let o = self.script.draw(
@@ -786,6 +794,45 @@ fn the_window_lies_on_screen_below_the_player_list() {
                 let room = radar_text - 4.0 - (list + 4.0);
                 if list < h / 4.0 && (style == "modern" || room >= 290.0) {
                     assert!(y0 > list, "{what}: {y0} down, the list ending at {list}");
+                }
+            }
+        }
+    }
+}
+
+/// #704: a radar the player has moved up the screen, to the top right or
+/// the middle of the right edge, doesn't squeeze the window or hide it: it
+/// is drawn as it is with no radar below it (the chat alone bounding it).
+#[test]
+fn a_radar_moved_up_the_screen_leaves_the_window_as_it_is() {
+    for style in ["classic", "modern"] {
+        for screen in [(640.0, 480.0), (800.0, 600.0)] {
+            for list in [33.0, 100.0] {
+                let bounds = |radar: Option<(f64, f64)>| {
+                    let mut r = Run::with(move |s| {
+                        s.store
+                            .set(b"style", Some(Saved::Text(style.as_bytes().to_vec())));
+                    });
+                    r.screen = screen;
+                    r.stat_box = (116.0, list);
+                    r.radar = radar;
+                    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+                    r.run(100);
+                    window_bounds(&mut r)
+                };
+                let (w, h) = screen;
+                let side = (w / 24.0).floor() * 4.0;
+                // No radar below the window: off the bottom of the screen.
+                let usual = bounds(Some((w - 6.0 - side, h + 100.0)));
+                for (name, at) in [
+                    ("top right", (w - 6.0 - side, 6.0)),
+                    ("middle right", (w - 6.0 - side, (h - side) / 2.0)),
+                ] {
+                    let moved = bounds(Some(at));
+                    assert_eq!(
+                        moved, usual,
+                        "{style} at {screen:?}, list to {list}, the radar at the {name}"
+                    );
                 }
             }
         }

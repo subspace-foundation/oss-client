@@ -63,6 +63,23 @@ function kit.radar_text_top(ui)
   return y or ui.height - math.floor(ui.width / 24) * 4 - 6 - 16
 end
 
+-- The lowest a window from `top` whose right edge is at `right` may reach:
+-- above the chat (72 units), and above the radar's line of text where the
+-- radar lies below such a window (its text leaves at least half the room
+-- above the chat, and its left edge, `ui.ref("radar")`, is left of the
+-- window's right edge). A radar the player or a pack has moved up or out
+-- of the way doesn't squeeze the window.
+function kit.window_bottom(ui, top, right)
+  local bottom = ui.height - 72
+  local text = kit.radar_text_top(ui) - 4
+  local left = kit.ref(ui, 'radar')
+  left = left or ui.width - 6 - math.floor(ui.width / 24) * 4
+  if text - top >= (bottom - top) / 2 and left < right then
+    bottom = math.min(bottom, text)
+  end
+  return bottom
+end
+
 function kit.signed(n)
   return string.format('%+.0f', n)
 end
