@@ -128,6 +128,14 @@ pub struct Sandbox {
     pub(super) map_revision: u64,
     /// Online: the server moved us to another arena and its map hasn't arrived yet.
     arena_change: bool,
+    /// Online, in a zone that granted `hud_layout` and an arena that has
+    /// sent no `HUD_POLICY` yet: until when the player's own HUD style waits
+    /// for it, from the first frame the player is in the arena; `None`
+    /// before then ([`Self::follow_personal_style_policy`]).
+    personal_style_wait: Option<f32>,
+    /// The zone whose grant includes `hud_layout`, so its arenas send a
+    /// `HUD_POLICY`.
+    hud_policy_zone: Option<String>,
     pub(super) statbox: StatBox,
     /// The player moved the statbox's selection; the next layout gives it
     /// to the packs as theirs.
@@ -728,6 +736,8 @@ impl Sandbox {
             radar: None,
             map_revision: 0,
             arena_change: false,
+            personal_style_wait: None,
+            hud_policy_zone: None,
             statbox: StatBox::default(),
             statbox_moved: false,
             statbox_pick: None,
@@ -1643,6 +1653,7 @@ impl Sandbox {
             })
             .collect();
         self.update_pack_reserved(input);
+        self.follow_personal_style_policy();
         for pack in std::mem::take(&mut self.pack_pending) {
             let id = &pack.manifest.pack_id;
             // The list may have changed its mind since the pack was queued:
@@ -2673,6 +2684,7 @@ impl Sandbox {
                 SessionEvent::EnteredArena { pid } => {
                     self.banners.clear();
                     self.leave_arena(pid);
+                    self.personal_style_wait = None;
                     // A zone with no extensions sends no grant: the HUD
                     // styles follow this zone's pick from here.
                     let zone = self.zone_address().map(String::from);
@@ -3073,6 +3085,8 @@ impl Sandbox {
                     // holds back this zone's scripts, and its HUD style is
                     // the one picked for it.
                     let zone = self.zone_address().map(String::from);
+                    self.hud_policy_zone = zone.clone().filter(|_| grant.caps.hud_layout);
+                    self.personal_style_wait = None;
                     let styles = self.pack_list.new_zone(zone.as_deref());
                     self.apply_switches(styles);
                     self.pack_list.listed(&packs);
@@ -3310,7 +3324,10 @@ impl Sandbox {
                 ..sheet_pack(p)
             })
             .collect();
-        let style = self.pack_list.style_sheet_pack(&self.packs).map(sheet_pack);
+        let style = self
+            .pack_list
+            .style_sheet_pack(&self.packs, &self.personal_packs)
+            .map(sheet_pack);
         art::stock_overrides(&self.lvz.art_overrides, &packs, &personal, style.as_ref())
     }
 
@@ -3373,7 +3390,9 @@ impl Sandbox {
     /// when that changed since the last call: the atlas needs rebuilding.
     fn note_sheet_packs(&mut self) -> bool {
         use oss_session::stock_sheets::Origin;
-        let style = self.pack_list.style_sheet_pack(&self.packs);
+        let style = self
+            .pack_list
+            .style_sheet_pack(&self.packs, &self.personal_packs);
         let now: Vec<(Origin, String, [u8; 32])> = self
             .pack_list
             .sheet_packs(&self.packs)

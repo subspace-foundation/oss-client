@@ -5,8 +5,9 @@
 //!   "Let packs change my HUD", the HUD style, Boxed HUD, Edit layout,
 //!   Reset to classic and Clear my changes. A click on a part's row opens
 //!   the editor on that part.
-//!   The style (S) steps through the zone's HUD styles and none
-//!   (lua-client-api "HUD styles"); the player's pins still win over it.
+//!   The style (S) steps through the zone's HUD styles, then the player's
+//!   own, marked "(yours)", then none (lua-client-api "HUD styles"); the
+//!   player's pins still win over it.
 //! - **The layout editor** ([`crate::game::hud::editor`]) edits a copy of the
 //!   pins, which the HUD is laid out from while it is up; Enter keeps the
 //!   copy, Esc throws it away.
@@ -422,8 +423,10 @@ impl Sandbox {
             color::WHITE,
             Some(Row::Packs),
         ));
-        let style = self.hud_style_name().unwrap_or_else(|| "none".into());
-        let style: String = style.chars().take(20).collect();
+        let style = match self.pack_list.picked_row() {
+            Some(row) => style_label(&row.name, row.entry.is_some()),
+            None => "none".into(),
+        };
         lines.push((
             format!("{:<20}{style:>16}", "S = HUD style"),
             color::WHITE,
@@ -470,6 +473,20 @@ impl Sandbox {
             menu.spots = spots;
         }
     }
+}
+
+/// The HUD menu's width for the style's name.
+const STYLE_WIDTH: usize = 20;
+
+/// The style's name for the HUD menu, cut to [`STYLE_WIDTH`]: one of the
+/// player's own keeps its "(yours)", the name shortened first.
+fn style_label(name: &str, yours: bool) -> String {
+    const YOURS: &str = " (yours)";
+    if !yours {
+        return name.chars().take(STYLE_WIDTH).collect();
+    }
+    let name: String = name.chars().take(STYLE_WIDTH - YOURS.len()).collect();
+    format!("{}{YOURS}", name.trim_end())
 }
 
 #[cfg(test)]
@@ -883,5 +900,20 @@ mod tests {
         assert!(s.hud.pins.is_empty());
         keys(&mut s, &[KeyCode::KeyR]);
         assert_eq!(s.hud.pins["radar"].size.side, Some(96), "R again undoes");
+    }
+
+    /// #672 review: a long name of the player's own style is shortened, and
+    /// the mark kept; a zone style's name is cut as before.
+    #[test]
+    fn a_long_personal_style_name_keeps_its_mark() {
+        use super::{STYLE_WIDTH, style_label};
+        assert_eq!(style_label("Compact HUD", true), "Compact HUD (yours)");
+        let long = style_label("A Very Long Style Name", true);
+        assert_eq!(long, "A Very Long (yours)");
+        assert!(long.chars().count() <= STYLE_WIDTH);
+        assert_eq!(
+            style_label("A Very Long Style Name", false),
+            "A Very Long Style Na"
+        );
     }
 }

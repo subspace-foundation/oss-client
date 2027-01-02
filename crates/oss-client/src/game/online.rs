@@ -1155,12 +1155,15 @@ fn transport_offer(
 }
 
 /// `caps` offering `personal_packs` with the scopes this game runs
-/// (pack-format "Personal packs"): `all`. A personal HUD style needs the HUD
-/// menu to offer it, so `hud_style` isn't offered yet. The browser has no
+/// (pack-format "Personal packs"): `all` and `hud_style`, in that order; the
+/// HUD menu offers the player's own styles. The browser has no
 /// personal-packs folder, so it offers none.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 fn with_personal_packs(mut caps: oss_proto::ext::Capabilities) -> oss_proto::ext::Capabilities {
-    caps.personal_packs = vec![oss_proto::ext::personal_scope::ALL];
+    caps.personal_packs = vec![
+        oss_proto::ext::personal_scope::ALL,
+        oss_proto::ext::personal_scope::HUD_STYLE,
+    ];
     caps
 }
 
@@ -1223,19 +1226,25 @@ mod tests {
     }
 
     #[test]
-    fn the_game_offers_personal_packs_with_the_all_scope() {
+    fn the_game_offers_personal_packs_with_the_all_and_hud_style_scopes() {
         let caps = super::SessionConfig::default().extensions.unwrap();
         assert!(caps.personal_packs.is_empty());
         assert_eq!(
             super::with_personal_packs(caps).personal_packs,
-            vec![oss_proto::ext::personal_scope::ALL]
+            vec![
+                oss_proto::ext::personal_scope::ALL,
+                oss_proto::ext::personal_scope::HUD_STYLE
+            ]
         );
         #[cfg(not(target_arch = "wasm32"))]
         assert_eq!(
             super::transport_offer(super::SessionConfig::default().extensions)
                 .unwrap()
                 .personal_packs,
-            vec![oss_proto::ext::personal_scope::ALL]
+            vec![
+                oss_proto::ext::personal_scope::ALL,
+                oss_proto::ext::personal_scope::HUD_STYLE
+            ]
         );
     }
 

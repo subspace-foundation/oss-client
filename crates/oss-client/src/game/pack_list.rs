@@ -182,9 +182,11 @@ impl Row {
                 "script held back: not signed by a trusted publisher (Zone scripts, Settings)"
                     .into()
             }),
-            State::Style if self.entry.is_some() => {
-                Some("a HUD style: the HUD menu doesn't offer your own styles yet".into())
-            }
+            State::Style if self.entry.is_some() => Some(
+                "your own HUD style, not running: pick it in the HUD menu (Esc, H); \
+                 an arena may keep your own styles off"
+                    .into(),
+            ),
             State::Style => {
                 Some("a HUD style, not picked: pick it in the HUD menu (Esc, H)".into())
             }
@@ -260,8 +262,10 @@ pub struct Prefs {
     /// they fall back to a key that does not type.
     pub letters_off: BTreeSet<String>,
     /// The HUD style picked in each zone, by the zone's address (pack-format
-    /// "HUD styles": the pick is saved for each zone). A zone with none
-    /// picked has no entry.
+    /// "HUD styles": the pick is saved for each zone): a zone pack's id, or
+    /// `personal:<entry name>` for one of the player's own styles
+    /// ([`PERSONAL_PICK`]), so a personal style never clashes with a pack
+    /// sharing its id. A zone with none picked has no entry.
     pub styles: BTreeMap<String, String>,
     /// Personal packs turned off, by entry name in the folder, not by pack
     /// id: two personal packs can share an id. A pack newly put in the
@@ -271,8 +275,8 @@ pub struct Prefs {
 
 impl Prefs {
     /// Reads `packs.txt`: `off = a, b` and `muted = c` lines, and a
-    /// `style = <zone> <pack id>` line for each zone with a HUD style
-    /// picked. A missing or unreadable file is no choices; a line it doesn't
+    /// `style = <zone> <pick>` line for each zone with a HUD style picked
+    /// (a pack id, or `personal:<entry name>`). A missing or unreadable file is no choices; a line it doesn't
     /// know is skipped.
     pub fn parse(text: &str) -> Self {
         let mut p = Prefs::default();
@@ -331,9 +335,17 @@ impl Prefs {
             list(&self.letters_off)
         );
         if !self.styles.is_empty() {
-            text.push_str("; The HUD style picked in each zone: style = <zone> <pack id>.\n");
+            text.push_str(
+                "; The HUD style picked in each zone: style = <zone> <pack id>, \
+                 or personal:<entry name> for your own.\n",
+            );
         }
-        for (zone, id) in &self.styles {
+        // A pick naming an entry with a line break couldn't be read back.
+        for (zone, id) in self
+            .styles
+            .iter()
+            .filter(|(zone, id)| !zone.contains(['\n', '\r']) && !id.contains(['\n', '\r']))
+        {
             text.push_str(&format!("style = {zone} {id}\n"));
         }
         if !self.personal_off.is_empty() {
@@ -363,6 +375,10 @@ impl Prefs {
         std::fs::write(path, self.to_text())
     }
 }
+
+/// How a pick of one of the player's own HUD styles starts: the rest is its
+/// entry name in the folder. No pack id holds a `:`.
+pub const PERSONAL_PICK: &str = "personal:";
 
 /// What a key in the menu asks the game to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -449,6 +465,9 @@ pub struct PackList {
     /// hand-over, a reload included, so the pack it is trying is the style
     /// again even after the player picked another in the HUD menu.
     visit_style: Option<String>,
+    /// The arena's `HUD_POLICY` keeps the player's own HUD styles off. An
+    /// arena that sent none allows them, as offline does.
+    personal_styles_barred: bool,
 }
 
 impl PackList {
@@ -458,7 +477,7 @@ impl PackList {
     pub fn use_prefs(&mut self, path: Option<PathBuf>) -> Vec<Choice> {
         self.prefs = path.as_deref().map(Prefs::load).unwrap_or_default();
         self.prefs_path = path;
-        self.settle_styles()
+        self.settle_all_styles()
     }
 
     fn save(&self) {
@@ -649,32 +668,93 @@ impl PackList {
         !unpicked && !off && !held && !scripts_held
     }
 
-    /// The zone's HUD styles, picked or not, in list order: each one's pack
-    /// id and name. A style still coming, or one that failed, isn't offered.
+    /// The HUD styles the HUD menu offers, picked or not: the zone's in
+    /// list order, then the player's own in the byte order of their entry
+    /// names. Each is its pick (a pack id, or `personal:<entry name>`) and
+    /// its name, the player's own marked as theirs. A style still coming,
+    /// or one that failed, isn't offered, nor a personal style the
+    /// `personal_packs` rules or the player's "off" keep off here.
     pub fn styles(&self) -> Vec<(String, String)> {
-        self.rows
+        let mut out: Vec<(String, String)> = self
+            .rows
             .iter()
-            // The player's own styles aren't offered yet (#624).
             .filter(|r| r.entry.is_none())
             .filter(|r| r.hud_style && !matches!(r.state, State::Fetching | State::Failed(_)))
             .map(|r| (r.pack_id.clone(), r.name.clone()))
-            .collect()
+            .collect();
+        let mut own: Vec<&Row> = self
+            .rows
+            .iter()
+            .filter(|r| r.hud_style && Self::personal_style_may_run(r))
+            .collect();
+        own.sort_by(|a, b| a.entry.as_deref().cmp(&b.entry.as_deref()));
+        out.extend(own.into_iter().filter_map(|r| {
+            let entry = r.entry.as_deref()?;
+            Some((
+                format!("{PERSONAL_PICK}{entry}"),
+                format!("{} (yours)", r.name),
+            ))
+        }));
+        out
     }
 
-    /// The HUD style picked here, if any: a preview's pick for the visit,
-    /// else the player's for this zone, and a pack the list knows as a
-    /// style. A pick whose pack is here but no longer a style, or isn't
-    /// here, names none.
+    /// Whether `row` is a personal pack that may run here as far as the
+    /// `personal_packs` rules and the player's "off" go: a style not running
+    /// (waiting for its pick, or barred by the arena), or running.
+    fn personal_style_may_run(row: &Row) -> bool {
+        row.entry.is_some() && matches!(row.state, State::Style | State::On | State::Stopped(_))
+    }
+
+    /// The row of the HUD style `pick` names (a pack id, or
+    /// `personal:<entry name>`), if the list knows it as a style that may be
+    /// picked here.
+    pub fn style_row(&self, pick: &str) -> Option<&Row> {
+        match pick.strip_prefix(PERSONAL_PICK) {
+            Some(entry) => self.rows.iter().find(|r| {
+                r.entry.as_deref() == Some(entry) && r.hud_style && Self::personal_style_may_run(r)
+            }),
+            None => self.zone_row(pick).filter(|r| r.hud_style),
+        }
+    }
+
+    /// The row of the HUD style picked here ([`Self::style_row`] of the pick
+    /// in force).
+    pub fn picked_row(&self) -> Option<&Row> {
+        self.style_row(self.style_pick()?)
+    }
+
+    /// The pack id of the HUD style picked here, if any: a preview's pick
+    /// for the visit, else the player's for this zone, and a pack the list
+    /// knows as a style. A pick whose pack is here but no longer a style, or
+    /// isn't here, names none. A personal style's id is unique among the
+    /// packs that run: the rules keep one that shares a zone pack's id off.
     pub fn picked_style(&self) -> Option<&str> {
-        // The player's own styles can't be picked yet (#624): a personal
-        // copy under the id is no style of the zone's.
-        self.style_pick()
-            .filter(|id| self.zone_row(id).is_some_and(|r| r.hud_style))
+        self.picked_row().map(|r| r.pack_id.as_str())
+    }
+
+    /// Whether the arena's `HUD_POLICY` keeps the player's own HUD styles
+    /// off here.
+    pub fn personal_styles_barred(&self) -> bool {
+        self.personal_styles_barred
+    }
+
+    /// The arena's `HUD_POLICY` allows the player's own HUD styles, or not
+    /// (`allowed` is true where the arena sent none, and offline). Returns
+    /// the packs to stop or start: a picked personal style stops in an
+    /// arena that disallows them and starts again where they are allowed. A
+    /// zone pack's style is never touched.
+    pub fn set_personal_styles(&mut self, allowed: bool) -> Vec<Choice> {
+        if self.personal_styles_barred == !allowed {
+            return Vec::new();
+        }
+        self.personal_styles_barred = !allowed;
+        self.settle_all_styles()
     }
 
     /// The HUD style pick in force: this visit's, else the one saved for
-    /// this zone, whatever that pack is now.
-    fn style_pick(&self) -> Option<&str> {
+    /// this zone, whatever that pack is now: a pack id, or
+    /// `personal:<entry name>`.
+    pub fn style_pick(&self) -> Option<&str> {
         self.visit_style.as_deref().or_else(|| self.saved_style())
     }
 
@@ -711,7 +791,7 @@ impl PackList {
         if old == pick {
             return Vec::new();
         }
-        self.settle_styles()
+        self.settle_all_styles()
     }
 
     /// Picks `pick` as the HUD style for this visit, ahead of the saved
@@ -724,7 +804,7 @@ impl PackList {
             return Vec::new();
         }
         self.visit_style = Some(pick);
-        self.settle_styles()
+        self.settle_all_styles()
     }
 
     /// The pack picked for the visit is no longer a style: the pick in
@@ -735,22 +815,41 @@ impl PackList {
             return Vec::new();
         }
         self.visit_style = None;
-        self.settle_styles()
+        self.settle_all_styles()
     }
 
-    /// Puts every HUD style that is here in step with this zone's pick: a
+    /// Puts every HUD style in step with this zone's pick, the zone's
+    /// ([`Self::settle_styles`]) and the player's own, which start only
+    /// under the grant in force ([`Self::settle_personal`]). Returns every
+    /// pack to stop, then those to start, so two styles never run at once.
+    fn settle_all_styles(&mut self) -> Vec<Choice> {
+        let mut out = self.settle_styles();
+        out.extend(self.settle_personal());
+        let (mut stops, starts): (Vec<Choice>, Vec<Choice>) = out
+            .into_iter()
+            .partition(|c| matches!(c, Choice::TurnOff { .. }));
+        stops.extend(starts);
+        stops
+    }
+
+    /// Puts every zone HUD style that is here in step with this zone's
+    /// pick (the player's own are [`Self::settle_personal`]'s): a
     /// style running that isn't the pick stops, and the pick starts unless
     /// a setting holds it back. Returns the packs to stop, then those to
     /// start.
     fn settle_styles(&mut self) -> Vec<Choice> {
-        let pick = self.picked_style().map(String::from);
+        let pick = self.style_pick().map(String::from);
         let (hidden, zone_scripts) = (self.cosmetics_hidden, self.zone_scripts);
         let (mut stop, mut start) = (Vec::new(), Vec::new());
         for row in &mut self.rows {
-            if !row.hud_style
-                || row.entry.is_some()
-                || matches!(row.state, State::Fetching | State::Failed(_))
-            {
+            if !row.hud_style || matches!(row.state, State::Fetching | State::Failed(_)) {
+                continue;
+            }
+            // One of the player's own is settled with the personal packs,
+            // under the grant in force now ([`Self::settle_personal`]): never
+            // here, where a row left waiting by the last zone's grant could
+            // start.
+            if row.entry.is_some() {
                 continue;
             }
             let picked = pick.as_deref() == Some(row.pack_id.as_str());
@@ -839,10 +938,13 @@ impl PackList {
     /// A new connection to a zone, at `address` (`None` offline): its
     /// scripts may be held back afresh, and the player is told again. Its
     /// HUD style is the one picked for it: returns the styles already here
-    /// (`--pack` ones) to stop or start under that pick.
+    /// (`--pack` ones) to stop or start under that pick. Online, the
+    /// player's own styles wait until the game follows the policy of the
+    /// arena the player is in ([`Self::set_personal_styles`]).
     pub fn new_zone(&mut self, address: Option<&str>) -> Vec<Choice> {
         self.scripts_noticed = false;
         self.zone = address.unwrap_or("offline").to_string();
+        self.personal_styles_barred = address.is_some();
         self.zone_listed.clear();
         // A pick for the visit doesn't follow the game to a zone.
         self.visit_style = None;
@@ -863,11 +965,10 @@ impl PackList {
         }
         self.zone = zone.to_string();
         self.granted = None;
+        self.personal_styles_barred = address.is_some();
         self.zone_listed.clear();
         self.visit_style = None;
-        let mut out = self.settle_styles();
-        out.extend(self.settle_personal());
-        out
+        self.settle_all_styles()
     }
 
     /// The line to show the player, once per zone, when "Zone scripts" holds
@@ -997,9 +1098,15 @@ impl PackList {
     /// spec's `personal_packs` rules ([`personal::decide`]), against the
     /// zone's packs listed now. A pack the player turned off is
     /// [`State::Off`]; one the rules leave off is [`State::NotHere`]; a HUD
-    /// style that may run waits for the HUD menu ([`State::Style`]).
+    /// style that may run runs only as the player's pick, where the arena
+    /// allows personal styles, and otherwise waits ([`State::Style`]).
     /// Returns the packs to stop, then those to start.
     pub fn settle_personal(&mut self) -> Vec<Choice> {
+        let picked_entry: Option<String> = self
+            .style_pick()
+            .and_then(|p| p.strip_prefix(PERSONAL_PICK))
+            .map(String::from);
+        let barred = self.personal_styles_barred;
         let zone_ids: Vec<String> = self
             .rows
             .iter()
@@ -1058,7 +1165,13 @@ impl PackList {
             } else if let Some(&off) = decision.off.get(&entry) {
                 State::NotHere(off)
             } else if row.hud_style {
-                State::Style
+                if barred || picked_entry.as_deref() != Some(entry.as_str()) {
+                    State::Style
+                } else if running {
+                    row.state.clone()
+                } else {
+                    State::On
+                }
             } else if running {
                 // Running already (or stopped by itself): left as it is.
                 row.state.clone()
@@ -1196,21 +1309,31 @@ impl PackList {
 
     /// The player's HUD style, if it runs and has `[stock_sheets]`: its HUD
     /// sheets come ahead of every other source (pack-format "Which
-    /// replacement is drawn"). As for a zone pack, a stopped script or one
-    /// "Zone scripts" holds back keeps its graphics, and a cosmetic style
-    /// held back by "Show cosmetics" has none.
-    pub fn style_sheet_pack<'a>(&self, packs: &'a [Pack]) -> Option<&'a Pack> {
-        let id = self.picked_style()?;
-        let row = self.zone_row(id)?;
+    /// replacement is drawn"), whether it is a zone pack or one of the
+    /// player's own (`personal`, by entry name). As for a zone pack, a
+    /// stopped script or one "Zone scripts" holds back keeps its graphics,
+    /// and a cosmetic style held back by "Show cosmetics" has none. A
+    /// personal style the arena keeps off has none.
+    pub fn style_sheet_pack<'a>(
+        &self,
+        packs: &'a [Pack],
+        personal: &'a [(String, Pack)],
+    ) -> Option<&'a Pack> {
+        let row = self.picked_row()?;
         if !matches!(
             row.state,
             State::On | State::Stopped(_) | State::ScriptsHeld
         ) {
             return None;
         }
-        packs
-            .iter()
-            .find(|p| p.manifest.pack_id == id && p.manifest.stock_sheets.is_present())
+        let pack = match &row.entry {
+            Some(entry) => personal
+                .iter()
+                .find(|(name, _)| name == entry)
+                .map(|(_, p)| p),
+            None => packs.iter().find(|p| p.manifest.pack_id == row.pack_id),
+        }?;
+        pack.manifest.stock_sheets.is_present().then_some(pack)
     }
 
     /// A running pack's script stopped by itself (it overran, or failed).
@@ -1967,7 +2090,7 @@ mod tests {
             list.ready(l, p, false);
         }
         let id = |list: &PackList| {
-            list.style_sheet_pack(&packs)
+            list.style_sheet_pack(&packs, &[])
                 .map(|p| p.manifest.pack_id.clone())
         };
         assert_eq!(id(&list), None, "no pick");
@@ -2017,7 +2140,7 @@ mod tests {
         assert_eq!(zone_row.state, State::On);
         assert_eq!(list.picked_style(), Some(id));
         assert_eq!(
-            list.style_sheet_pack(std::slice::from_ref(&zone_style))
+            list.style_sheet_pack(std::slice::from_ref(&zone_style), &[])
                 .map(|p| p.manifest.pack_id.as_str()),
             Some(id),
             "the zone's style gives its sheets"
@@ -2704,6 +2827,235 @@ mod tests {
             vec![on("waypoints.zip")]
         );
         assert_eq!(personal_row(&list, "waypoints.zip").state, State::On);
+    }
+
+    /// #672: a personal HUD style runs only as the player's pick, offline and
+    /// under either grant; under `hud_style` the player's other packs stay
+    /// off. It is never an ordinary pack: unpicked, it waits.
+    #[test]
+    fn a_personal_style_runs_only_as_the_pick() {
+        use oss_session::personal::{Off, Scope};
+        let mut list = PackList::default();
+        list.personal("b-hud", Ok(&style("example.hud")));
+        list.personal("tools", Ok(&pack("example.tools")));
+        assert_eq!(list.set_session(false, None), vec![on("tools")]);
+        assert_eq!(personal_row(&list, "b-hud").state, State::Style);
+        assert!(!personal_row(&list, "b-hud").switchable());
+
+        // Picked: it starts, as the style.
+        assert_eq!(
+            list.pick_style(Some("personal:b-hud".into())),
+            vec![on("b-hud")]
+        );
+        assert_eq!(personal_row(&list, "b-hud").state, State::On);
+        assert_eq!(list.picked_style(), Some("example.hud"));
+        assert_eq!(list.style_pick(), Some("personal:b-hud"));
+
+        // A zone granting HUD styles only: the style still runs, the plain
+        // pack doesn't.
+        assert_eq!(
+            list.set_session(true, Some(Scope::HudStyle)),
+            vec![off("example.tools")]
+        );
+        assert_eq!(personal_row(&list, "b-hud").state, State::On);
+        assert_eq!(
+            personal_row(&list, "tools").state,
+            State::NotHere(Off::NotStyle)
+        );
+        // Under `all` the plain pack runs too, and the style as the style.
+        assert_eq!(list.set_session(true, Some(Scope::All)), vec![on("tools")]);
+        assert_eq!(personal_row(&list, "b-hud").state, State::On);
+        // With no grant it stops.
+        assert_eq!(
+            list.set_session(true, None),
+            vec![off("example.hud"), off("example.tools")]
+        );
+        assert_eq!(
+            personal_row(&list, "b-hud").state,
+            State::NotHere(Off::ZoneOff)
+        );
+        assert_eq!(list.picked_style(), None, "no style that may run");
+
+        // Unpicked, under a grant: it waits.
+        list.set_session(true, Some(Scope::All));
+        assert_eq!(list.pick_style(None), vec![off("example.hud")]);
+        assert_eq!(personal_row(&list, "b-hud").state, State::Style);
+    }
+
+    /// #672 review: a personal style never starts under the last zone's
+    /// grant. Zone A grants personal packs and its arena allows personal
+    /// styles; the pick saved for zone B is the player's own. Moving to B (a
+    /// redirect, or a new connection) starts nothing until B grants it and
+    /// the player is in one of its arenas.
+    #[test]
+    fn a_personal_style_never_starts_under_the_last_zones_grant() {
+        use oss_session::personal::Scope;
+        let fresh = || {
+            let mut list = PackList::default();
+            list.personal("mine", Ok(&style("example.mine")));
+            list.prefs
+                .styles
+                .insert("b.example:5000".into(), "personal:mine".into());
+            list.new_zone(Some("a.example:5000"));
+            list.set_session(true, Some(Scope::All));
+            assert!(list.set_personal_styles(true).is_empty(), "not picked in A");
+            assert_eq!(personal_row(&list, "mine").state, State::Style);
+            list
+        };
+        let starts = |choices: &[Choice]| {
+            choices
+                .iter()
+                .filter(|c| matches!(c, Choice::PersonalOn { .. }))
+                .count()
+        };
+
+        // A redirect: the game enters an arena in zone B.
+        let mut list = fresh();
+        assert_eq!(starts(&list.in_zone(Some("b.example:5000"))), 0);
+        assert_eq!(list.style_pick(), Some("personal:mine"));
+        assert!(!personal_row(&list, "mine").is_running());
+        // B's grant comes: still nothing until its arena's policy is known.
+        assert_eq!(starts(&list.set_session(true, Some(Scope::All))), 0);
+        assert_eq!(list.set_personal_styles(true), vec![on("mine")]);
+
+        // A new connection to zone B.
+        let mut list = fresh();
+        assert_eq!(starts(&list.new_zone(Some("b.example:5000"))), 0);
+        assert_eq!(starts(&list.set_session(true, None)), 0);
+        assert_eq!(starts(&list.set_personal_styles(true)), 0, "no grant in B");
+        assert!(!personal_row(&list, "mine").is_running());
+
+        // Settling the zone's styles never starts one of the player's own,
+        // even where the arena allows them: only the grant in force does.
+        let mut list = fresh();
+        list.zone = "b.example:5000".into();
+        list.granted = None;
+        assert!(!list.personal_styles_barred());
+        assert_eq!(starts(&list.settle_styles()), 0);
+    }
+
+    /// #672: an arena whose `HUD_POLICY` disallows personal styles stops a
+    /// picked one, and one that allows them (or sends none) starts it again.
+    /// A zone pack's style is never touched.
+    #[test]
+    fn the_arenas_policy_stops_and_starts_a_personal_style_only() {
+        let mut list = PackList::default();
+        list.personal("mine", Ok(&style("example.mine")));
+        list.set_session(false, None);
+        list.pick_style(Some("personal:mine".into()));
+        assert_eq!(personal_row(&list, "mine").state, State::On);
+        assert_eq!(list.set_personal_styles(false), vec![off("example.mine")]);
+        assert_eq!(personal_row(&list, "mine").state, State::Style);
+        assert!(list.personal_styles_barred());
+        assert!(list.set_personal_styles(false).is_empty(), "no change");
+        // Barred, the pick stays, and a grant change doesn't start it.
+        assert!(list.set_session(false, None).is_empty());
+        assert_eq!(list.style_pick(), Some("personal:mine"));
+        assert_eq!(list.set_personal_styles(true), vec![on("mine")]);
+        assert_eq!(personal_row(&list, "mine").state, State::On);
+
+        // The zone's style runs whatever the policy says.
+        let zone = style("example.zone-hud");
+        list.local(&zone, 4);
+        list.pick_style(Some("example.zone-hud".into()));
+        assert_eq!(list.zone_row("example.zone-hud").unwrap().state, State::On);
+        assert!(list.set_personal_styles(false).is_empty());
+        assert_eq!(list.zone_row("example.zone-hud").unwrap().state, State::On);
+    }
+
+    /// #672: the pick names one of the player's own styles by entry name, so
+    /// it never clashes with a zone pack sharing its pack id; an old pick of
+    /// a pack id still names the zone's. The HUD menu offers the zone's
+    /// styles, then the player's own, marked as theirs.
+    #[test]
+    fn a_personal_pick_is_kept_by_entry_name_and_offered_as_yours() {
+        use oss_session::personal::{Off, Scope};
+        let mut list = PackList::default();
+        list.local(&style("example.hud"), 2);
+        list.personal("my hud", Ok(&style("example.mine")));
+        list.personal("copy", Ok(&style("example.hud")));
+        list.set_session(true, Some(Scope::All));
+        assert_eq!(
+            personal_row(&list, "copy").state,
+            State::NotHere(Off::ZonePack)
+        );
+        assert_eq!(
+            list.styles(),
+            vec![
+                (
+                    "example.hud".to_string(),
+                    "The example.hud pack".to_string()
+                ),
+                (
+                    "personal:my hud".to_string(),
+                    "The example.mine pack (yours)".to_string()
+                ),
+            ]
+        );
+        // An old pick of the pack id: the zone's style.
+        assert_eq!(list.pick_style(Some("example.hud".into())).len(), 1);
+        assert!(list.picked_row().unwrap().entry.is_none());
+        // The personal pick, saved with its entry name (a space and all).
+        list.pick_style(Some("personal:my hud".into()));
+        assert_eq!(list.picked_row().unwrap().entry.as_deref(), Some("my hud"));
+        assert_eq!(list.zone_row("example.hud").unwrap().state, State::Style);
+        let text = list.prefs.to_text();
+        assert!(text.contains("style = offline personal:my hud\n"), "{text}");
+        assert_eq!(Prefs::parse(&text), list.prefs);
+        // A pick naming a personal style that isn't in the folder names none.
+        list.pick_style(Some("personal:gone".into()));
+        assert_eq!(list.picked_style(), None);
+    }
+
+    /// #672 review: a saved style pick naming an entry with a line break
+    /// couldn't be read back, so it isn't written; the others are.
+    #[test]
+    fn a_style_pick_with_a_line_break_isnt_saved() {
+        let mut prefs = Prefs::default();
+        prefs
+            .styles
+            .insert("a.example:5000".into(), "personal:two\nlines".into());
+        prefs
+            .styles
+            .insert("b.example:5000".into(), "personal:odd\rname".into());
+        prefs
+            .styles
+            .insert("c.example:5000".into(), "personal:my hud".into());
+        let text = prefs.to_text();
+        assert!(!text.contains("two") && !text.contains("odd"), "{text}");
+        assert!(
+            text.contains("style = c.example:5000 personal:my hud\n"),
+            "{text}"
+        );
+        let back = Prefs::parse(&text);
+        assert_eq!(back.styles.len(), 1);
+        assert_eq!(back.styles["c.example:5000"], "personal:my hud");
+    }
+
+    /// #672: a running personal style's `[stock_sheets]` are the style's
+    /// sheets, ahead of every other source; barred by the arena it has none.
+    #[test]
+    fn a_running_personal_styles_sheets_are_the_styles() {
+        let mut list = PackList::default();
+        let personal = [("mine".to_string(), with_sheets(style("example.mine")))];
+        list.personal("mine", Ok(&personal[0].1));
+        list.set_session(false, None);
+        assert!(
+            list.style_sheet_pack(&[], &personal).is_none(),
+            "not picked"
+        );
+        list.pick_style(Some("personal:mine".into()));
+        assert_eq!(
+            list.style_sheet_pack(&[], &personal)
+                .map(|p| p.manifest.pack_id.as_str()),
+            Some("example.mine")
+        );
+        assert!(
+            list.personal_sheet_packs(&personal).is_empty(),
+            "not a plain personal pack's"
+        );
+        list.set_personal_styles(false);
+        assert!(list.style_sheet_pack(&[], &personal).is_none(), "barred");
     }
 
     /// #636 review: a redirect moves the game to a zone that has sent no
