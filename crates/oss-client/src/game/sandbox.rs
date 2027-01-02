@@ -3342,7 +3342,13 @@ impl Sandbox {
                 i.sheet.clone(),
                 i.code,
             )) {
-                log::warn!("pack {}: {} ({})", i.source, i.message, i.code);
+                log::warn!(
+                    "{} {}: {} ({})",
+                    sheet_pack_word(i),
+                    i.source,
+                    i.message,
+                    i.code
+                );
                 fresh.push(i);
             }
         }
@@ -5077,7 +5083,11 @@ const MAX_SHEET_NOTICE_CHARS: usize = 120;
 /// `?`: the key stays recognisable, and the cut still counts it. The log
 /// keeps the key as written.
 fn sheet_notice(i: &oss_session::stock_sheets::Ignored) -> String {
-    let line: String = format!("Pack {}: {}", i.source, i.message.replace('×', "x"))
+    let word = match sheet_pack_word(i) {
+        "your pack" => "Your pack",
+        _ => "Pack",
+    };
+    let line: String = format!("{word} {}: {}", i.source, i.message.replace('×', "x"))
         .chars()
         .map(|c| if super::chat::unshowable(c) { '?' } else { c })
         .collect();
@@ -5086,6 +5096,16 @@ fn sheet_notice(i: &oss_session::stock_sheets::Ignored) -> String {
     }
     let cut: String = line.chars().take(MAX_SHEET_NOTICE_CHARS - 3).collect();
     format!("{cut}...")
+}
+
+/// What an ignored stock sheet entry's pack is called in its chat line and
+/// log line: "your pack" for one of the player's personal packs, whose
+/// entry name may also be a zone pack's id, and "pack" for any other.
+fn sheet_pack_word(i: &oss_session::stock_sheets::Ignored) -> &'static str {
+    match i.from {
+        oss_session::stock_sheets::Origin::Personal => "your pack",
+        _ => "pack",
+    }
 }
 
 /// How many characters wide the chat area is: the view minus the radar beside it,
@@ -6300,13 +6320,22 @@ mod tests {
             message: "stock_sheets.bombs must be a 160×208 image.".into(),
         };
         let both = [broken(Origin::ZonePack), broken(Origin::Personal)];
-        assert_eq!(s.sheet_notices(&both).len(), 2, "one for each pack");
+        assert_eq!(
+            s.sheet_notices(&both),
+            [
+                "Pack foundation.name-fx: stock_sheets.bombs must be a 160x208 image.",
+                "Your pack foundation.name-fx: stock_sheets.bombs must be a 160x208 image.",
+            ],
+            "one for each pack, the personal one named as the player's"
+        );
+        assert_eq!(super::sheet_pack_word(&both[0]), "pack");
+        assert_eq!(super::sheet_pack_word(&both[1]), "your pack");
         assert_ne!(zone.content_hash, [8; 32]);
         assert!(s.sheet_notices(&both).is_empty(), "each named once");
         s.personal_packs[0].1.content_hash = [8; 32];
         assert_eq!(
-            s.sheet_notices(&both).len(),
-            1,
+            s.sheet_notices(&both),
+            ["Your pack foundation.name-fx: stock_sheets.bombs must be a 160x208 image."],
             "the edited personal pack only"
         );
     }
