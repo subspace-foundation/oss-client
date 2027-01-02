@@ -971,7 +971,11 @@ sent as one, so every player sees it and nothing about the pack goes to the zone
 that is both a HUD style and cosmetic offers its banners too: taking one is the player's own
 choice. A personal
 pack's ship visuals and ready-made (worn) banners are never used. A personal HUD style
-is listed but not started until the HUD menu offers it (oss-client#624).
+(`hud_style = true`) runs only as the player's HUD style, under the `all` or the `hud_style`
+grant: the HUD menu offers it after the zone's styles, and the pick is kept per zone as
+`personal:<entry name>`. It gets the HUD part of the API only, its HUD sheets come first (see
+[Stock sheets](#stock-sheets)), and it doesn't run in an arena whose `HUD_POLICY` disallows
+personal styles.
 
 ## Limits
 
