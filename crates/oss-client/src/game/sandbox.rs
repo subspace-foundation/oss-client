@@ -895,11 +895,16 @@ impl Sandbox {
     }
 
     /// Settings that arrive in play (a zone sends its settings again after a
-    /// shop buy that changes the ship, say) reach the player's own ship at
-    /// once: each stat below the new initial value for its ship type is
-    /// raised to it, within the type's maximum. None is lowered, current
-    /// energy is left as it is, and prizes, items and position are kept; the
-    /// settings apply in full at the next spawn or ship reset. This follows
+    /// shop buy that changes the ship, say) replace the arena's settings at
+    /// once, so every setting the ship reads as it flies (its radius, what a
+    /// weapon costs, delays) takes effect as soon as they arrive. The five
+    /// stats the ship was built with (maximum energy, recharge, rotation,
+    /// thrust and speed) are raised here: each below the new initial value
+    /// for its ship type rises to it, within the type's maximum. None is
+    /// lowered, current energy is left as it is, and prizes, items and
+    /// position are kept. A lowered initial or maximum of those stats, and
+    /// new initial guns, bombs or items, wait for the next spawn or ship
+    /// reset, which build the ship from the new settings in full. This follows
     /// nullspace's handling of the same packet, as the nearest available
     /// reference (oss-client#705). A spectator (or a replay's viewer), whose
     /// own ship is only a placeholder, is left alone.
