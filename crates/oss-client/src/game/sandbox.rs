@@ -128,9 +128,14 @@ pub struct Sandbox {
     pub(super) map_revision: u64,
     /// Online: the server moved us to another arena and its map hasn't arrived yet.
     arena_change: bool,
-    /// Online: until when the player's own HUD style waits for the new
-    /// arena's `HUD_POLICY` ([`Self::follow_personal_style_policy`]).
+    /// Online, in a zone that granted `hud_layout` and an arena that has
+    /// sent no `HUD_POLICY` yet: until when the player's own HUD style waits
+    /// for it, from the first frame the player is in the arena; `None`
+    /// before then ([`Self::follow_personal_style_policy`]).
     personal_style_wait: Option<f32>,
+    /// The zone whose grant includes `hud_layout`, so its arenas send a
+    /// `HUD_POLICY`.
+    hud_policy_zone: Option<String>,
     pub(super) statbox: StatBox,
     /// The player moved the statbox's selection; the next layout gives it
     /// to the packs as theirs.
@@ -732,6 +737,7 @@ impl Sandbox {
             map_revision: 0,
             arena_change: false,
             personal_style_wait: None,
+            hud_policy_zone: None,
             statbox: StatBox::default(),
             statbox_moved: false,
             statbox_pick: None,
@@ -2678,7 +2684,7 @@ impl Sandbox {
                 SessionEvent::EnteredArena { pid } => {
                     self.banners.clear();
                     self.leave_arena(pid);
-                    self.personal_style_wait = Some(self.clock + Self::PERSONAL_STYLE_WAIT_S);
+                    self.personal_style_wait = None;
                     // A zone with no extensions sends no grant: the HUD
                     // styles follow this zone's pick from here.
                     let zone = self.zone_address().map(String::from);
@@ -3079,6 +3085,8 @@ impl Sandbox {
                     // holds back this zone's scripts, and its HUD style is
                     // the one picked for it.
                     let zone = self.zone_address().map(String::from);
+                    self.hud_policy_zone = zone.clone().filter(|_| grant.caps.hud_layout);
+                    self.personal_style_wait = None;
                     let styles = self.pack_list.new_zone(zone.as_deref());
                     self.apply_switches(styles);
                     self.pack_list.listed(&packs);

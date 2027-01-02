@@ -337,9 +337,9 @@ impl Sandbox {
         })
     }
 
-    /// How long, in seconds, the player's own HUD style waits after a new
-    /// arena's `PlayerId` for that arena's `HUD_POLICY`.
-    pub(super) const PERSONAL_STYLE_WAIT_S: f32 = 3.0;
+    /// How long, in seconds, the player's own HUD style waits for an
+    /// arena's `HUD_POLICY` once the player is in it.
+    pub(super) const PERSONAL_STYLE_WAIT_S: f32 = 2.0;
 
     /// Follows the arena's `HUD_POLICY` on the player's own HUD styles, each
     /// frame: a picked personal style stops in an arena that disallows
@@ -347,15 +347,27 @@ impl Sandbox {
     /// policy (and offline). A zone pack's style is left alone.
     pub(super) fn follow_personal_style_policy(&mut self) {
         // Online, only an arena has a policy: before the first, nothing
-        // changes. A new arena's `PlayerId` drops the last one's, and its own
-        // may come later: until it does, the player is in the arena, or
-        // [`Self::PERSONAL_STYLE_WAIT_S`] pass, nothing changes either.
+        // changes. A zone that granted `hud_layout` sends each arena's after
+        // the player is in it, and a new arena's `PlayerId` drops the last
+        // one's: until it comes, or [`Self::PERSONAL_STYLE_WAIT_S`] after the
+        // player is in the arena (one whose entry brings none has no rule),
+        // nothing changes either. Without the grant no policy comes.
         if let Some(net) = &self.net {
-            let waiting = net.session.hud_policy().is_none()
-                && self.arena_change
-                && self.personal_style_wait.is_some_and(|t| self.clock < t);
-            if net.session.pid().is_none() || waiting {
+            let session = &net.session;
+            let due = self.hud_policy_zone.is_some()
+                && self.hud_policy_zone.as_deref() == Some(net.connection().0)
+                && session.hud_policy().is_none();
+            let in_arena = session.state() == oss_session::State::Playing;
+            if session.pid().is_none() || (due && !in_arena) {
                 return;
+            }
+            if due {
+                let until = *self
+                    .personal_style_wait
+                    .get_or_insert(self.clock + Self::PERSONAL_STYLE_WAIT_S);
+                if self.clock < until {
+                    return;
+                }
             }
         }
         let allowed = self
@@ -2658,9 +2670,11 @@ mod tests {
         }
 
         /// #672: the player's own style, picked for this zone, starts as the
-        /// style once the zone grants personal packs, stops in an arena whose
-        /// policy disallows personal styles, and starts again in the next
-        /// arena, which has sent no policy.
+        /// style once the zone grants personal packs and the player is in an
+        /// arena that allows it, never in one whose policy disallows personal
+        /// styles (the first arena too), and starts again in the next arena,
+        /// which sends no policy. The zone sends each arena's policy after
+        /// `EnteringArena`, as oss-server does.
         #[test]
         fn a_personal_style_follows_the_arenas_policy() {
             use crate::game::input::InputState;
@@ -2713,6 +2727,9 @@ mod tests {
                     .filter(|l| l.text.contains("doesn't allow your own HUD style"))
                     .count()
             };
+            // An arena, in the server's order: `PlayerId`, `EnteringArena`,
+            // then (in a later frame) its policy, or none and the wait runs
+            // out. Returns whether the style ran before the policy came.
             let mut arena =
                 |s: &mut Sandbox, zone: &mut Zone, now: &mut u64, policy: Option<bool>| {
                     zone.send(&PlayerId {
@@ -2722,33 +2739,41 @@ mod tests {
                     pump(s, zone, now, 200);
                     events(s);
                     s.update(&mut input);
-                    let between = s.pack_host.is_running(id);
-                    if let Some(allowed) = policy {
-                        zone.policy(0x03bf, allowed);
-                    }
+                    let mut early = s.pack_host.is_running(id);
                     zone.send(&EnteringArena {});
                     pump(s, zone, now, 300);
                     events(s);
-                    if policy.is_none() {
-                        // A move the zone made keeps the game playing (no
-                        // new map): the wait for a policy ends on its own.
-                        s.clock += Sandbox::PERSONAL_STYLE_WAIT_S;
+                    s.update(&mut input);
+                    early |= s.pack_host.is_running(id);
+                    match policy {
+                        Some(allowed) => {
+                            zone.policy(0x03bf, allowed);
+                            pump(s, zone, now, 200);
+                            events(s);
+                        }
+                        None => s.clock += Sandbox::PERSONAL_STYLE_WAIT_S,
                     }
                     s.update(&mut input);
-                    between
+                    early
                 };
-            // In an arena that sends no policy: it runs, as the style.
-            arena(&mut s, &mut zone, &mut now, None);
-            assert!(s.pack_host.runs_as_style(id), "in the arena: it runs");
+            // The first arena disallows personal styles: it never starts.
+            let early = arena(&mut s, &mut zone, &mut now, Some(false));
+            assert!(!early, "not started before the first arena's policy");
+            assert!(!s.pack_host.is_running(id), "the first arena keeps it off");
+            // An arena that sends no policy: once the wait runs out, it runs,
+            // as the style.
+            let early = arena(&mut s, &mut zone, &mut now, None);
+            assert!(!early, "it waits for a policy first");
+            assert!(s.pack_host.runs_as_style(id), "no policy here: it runs");
             assert_eq!(s.hud_style_name().as_deref(), Some("Compact HUD (yours)"));
             // An arena that disallows personal styles stops it, once.
             arena(&mut s, &mut zone, &mut now, Some(false));
             assert!(!s.pack_host.is_running(id), "this arena keeps it off");
             assert_eq!(warned(&s), 1);
-            // On to another that disallows them: no restart in between, and
-            // no second warning.
-            let between = arena(&mut s, &mut zone, &mut now, Some(false));
-            assert!(!between, "not started before the arena's policy");
+            // On to another that disallows them: never started on the way,
+            // and no second warning.
+            let early = arena(&mut s, &mut zone, &mut now, Some(false));
+            assert!(!early, "not started before the arena's policy");
             assert!(!s.pack_host.is_running(id));
             assert_eq!(warned(&s), 1);
             // The next arena sends no policy: it starts again.

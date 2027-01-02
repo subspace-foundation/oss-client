@@ -3007,6 +3007,31 @@ mod tests {
         assert_eq!(list.picked_style(), None);
     }
 
+    /// #672 review: a saved style pick naming an entry with a line break
+    /// couldn't be read back, so it isn't written; the others are.
+    #[test]
+    fn a_style_pick_with_a_line_break_isnt_saved() {
+        let mut prefs = Prefs::default();
+        prefs
+            .styles
+            .insert("a.example:5000".into(), "personal:two\nlines".into());
+        prefs
+            .styles
+            .insert("b.example:5000".into(), "personal:odd\rname".into());
+        prefs
+            .styles
+            .insert("c.example:5000".into(), "personal:my hud".into());
+        let text = prefs.to_text();
+        assert!(!text.contains("two") && !text.contains("odd"), "{text}");
+        assert!(
+            text.contains("style = c.example:5000 personal:my hud\n"),
+            "{text}"
+        );
+        let back = Prefs::parse(&text);
+        assert_eq!(back.styles.len(), 1);
+        assert_eq!(back.styles["c.example:5000"], "personal:my hud");
+    }
+
     /// #672: a running personal style's `[stock_sheets]` are the style's
     /// sheets, ahead of every other source; barred by the arena it has none.
     #[test]
