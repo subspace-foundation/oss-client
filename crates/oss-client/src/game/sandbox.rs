@@ -901,16 +901,17 @@ impl Sandbox {
     /// energy is left as it is, and prizes, items and position are kept; the
     /// settings apply in full at the next spawn or ship reset. This follows
     /// nullspace's handling of the same packet, as the nearest available
-    /// reference (oss-client#705). A spectator has no stats to raise.
+    /// reference (oss-client#705). A spectator (or a replay's viewer), whose
+    /// own ship is only a placeholder, is left alone.
     fn raise_to_settings(&mut self) {
+        if self.spectating {
+            return;
+        }
         let Some(i) = self.world.ship_index(self.me_id) else {
             return;
         };
         let kind = self.world.ships[i].kind;
-        if kind >= 8 {
-            return;
-        }
-        let new = oss_sim::ShipStats::initial(&self.world.settings.ships[kind as usize]);
+        let new = oss_sim::ShipStats::initial(&self.world.settings.ships[kind as usize % 8]);
         let stats = &mut self.world.ships[i].stats;
         stats.rotation = stats.rotation.max(new.rotation);
         stats.thrust = stats.thrust.max(new.thrust);
@@ -7518,6 +7519,9 @@ mod level_file_swap_tests {
         zone.send(&ship_settings(1000, 400));
         pump(&mut s, &mut zone, &mut now, 500);
         s.update(&mut input);
+        // The test sandbox starts from the sandbox's own settings, and the
+        // entry's packet never lowers them, so the ship is set to what it
+        // would have been built with online (from the session's settings).
         let i = match s.world.ship_index(s.me_id) {
             Some(i) => i,
             None => s.world.add_ship(s.me_id, 0, 0),
@@ -7554,8 +7558,10 @@ mod level_file_swap_tests {
         let me = s.me();
         assert_eq!(me.stats.max_energy, 1100, "the HUD's energy cap, at once");
         assert_eq!(me.stats.recharge, 450);
+        // Energy is in thousandths of a point: not refilled to the new cap,
+        // only recharged a little over the ticks run since.
         assert!(
-            me.energy <= 1100 && me.energy >= 600,
+            (600..100_000).contains(&me.energy),
             "energy kept: {}",
             me.energy
         );
@@ -7570,14 +7576,27 @@ mod level_file_swap_tests {
             (1100, 450)
         );
 
-        // A spectator's ship is not raised.
-        let i = s.me_index();
-        s.world.ships[i].kind = 8;
-        s.world.ships[i].stats = oss_sim::ShipStats::default();
+        // A spectator's placeholder ship is not raised: the player goes to
+        // spectator mode as the client does on the zone's word.
+        let (t, ms) = (s.world.tick, s.world.tick.wrapping_mul(10));
+        s.session_events(
+            vec![SessionEvent::ShipChanged {
+                pid: s.me_id as i16,
+                ship: oss_session::SPECTATOR,
+                freq: 0,
+            }],
+            t,
+            ms,
+            &mut Vec::new(),
+        );
+        s.update(&mut input);
+        assert!(s.spectating, "in spectator mode");
+        let before = s.me().stats;
+        assert!(before.max_energy < 1200, "{before:?}");
         zone.send(&ship_settings(1200, 500));
         pump(&mut s, &mut zone, &mut now, 500);
         s.update(&mut input);
-        assert_eq!(s.me().stats, oss_sim::ShipStats::default());
+        assert_eq!(s.me().stats, before);
     }
 
     #[test]
