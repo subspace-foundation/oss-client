@@ -567,8 +567,15 @@ end
   that part of the HUD). In that call and the next, a new `x, y` keeps the
   player's place, so a window anchored to an edge, a point or a slot stays
   where it was dropped. A point or slot the pack didn't read moving changes
-  nothing. The first two calls after a pack starts count as such a change
-  too; a `--pack-watch` reload of a running pack doesn't.
+  nothing. A slot the pack read also moves without the player when the
+  HUD lays itself out again: the stat box growing, the energy number
+  widening or narrowing with the ship's maximum energy, or the pack
+  resizing a panel of its own. So a pack that
+  moves a dropped window in the same call as such a change, or the call
+  after, leaves it where the player put it; to move it on purpose, it does
+  so when nothing it read has just changed. The first two calls after a
+  pack starts count as such a change too, and a `--pack-watch` reload of a
+  running pack neither counts nor carries one over.
 - **Text fields and focus.** A field takes keys only while it has focus. The
   player gives it focus with a click. A pack can give it focus with
   `focus = true` only in the first `on_draw_hud` after the player pressed
@@ -739,6 +746,17 @@ sends it: the player presses Enter, edits it or deletes it. A pack may call it o
 it handles the player's own key or click in `on_ui_event`, so it can start a private
 message (`:name:`) or a command the player then sends. Anywhere else it is an error, and
 so is text over 250 bytes or with a control character.
+
+The chat line comes before a pack's key capture. `oss.capture_keys()` returns `false`,
+and takes nothing, while the player is writing a message: text on the chat line, or a
+character typed earlier in the same frame. A pack's bound key still reaches the pack then,
+so it can say why; Time Trial asks the player to finish the message first. A pack that
+already holds the capture keeps it, and calling again returns `true`. When text reaches
+the chat line from another pack's `oss.chat_input` while a capture is held, the capture
+ends first, with `release` reason `client`, and the new text then takes the line. During
+that release `oss.chat_input` is an error, so what the holder had captured is dropped
+rather than put over the new text. Nor can a pack take the capture back in its own
+`typing` release, since the player is writing a message then.
 
 ## Zone commands
 

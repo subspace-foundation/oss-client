@@ -6427,10 +6427,20 @@ end";
             &free,
         );
         assert_eq!(banner(&mut packs), [staff]);
+        // 4.8 s after the entry it is still up, and by 5.1 s it is gone.
         fly(
             &mut packs,
             &mut None,
-            4.8,
+            4.4,
+            at(2000.0, 2000.0),
+            "nowhere",
+            &free,
+        );
+        assert_eq!(banner(&mut packs), [staff], "still within its five seconds");
+        fly(
+            &mut packs,
+            &mut None,
+            0.3,
             at(2000.0, 2000.0),
             "nowhere",
             &free,
