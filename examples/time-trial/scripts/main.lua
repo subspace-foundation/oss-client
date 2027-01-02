@@ -631,6 +631,16 @@ local function close_editor()
   captured = false
 end
 
+-- Entering an arena with no course says so once, with the key that lays
+-- one: the pack draws nothing else there.
+local function say_no_course()
+  if course then return end
+  local text = KEYS.edit and ('No course here: ' .. KEYS.edit .. ' lays one')
+    or 'No course here, and no key is free for the editor'
+  if may_setup() then text = text .. ', ' .. KEYS.setup .. ' sets one for the zone' end
+  show(text, 'yellow', 5)
+end
+
 function on_arena_enter(name)
   arena = name
   stop()
@@ -640,6 +650,7 @@ function on_arena_enter(name)
   load_course()
   -- Settings that came with the arena entry arrive before this hook.
   report_zone_courses()
+  say_no_course()
 end
 
 function on_arena_leave()
@@ -1048,16 +1059,8 @@ local function panel(ui)
     end
     return
   end
-  if not course then
-    ui.text(cx, y + 24, 'No course in this arena', { align = 'center' })
-    if KEYS.edit then
-      ui.text(cx, y + 40, KEYS.edit .. ' lays one', { color = 'yellow', align = 'center' })
-    end
-    if may_setup() then
-      ui.text(cx, y + 54, KEYS.setup .. ' sets one up for the zone', { align = 'center' })
-    end
-    return
-  end
+  -- With no course the panel isn't drawn: entering the arena said so.
+  if not course then return end
   if fits == false then
     ui.text(cx, y + 24, 'This course is for', { color = 'red', align = 'center' })
     ui.text(cx, y + 40, 'another map', { color = 'red', align = 'center' })

@@ -1902,7 +1902,10 @@ impl Packs {
         let was = std::mem::replace(&mut self.chat_open, true);
         self.mark_capture_elsewhere();
         self.chat_open = was;
-        self.release_capture_for(Release::Typing)
+        let out = self.release_capture_for(Release::Typing);
+        // And each pack's state back to the line as the host last said.
+        self.mark_capture_elsewhere();
+        out
     }
 
     fn release_capture_for(&mut self, reason: Release) -> Vec<Request> {
@@ -6281,6 +6284,38 @@ end";
             key("F8"),
             "shared with a pack"
         );
+    }
+
+    /// oss-client#699: entering an arena with no course, Time Trial draws no
+    /// panel but says so once in a banner, with its editor key, or that none
+    /// is free; an arena with a course shows no such banner.
+    #[test]
+    fn time_trial_says_once_that_an_arena_has_no_course() {
+        let banner = |game: &[&str], arena: &str| {
+            let mut reserved = default_reserved();
+            reserved.extend(game.iter().map(|k| k.to_string()));
+            let mut packs = on_test_clock();
+            packs.start(&load_example("time-trial"), 4, reserved.clone());
+            packs.arena(Some(arena));
+            fly(
+                &mut packs,
+                &mut None,
+                0.2,
+                at(2000.0, 2000.0),
+                arena,
+                &reserved,
+            );
+            last_hud_text(&mut packs)
+                .into_iter()
+                .filter(|t| t.starts_with("No course here"))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(banner(&[], "nowhere"), ["No course here: F8 lays one"]);
+        assert_eq!(
+            banner(&["F8", "F9", "F10"], "nowhere"),
+            ["No course here, and no key is free for the editor"]
+        );
+        assert!(banner(&[], "scf").is_empty(), "scf has a course");
     }
 
     /// Setup never takes the editor's key: for zone staff the editor has F8
