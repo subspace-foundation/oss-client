@@ -894,6 +894,37 @@ impl Sandbox {
         &self.world.ships[self.me_index()]
     }
 
+    /// Settings that arrive in play (a zone sends its settings again after a
+    /// shop buy that changes the ship, say) replace the arena's settings at
+    /// once, so every setting the ship reads as it flies (its radius, what a
+    /// weapon costs, delays) takes effect as soon as they arrive. The five
+    /// stats the ship was built with (maximum energy, recharge, rotation,
+    /// thrust and speed) are raised here: each below the new initial value
+    /// for its ship type rises to it, within the type's maximum. None is
+    /// lowered, current energy is left as it is, and prizes, items and
+    /// position are kept. A lowered initial or maximum of those stats, and
+    /// new initial guns, bombs or items, wait for the next spawn or ship
+    /// reset, which build the ship from the new settings in full. This follows
+    /// nullspace's handling of the same packet, as the nearest available
+    /// reference (oss-client#705). A spectator (or a replay's viewer), whose
+    /// own ship is only a placeholder, is left alone.
+    fn raise_to_settings(&mut self) {
+        if self.spectating {
+            return;
+        }
+        let Some(i) = self.world.ship_index(self.me_id) else {
+            return;
+        };
+        let kind = self.world.ships[i].kind;
+        let new = oss_sim::ShipStats::initial(&self.world.settings.ships[kind as usize % 8]);
+        let stats = &mut self.world.ships[i].stats;
+        stats.rotation = stats.rotation.max(new.rotation);
+        stats.thrust = stats.thrust.max(new.thrust);
+        stats.speed = stats.speed.max(new.speed);
+        stats.recharge = stats.recharge.max(new.recharge);
+        stats.max_energy = stats.max_energy.max(new.max_energy);
+    }
+
     /// Keeps a ready pack's banners for form-2 sequences, and draws them for
     /// players who already wear one.
     fn add_pack_banners(&mut self, pack: &oss_session::pack::Pack, pack_idx: u16) {
@@ -2879,6 +2910,7 @@ impl Sandbox {
                 SessionEvent::Settings(cs) => {
                     self.world.settings = ArenaSettings::from_client_settings(&cs);
                     self.ball_rules = BallRules::from_arena(&self.world.settings);
+                    self.raise_to_settings();
                 }
                 SessionEvent::Seeds {
                     green_seed,
@@ -7464,6 +7496,134 @@ mod level_file_swap_tests {
 
     fn shown(s: &Sandbox) -> Vec<u16> {
         s.lvz.shown().map(|o| o.id).collect()
+    }
+
+    /// Settings whose ship type 0 starts with `energy` and `recharge`, within
+    /// maxima of 2000 and 1000, and with rotation, thrust and speed that
+    /// follow `energy` (a fifth, a fiftieth and twice it), within maxima of
+    /// 1000, 100 and 5000.
+    fn ship_settings(energy: u16, recharge: u16) -> oss_proto::settings::ClientSettings {
+        let mut cs = oss_proto::settings::ClientSettings::default();
+        let ship = &mut cs.ships[0];
+        ship.set_maximum_energy(2000);
+        ship.set_initial_energy(energy);
+        ship.set_maximum_recharge(1000);
+        ship.set_initial_recharge(recharge);
+        ship.set_maximum_rotation(1000);
+        ship.set_initial_rotation(energy / 5);
+        ship.set_maximum_thrust(100);
+        ship.set_initial_thrust(energy / 50);
+        ship.set_maximum_speed(5000);
+        ship.set_initial_speed(energy * 2);
+        cs
+    }
+
+    /// The stats of the player's ship that settings in play raise:
+    /// maximum energy, recharge, rotation, thrust and speed.
+    fn raised(s: &Sandbox) -> (u32, u32, u32, u32, u32) {
+        let st = s.me().stats;
+        (st.max_energy, st.recharge, st.rotation, st.thrust, st.speed)
+    }
+
+    /// oss-client#705: settings that arrive in play, after a shop buy's
+    /// `RESULT` and `INVENTORY`, raise the player's ship at once, with no
+    /// respawn: the HUD's energy cap and the recharge follow a higher
+    /// initial value, while current energy, items and guns stay. A lower
+    /// initial value shrinks nothing, and a spectator is left alone.
+    #[test]
+    fn settings_in_play_raise_the_ship_and_never_lower_it() {
+        use oss_session::SessionEvent;
+        let mut zone = Zone::new(false);
+        let mut now = 0;
+        let (mut s, mut input) = entered(&mut zone, &mut now);
+        zone.send(&ship_settings(1000, 400));
+        pump(&mut s, &mut zone, &mut now, 500);
+        s.update(&mut input);
+        // The test sandbox starts from the sandbox's own settings, and the
+        // entry's packet never lowers them, so the ship is set to what it
+        // would have been built with online (from the session's settings).
+        let i = match s.world.ship_index(s.me_id) {
+            Some(i) => i,
+            None => s.world.add_ship(s.me_id, 0, 0),
+        };
+        let ship = &mut s.world.ships[i];
+        ship.kind = 0;
+        ship.stats = oss_sim::ShipStats::initial(&s.world.settings.ships[0]);
+        assert_eq!(ship.stats.max_energy, 1000, "the entry's settings");
+        assert_eq!(
+            (ship.stats.rotation, ship.stats.thrust, ship.stats.speed),
+            (200, 20, 2000)
+        );
+        ship.energy = 600;
+        ship.items.repels = 2;
+        ship.guns = 2;
+
+        // The buy's answers, addressed to the shop pack (none runs here),
+        // then the settings again with Energy +1 applied.
+        let (t, ms) = (s.world.tick, s.world.tick.wrapping_mul(10));
+        s.session_events(
+            vec![
+                SessionEvent::ExtData {
+                    pack_idx: 0,
+                    payload: b"RESULT".to_vec(),
+                },
+                SessionEvent::ExtData {
+                    pack_idx: 0,
+                    payload: b"INVENTORY".to_vec(),
+                },
+            ],
+            t,
+            ms,
+            &mut Vec::new(),
+        );
+        zone.send(&ship_settings(1100, 450));
+        pump(&mut s, &mut zone, &mut now, 500);
+        s.update(&mut input);
+        let me = s.me();
+        assert_eq!(me.stats.max_energy, 1100, "the HUD's energy cap, at once");
+        assert_eq!(me.stats.recharge, 450);
+        assert_eq!(
+            raised(&s),
+            (1100, 450, 220, 22, 2200),
+            "every stat, at once"
+        );
+        let me = s.me();
+        // Energy is in thousandths of a point: not refilled to the new cap,
+        // only recharged a little over the ticks run since.
+        assert!(
+            (600..100_000).contains(&me.energy),
+            "energy kept: {}",
+            me.energy
+        );
+        assert_eq!((me.items.repels, me.guns), (2, 2), "prizes kept");
+
+        // Lower initial values shrink nothing.
+        zone.send(&ship_settings(900, 300));
+        pump(&mut s, &mut zone, &mut now, 500);
+        s.update(&mut input);
+        assert_eq!(raised(&s), (1100, 450, 220, 22, 2200));
+
+        // A spectator's placeholder ship is not raised: the player goes to
+        // spectator mode as the client does on the zone's word.
+        let (t, ms) = (s.world.tick, s.world.tick.wrapping_mul(10));
+        s.session_events(
+            vec![SessionEvent::ShipChanged {
+                pid: s.me_id as i16,
+                ship: oss_session::SPECTATOR,
+                freq: 0,
+            }],
+            t,
+            ms,
+            &mut Vec::new(),
+        );
+        s.update(&mut input);
+        assert!(s.spectating, "in spectator mode");
+        let before = s.me().stats;
+        assert!(before.max_energy < 1200, "{before:?}");
+        zone.send(&ship_settings(1200, 500));
+        pump(&mut s, &mut zone, &mut now, 500);
+        s.update(&mut input);
+        assert_eq!(s.me().stats, before);
     }
 
     #[test]
