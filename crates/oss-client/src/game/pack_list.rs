@@ -441,6 +441,10 @@ pub struct PackList {
     /// added since): only these, and `--pack` packs, keep a personal pack
     /// with the same id off. A redirect leaves the last zone's rows behind.
     zone_listed: BTreeSet<String>,
+    /// A HUD style picked for this visit only, ahead of the saved pick and
+    /// never saved: the pack a browser preview is trying
+    /// ([`Self::pick_style_for_visit`]). The player's own pick clears it.
+    visit_style: Option<String>,
 }
 
 impl PackList {
@@ -601,7 +605,7 @@ impl PackList {
         let required = required && !cosmetic && !hud_style;
         // A style runs only as the player's pick here; the HUD menu, not
         // the Packs menu, turns it on and off.
-        let unpicked = hud_style && self.saved_style() != Some(id.as_str());
+        let unpicked = hud_style && self.style_pick() != Some(id.as_str());
         let off = !required && !hud_style && self.prefs.off.contains(id);
         let held = cosmetic && self.cosmetics_hidden;
         let mut row = Row {
@@ -659,8 +663,14 @@ impl PackList {
     pub fn picked_style(&self) -> Option<&str> {
         // The player's own styles can't be picked yet (#624): a personal
         // copy under the id is no style of the zone's.
-        self.saved_style()
+        self.style_pick()
             .filter(|id| self.zone_row(id).is_some_and(|r| r.hud_style))
+    }
+
+    /// The HUD style pick in force: this visit's, else the one saved for
+    /// this zone, whatever that pack is now.
+    fn style_pick(&self) -> Option<&str> {
+        self.visit_style.as_deref().or_else(|| self.saved_style())
     }
 
     /// The pack id saved as this zone's HUD style pick, whatever that pack
@@ -682,19 +692,34 @@ impl PackList {
     /// pick is saved. Returns the packs to stop (the style picked before)
     /// and start (the new one, unless a setting holds it back).
     pub fn pick_style(&mut self, pick: Option<String>) -> Vec<Choice> {
-        let mut out = Vec::new();
-        let old = self.saved_style().map(String::from);
-        if old == pick {
-            return out;
+        let old = self.style_pick().map(String::from);
+        // The player's pick replaces a pick for the visit.
+        self.visit_style = None;
+        if self.saved_style() != pick.as_deref() {
+            let zone = self.zone_key().to_string();
+            match &pick {
+                Some(id) => self.prefs.styles.insert(zone, id.clone()),
+                None => self.prefs.styles.remove(&zone),
+            };
+            self.save();
         }
-        let zone = self.zone_key().to_string();
-        match &pick {
-            Some(id) => self.prefs.styles.insert(zone, id.clone()),
-            None => self.prefs.styles.remove(&zone),
-        };
-        self.save();
-        out.extend(self.settle_styles());
-        out
+        if old == pick {
+            return Vec::new();
+        }
+        self.settle_styles()
+    }
+
+    /// Picks `pick` as the HUD style for this visit, ahead of the saved
+    /// pick, without saving it: a browser preview trying a style. Returns
+    /// the packs to stop (the style picked before) and start, as
+    /// [`Self::pick_style`] does.
+    pub fn pick_style_for_visit(&mut self, pick: String) -> Vec<Choice> {
+        if self.style_pick() == Some(pick.as_str()) {
+            self.visit_style = Some(pick);
+            return Vec::new();
+        }
+        self.visit_style = Some(pick);
+        self.settle_styles()
     }
 
     /// Puts every HUD style that is here in step with this zone's pick: a
