@@ -365,6 +365,15 @@ struct Run {
     /// and how many client panels (`ui.panel`) it drew.
     labels: Vec<(String, Option<String>)>,
     panels: usize,
+    /// The last HUD run's client panels (`ui.panel`): `x, y, w, h`.
+    panel_boxes: Vec<[f64; 4]>,
+    /// Where the client's player list ends (`ui.ref("stat_box")`, its
+    /// bottom right corner).
+    stat_box: (f32, f32),
+    /// The radar's top left corner (`ui.ref("radar")`) where the player has
+    /// moved it; `None` is where the client lays it out. Its line of text
+    /// (`ui.ref("radar_text")`) is 16 above it either way.
+    radar: Option<(f64, f64)>,
     /// The HUD's size in HUD units, and the player's UI scale (`ui.scale`).
     screen: (f64, f64),
     ui_scale: f64,
@@ -471,6 +480,10 @@ impl Run {
             text_boxes: Vec::new(),
             labels: Vec::new(),
             panels: 0,
+            panel_boxes: Vec::new(),
+            // The list with one player in it, at the classic HUD's size.
+            stat_box: (116.0, 33.0),
+            radar: None,
             screen: (1024.0, 768.0),
             ui_scale: 1.0,
             hud_runs: 0,
@@ -515,11 +528,15 @@ impl Run {
         let (w, h) = self.screen;
         let (left, _, bottom) = weapon_column(w, h);
         let mut refs = [(0.0, 0.0); 12];
+        refs[3] = self.stat_box;
         refs[6] = ((w / 2.0).floor() as f32, 28.0);
         refs[5] = self
             .specials_bottom
             .unwrap_or((26.0, item_column_bottom(h) as f32));
-        refs[9] = (0.0, radar_text_top(w, h).0 as f32);
+        let side = (w / 24.0).floor() * 4.0;
+        let (rx, ry) = self.radar.unwrap_or((w - 6.0 - side, h - 6.0 - side));
+        refs[8] = (rx as f32, ry as f32);
+        refs[9] = ((rx + side) as f32, (ry - 16.0) as f32);
         refs[11] = (left as f32, bottom as f32);
         oss_sandbox::client::publish_hud_refs(refs, 240.0);
         let o = self.script.draw(
@@ -537,6 +554,7 @@ impl Run {
         self.text_boxes.clear();
         self.labels.clear();
         self.panels = 0;
+        self.panel_boxes.clear();
         self.rows = o
             .effects
             .iter()
@@ -572,7 +590,10 @@ impl Run {
                             self.button_boxes.push((id.clone(), [*x, *y, *w, *h]));
                         }
                     }
-                    DrawOp::Panel { .. } => self.panels += 1,
+                    DrawOp::Panel { x, y, w, h, .. } => {
+                        self.panels += 1;
+                        self.panel_boxes.push([*x, *y, *w, *h]);
+                    }
                     DrawOp::Image { asset, x, y, w, h } => self.images.push(Drawn {
                         asset: asset.clone(),
                         at: [*x, *y, w.unwrap_or(0.0), h.unwrap_or(0.0)],
@@ -698,6 +719,258 @@ fn buy(req: u16, item: u16) -> Vec<u8> {
 /// inventory on entry, unasked, and the pack shows the player's money.
 fn in_shop() -> Run {
     in_shop_at((1024.0, 768.0))
+}
+
+/// The open window's bounds, `x0, y0, x1, y1`: every panel, picture and
+/// button the last HUD run drew after opening, less the HUD's own (the
+/// credits line and the item column, drawn closed too).
+fn window_bounds(r: &mut Run) -> [f64; 4] {
+    r.run(10);
+    let closed_images = r.images.len();
+    let closed_buttons = r.button_boxes.len();
+    let closed_panels = r.panel_boxes.len();
+    r.open();
+    r.run(10);
+    let mut b = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    let mut take = |[x, y, w, h]: [f64; 4]| {
+        b = [b[0].min(x), b[1].min(y), b[2].max(x + w), b[3].max(y + h)];
+    };
+    for d in r.images.iter().skip(closed_images) {
+        take(d.at);
+    }
+    for (_, at) in r.button_boxes.iter().skip(closed_buttons) {
+        take(*at);
+    }
+    for at in r.panel_boxes.iter().skip(closed_panels) {
+        take(*at);
+    }
+    b
+}
+
+/// #704: in both styles, with the catalogue in and without it, the window
+/// lies wholly on screen at 640x480 and 800x600, above the chat and the
+/// radar's line of text and between the HUD's side columns, with the player
+/// list ending after one player (33), about six (100), about eight (130) and
+/// past a quarter of the screen (160). Where it reaches the list sideways it
+/// is below the list too, wherever that leaves room: the modern window
+/// scales down to fit; the classic window, a fixed 290 high, covers the
+/// list's bottom where the room between the list and the radar is shorter
+/// than that.
+#[test]
+fn the_window_lies_on_screen_below_the_player_list() {
+    for style in ["classic", "modern"] {
+        for screen in [(640.0, 480.0), (800.0, 600.0)] {
+            for (catalogue, list) in [false, true]
+                .into_iter()
+                .flat_map(|c| [(c, 33.0), (c, 100.0), (c, 130.0), (c, 160.0)])
+            {
+                let mut r = Run::with(move |s| {
+                    s.store
+                        .set(b"style", Some(Saved::Text(style.as_bytes().to_vec())));
+                });
+                r.screen = screen;
+                r.stat_box = (116.0, list);
+                r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+                if catalogue {
+                    r.ext(&shop_catalog());
+                    r.ext(&inventory(1000, 0, &[]));
+                }
+                r.run(100);
+                let [x0, y0, x1, y1] = window_bounds(&mut r);
+                let list = f64::from(list);
+                let what = format!("{style} at {screen:?}, catalogue {catalogue}, list to {list}");
+                let (w, h) = screen;
+                let (columns_left, _, _) = weapon_column(w, h);
+                assert!(x0 < x1 && y0 < y1, "{what}: nothing drawn");
+                assert!(
+                    x0 >= 26.0 && x1 <= columns_left,
+                    "{what}: {x0}..{x1} across, between the columns at 26 and {columns_left}"
+                );
+                assert!(y0 >= 6.0 && y1 <= h - 72.0, "{what}: {y0}..{y1} down");
+                let (radar_text, _) = radar_text_top(w, h);
+                assert!(
+                    y1 <= radar_text - 4.0,
+                    "{what}: {y1} down, the radar's text at {radar_text}"
+                );
+                let room = radar_text - 4.0 - (list + 4.0);
+                // Below the list where the window reaches it sideways (the
+                // list is 116 wide) and there is room for that.
+                if list < h / 4.0 && x0 < 116.0 && (style == "modern" || room >= 290.0) {
+                    assert!(y0 > list, "{what}: {y0} down, the list ending at {list}");
+                }
+            }
+        }
+    }
+}
+
+/// #704: a radar the player has moved up the screen, to the top right or
+/// the middle of the right edge, doesn't squeeze the window or hide it: it
+/// is drawn as it is with no radar below it (the chat alone bounding it).
+#[test]
+fn a_radar_moved_up_the_screen_leaves_the_window_as_it_is() {
+    for style in ["classic", "modern"] {
+        for screen in [(640.0, 480.0), (800.0, 600.0)] {
+            for list in [33.0, 100.0] {
+                let bounds = |radar: Option<(f64, f64)>| {
+                    let mut r = Run::with(move |s| {
+                        s.store
+                            .set(b"style", Some(Saved::Text(style.as_bytes().to_vec())));
+                    });
+                    r.screen = screen;
+                    r.stat_box = (116.0, list);
+                    r.radar = radar;
+                    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+                    r.run(100);
+                    window_bounds(&mut r)
+                };
+                let (w, h) = screen;
+                let side = (w / 24.0).floor() * 4.0;
+                // No radar below the window: off the bottom of the screen.
+                let usual = bounds(Some((w - 6.0 - side, h + 100.0)));
+                for (name, at) in [
+                    ("top right", (w - 6.0 - side, 6.0)),
+                    ("middle right", (w - 6.0 - side, (h - side) / 2.0)),
+                ] {
+                    let moved = bounds(Some(at));
+                    assert_eq!(
+                        moved, usual,
+                        "{style} at {screen:?}, list to {list}, the radar at the {name}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A shop session in `style` on a HUD `screen` units large, whose client
+/// gives `ui.slot("stat_box")` as `list` (`x, y, w, h`; `None` is hidden)
+/// where `list_slot` is set, and otherwise only `ui.ref("stat_box")` at
+/// `stat_box`; the window's bounds when opened.
+fn bounds_with_list(
+    style: &'static str,
+    screen: (f64, f64),
+    stat_box: (f32, f32),
+    list_slot: Option<Option<[f64; 4]>>,
+) -> [f64; 4] {
+    let main = String::from_utf8(files()["scripts/main.lua"].clone()).unwrap();
+    let source = match list_slot {
+        None => main,
+        Some(slot) => {
+            let answer = match slot {
+                Some([x, y, w, h]) => {
+                    format!("{{ x = {x}, y = {y}, w = {w}, h = {h}, shown = true, by = 'player' }}")
+                }
+                None => "{ x = 0, y = 0, w = 116, h = 33, shown = false, by = 'player' }".into(),
+            };
+            main + &format!(
+                "\nlocal draw_hud = on_draw_hud\n\
+                 function on_draw_hud(ui)\n\
+                   local moved = {{}}\n\
+                   for k, v in pairs(ui) do moved[k] = v end\n\
+                   moved.slot = function(name)\n\
+                     if name == 'stat_box' then return {answer} end\n\
+                     return nil\n\
+                   end\n\
+                   draw_hud(moved)\n\
+                 end\n"
+            )
+        }
+    };
+    let mut r = Run::build_from(
+        move |s| {
+            s.store
+                .set(b"style", Some(Saved::Text(style.as_bytes().to_vec())));
+        },
+        limits(),
+        Some(source.into_bytes()),
+    );
+    r.screen = screen;
+    r.stat_box = stat_box;
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    r.run(100);
+    window_bounds(&mut r)
+}
+
+/// #708's review: at 1024x768 and 1920x1080 the window doesn't reach the
+/// player list, so a long list (past a quarter of the screen) leaves it
+/// where it is with one player, in both styles.
+#[test]
+fn a_long_list_the_window_does_not_reach_leaves_it_as_it_is() {
+    for style in ["classic", "modern"] {
+        for screen in [(1024.0, 768.0), (1920.0, 1080.0)] {
+            let one = bounds_with_list(style, screen, (116.0, 33.0), None);
+            for list in [33.0, 240.0, 400.0] {
+                assert_eq!(
+                    bounds_with_list(style, screen, (116.0, list), None),
+                    one,
+                    "{style} at {screen:?}, the list ending at {list}"
+                );
+            }
+        }
+    }
+}
+
+/// #708's review: a player list moved down the screen (into the lower
+/// half, or starting below the quarter line the window's top stops at, so
+/// the window couldn't clear it anyway), or hidden, leaves the window as it
+/// is with no list above it; one at its home that the window reaches still
+/// moves it down.
+#[test]
+fn a_list_moved_down_or_hidden_leaves_the_window_as_it_is() {
+    for style in ["classic", "modern"] {
+        for screen in [(640.0, 480.0), (800.0, 600.0)] {
+            let (w, h) = screen;
+            let clear =
+                bounds_with_list(style, screen, (0.0, 0.0), Some(Some([0.0, 0.0, 0.0, 0.0])));
+            let hidden = bounds_with_list(style, screen, (116.0, 100.0), Some(None));
+            assert_eq!(hidden, clear, "{style} at {screen:?}: a hidden list");
+            let down = bounds_with_list(
+                style,
+                screen,
+                (116.0, h as f32 - 80.0),
+                Some(Some([0.0, h / 2.0 + 10.0, 116.0, 100.0])),
+            );
+            assert_eq!(
+                down, clear,
+                "{style} at {screen:?}: the list in the lower half"
+            );
+            let middle = bounds_with_list(
+                style,
+                screen,
+                (116.0, (h / 4.0 + 43.0) as f32),
+                Some(Some([0.0, h / 4.0 + 10.0, 116.0, 33.0])),
+            );
+            assert_eq!(
+                middle, clear,
+                "{style} at {screen:?}: the list starting below the quarter line"
+            );
+            let right = bounds_with_list(
+                style,
+                screen,
+                (w as f32, 100.0),
+                Some(Some([w - 20.0, 0.0, 20.0, 100.0])),
+            );
+            // A list at the far right edge, which neither window reaches.
+            assert_eq!(
+                right, clear,
+                "{style} at {screen:?}: the list beyond the window"
+            );
+            let home = bounds_with_list(
+                style,
+                screen,
+                (116.0, 100.0),
+                Some(Some([0.0, 0.0, 116.0, 100.0])),
+            );
+            // Below it, where there is room: always for the modern window; the
+            // classic one, a fixed 290 high, covers the list at 640x480.
+            if style == "modern" || h >= 600.0 {
+                assert!(
+                    home[1] > 100.0,
+                    "{style} at {screen:?}: below the list at home, {home:?}"
+                );
+            }
+        }
+    }
 }
 
 /// [`in_shop`] on a HUD `screen` units large.
