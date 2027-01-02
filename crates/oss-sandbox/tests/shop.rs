@@ -751,10 +751,11 @@ fn window_bounds(r: &mut Run) -> [f64; 4] {
 /// lies wholly on screen at 640x480 and 800x600, above the chat and the
 /// radar's line of text and between the HUD's side columns, with the player
 /// list ending after one player (33), about six (100), about eight (130) and
-/// past a quarter of the screen (160). It is below the list too wherever that leaves room: the
-/// modern window scales down to fit; the classic window, a fixed 290 high,
-/// covers the list's bottom where the room between the list and the radar
-/// is shorter than that.
+/// past a quarter of the screen (160). Where it reaches the list sideways it
+/// is below the list too, wherever that leaves room: the modern window
+/// scales down to fit; the classic window, a fixed 290 high, covers the
+/// list's bottom where the room between the list and the radar is shorter
+/// than that.
 #[test]
 fn the_window_lies_on_screen_below_the_player_list() {
     for style in ["classic", "modern"] {
@@ -792,7 +793,9 @@ fn the_window_lies_on_screen_below_the_player_list() {
                     "{what}: {y1} down, the radar's text at {radar_text}"
                 );
                 let room = radar_text - 4.0 - (list + 4.0);
-                if list < h / 4.0 && (style == "modern" || room >= 290.0) {
+                // Below the list where the window reaches it sideways (the
+                // list is 116 wide) and there is room for that.
+                if list < h / 4.0 && x0 < 116.0 && (style == "modern" || room >= 290.0) {
                     assert!(y0 > list, "{what}: {y0} down, the list ending at {list}");
                 }
             }
@@ -834,6 +837,125 @@ fn a_radar_moved_up_the_screen_leaves_the_window_as_it_is() {
                         "{style} at {screen:?}, list to {list}, the radar at the {name}"
                     );
                 }
+            }
+        }
+    }
+}
+
+/// A shop session in `style` on a HUD `screen` units large, whose client
+/// gives `ui.slot("stat_box")` as `list` (`x, y, w, h`; `None` is hidden)
+/// where `list_slot` is set, and otherwise only `ui.ref("stat_box")` at
+/// `stat_box`; the window's bounds when opened.
+fn bounds_with_list(
+    style: &'static str,
+    screen: (f64, f64),
+    stat_box: (f32, f32),
+    list_slot: Option<Option<[f64; 4]>>,
+) -> [f64; 4] {
+    let main = String::from_utf8(files()["scripts/main.lua"].clone()).unwrap();
+    let source = match list_slot {
+        None => main,
+        Some(slot) => {
+            let answer = match slot {
+                Some([x, y, w, h]) => {
+                    format!("{{ x = {x}, y = {y}, w = {w}, h = {h}, shown = true, by = 'player' }}")
+                }
+                None => "{ x = 0, y = 0, w = 116, h = 33, shown = false, by = 'player' }".into(),
+            };
+            main + &format!(
+                "\nlocal draw_hud = on_draw_hud\n\
+                 function on_draw_hud(ui)\n\
+                   local moved = {{}}\n\
+                   for k, v in pairs(ui) do moved[k] = v end\n\
+                   moved.slot = function(name)\n\
+                     if name == 'stat_box' then return {answer} end\n\
+                     return nil\n\
+                   end\n\
+                   draw_hud(moved)\n\
+                 end\n"
+            )
+        }
+    };
+    let mut r = Run::build_from(
+        move |s| {
+            s.store
+                .set(b"style", Some(Saved::Text(style.as_bytes().to_vec())));
+        },
+        limits(),
+        Some(source.into_bytes()),
+    );
+    r.screen = screen;
+    r.stat_box = stat_box;
+    r.call("on_arena_enter", &[Value::String(b"Arena One".to_vec())]);
+    r.run(100);
+    window_bounds(&mut r)
+}
+
+/// #708's review: at 1024x768 and 1920x1080 the window doesn't reach the
+/// player list, so a long list (past a quarter of the screen) leaves it
+/// where it is with one player, in both styles.
+#[test]
+fn a_long_list_the_window_does_not_reach_leaves_it_as_it_is() {
+    for style in ["classic", "modern"] {
+        for screen in [(1024.0, 768.0), (1920.0, 1080.0)] {
+            let one = bounds_with_list(style, screen, (116.0, 33.0), None);
+            for list in [33.0, 240.0, 400.0] {
+                assert_eq!(
+                    bounds_with_list(style, screen, (116.0, list), None),
+                    one,
+                    "{style} at {screen:?}, the list ending at {list}"
+                );
+            }
+        }
+    }
+}
+
+/// #708's review: a player list moved into the lower half of the screen,
+/// or hidden, leaves the window as it is with no list above it; one at its
+/// home that the window reaches still moves it down.
+#[test]
+fn a_list_moved_down_or_hidden_leaves_the_window_as_it_is() {
+    for style in ["classic", "modern"] {
+        for screen in [(640.0, 480.0), (800.0, 600.0)] {
+            let (w, h) = screen;
+            let clear =
+                bounds_with_list(style, screen, (0.0, 0.0), Some(Some([0.0, 0.0, 0.0, 0.0])));
+            let hidden = bounds_with_list(style, screen, (116.0, 100.0), Some(None));
+            assert_eq!(hidden, clear, "{style} at {screen:?}: a hidden list");
+            let down = bounds_with_list(
+                style,
+                screen,
+                (116.0, h as f32 - 80.0),
+                Some(Some([0.0, h / 2.0 + 10.0, 116.0, 100.0])),
+            );
+            assert_eq!(
+                down, clear,
+                "{style} at {screen:?}: the list in the lower half"
+            );
+            let right = bounds_with_list(
+                style,
+                screen,
+                (w as f32, 100.0),
+                Some(Some([w - 20.0, 0.0, 20.0, 100.0])),
+            );
+            // A list at the far right edge, which neither window reaches.
+            assert_eq!(
+                right, clear,
+                "{style} at {screen:?}: the list beyond the window"
+            );
+            let home = bounds_with_list(
+                style,
+                screen,
+                (116.0, 100.0),
+                Some(Some([0.0, 0.0, 116.0, 100.0])),
+            );
+            // Below it, where there is room: always for the modern window; the
+            // classic one, a fixed 290 high, covers the list at 640x480.
+            if style == "modern" || h >= 600.0 {
+                assert!(
+                    home[1] > 100.0,
+                    "{style} at {screen:?}: below the list at home, {home:?}"
+                );
             }
         }
     }

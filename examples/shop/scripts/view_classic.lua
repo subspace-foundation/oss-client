@@ -31,7 +31,7 @@ local function frame(ui)
   -- 640x480 with more than about two players in the list) it covers the
   -- list's bottom rather than the radar or the chat; it stays on screen
   -- before either.
-  local top = kit.window_top(ui)
+  local top = kit.window_top(ui, x0, x0 + W)
   local bottom = kit.window_bottom(ui, top, x0 + W)
   local y0 = math.max(top, math.floor((ui.height - 72 - H) / 2))
   y0 = math.max(6, math.min(y0, bottom - H))

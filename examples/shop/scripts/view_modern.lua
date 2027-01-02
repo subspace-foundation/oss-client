@@ -163,9 +163,13 @@ function modern.draw(ui, S, style_label)
   -- (hence more room than its frame needs); it is moved down to clear the
   -- player list, and scaled down further only where the room between the
   -- list and the chat (72 units) or the radar's text is too short for it.
-  local top = kit.window_top(ui)
+  -- The list and the radar are weighed against the window at its widest,
+  -- as if neither were there.
   local widest = math.min(1, (ui.width - 20) / 792, (ui.height - 72) / 604,
-    (ui.height - 72 - top) / FH)
+    (ui.height - 78) / FH)
+  local left = (ui.width - FW * widest) / 2
+  local top = kit.window_top(ui, left, ui.width - left)
+  widest = math.min(widest, (ui.height - 72 - top) / FH)
   local bottom = kit.window_bottom(ui, top, (ui.width + FW * widest) / 2)
   local scale = math.min(widest, (bottom - top) / FH)
   if scale <= 0 then return end

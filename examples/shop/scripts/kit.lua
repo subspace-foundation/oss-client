@@ -42,15 +42,38 @@ function kit.ref(ui, name)
   return nil
 end
 
--- The top of the space a window may use: below the player list (the
--- client's stat box), where the client says the list ends (otherwise where
--- it ends with one player in it, 33 units down), but never lower than a
--- quarter of the way down, so a long list doesn't squeeze the window away;
--- a window over a long list is the price.
-function kit.window_top(ui)
-  local _, list_bottom = kit.ref(ui, 'stat_box')
-  list_bottom = list_bottom or 33
-  return math.max(6, math.min(math.floor(list_bottom) + 4, math.floor(ui.height / 4)))
+-- The player list's box (the client's stat box), `x, y, w, h`:
+-- `ui.slot("stat_box")` (API 2) where the client has it, and nil while the
+-- list is hidden; otherwise at its home in the top left, down to
+-- `ui.ref("stat_box")`, its bottom right corner; otherwise the list with one
+-- player in it, 116 by 33. `ui.slot` is read by name, like `ui.ref`.
+local SLOT = 'slot'
+function kit.list_box(ui)
+  local f = ui[SLOT]
+  if type(f) == 'function' then
+    local ok, s = pcall(f, 'stat_box')
+    if ok and type(s) == 'table' and type(s.x) == 'number' and type(s.y) == 'number'
+      and type(s.w) == 'number' and type(s.h) == 'number' then
+      if s.shown == false then return nil end
+      return s.x, s.y, s.w, s.h
+    end
+  end
+  local x, y = kit.ref(ui, 'stat_box')
+  if x then return 0, 0, x, y end
+  return 0, 0, 116, 33
+end
+
+-- The top of the space a window from `left` to `right` across may use:
+-- below the player list where the list is above the window and level with
+-- it (its top in the upper half of the screen, and overlapping the window
+-- sideways), but never lower than a quarter of the way down, so a long list
+-- doesn't squeeze the window away; a window over a long list is the price.
+-- A list the window doesn't reach, or one the player has moved down or
+-- hidden, leaves the window where it would be without one.
+function kit.window_top(ui, left, right)
+  local x, y, w, h = kit.list_box(ui)
+  if not x or y >= ui.height / 2 or x + w <= left or x >= right then return 6 end
+  return math.max(6, math.min(math.floor(y + h) + 4, math.floor(ui.height / 4)))
 end
 
 -- The top of the line of text over the client's radar, from
