@@ -31,7 +31,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [NPC HUD](npc-hud) | `foundation.npc-hud` | 1.0.0 | `fb8658ad1ef5c1a74c06852a9ec959df9d80179600860073bd6df56599ccec27` |
 | [HUD Panels](hud-panels) | `example.hud-panels` | 1.0.0 | `08b7f9fbfc500fd1534a81a08f65535909ec12e9da5186f5a012b03b48719b01` |
 | [Compact HUD](compact-hud) | `foundation.compact-hud` | 1.0.0 | `bf9eb9316c3a8be7fc5a2a2d95b12c110d189de4561f4e6f30a330db8804f59d` |
-| [Player Card](player-card) | `example.player-card` | 1.0.0 | `1c1a42f30996e44ff580f4b8a25ef02de81370f3e0633171bfcd3ae589b58bcd` |
+| [Player Card](player-card) | `example.player-card` | 1.0.1 | `8b284ae775c2b95196ad98ebfb65ed36570f9334e49706ee4e63722c7c69f5c6` |
 
 - **Voice Menu**: a key opens a menu; a digit or a click asks the zone to play one of three
   clips to everyone in the arena holding the pack, and the zone's answer plays it. Needs a
@@ -395,8 +395,8 @@ nothing is copied. They need a client that supports API 2.
   page at 0.1.0. Click a ship, on screen or on the radar, and a small card opens at the
   right of the screen: the pilot's name, the titles the zone shows, and for each game type
   their rating, wins and losses, matches played and rank. Drag the card by its title bar to
-  put it anywhere; the client remembers where for each zone, for every ship and after a
-  restart (resizing the game's window while it runs puts the card back at the right edge).
+  put it anywhere; the client remembers where for each zone, for every ship, after a
+  restart, and when the game's window is resized or the UI scale changes.
   The card keeps one width, and its lines wrap to it. The zone
   decides what a card holds; the pack asks once per selection, and again on Refresh.
   - **Answers:** a player who hides their card shows as hidden, one who left as not in this
@@ -413,11 +413,14 @@ nothing is copied. They need a client that supports API 2.
   - **Needs:** a zone running a player card module that speaks the page. It draws no
     images and plays no sounds. `oss-pack new player-card <folder>` starts a pack from it.
 
-All twenty-six are GPL-2.0-or-later, like the rest of this repository. All but Big Ship, Skins, Hill,
-Name Effects, Escort HUD, Orbital Exchange, Matchmaking, NPC HUD and Player Card need nothing from a zone but to be offered (Zone Commands shows an empty list without command
-discovery). `scripts/playtest.sh` offers those but Hill to its local zone as optional
-packs, so the Packs menu (Esc, then P) can turn each one off. Hill needs a zone running
-oss-server's `hill` module with an arena that sets `[Hill] Radius` (its
+All twenty-six are GPL-2.0-or-later, like the rest of this repository. All but Voice Menu, Big Ship,
+Skins, Hill, Name Effects, CTF HUD, Hold Base HUD, Escort HUD, Orbital Exchange, Matchmaking,
+NPC HUD and Player Card need nothing from a zone but to be offered (Zone Commands shows an
+empty list without command discovery). `scripts/playtest.sh` offers seven as optional packs to
+its local zone: Voice Menu, Arena Clock, Chimes, Kill Streak, Zone Commands, Lighting and Time Trial. The
+Packs menu (Esc, then P) can turn each one off. To try another in the same zone, pass it
+to the client after `--`, for example `scripts/playtest.sh -- --pack examples/hud-panels`.
+Hill needs a zone running oss-server's `hill` module with an arena that sets `[Hill] Radius` (its
 `zone/arenas/scf/arena.conf` has one to uncomment). Name Effects needs a zone running
 oss-server's `nameeffects` module (after `grants`) with some effects in `[NameEffects]`. oss-server's test zone kit offers Big
 Ship with `prepare-zone.sh --ship-visual "Javelin 28 example.big-ship:1"`.
@@ -494,10 +497,10 @@ stays in force, and `on_hud_slot(name, ev)` says when the style loses a slot
 while you have it. A style has no `oss.chat_input`, so compact-hud says what it lost with
 `print`, in its log (the Packs menu's Console page).
 
-**This client.** It runs a style's slot requests as an ordinary pack's, behind packs the
-zone requires and the packs that load before it: it does not yet let the player pick a
-style, nor read `[[hud_slot]]`. Load one with `oss-client --sandbox --pack
-examples/compact-hud`.
+**This client.** It runs the style the player picks in the HUD menu (Esc, then H, then
+S) with the HUD part of the API only, ranks its slot requests as above, and reads
+`[[hud_slot]]`. Try one with `oss-client --sandbox --pack examples/compact-hud`, then pick
+it in the HUD menu.
 
 **Checking one.** `oss-pack validate examples/compact-hud` runs the client's checks, and
 `oss-pack pack examples/compact-hud -o examples/compact-hud.zip` fills in `[files]` and

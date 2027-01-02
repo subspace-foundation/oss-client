@@ -1,5 +1,5 @@
 pack_id = "example.player-card"
-version = "1.0.0"
+version = "1.0.1"
 api_version = 2
 name = "Player Card"
 description = "Click a ship for its pilot's card: titles, ratings and record, with PM and Add friend."
@@ -7,6 +7,6 @@ authors = ["Open SubSpace contributors"]
 license = "GPL-2.0-or-later"
 
 [files]
-"scripts/card.lua" = "9bdd0a82339815ddc7508c4a6a1f6ab7da2268910d793b584b0a33a622a95f1d"
+"scripts/card.lua" = "3d970bd0a298e378d7f46655979190750aad1ce67886a19ad9327db4935c8258"
 "scripts/main.lua" = "1dfc25f8696f403a2cf5237294a26a20cab0555093e34fc99dbacdeac1b12f0b"
 "scripts/wire.lua" = "f5ba7f14e7f1feb1195cc5414283d10b21c29a56f230492158e7993af7e903ba"
