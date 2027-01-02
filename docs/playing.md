@@ -231,8 +231,11 @@ style is listed, but the HUD menu doesn't offer your own styles yet. A pack of y
 replaces the game's standard images (its stock sheets: ships, bombs and the like) shows them
 only on your screen, and only where your packs run: offline, or in a zone that allows all
 personal packs (a zone that allows HUD styles only doesn't run it). Its images come ahead of the zone's packs and the zone's own graphics;
-nobody else sees them. Your packs' other art (ship visuals, banners, lighting) isn't loaded
-yet.
+nobody else sees them. A pack of yours with lighting lights the game for you in the same
+way, ahead of the zone's packs. A cosmetic pack of yours with banners offers them to the banner
+editor's From pack (B), running or not and in any zone: the one you save becomes your own
+banner, which everyone sees, as if you had drawn it ([settings.md](settings.md)). Your packs'
+ship visuals and ready-made banners are never shown.
 The browser has no personal-packs folder.
 
 ### Look page

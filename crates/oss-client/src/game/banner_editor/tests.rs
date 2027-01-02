@@ -826,3 +826,210 @@ fn a_button_says_what_it_does() {
     assert_eq!(at(Some(Foot::Undo)), "Undo (Ctrl+Z)");
     assert_eq!(at(Some(Foot::Onion)), "Onion skin: on (O)");
 }
+
+/// A banner of a personal pack, `n` frames of colour `index`.
+fn pack_banner(name: &str, n: usize, index: u8, hold: u8) -> PackBanner {
+    PackBanner {
+        pack: "Mine".into(),
+        name: name.into(),
+        hold,
+        frames: vec![[index; BANNER_BYTES]; n],
+    }
+}
+
+/// From pack (B, or its button) loads a personal pack's banner, frames and
+/// hold, in place of the drawing; undo takes both back, and redo puts them
+/// again. Each press loads the next, round again after the last, with no
+/// warning between them. Saving it runs the art rules and hands the game the
+/// sequence, as a drawing's.
+#[test]
+fn from_pack_loads_a_personal_pack_banner() {
+    let mut ed = editor();
+    ed.offer_pack_banners(vec![
+        pack_banner("Star", 2, 1, 40),
+        pack_banner("Moon", 1, 4, 20),
+    ]);
+    press(&mut ed, &[ch('b')]);
+    assert_eq!(ed.sequence().frames, vec![[1; BANNER_BYTES]; 2]);
+    assert_eq!(ed.hold(), 40);
+    assert!(ed.status().unwrap().starts_with("Star from Mine (1 of 2)"));
+    assert!(ed.changed(), "loaded, not saved");
+    tap(&mut ed, Foot::FromPack);
+    assert_eq!(ed.sequence().frames, vec![[4; BANNER_BYTES]]);
+    assert_eq!(ed.hold(), 20);
+    press(&mut ed, &[ch('B')]);
+    assert!(
+        ed.status().unwrap().starts_with("Star from Mine (1 of 2)"),
+        "round again"
+    );
+    ctrl(&mut ed, KeyCode::KeyZ);
+    assert_eq!(ed.sequence().frames, vec![[4; BANNER_BYTES]], "undone");
+    assert_eq!(ed.hold(), 20, "with its hold");
+    ctrl(&mut ed, KeyCode::KeyY);
+    assert_eq!(ed.hold(), 40, "redone, with its hold");
+    ctrl(&mut ed, KeyCode::KeyZ);
+    let Action::Save(seq, None) = ctrl(&mut ed, KeyCode::KeyS) else {
+        panic!("a banner within the art rules saves");
+    };
+    assert_eq!(seq.hold, 20);
+    assert_eq!(seq.frames, vec![[4; BANNER_BYTES]]);
+    // A change that sets no hold leaves the slider's alone on undo.
+    press(&mut ed, &[ch(']')]);
+    press(&mut ed, &[ch(' ')]);
+    ctrl(&mut ed, KeyCode::KeyZ);
+    assert_eq!(ed.hold(), 30, "the slider's change stays");
+}
+
+/// B over an unsaved drawing warns first, as L does, and a second B loads;
+/// any other key between starts the warning again. Over a saved banner it
+/// loads at once.
+#[test]
+fn from_pack_warns_over_a_drawing() {
+    let mut ed = editor();
+    ed.offer_pack_banners(vec![pack_banner("Star", 1, 1, 40)]);
+    press(&mut ed, &[ch(' ')]);
+    press(&mut ed, &[ch('b')]);
+    assert!(ed.status().unwrap().contains("B again"));
+    assert_ne!(ed.sequence().frames, vec![[1; BANNER_BYTES]], "not loaded");
+    press(&mut ed, &[key(KeyCode::ArrowLeft), ch('b')]);
+    assert!(ed.status().unwrap().contains("B again"), "warned again");
+    press(&mut ed, &[ch('b')]);
+    assert_eq!(ed.sequence().frames, vec![[1; BANNER_BYTES]], "loaded");
+    let mut ed = editor();
+    ed.offer_pack_banners(vec![pack_banner("Star", 1, 1, 40)]);
+    tap(&mut ed, Foot::FromPack);
+    assert_eq!(
+        ed.sequence().frames,
+        vec![[1; BANNER_BYTES]],
+        "nothing to lose"
+    );
+}
+
+/// A pack's banner that flashes loads but isn't saved: the art rules hold
+/// it back as they do a drawing.
+#[test]
+fn a_flashing_pack_banner_is_not_saved() {
+    let mut ed = editor();
+    let mut flash = pack_banner("Flash", 2, 1, 10);
+    flash.frames[1] = [2; BANNER_BYTES];
+    ed.offer_pack_banners(vec![flash]);
+    press(&mut ed, &[ch('b')]);
+    assert_eq!(ed.sequence().frames.len(), 2);
+    assert_eq!(ctrl(&mut ed, KeyCode::KeyS), Action::None);
+    assert!(ed.status().unwrap().contains("flash"));
+}
+
+/// With no pack banner, From pack says where they come from; one with more
+/// frames than the zone takes is not loaded, and the drawing stays.
+#[test]
+fn from_pack_with_none_or_too_many_frames() {
+    let mut ed = editor();
+    press(&mut ed, &[ch('b')]);
+    assert!(ed.status().unwrap().contains("personal-packs folder"));
+    assert!(!ed.changed());
+    let mut ed = BannerEditor::new(&palette(), None, 2);
+    ed.offer_pack_banners(vec![pack_banner("Long", 3, 1, 40)]);
+    press(&mut ed, &[ch('b')]);
+    assert!(
+        ed.status()
+            .unwrap()
+            .contains("has 3 frames, and this zone takes 2")
+    );
+    assert!(!ed.changed(), "the drawing stays");
+}
+
+/// A strip PNG of `n` 12x8 frames, frame `f` all index `f + 1`.
+fn strip_png(n: usize) -> Vec<u8> {
+    let w = 12 * n;
+    let mut px = vec![0u8; w * 8];
+    for y in 0..8 {
+        for x in 0..w {
+            px[y * w + x] = (x / 12 + 1) as u8;
+        }
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w as u32, 8);
+        enc.set_color(png::ColorType::Indexed);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_palette((0..=255u8).flat_map(|i| [i, i, i]).collect::<Vec<u8>>());
+        enc.write_header().unwrap().write_image_data(&px).unwrap();
+    }
+    out
+}
+
+/// An example pack given the banner `key`: cosmetic (`cosmetic`) or not.
+pub(crate) fn pack_with_banner(name: &str, key: &str, cosmetic: bool) -> oss_session::pack::Pack {
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut pack = oss_session::pack::load_local(&examples.join("big-ship")).expect("example");
+    pack.manifest.name = name.into();
+    pack.manifest.cosmetic = cosmetic;
+    pack.files.insert("assets/b.png".into(), strip_png(3));
+    pack.manifest.banners = vec![oss_session::banner_pack::BannerDecl {
+        id: Some(1),
+        key: Some(key.into()),
+        name: Some(key.into()),
+        frames: Some("assets/b.png".into()),
+        hold: Some(30),
+    }];
+    pack
+}
+
+/// The personal packs' banners come from cosmetic packs only, in the byte
+/// order of the packs' entry names, with their frames and hold.
+#[test]
+fn personal_pack_banners_come_from_cosmetic_packs_in_name_order() {
+    let b = pack_with_banner("Bee", "bee", true);
+    let a = pack_with_banner("Ant", "ant", true);
+    let plain = pack_with_banner("Plain", "plain", false);
+    let got = personal_pack_banners([("b.zip", &b), ("a.zip", &a), ("c.zip", &plain)]);
+    let names: Vec<(&str, &str)> = got
+        .iter()
+        .map(|p| (p.pack.as_str(), p.name.as_str()))
+        .collect();
+    assert_eq!(names, [("Ant", "ant"), ("Bee", "bee")]);
+    assert_eq!(got[0].hold, 30);
+    assert_eq!(
+        got[0].frames,
+        vec![[1; BANNER_BYTES], [2; BANNER_BYTES], [3; BANNER_BYTES]]
+    );
+}
+
+/// Writes a cosmetic pack folder `mine` into the personal-packs folder
+/// `dir`, with the banner "Star" of two frames (index 1, then 2) at hold 30.
+pub(crate) fn write_folder_pack(dir: &std::path::Path) {
+    let pack = dir.join("mine");
+    std::fs::create_dir_all(pack.join("assets")).unwrap();
+    std::fs::write(
+        pack.join("manifest.toml"),
+        "pack_id = \"example.mine\"\nversion = \"1.0.0\"\napi_version = 1\nname = \"Mine\"\n\
+         description = \"A banner.\"\nauthors = [\"A\"]\nlicense = \"MIT\"\ncosmetic = true\n\n[[banner]]\nid = 1\nkey = \"star\"\nname = \"Star\"\n\
+         frames = \"assets/star.png\"\nhold = 30\n",
+    )
+    .unwrap();
+    std::fs::write(pack.join("assets/star.png"), strip_png(2)).unwrap();
+}
+
+/// The start-up screen reads the personal-packs folder itself: a cosmetic
+/// pack there offers its banners, a missing folder none.
+#[test]
+fn the_folder_offers_its_packs_banners() {
+    let dir = std::env::temp_dir().join(format!(
+        "oss-banner-folder-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    write_folder_pack(&dir);
+    for e in oss_session::personal::scan(&dir) {
+        e.pack.as_ref().expect("the pack loads");
+    }
+    let got = personal_folder_banners(&dir);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(
+        (got[0].pack.as_str(), got[0].name.as_str()),
+        ("Mine", "Star")
+    );
+    assert_eq!(got[0].frames, vec![[1; BANNER_BYTES], [2; BANNER_BYTES]]);
+    assert!(personal_folder_banners(&dir.join("none")).is_empty());
+    std::fs::remove_dir_all(&dir).ok();
+}

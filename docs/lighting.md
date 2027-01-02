@@ -35,7 +35,9 @@ emissive = { tiles = "assets/tiles.glow.png" }     # optional: glowing pixels pe
 ```
 
 An empty `[lighting]` table turns lighting on in the client's own look. If a zone offers
-several packs with the table, the first in the zone's list is used. The
+several packs with the table, the first in the zone's list is used. A player's own
+personal pack with the table, while it runs (offline, or where the zone allows all personal
+packs), lights the game for that player ahead of the zone's packs ([packs.md](packs.md#lighting)). The
 [Lighting](../examples/lighting) example is a ready one: its look file writes out the
 client's own levels, so a zone can copy it and change what it likes. `scripts/playtest.sh`
 offers it to its local zone, and the Packs menu (Esc, then P) turns it off and on.

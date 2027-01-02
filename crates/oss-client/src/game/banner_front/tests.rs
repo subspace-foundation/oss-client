@@ -39,6 +39,7 @@ fn key(
     let stroke = match code {
         KeyCode::Space => Stroke::press(code).typing(' '),
         KeyCode::KeyL => Stroke::press(code).typing('l'),
+        KeyCode::KeyB => Stroke::press(code).typing('b'),
         KeyCode::KeyC if !ctrl => Stroke::press(code).typing('c'),
         _ => Stroke::press(code),
     };
@@ -221,6 +222,34 @@ fn l_loads_the_file() {
         "{:?}",
         front.editor.status()
     );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// oss-client#638: the start-up editor offers the banners of the packs in
+/// the personal-packs folder beside the settings file, and still offers
+/// them after L loads the banner file (which starts the editor afresh).
+#[test]
+fn the_start_up_editor_offers_pack_banners_after_l_too() {
+    let (dir, mut o) = scratch("packs");
+    crate::game::banner_editor::tests::write_folder_pack(&dir.join(oss_session::personal::FOLDER));
+    let mut held = None;
+    let mut front = FrontBanner::open(&palette(), &o, None);
+    paint_and_save(&mut front, &mut o, &mut held);
+    key(&mut front, &mut o, &mut held, KeyCode::KeyL, false);
+    assert!(
+        front
+            .editor
+            .status()
+            .unwrap()
+            .starts_with("Banner loaded from its file")
+    );
+    key(&mut front, &mut o, &mut held, KeyCode::KeyB, false);
+    assert!(
+        front.editor.status().unwrap().starts_with("Star from Mine"),
+        "{:?}",
+        front.editor.status()
+    );
+    assert_eq!(front.editor.sequence().frames, vec![[1; 96], [2; 96]]);
     std::fs::remove_dir_all(&dir).ok();
 }
 
