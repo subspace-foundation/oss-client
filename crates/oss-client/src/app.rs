@@ -840,7 +840,7 @@ impl App {
             Ok(r) => r,
             Err(e) => return self.fail(event_loop, format!("graphics: {e}")),
         };
-        let scale = wanted_scale(self.options.scale, window.scale_factor());
+        let scale = wanted_scale(self.options.scale, window.scale_factor(), renderer.size());
         let screen = match &self.options.mode {
             Mode::Sandbox { ship, .. } => {
                 match Sandbox::new(
@@ -1089,6 +1089,39 @@ impl ApplicationHandler<AppEvent> for App {
                 log::debug!("resized to {}x{}", size.width, size.height);
                 if let Some(run) = self.running.as_mut() {
                     run.renderer.resize(size.width, size.height);
+                    // With no scale chosen, the right one depends on the
+                    // window's size.
+                    let factor = run.window.scale_factor();
+                    let game = match &mut run.screen {
+                        Screen::Game(game) => Some(&mut game.scale),
+                        _ => None,
+                    };
+                    refit_scale(
+                        self.options.scale,
+                        factor,
+                        run.renderer.size(),
+                        &mut run.scale,
+                        game,
+                    );
+                }
+            }
+            // And on the display's: a move to another one, or a change of its
+            // scaling, which some platforms report with no `Resized` when the
+            // window keeps its size in pixels (a maximised window on Windows,
+            // a canvas on the web).
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(run) = self.running.as_mut() {
+                    let game = match &mut run.screen {
+                        Screen::Game(game) => Some(&mut game.scale),
+                        _ => None,
+                    };
+                    refit_scale(
+                        self.options.scale,
+                        scale_factor,
+                        run.renderer.size(),
+                        &mut run.scale,
+                        game,
+                    );
                 }
             }
             WindowEvent::Focused(false) => self.input.clear(),
@@ -2285,7 +2318,7 @@ impl App {
             // choosing 0 look as though it did nothing: the old scale stayed
             // until the next start. The same function the first frame used, so
             // the two cannot answer differently.
-            let wanted = wanted_scale(cfg.scale, run.window.scale_factor());
+            let wanted = wanted_scale(cfg.scale, run.window.scale_factor(), run.renderer.size());
             run.scale = wanted;
             if let Screen::Game(game) = &mut run.screen {
                 game.apply_settings(
@@ -2309,7 +2342,9 @@ impl App {
 }
 
 /// The pixel scale to run at: the one that was chosen, or the display's own
-/// where nothing was.
+/// where nothing was -- lowered, one step at a time and never below 1, until
+/// a surface `size` pixels large gives the HUD at least [`MIN_HUD`] units.
+/// A chosen scale is used as chosen, whatever the HUD comes to.
 ///
 /// `None` is the settings window's "from display" (0 in the file). It is a
 /// value to resolve, not a setting to leave alone -- treating it as the latter
@@ -2317,11 +2352,49 @@ impl App {
 /// stayed.
 /// Used both for the first frame and when the settings are saved, so the two
 /// cannot disagree.
-fn wanted_scale(chosen: Option<u32>, display_factor: f64) -> u32 {
-    chosen
-        .unwrap_or_else(|| display_factor.round().max(1.0) as u32)
-        .clamp(1, 8)
+fn wanted_scale(chosen: Option<u32>, display_factor: f64, size: (u32, u32)) -> u32 {
+    if let Some(s) = chosen {
+        return s.clamp(1, 8);
+    }
+    let mut s = (display_factor.round().max(1.0) as u32).clamp(1, 8);
+    while s > 1 && (size.0 / s < MIN_HUD.0 || size.1 / s < MIN_HUD.1) {
+        s -= 1;
+    }
+    s
 }
+
+/// Works the automatic scale out again for a window now `size` pixels on a
+/// display of `display_factor`, where no scale is `chosen`: `scale` is the
+/// one last worked out, and `game` the game's, if one is running. The game
+/// follows the new scale unless the player has zoomed it (with Ctrl +/-) away
+/// from the last one, in which case the zoom is theirs and kept. A chosen
+/// scale changes nothing here. Known limit: a zoom equal to the last scale
+/// can't be told from no zoom, so it follows the next refit.
+fn refit_scale(
+    chosen: Option<u32>,
+    display_factor: f64,
+    size: (u32, u32),
+    scale: &mut u32,
+    game: Option<&mut u32>,
+) {
+    if chosen.is_some() {
+        return;
+    }
+    let wanted = wanted_scale(None, display_factor, size);
+    if wanted == *scale {
+        return;
+    }
+    if let Some(g) = game.filter(|g| **g == *scale) {
+        *g = wanted;
+    }
+    *scale = wanted;
+}
+
+/// The smallest HUD, in units, that the automatic scale leaves: Continuum's
+/// smallest mode, for which the client's HUD and the windows that packs draw
+/// are laid out. On a display with a scale factor of 2, an
+/// 800x600 window would otherwise give the HUD only 400x300 (oss-client#707).
+const MIN_HUD: (u32, u32) = (640, 480);
 
 /// A new screenshot file: `screenshots/oss-YYYY-MM-DD-HHMMSS.png` beside the
 /// settings file (or in the current folder).
@@ -2821,14 +2894,79 @@ scale = 3
     fn zero_means_the_display_rather_than_no_change() {
         // "From display" reaches here as `None`, and must come back as a real
         // scale. Returning the old one is what made the setting look dead.
-        assert_eq!(wanted_scale(None, 1.0), 1, "an ordinary display");
-        assert_eq!(wanted_scale(None, 2.0), 2, "a high-DPI one");
-        assert_eq!(wanted_scale(None, 1.5), 2, "rounded, not truncated");
-        assert_eq!(wanted_scale(None, 0.0), 1, "never zero, whatever is asked");
+        let big = (3840, 2160);
+        assert_eq!(wanted_scale(None, 1.0, big), 1, "an ordinary display");
+        assert_eq!(wanted_scale(None, 2.0, big), 2, "a high-DPI one");
+        assert_eq!(wanted_scale(None, 1.5, big), 2, "rounded, not truncated");
+        assert_eq!(
+            wanted_scale(None, 0.0, big),
+            1,
+            "never zero, whatever is asked"
+        );
         // A chosen scale is kept, and kept inside what the renderer accepts.
-        assert_eq!(wanted_scale(Some(3), 1.0), 3);
-        assert_eq!(wanted_scale(Some(99), 1.0), 8);
-        assert_eq!(wanted_scale(Some(0), 2.0), 1, "0 as a value, not as None");
+        assert_eq!(wanted_scale(Some(3), 1.0, big), 3);
+        assert_eq!(wanted_scale(Some(99), 1.0, big), 8);
+        assert_eq!(
+            wanted_scale(Some(0), 2.0, big),
+            1,
+            "0 as a value, not as None"
+        );
+    }
+
+    /// oss-client#707: the display's scale leaves the HUD at least 640x480
+    /// units, lowered a step at a time; a chosen scale is used as chosen.
+    #[test]
+    fn the_display_scale_leaves_the_hud_at_least_640_by_480() {
+        assert_eq!(
+            wanted_scale(None, 2.0, (800, 600)),
+            1,
+            "400x300 is too small"
+        );
+        assert_eq!(wanted_scale(None, 2.0, (1280, 960)), 2, "exactly 640x480");
+        assert_eq!(
+            wanted_scale(None, 2.0, (1279, 960)),
+            1,
+            "a pixel short across"
+        );
+        assert_eq!(
+            wanted_scale(None, 2.0, (1280, 959)),
+            1,
+            "a pixel short down"
+        );
+        assert_eq!(wanted_scale(None, 3.0, (1920, 1080)), 2, "a step at a time");
+        assert_eq!(wanted_scale(None, 1.0, (640, 480)), 1);
+        assert_eq!(wanted_scale(None, 1.0, (320, 240)), 1, "never below 1");
+        assert_eq!(
+            wanted_scale(None, 2.0, (0, 0)),
+            1,
+            "a browser before its first resize"
+        );
+        assert_eq!(wanted_scale(Some(2), 1.0, (800, 600)), 2, "chosen, so kept");
+    }
+
+    /// oss-client#707 review: a resize or a change of display works the
+    /// automatic scale out again. The game follows it unless the player has
+    /// zoomed away from the last one; a chosen scale is left alone.
+    #[test]
+    fn a_resize_or_display_change_refits_the_automatic_scale() {
+        let refit = |chosen, factor, size, scale: u32, game: Option<u32>| {
+            let (mut scale, mut game) = (scale, game);
+            refit_scale(chosen, factor, size, &mut scale, game.as_mut());
+            (scale, game)
+        };
+        // Growing the window on a factor-2 display: 1 to 2, and the game too.
+        assert_eq!(refit(None, 2.0, (1280, 960), 1, Some(1)), (2, Some(2)));
+        // Outside the game.
+        assert_eq!(refit(None, 2.0, (1280, 960), 1, None), (2, None));
+        // A zoom the player made (3, not the last scale 1) is kept.
+        assert_eq!(refit(None, 2.0, (1280, 960), 1, Some(3)), (2, Some(3)));
+        // Moved to a factor-1 display at the same size, which some platforms
+        // report with no resize: down to 1.
+        assert_eq!(refit(None, 1.0, (1280, 960), 2, Some(2)), (1, Some(1)));
+        // Nothing changes when the scale is already right.
+        assert_eq!(refit(None, 2.0, (1280, 960), 2, Some(5)), (2, Some(5)));
+        // A chosen scale is never refitted, however small the window.
+        assert_eq!(refit(Some(3), 2.0, (800, 600), 3, Some(3)), (3, Some(3)));
     }
 
     /// The zone's name between "Open SubSpace" and the address when the zone

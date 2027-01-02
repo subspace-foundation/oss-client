@@ -264,10 +264,15 @@ distance, is the same at every level.
 
 `[accessibility] palette` picks a colour-blind or high-contrast palette; `ui_scale` draws the
 interface larger than the world, so the chat, stat box and menus can be read at a size that
-suits you without zooming the game. `--scale <n>` sets the integer pixel scale for the world
-(the default comes from the display's DPI), `Ctrl +/-` changes it in game, and `--fullscreen`
-is borderless. `--vsync` caps the frame rate to the display refresh; `--mute` turns the sound
-off.
+suits you without zooming the game. `--scale <n>` sets the integer pixel scale for the world,
+`Ctrl +/-` changes it in game, and `--fullscreen` is borderless. With no scale chosen ("from
+display"), the scale comes from the display's DPI, lowered where needed so that the interface
+keeps at least 640x480 of its own units, the smallest Continuum mode, for which the HUD and
+the windows that packs draw are laid out. So on a high-DPI display an 800x600 window is drawn
+at scale 1, and the scale moves up again as the window grows. The floor is worked out before
+`ui_scale`, which is added on top, so a larger `ui_scale` still makes the interface larger,
+as you asked. A scale you choose is used as chosen. `--vsync` caps the frame rate to the
+display refresh; `--mute` turns the sound off.
 
 The client opens with a short title (about four seconds; any key or click skips it) and plays
 its own music on the start-up screen, fading it out on the way into a zone. `--no-intro` goes
