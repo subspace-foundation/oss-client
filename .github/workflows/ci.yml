@@ -353,8 +353,9 @@ jobs:
           cargo test -p oss-client --test render_smoke -- --ignored --nocapture
 
   # scripts/playtest.sh with no window: builds oss-server beside this
-  # repository and checks the zone and its two bots stay up for 20 s with the
-  # Voice Menu pack, so the launcher a person runs by hand does not rot. Then
+  # repository and checks the zone and its two bots stay up for 20 s with
+  # every pack it offers ready on each bot, so the launcher a person runs by
+  # hand does not rot. Then
   # scripts/pack-list-e2e.sh against the same oss-server build.
   playtest-smoke:
     needs: changes
