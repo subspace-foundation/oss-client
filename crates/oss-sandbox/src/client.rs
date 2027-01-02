@@ -403,8 +403,9 @@ pub fn publish_item_column(column: crate::item_rows::Column, rows_before: usize)
     ITEM_COLUMN.set(Some((column, rows_before)));
 }
 
+/// `ui.ref`'s names, in LVZ order: an index into the published points.
 #[cfg(feature = "lua")]
-fn hud_ref(screen: Screen, name: LuaValue) -> mlua::Result<MultiValue> {
+fn hud_ref_index(name: &LuaValue) -> mlua::Result<usize> {
     const NAMES: [&str; 12] = [
         "top_left",
         "center",
@@ -422,11 +423,17 @@ fn hud_ref(screen: Screen, name: LuaValue) -> mlua::Result<MultiValue> {
     let LuaValue::String(name) = name else {
         return Err(mlua::Error::runtime("ui.ref: expected a string"));
     };
-    let index = NAMES
+    NAMES
         .iter()
         .position(|n| n.as_bytes() == &*name.as_bytes())
-        .ok_or_else(|| mlua::Error::runtime("ui.ref: unknown name"))?;
-    let (x, y, half) = if let Some((points, half)) = HUD_REFS.get() {
+        .ok_or_else(|| mlua::Error::runtime("ui.ref: unknown name"))
+}
+
+/// The point `ui.ref` gives for `index` on `screen`, and the energy bar's
+/// half-width: the published points, or the classic ones before any.
+#[cfg(feature = "lua")]
+fn hud_ref_point(screen: Screen, index: usize) -> (f64, f64, f64) {
+    if let Some((points, half)) = HUD_REFS.get() {
         let (x, y) = points[index];
         (x as f64, y as f64, half as f64)
     } else {
@@ -437,14 +444,48 @@ fn hud_ref(screen: Screen, name: LuaValue) -> mlua::Result<MultiValue> {
             6 => (center, 28.0, 240.0),
             _ => (0.0, 0.0, 0.0),
         }
-    };
+    }
+}
+
+/// `ui.ref(name)`: the point's `x, y`, and for `energy_below` the bar's
+/// half-width too.
+#[cfg(feature = "lua")]
+fn hud_ref(index: usize, (x, y, half): (f64, f64, f64)) -> MultiValue {
     let mut values = MultiValue::with_capacity(3);
     values.push_back(LuaValue::Number(x));
     values.push_back(LuaValue::Number(y));
     if index == 6 {
         values.push_back(LuaValue::Number(half));
     }
-    Ok(values)
+    values
+}
+
+/// Something a window may be placed against, read in an `on_draw_hud`
+/// call: a `ui.ref` point by its index, or a slot by its `ui.slot` name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(not(feature = "lua"), allow(dead_code))]
+enum Looked {
+    Ref(usize),
+    Slot(String),
+}
+
+/// What a [`Looked`] gave: a point's `x, y` and half-width, or a slot's
+/// `x, y, w, h`; `None` for a slot that was `nil`.
+type LookedAt = Option<[f64; 4]>;
+
+/// What `ui.ref` gave for `index`, as a [`LookedAt`]: the half-width
+/// counts only for `energy_below`, the one point that gives it.
+#[cfg(feature = "lua")]
+fn ref_looked(index: usize, (x, y, half): (f64, f64, f64)) -> LookedAt {
+    Some([x, y, if index == 6 { half } else { 0.0 }, 0.0])
+}
+
+/// The rect `ui.slot(name)` gives the pack now, as a [`LookedAt`].
+#[cfg(feature = "lua")]
+fn slot_rect(slots: &Option<(crate::hud_slots::Board, String)>, name: &str) -> LookedAt {
+    let (board, pack) = slots.as_ref()?;
+    let r = board.slot(pack, name)?.rect;
+    Some([r.x, r.y, r.w, r.h].map(f64::from))
 }
 
 /// The screen a drawing context covers: the HUD's size in HUD units (window
@@ -944,10 +985,15 @@ struct Inner {
     places: BTreeMap<String, Place>,
     /// The HUD's size at the last `on_draw_hud` call.
     hud: (f64, f64),
+    /// The `ui.ref` points and `ui.slot` rects the last `on_draw_hud`
+    /// call read, and what each gave: one of them giving something else
+    /// now means the HUD moved under the pack.
+    looked: BTreeMap<Looked, LookedAt>,
     /// `on_draw_hud` calls left in which a window asked somewhere new keeps
-    /// the player's drop: the one where the HUD's size changed (a window
-    /// resize, fullscreen or a UI-scale change), and the one after it.
-    resized: u8,
+    /// the player's drop: the one where the HUD moved under the pack (its
+    /// size changed with a window resize, fullscreen or a UI-scale change,
+    /// or a `ui.ref` point or a slot moved), and the one after it.
+    hud_moved: u8,
     /// A drop changed `state.windows`.
     places_changed: bool,
     /// The text field that has focus, by `id`.
@@ -959,12 +1005,13 @@ struct Inner {
     keys_down: BTreeSet<String>,
 }
 
-/// `on_draw_hud` calls, from the one where the HUD's size changed, in which
-/// a window the pack asks somewhere new keeps the player's drop: a pack
-/// anchored to an edge asks anew in the call that sees the new size, and
-/// one that lays out from the last call's size in the call after.
+/// `on_draw_hud` calls, from the one where the HUD moved under the pack
+/// (its size, a `ui.ref` point or a slot), in which a window the pack asks
+/// somewhere new keeps the player's drop: a pack anchored to an edge, a
+/// point or a slot asks anew in the call that sees it move, and one that
+/// lays out from what it read in the last call asks in the call after.
 #[cfg_attr(not(feature = "lua"), allow(dead_code))]
-const RESIZE_GRACE: u8 = 2;
+const HUD_MOVED_GRACE: u8 = 2;
 
 /// A window's place: where the pack drew it, and where it is.
 #[derive(Clone, Copy, Debug, Default)]
@@ -988,6 +1035,8 @@ struct Drawing {
     /// The call may give a field focus with `focus = true`.
     grant: bool,
     places: BTreeMap<String, Place>,
+    /// The points and slots this call read ([`Inner::looked`]).
+    looked: BTreeMap<Looked, LookedAt>,
 }
 
 /// Keys no pack may ever bind, with `oss.bind_key` or `oss.bind_menu_key`:
@@ -3079,10 +3128,20 @@ fn context_maker(
                 let LuaValue::String(name) = name else {
                     return Err(mlua::Error::runtime("ui.slot: the name must be a string"));
                 };
+                let name = name.to_string_lossy();
                 let view = match &inner.borrow().slots {
-                    Some((board, pack)) => board.slot(pack, &name.to_string_lossy()),
+                    Some((board, pack)) => board.slot(pack, &name),
                     None => None,
                 };
+                // Only a name that can resolve is kept: a classic slot, or
+                // one the board gives this pack (its own panels, which
+                // `MAX_PANELS` bounds). Any other string is not.
+                let known = view.is_some() || crate::hud_slots::Slot::from_name(&name).is_some();
+                if let Some(d) = inner.borrow_mut().drawing.as_mut().filter(|_| known) {
+                    let r = view.as_ref().map(|v| v.rect);
+                    let at = r.map(|r| [r.x, r.y, r.w, r.h].map(f64::from));
+                    d.looked.insert(Looked::Slot(name), at);
+                }
                 let Some(v) = view else {
                     return Ok(LuaValue::Nil);
                 };
@@ -3132,14 +3191,20 @@ fn context_maker(
         )?;
     }
     if layer == Layer::Hud {
-        let check = live.clone();
+        let (inner, check) = (inner.clone(), live.clone());
         ctx.raw_set(
             "ref",
             lua.create_function(move |_, (g, name): (u64, LuaValue)| {
                 // Not a live read: the client runs the hook again when the
                 // published points change ([`hud_refs_changes`]).
                 let screen = check(g)?;
-                hud_ref(screen, name)
+                let index = hud_ref_index(&name)?;
+                let point = hud_ref_point(screen, index);
+                if let Some(d) = inner.borrow_mut().drawing.as_mut() {
+                    d.looked
+                        .insert(Looked::Ref(index), ref_looked(index, point));
+                }
+                Ok(hud_ref(index, point))
             })?,
         )?;
     }
@@ -3409,15 +3474,16 @@ fn build_widget(
             let title = opt_capped(&opts, "title", widgets::MAX_LABEL)?;
             let collapsed = flag("collapsed")?;
             // The player's place for it: kept while the pack draws the same
-            // x, y, or asks somewhere new only because the HUD's size just
-            // changed; the one the client remembers when it first draws the
+            // x, y, or asks somewhere new only because the HUD just moved
+            // under it (its size, or a `ui.ref` point or slot the pack read);
+            // the one the client remembers when it first draws the
             // window. It is drawn held on screen, and kept as it was, so the
             // window goes back to it when the screen grows again. A window
             // the player never moved is drawn where the pack asks, as it was.
             let dropped = i.state.windows.get(&id).is_some();
             let kept = match i.places.get(&id) {
                 Some(p) if p.asked == (x, y) => dropped.then_some(p.at),
-                Some(p) if i.resized > 0 && dropped => Some(p.at),
+                Some(p) if i.hud_moved > 0 && dropped => Some(p.at),
                 Some(_) => {
                     if i.state.windows.forget(&id) {
                         i.places_changed = true;
@@ -3973,10 +4039,19 @@ impl Script<ClientApi> {
             let mut i = inner.borrow_mut();
             let grant = std::mem::take(&mut i.grant);
             let hud = (screen.width, screen.height);
-            i.resized = if i.hud != hud {
-                RESIZE_GRACE
+            // Only what this pack read counts: a point or a slot it
+            // didn't read moving is nothing to its windows.
+            let moved = i.looked.iter().any(|(what, was)| {
+                let now = match what {
+                    Looked::Ref(index) => ref_looked(*index, hud_ref_point(screen, *index)),
+                    Looked::Slot(name) => slot_rect(&i.slots, name),
+                };
+                now != *was
+            });
+            i.hud_moved = if i.hud != hud || moved {
+                HUD_MOVED_GRACE
             } else {
-                i.resized.saturating_sub(1)
+                i.hud_moved.saturating_sub(1)
             };
             i.hud = hud;
             i.drawing = Some(Drawing {
@@ -3999,6 +4074,7 @@ impl Script<ClientApi> {
             if out.result.is_ok() {
                 i.shown = d.list;
                 i.places = d.places;
+                i.looked = d.looked;
             } else {
                 i.shown.clear();
             }
@@ -4581,5 +4657,57 @@ mod wall_tests {
         ] {
             assert!(open.at(x, y), "({x}, {y})");
         }
+    }
+}
+
+#[cfg(all(test, feature = "lua"))]
+mod looked_tests {
+    use std::collections::BTreeMap;
+
+    use super::{ClientApi, ClientState, Looked, Screen, publish_hud_refs};
+    use crate::hud_slots::{Board, Rank};
+    use crate::{Layer, Limits, Script};
+
+    /// `ui.slot` keeps only names that can resolve: a pack asking for any
+    /// number of made-up names keeps nothing for them, while its reads of
+    /// a classic slot and of the `ui.ref` points are kept, the half-width
+    /// only for `energy_below`.
+    #[test]
+    fn only_names_that_can_resolve_are_kept() {
+        const SOURCE: &str = "function on_draw_hud(ui)
+  for i = 1, 500 do ui.slot(string.rep('x', 100) .. i) end
+  ui.slot('radar')
+  ui.ref('radar')
+  ui.ref('energy_below')
+end";
+        let api = ClientApi::new(ClientState {
+            api_version: 2,
+            ..ClientState::default()
+        });
+        publish_hud_refs([(500.0, 400.0); 12], 120.0);
+        let board = Board::default();
+        api.join_hud(&board, "test.looked", 1, Rank::Pack);
+        let files = BTreeMap::from([("scripts/main.lua".to_string(), SOURCE.as_bytes().to_vec())]);
+        let limits = Limits {
+            wall_per_second: None,
+            call_time: None,
+            ..Limits::default()
+        };
+        let (mut script, load) = Script::load(api, SOURCE.as_bytes(), files, limits, 0);
+        assert!(load.result.is_ok(), "{load:?}");
+        let o = script.draw(Layer::Hud, Screen::new(1024.0, 768.0, 1.0), 10);
+        assert!(o.result.is_ok(), "{o:?}");
+        let inner = script.api().0.borrow();
+        let kept: Vec<&Looked> = inner.looked.keys().collect();
+        assert_eq!(
+            kept,
+            [
+                &Looked::Ref(6),
+                &Looked::Ref(8),
+                &Looked::Slot("radar".into())
+            ]
+        );
+        assert_eq!(inner.looked[&Looked::Ref(6)].map(|v| v[2]), Some(120.0));
+        assert_eq!(inner.looked[&Looked::Ref(8)].map(|v| v[2]), Some(0.0));
     }
 }

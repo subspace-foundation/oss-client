@@ -560,12 +560,15 @@ end
 - **Windows.** The player may drag a `draggable` window. It stays where it
   was dropped while the pack keeps drawing it at the same `x, y`, and the
   client remembers the place for the pack and window `id`, held on screen.
-  Drawing it at a different `x, y` moves it there, except when the HUD's
-  size has just changed (a window resize, fullscreen or a UI-scale change):
-  in that `on_draw_hud` call and the next, a new `x, y` keeps the player's
-  place, so a window anchored to an edge stays where it was dropped. The
-  first two calls after a pack starts count as such a change too; a
-  `--pack-watch` reload of a running pack doesn't.
+  Drawing it at a different `x, y` moves it there, except when the HUD has
+  just moved under it: its size changed (a window resize, fullscreen or a
+  UI-scale change), or a `ui.ref` point or `ui.slot` rect the pack read in
+  its last `on_draw_hud` call gives something else now (the player moved
+  that part of the HUD). In that call and the next, a new `x, y` keeps the
+  player's place, so a window anchored to an edge, a point or a slot stays
+  where it was dropped. A point or slot the pack didn't read moving changes
+  nothing. The first two calls after a pack starts count as such a change
+  too; a `--pack-watch` reload of a running pack doesn't.
 - **Text fields and focus.** A field takes keys only while it has focus. The
   player gives it focus with a click. A pack can give it focus with
   `focus = true` only in the first `on_draw_hud` after the player pressed
@@ -623,7 +626,8 @@ end
   `you` while it is yours. The hook runs again whenever a slot moves.
 - **The player comes first.** A slot the player pinned is theirs, and so is
   every slot while "Let packs change my HUD" is off. Then come a pack the
-  zone requires, and then other packs in the order they started.
+  zone requires, then the player's HUD style, and then other packs in the
+  order they started.
   `oss.hud_take` returns `false` and why while another owner has the slot.
   The request stays in force, and `on_hud_slot` says `got` when the slot
   comes free.
