@@ -419,7 +419,7 @@ NPC HUD and Player Card need nothing from a zone but to be offered (Zone Command
 empty list without command discovery). `scripts/playtest.sh` offers seven as optional packs to
 its local zone: Voice Menu, Arena Clock, Chimes, Kill Streak, Zone Commands, Lighting and Time Trial. The
 Packs menu (Esc, then P) can turn each one off. To try another in the same zone, pass it
-to the client after `--`, for example `scripts/playtest.sh -- --pack examples/compact-hud`.
+to the client after `--`, for example `scripts/playtest.sh -- --pack examples/hud-panels`.
 Hill needs a zone running oss-server's `hill` module with an arena that sets `[Hill] Radius` (its
 `zone/arenas/scf/arena.conf` has one to uncomment). Name Effects needs a zone running
 oss-server's `nameeffects` module (after `grants`) with some effects in `[NameEffects]`. oss-server's test zone kit offers Big
@@ -497,10 +497,10 @@ stays in force, and `on_hud_slot(name, ev)` says when the style loses a slot
 while you have it. A style has no `oss.chat_input`, so compact-hud says what it lost with
 `print`, in its log (the Packs menu's Console page).
 
-**This client.** It runs a style's slot requests as an ordinary pack's, behind packs the
-zone requires and the packs that load before it: it does not yet let the player pick a
-style, nor read `[[hud_slot]]`. Load one with `oss-client --sandbox --pack
-examples/compact-hud`.
+**This client.** It runs the style the player picks in the HUD menu (Esc, then H, then
+S) with the HUD part of the API only, ranks its slot requests as above, and reads
+`[[hud_slot]]`. Try one with `oss-client --sandbox --pack examples/compact-hud`, then pick
+it in the HUD menu.
 
 **Checking one.** `oss-pack validate examples/compact-hud` runs the client's checks, and
 `oss-pack pack examples/compact-hud -o examples/compact-hud.zip` fills in `[files]` and
@@ -568,3 +568,4 @@ by an image, sound or music generation model:
 
 The script was written with an AI coding assistant for the project's maintainer and
 contributed with the pack (oss-client#412) under the repository's licence
+(GPL-2.0-or-later), as are the images and sounds it makes.
