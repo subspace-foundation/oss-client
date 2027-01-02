@@ -563,7 +563,8 @@ end
   Drawing it at a different `x, y` moves it there, except when the HUD's
   size has just changed (a window resize, fullscreen or a UI-scale change):
   in that `on_draw_hud` call and the next, a new `x, y` keeps the player's
-  place, so a window anchored to an edge stays where it was dropped.
+  place, so a window anchored to an edge stays where it was dropped. The
+  first two calls after a pack loads count as such a change too.
 - **Text fields and focus.** A field takes keys only while it has focus. The
   player gives it focus with a click. A pack can give it focus with
   `focus = true` only in the first `on_draw_hud` after the player pressed
