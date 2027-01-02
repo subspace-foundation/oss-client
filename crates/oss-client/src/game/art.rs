@@ -127,7 +127,8 @@ pub struct SheetPack<'a> {
 ///
 /// Each source's images are kept apart by where it comes from, so a
 /// personal pack whose entry name is a zone pack's id never draws that
-/// pack's image, or the other way round. An image the client refuses under
+/// pack's image, or the other way round, and an image refused on one side
+/// doesn't count as loaded for the other. An image the client refuses under
 /// the image limits replaces nothing, and the next source is drawn. One
 /// whose pixels don't decode is `sheet_size`, reported like any broken
 /// entry, and falls through too.
@@ -138,6 +139,23 @@ pub fn stock_overrides(
     zone_packs: &[SheetPack<'_>],
     personal: &[SheetPack<'_>],
     style: Option<&SheetPack<'_>>,
+) -> (
+    HashMap<String, Image>,
+    Vec<oss_session::stock_sheets::Ignored>,
+) {
+    stock_overrides_held(lvz, zone_packs, personal, style, |_, _| 0)
+}
+
+/// [`stock_overrides`], with each pack's image budget starting at
+/// `start(origin, pack_id)` bytes instead of none. Every stock sheet
+/// together is well within a pack's budget, so only a test, by starting it
+/// spent, can make the client refuse a sheet.
+fn stock_overrides_held(
+    lvz: &HashMap<String, Image>,
+    zone_packs: &[SheetPack<'_>],
+    personal: &[SheetPack<'_>],
+    style: Option<&SheetPack<'_>>,
+    start: impl Fn(oss_session::stock_sheets::Origin, &str) -> u64,
 ) -> (
     HashMap<String, Image>,
     Vec<oss_session::stock_sheets::Ignored>,
@@ -165,7 +183,7 @@ pub fn stock_overrides(
         // against the pack's budget. One whose pixels don't decode is not an
         // image that decodes (`sheet_size`, reported); one over the limits
         // is refused (falls through, not reported).
-        let mut held = 0;
+        let mut held = start(origin, pack.pack_id);
         if let StockSheetsDecl::Table(t) = pack.decl {
             for (sheet, path) in t.iter().filter_map(|(k, v)| Some((k, v.as_ref()?))) {
                 let (Some(want), Some(data)) =
@@ -209,14 +227,10 @@ pub fn stock_overrides(
     let (zone_sources, personal_sources) = (of(Origin::ZonePack), of(Origin::Personal));
     let style_source = of(Origin::Style).pop();
     let zone_files: BTreeSet<String> = lvz.keys().cloned().collect();
-    // `resolve` names a source by its id or entry name only. Where a
-    // personal pack's entry name is also a zone pack's id, an image counts
-    // as loaded if either loaded it; the image drawn still comes from the
-    // source that wins, by its origin, below.
-    let refused = |source: &str, path: &str| {
-        ![Origin::Style, Origin::Personal, Origin::ZonePack]
-            .iter()
-            .any(|&o| decoded.contains_key(&(o, source.to_string(), path.to_string())))
+    // By origin as well as name: a personal pack's entry name may be a zone
+    // pack's id, and each side loads its own images.
+    let refused = |from: Origin, source: &str, path: &str| {
+        !decoded.contains_key(&(from, source.to_string(), path.to_string()))
     };
     let chosen = stock_sheets::resolve(
         &zone_files,
@@ -1091,6 +1105,118 @@ mod tests {
             "the personal pack's own"
         );
         assert_eq!(rgb_at_origin(&out["bombs"]), [0, 255, 0], "the zone pack's");
+    }
+
+    /// #682: where a personal pack's entry name is a zone pack's id, an
+    /// image the client refuses on one side counts as refused for that side
+    /// only, and the next source in order is drawn. The personal copies
+    /// refused: the zone pack's `bombs` and `ships` are drawn (and the LVZ's
+    /// `ship2` gives way to `ships`). The zone pack's copies refused while
+    /// the personal pack loaded the same paths: the personal pack's are
+    /// drawn, and its `flag`, holding the zone pack's `wall` image, doesn't
+    /// stop `wall` falling through to the next zone pack.
+    #[test]
+    fn a_refused_image_falls_through_by_origin_when_names_clash() {
+        use oss_session::pack::MAX_IMAGES_HELD;
+        use oss_session::stock_sheets::Origin;
+        let blue = |w, h| Image::filled(w, h, [0, 0, 255, 255]).unwrap();
+        let lvz = HashMap::from([
+            ("bombs".to_string(), blue(160, 208)),
+            ("wall".to_string(), blue(160, 32)),
+            ("ships".to_string(), blue(360, 1152)),
+            ("ship2".to_string(), blue(360, 144)),
+        ]);
+        let (dz, fz) = sheet_pack(
+            &[
+                ("bombs", "assets/b.png"),
+                ("ships", "assets/s.png"),
+                ("wall", "assets/w.png"),
+            ],
+            &[
+                ("assets/b.png", png(160, 208, [0, 255, 0])),
+                ("assets/s.png", png(360, 1152, [0, 255, 0])),
+                ("assets/w.png", png(160, 32, [0, 255, 0])),
+            ],
+        );
+        let (dn, fn_) = sheet_pack(
+            &[("wall", "assets/w.png")],
+            &[("assets/w.png", png(160, 32, [255, 255, 0]))],
+        );
+        let (dp, fp) = sheet_pack(
+            &[
+                ("bombs", "assets/b.png"),
+                ("ships", "assets/s.png"),
+                ("flag", "assets/w.png"),
+            ],
+            &[
+                ("assets/b.png", png(160, 208, [255, 0, 0])),
+                ("assets/s.png", png(360, 1152, [255, 0, 0])),
+                ("assets/w.png", png(160, 32, [255, 0, 0])),
+            ],
+        );
+        let zone = [
+            SheetPack {
+                pack_id: "same.name",
+                decl: &dz,
+                files: &fz,
+            },
+            SheetPack {
+                pack_id: "zone.next",
+                decl: &dn,
+                files: &fn_,
+            },
+        ];
+        let personal = [SheetPack {
+            pack_id: "same.name",
+            decl: &dp,
+            files: &fp,
+        }];
+        // The packs from `same.name` of one origin start with a spent budget.
+        let spent = |side: Origin| {
+            move |o: Origin, id: &str| {
+                if o == side && id == "same.name" {
+                    MAX_IMAGES_HELD
+                } else {
+                    0
+                }
+            }
+        };
+
+        let (out, ignored) =
+            stock_overrides_held(&lvz, &zone, &personal, None, spent(Origin::Personal));
+        assert_eq!(rgb_at_origin(&out["bombs"]), [0, 255, 0], "the zone pack's");
+        assert_eq!(rgb_at_origin(&out["ships"]), [0, 255, 0], "the zone pack's");
+        assert!(
+            !out.contains_key("ship2"),
+            "drawn from the zone pack's ships"
+        );
+        assert_eq!(rgb_at_origin(&out["wall"]), [0, 255, 0], "the zone pack's");
+        assert!(!out.contains_key("flag"), "the personal flag was refused");
+        assert!(ignored.is_empty(), "a refused image is not a broken entry");
+
+        let (out, ignored) =
+            stock_overrides_held(&lvz, &zone, &personal, None, spent(Origin::ZonePack));
+        assert_eq!(
+            rgb_at_origin(&out["bombs"]),
+            [255, 0, 0],
+            "the personal pack's"
+        );
+        assert_eq!(
+            rgb_at_origin(&out["ships"]),
+            [255, 0, 0],
+            "the personal pack's"
+        );
+        assert_eq!(
+            rgb_at_origin(&out["flag"]),
+            [255, 0, 0],
+            "the personal pack's"
+        );
+        assert_eq!(
+            rgb_at_origin(&out["wall"]),
+            [255, 255, 0],
+            "the next zone pack's: same.name's wall was refused"
+        );
+        assert!(ignored.is_empty());
     }
 
     #[test]
