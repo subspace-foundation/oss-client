@@ -18,6 +18,14 @@
     <button type="submit" id="start" disabled><span id="start-label">Enter</span></button>
     <p id="status" role="status" aria-live="polite"></p>
     <p class="dim small" id="links"></p>
+    <details id="packs" hidden>
+      <summary id="packs-heading">Your packs</summary>
+      <p class="dim small">Packs of your own, kept in this browser for this page. They run where your packs may: offline, or in a zone that allows them. Choose which run in the game's Packs menu.</p>
+      <ul id="pack-list"></ul>
+      <p class="dim small" id="packs-empty"></p>
+      <button type="button" id="pack-add">Add a pack…</button>
+      <input type="file" id="pack-file" accept=".zip" multiple hidden>
+    </details>
   </form>
   <footer class="dim small">
     This is <a href="https://github.com/subspace-foundation/oss-client">Open SubSpace</a>'s game client,

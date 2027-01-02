@@ -228,6 +228,10 @@ pub struct Sandbox {
     /// The personal-packs folder, once it has been read: read again each time
     /// the Packs menu opens.
     personal_dir: Option<std::path::PathBuf>,
+    /// Where a browser keeps the player's packs in place of the folder
+    /// ([`Self::load_personal_store`]): read again each time the Packs menu
+    /// opens, as the folder is.
+    personal_store: Option<std::sync::Arc<dyn oss_session::store::BlobStore>>,
     /// The arena settings window (`?quickfix`), while it is up.
     arena_settings: Option<crate::game::arena_settings::ArenaSettingsUi>,
     /// The banner editor (Esc+B), while it is up.
@@ -772,6 +776,7 @@ impl Sandbox {
             pack_list: PackList::default(),
             personal_packs: Vec::new(),
             personal_dir: None,
+            personal_store: None,
             arena_settings: None,
             banner_editor: None,
             hud_edit: Default::default(),

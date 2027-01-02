@@ -872,9 +872,7 @@ impl App {
                         for path in &self.options.packs {
                             s.load_local_pack(path);
                         }
-                        if let Some(dir) = personal_packs_dir(&self.options) {
-                            s.load_personal_packs(&dir);
-                        }
+                        load_personal(&self.options, &mut s);
                         set_up_game(&self.options, self.banner_held.as_ref(), &mut s);
                         Screen::Game(Box::new(s))
                     }
@@ -1815,9 +1813,7 @@ impl App {
                     for path in &self.options.packs {
                         s.load_local_pack(path);
                     }
-                    if let Some(dir) = personal_packs_dir(&self.options) {
-                        s.load_personal_packs(&dir);
-                    }
+                    load_personal(&self.options, &mut s);
                     set_up_game(&self.options, self.banner_held.as_ref(), &mut s);
                     run.screen = Screen::Game(Box::new(s));
                     run.lettering.release(&mut run.renderer);
@@ -2481,6 +2477,25 @@ fn personal_packs_dir(o: &Options) -> Option<PathBuf> {
         .and_then(std::path::Path::parent)
         .map(|d| d.join(oss_session::personal::FOLDER))
 }
+
+/// Puts the player's personal packs in `s`: the folder in the settings
+/// folder ([`personal_packs_dir`]), or, in a browser, the page's
+/// `personal-packs` area in its place (oss-client#628).
+fn load_personal(o: &Options, s: &mut crate::game::sandbox::Sandbox) {
+    match personal_packs_dir(o) {
+        Some(dir) => s.load_personal_packs(&dir),
+        None => load_browser_personal(s),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_browser_personal(s: &mut crate::game::sandbox::Sandbox) {
+    s.load_personal_store(crate::web::storage::personal_packs());
+}
+
+/// No folder and no browser (settings not kept): no personal packs.
+#[cfg(not(target_arch = "wasm32"))]
+fn load_browser_personal(_: &mut crate::game::sandbox::Sandbox) {}
 
 /// `known_servers.txt` beside the settings file, for OpenSec keys.
 /// The input the game runs on while one of the client's screens (Settings,

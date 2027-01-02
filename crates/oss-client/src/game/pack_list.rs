@@ -376,6 +376,41 @@ impl Prefs {
     }
 }
 
+/// Where the Packs menu keeps the player's choices: `packs.txt` beside the
+/// settings file, or, in a browser, a blob of that name in the page's
+/// storage ([`PackList::use_prefs_store`]).
+#[derive(Debug, Clone)]
+enum PrefsAt {
+    File(PathBuf),
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    Store(std::sync::Arc<dyn oss_session::store::BlobStore>, String),
+}
+
+impl PrefsAt {
+    fn load(&self) -> Prefs {
+        match self {
+            PrefsAt::File(path) => Prefs::load(path),
+            PrefsAt::Store(store, key) => store
+                .read(key)
+                .map(|b| Prefs::parse(&String::from_utf8_lossy(&b)))
+                .unwrap_or_default(),
+        }
+    }
+
+    fn save(&self, prefs: &Prefs) {
+        let result = match self {
+            PrefsAt::File(path) => prefs.save(path),
+            PrefsAt::Store(store, key) => store.write(key, prefs.to_text().as_bytes()),
+        };
+        if let Err(e) = result {
+            match self {
+                PrefsAt::File(path) => log::warn!("couldn't save {}: {e}", path.display()),
+                PrefsAt::Store(_, key) => log::warn!("couldn't keep {key}: {e}"),
+            }
+        }
+    }
+}
+
 /// How a pick of one of the player's own HUD styles starts: the rest is its
 /// entry name in the folder. No pack id holds a `:`.
 pub const PERSONAL_PICK: &str = "personal:";
@@ -422,7 +457,7 @@ pub struct PackList {
     pub page_rows: usize,
     pub prefs: Prefs,
     /// Where `prefs` are saved; `None` keeps them for this run only.
-    prefs_path: Option<PathBuf>,
+    prefs_at: Option<PrefsAt>,
     /// C was pressed once: the next C clears the cache.
     pub clear_armed: bool,
     /// D was pressed once: the next D clears the selected pack's saved data.
@@ -475,16 +510,30 @@ impl PackList {
     /// Returns the HUD styles to stop or start under the saved picks: a
     /// `--pack` style that arrived before them waits for its pick.
     pub fn use_prefs(&mut self, path: Option<PathBuf>) -> Vec<Choice> {
-        self.prefs = path.as_deref().map(Prefs::load).unwrap_or_default();
-        self.prefs_path = path;
+        self.use_prefs_at(path.map(PrefsAt::File))
+    }
+
+    /// [`Self::use_prefs`] where there is no folder (a browser): the choices
+    /// are the blob `key` in `store`, read now and written there from now on,
+    /// so a pack turned off stays off on the next visit.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn use_prefs_store(
+        &mut self,
+        store: std::sync::Arc<dyn oss_session::store::BlobStore>,
+        key: &str,
+    ) -> Vec<Choice> {
+        self.use_prefs_at(Some(PrefsAt::Store(store, key.to_owned())))
+    }
+
+    fn use_prefs_at(&mut self, at: Option<PrefsAt>) -> Vec<Choice> {
+        self.prefs = at.as_ref().map(PrefsAt::load).unwrap_or_default();
+        self.prefs_at = at;
         self.settle_all_styles()
     }
 
     fn save(&self) {
-        if let Some(path) = &self.prefs_path
-            && let Err(e) = self.prefs.save(path)
-        {
-            log::warn!("couldn't save {}: {e}", path.display());
+        if let Some(at) = &self.prefs_at {
+            at.save(&self.prefs);
         }
     }
 
@@ -3490,6 +3539,39 @@ mod tests {
             .map(|i| list.rows[i].entry.as_deref())
             .collect();
         assert_eq!(order, vec![None, None, Some("a"), Some("b.zip"), Some("c")]);
+    }
+
+    /// #628: in a browser the choices are a blob in the page's storage,
+    /// read at the next visit as `packs.txt` is at the next start.
+    #[test]
+    fn choices_kept_in_a_store_hold_at_the_next_visit() {
+        use oss_session::store::{BlobStore, MemoryStore};
+        let store: std::sync::Arc<dyn BlobStore> = std::sync::Arc::new(MemoryStore::new());
+
+        let mut first = PackList::default();
+        first.use_prefs_store(store.clone(), "packs.txt");
+        first.personal("mine.zip", Ok(&pack("example.waypoints")));
+        assert_eq!(first.set_session(false, None), vec![on("mine.zip")]);
+        first.select_first();
+        assert_eq!(first.toggle_selected(), Some(off("example.waypoints")));
+        let kept = Prefs::parse(&String::from_utf8(store.read("packs.txt").unwrap()).unwrap());
+        assert!(kept.personal_off.contains("mine.zip"));
+        assert_eq!(store.list().len(), 1, "one blob, under the name given");
+
+        let mut second = PackList::default();
+        second.use_prefs_store(store.clone(), "packs.txt");
+        second.personal("mine.zip", Ok(&pack("example.waypoints")));
+        assert!(second.set_session(false, None).is_empty());
+        assert_eq!(personal_row(&second, "mine.zip").state, State::Off);
+
+        // A store with nothing kept, or something unreadable, is no choices.
+        let empty: std::sync::Arc<dyn BlobStore> = std::sync::Arc::new(MemoryStore::new());
+        let mut third = PackList::default();
+        third.use_prefs_store(empty.clone(), "packs.txt");
+        assert!(third.prefs.personal_off.is_empty());
+        empty.write("packs.txt", &[0xff, 0xfe, b'\n']).unwrap();
+        third.use_prefs_store(empty, "packs.txt");
+        assert!(third.prefs.personal_off.is_empty());
     }
 
     /// #580: turning a personal pack off is saved by entry name, holds

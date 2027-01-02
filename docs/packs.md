@@ -975,6 +975,13 @@ personal pack has no channel to the zone: `oss.send` returns false and `on_ext` 
 called, so a pack meant for both has to work without its zone half. Its saved data and Look
 overrides are kept per zone, as a zone pack's are.
 
+The browser client has no folder: the play page's "Your packs" keeps the player's packs in
+the page's storage instead (the `personal-packs` area; [web/README.md](../web/README.md#your-packs)),
+one `.zip` a pack under its file name, checked before it is kept. The game reads that area
+as it reads the folder (its `.zip` entries only), so the order, packs sharing an id, the
+zone's grant and "Your packs" in the menu are the same. The Packs menu's choices are kept
+between visits too, as `packs.txt` in the page's `settings` area.
+
 The folder is read again each time the Packs menu opens, so you can try a change to a
 personal pack without restarting: save it in the folder and open the menu. A personal
 pack's [stock sheets](#stock-sheets) are drawn while it runs, ahead of the zone's packs,

@@ -7,6 +7,10 @@
 //! ([`crate::pack::load_local`]). They are never downloaded from a zone and
 //! never put in the pack cache.
 //!
+//! A browser has no folder, so it keeps the player's packs in a store of its
+//! own instead, one `.zip` archive a blob: [`scan_store`] reads that store
+//! as [`scan`] reads the folder, with the same names, order and checks.
+//!
 //! [`decide`] is the spec's `personal_packs` operation: which of them run,
 //! offline or in a session under the zone's `personal_packs` grant, and why
 //! each of the others is off. What a HUD style in `run` does (the player's
@@ -17,7 +21,8 @@ use std::path::{Path, PathBuf};
 
 use oss_proto::ext::personal_scope;
 
-use crate::pack::{Pack, PackError, load_local};
+use crate::pack::{API_VERSION, Pack, PackError, load_local, validate_archive};
+use crate::store::BlobStore;
 
 /// The folder's name, in the client's settings folder.
 pub const FOLDER: &str = "personal-packs";
@@ -168,9 +173,7 @@ pub fn scan(dir: &Path) -> Vec<Entry> {
                 return None;
             }
             let path = e.path();
-            let zip = Path::new(&name)
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("zip"));
+            let zip = is_zip(&name);
             let link = e.file_type().ok()?.is_symlink();
             (path.is_dir() || (zip && path.is_file())).then_some((name, path, link))
         })
@@ -185,20 +188,122 @@ pub fn scan(dir: &Path) -> Vec<Entry> {
                     None,
                     format!("{name} is a symbolic link; personal packs may not be links."),
                 ))
-            } else if name.trim() != name || name.chars().any(char::is_control) {
-                Err(PackError::new(
-                    "name",
-                    None,
-                    format!(
-                        "{name:?} starts or ends with a space or holds a control character; \
-                         rename it."
-                    ),
-                ))
+            } else if let Some(refused) = refused_name(&name) {
+                Err(refused)
             } else {
                 load_local(&path)
             },
             name,
             path,
+        })
+        .collect()
+}
+
+/// Why an entry named `name` is refused whatever it holds: a name that
+/// starts or ends with a space, or holds a control character (code `name`).
+/// The client keeps the player's choices by entry name, one a line.
+fn refused_name(name: &str) -> Option<PackError> {
+    (name.trim() != name || name.chars().any(char::is_control)).then(|| {
+        PackError::new(
+            "name",
+            None,
+            format!(
+                "{name:?} starts or ends with a space or holds a control character; rename it."
+            ),
+        )
+    })
+}
+
+/// Checks a pack the player adds to a store ([`scan_store`]) under `name`,
+/// the file's own name, before it is kept: the name must be one a store
+/// keeps (not empty, at most 255 bytes, no `/` or `\`, not starting with
+/// `.`), end in `.zip` (in any case) and pass the name rule [`scan`]
+/// applies; the archive must pass the checks a downloaded one does. Returns
+/// the pack, or why it is refused (code `name`, or the archive's own).
+pub fn check_added(name: &str, bytes: &[u8]) -> Result<Pack, PackError> {
+    let storable = !name.is_empty()
+        && name.len() <= 255
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\']);
+    if !storable || !is_zip(name) {
+        return Err(PackError::new(
+            "name",
+            None,
+            format!(
+                "{name:?} can't be added: a pack is a .zip file whose name doesn't start with a dot."
+            ),
+        ));
+    }
+    if let Some(refused) = refused_name(name) {
+        return Err(refused);
+    }
+    validate_archive(bytes, API_VERSION, oss_proto::ext::PROTO)
+}
+
+/// The names of the entries [`scan_store`] reads from `store`, in its
+/// order: the `.zip` blobs not starting with `.`, in byte order. What a page
+/// lists as the player's packs.
+pub fn store_names(store: &dyn BlobStore) -> Vec<String> {
+    let mut names: Vec<String> = store
+        .list()
+        .into_iter()
+        .map(|s| s.key)
+        .filter(|name| !name.starts_with('.') && is_zip(name))
+        .collect();
+    names.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    names.dedup();
+    names
+}
+
+/// A pack [`add_to_store`] took: the pack, and whether the store kept it
+/// (an error when a store that writes somewhere else could not; a store
+/// that keeps a copy in memory still has it for now).
+#[derive(Debug)]
+pub struct Added {
+    pub pack: Pack,
+    pub kept: std::io::Result<()>,
+}
+
+/// Adds a pack the player picked to `store` under `name`, its file's own
+/// name, replacing one of that name, once it passes [`check_added`]. A
+/// refused pack is not written.
+pub fn add_to_store(store: &dyn BlobStore, name: &str, bytes: &[u8]) -> Result<Added, PackError> {
+    let pack = check_added(name, bytes)?;
+    let kept = store.write(name, bytes);
+    Ok(Added { pack, kept })
+}
+
+/// Whether `name` ends in `.zip`, in any case.
+fn is_zip(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .is_some_and(|x| x.eq_ignore_ascii_case("zip"))
+}
+
+/// The player's packs kept in `store` rather than a folder (a browser's),
+/// as [`scan`] reads a folder: every blob whose name ends in `.zip` (in any
+/// case), in byte order of the names, each checked as a downloaded archive
+/// is ([`crate::pack::validate_archive`]). Names starting with `.` and
+/// other blobs are skipped, and a name [`scan`] refuses is refused here too.
+/// Each entry's `path` is its name under [`FOLDER`], for messages only: no
+/// file is read.
+pub fn scan_store(store: &dyn BlobStore) -> Vec<Entry> {
+    store_names(store)
+        .into_iter()
+        .map(|name| Entry {
+            pack: match refused_name(&name) {
+                Some(refused) => Err(refused),
+                None => match store.read(&name) {
+                    Some(bytes) => validate_archive(&bytes, API_VERSION, oss_proto::ext::PROTO),
+                    None => Err(PackError::new(
+                        "io",
+                        None,
+                        format!("{name} could not be read."),
+                    )),
+                },
+            },
+            path: Path::new(FOLDER).join(&name),
+            name,
         })
         .collect()
 }
@@ -271,6 +376,142 @@ mod tests {
         );
         assert!(scan(&dir.join("missing")).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #628: a store (the browser's) is read as the folder is: `.zip`
+    /// blobs in byte order of their names, each checked as an archive;
+    /// names starting with `.` and other blobs skipped; a damaged or
+    /// oversized archive, or a name with a space at either end, listed but
+    /// refused.
+    #[test]
+    fn scan_store_reads_zips_in_byte_order_and_skips_the_rest() {
+        use crate::store::MemoryStore;
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let zip = std::fs::read(examples.join("name-fx.zip")).unwrap();
+        let store = MemoryStore::new();
+        // "B.ZIP" sorts before "a.zip" only in byte order (B is 0x42).
+        for (name, bytes) in [
+            ("a.zip", zip.clone()),
+            ("B.ZIP", zip.clone()),
+            ("D.zip", b"not a zip".to_vec()),
+            ("e-big.zip", vec![0; crate::pack::MAX_ARCHIVE + 1]),
+            (" lead.zip", zip.clone()),
+            ("in side.zip", zip.clone()),
+            (".hidden.zip", zip.clone()),
+            ("notes.txt", b"skipped".to_vec()),
+            ("folder", b"skipped".to_vec()),
+        ] {
+            store.insert(name, bytes, 1);
+        }
+        let entries = scan_store(&store);
+        let got: Vec<(&str, Option<&str>)> = entries
+            .iter()
+            .map(|e| (e.name.as_str(), e.pack.as_ref().err().map(|e| e.code)))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (" lead.zip", Some("name")),
+                ("B.ZIP", None),
+                ("D.zip", Some("not_zip")),
+                ("a.zip", None),
+                ("e-big.zip", Some("too_large")),
+                ("in side.zip", None),
+            ]
+        );
+        assert_eq!(
+            entries[1].pack.as_ref().unwrap().manifest.pack_id,
+            "foundation.name-fx"
+        );
+        assert_eq!(entries[1].path, Path::new(FOLDER).join("B.ZIP"));
+        assert!(scan_store(&MemoryStore::new()).is_empty());
+    }
+
+    /// #628: a pack is added to the store under its name once it passes its
+    /// checks, replacing one of the same name; a refused one is not
+    /// written; a store that can't keep it says so and the pack is still
+    /// taken; the names listed are those the scan reads, in its order.
+    #[test]
+    fn add_to_store_keeps_a_checked_pack_and_lists_what_the_scan_reads() {
+        use crate::store::{MemoryStore, Stored};
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let zip = std::fs::read(examples.join("name-fx.zip")).unwrap();
+        let clock = std::fs::read(examples.join("arena-clock.zip")).unwrap();
+        let store = MemoryStore::new();
+        let added = add_to_store(&store, "b.zip", &zip).unwrap();
+        assert_eq!(added.pack.manifest.pack_id, "foundation.name-fx");
+        assert!(added.kept.is_ok());
+        assert_eq!(store.read("b.zip").as_deref(), Some(zip.as_slice()));
+        // The same name again replaces it.
+        add_to_store(&store, "b.zip", &clock).unwrap();
+        assert_eq!(store.read("b.zip").as_deref(), Some(clock.as_slice()));
+        add_to_store(&store, "A.ZIP", &zip).unwrap();
+        // Refused: nothing is written.
+        assert_eq!(
+            add_to_store(&store, "c.zip", b"nope").unwrap_err().code,
+            "not_zip"
+        );
+        assert_eq!(
+            add_to_store(&store, "c.txt", &zip).unwrap_err().code,
+            "name"
+        );
+        assert!(store.read("c.zip").is_none() && store.read("c.txt").is_none());
+        // Only what the scan reads is listed, in its order.
+        store.insert("notes.txt", b"x".to_vec(), 1);
+        store.insert(".hidden.zip", zip.clone(), 1);
+        assert_eq!(store_names(&store), vec!["A.ZIP", "b.zip"]);
+        let scanned: Vec<String> = scan_store(&store).into_iter().map(|e| e.name).collect();
+        assert_eq!(scanned, store_names(&store));
+
+        /// A store whose writes somewhere else are refused.
+        #[derive(Debug)]
+        struct Refusing;
+        impl BlobStore for Refusing {
+            fn read(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn write(&self, _: &str, _: &[u8]) -> std::io::Result<()> {
+                Err(std::io::Error::other("full"))
+            }
+            fn remove(&self, _: &str) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn list(&self) -> Vec<Stored> {
+                Vec::new()
+            }
+            fn touch(&self, _: &str) {}
+        }
+        let added = add_to_store(&Refusing, "b.zip", &zip).unwrap();
+        assert_eq!(added.kept.unwrap_err().to_string(), "full");
+    }
+
+    /// #628: a pack added to the store is checked first, by its name and as
+    /// an archive.
+    #[test]
+    fn check_added_takes_a_good_zip_and_refuses_the_rest() {
+        let examples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let zip = std::fs::read(examples.join("name-fx.zip")).unwrap();
+        let pack = check_added("Fancy Names.ZIP", &zip).unwrap();
+        assert_eq!(pack.manifest.pack_id, "foundation.name-fx");
+        let code = |name: &str, bytes: &[u8]| check_added(name, bytes).unwrap_err().code;
+        for name in ["", ".hidden.zip", "a/b.zip", "a\\b.zip", "pack.tar", "pack"] {
+            assert_eq!(code(name, &zip), "name", "{name:?}");
+        }
+        assert_eq!(
+            code(&format!("{}.zip", "x".repeat(252)), &zip),
+            "name",
+            "256 bytes"
+        );
+        assert!(
+            check_added(&format!("{}.zip", "x".repeat(251)), &zip).is_ok(),
+            "255 bytes"
+        );
+        assert_eq!(code(" lead.zip", &zip), "name");
+        assert_eq!(code("bad.zip", b"not a zip"), "not_zip");
+        assert_eq!(
+            code("big.zip", &vec![0; crate::pack::MAX_ARCHIVE + 1]),
+            "too_large"
+        );
     }
 
     /// A link to a folder or a zip is listed, refused, and never followed.

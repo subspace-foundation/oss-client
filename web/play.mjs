@@ -3,6 +3,7 @@
 // the page's wording. The game is pkg/ (from build.sh); transport.mjs is its WebTransport link.
 import { setupProblem } from "./setup.mjs";
 import { PLAYING_STATE, isPlayingState, endNote, packNote, unpackNote, stalled, stallLine } from "./leave.mjs";
+import { PACK_ACCEPT, packsHeading, emptyLine, packRows, addPacks, addedLine } from "./personal.mjs";
 
 const here = (path) => new URL(path, import.meta.url);
 const $ = (id) => document.getElementById(id);
@@ -134,8 +135,9 @@ setInterval(() => {
 }, 1000);
 
 // ---- what the game keeps between visits (IndexedDB) ------------------------------------------
-// Downloaded packs, maps, the settings and packs' own data (saved data, window places and look
-// overrides: the "pack-data" area, never evicted). The game works on a copy in memory: as it loads,
+// Downloaded packs, maps, the settings (and the Packs menu's choices), packs' own data (saved
+// data, window places and look overrides: the "pack-data" area, never evicted) and the player's
+// own packs (the "personal-packs" area, never evicted; see personal.mjs). The game works on a copy in memory: as it loads,
 // the page hands it what this zone needs (the packs, the settings, packs' data, this zone's maps),
 // and the game hands back each change, written here behind it. Two object stores, both keyed
 // "area\nkey": blobs holds { area, key, bytes, used }, meta holds { area, key, len, used } so the
@@ -207,7 +209,10 @@ globalThis.ossStorage = {
 };
 const mib = (bytes) => `${Math.floor(bytes / 1048576)} MiB`;
 // The room the browser leaves for packs and maps: its quota for this page, less what the page uses
-// for anything else (usage less what `kept` holds). -1 when the browser doesn't say.
+// for anything else (usage less what `kept` holds). -1 when the browser doesn't say. `kept` is what
+// the game may drop: the areas it never drops (below) count as the page's other use, so the
+// player's own packs and the rest leave less room for the cache rather than more.
+const NEVER_DROPPED = new Set(["settings", "pack-data", "personal-packs"]);
 async function storageAllowed(kept) {
   try {
     const { quota, usage } = await navigator.storage.estimate();
@@ -225,7 +230,7 @@ async function handOverStorage() {
     if (!db) return;
     const kept = (await asked(db.transaction(META, "readonly").objectStore(META).getAll())) ?? [];
     const valid = kept.filter((m) => typeof m?.area === "string" && typeof m?.key === "string");
-    const allowed = await storageAllowed(valid);
+    const allowed = await storageAllowed(valid.filter((m) => !NEVER_DROPPED.has(m.area)));
     const limit = game.storage_limit(allowed);
     if (allowed >= 0 && limit < game.storage_limit(-1)) {
       console.info(`This browser lets the page keep ${mib(limit)} of packs and maps, so the game keeps no more than that (it would keep ${mib(game.storage_limit(-1))}).`);
@@ -310,11 +315,65 @@ function loadGame() {
     game = glue;
     game.configure_zone(String(config.zone ?? ""), String(config.security ?? ""));
     await handOverStorage();
+    showPacks();
     progress(100);
   })();
   loading.catch(() => { loading = null; });
   return loading;
 }
+
+// ---- the player's own packs (personal.mjs) --------------------------------------------------
+// Shown once the game is loaded and has what this browser kept: the game checks and keeps each
+// pack, and reads the same area as its personal-packs folder when it starts. A build without
+// these calls shows nothing.
+const packs = $("packs");
+const packList = $("pack-list");
+const packFile = $("pack-file");
+packFile.accept = PACK_ACCEPT;
+function showPacks() {
+  if (typeof game?.personal_pack_names !== "function") return;
+  const names = packRows(game.personal_pack_names());
+  $("packs-heading").textContent = packsHeading(names);
+  $("packs-empty").textContent = emptyLine(names);
+  packList.replaceChildren(...names.map((name) => {
+    const item = document.createElement("li");
+    const text = document.createElement("span");
+    text.textContent = name;
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "remove";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", `Remove ${name}`);
+    remove.addEventListener("click", () => {
+      game.personal_pack_remove(name);
+      showPacks();
+      say(`Removed ${name}.`);
+    });
+    item.append(text, remove);
+    return item;
+  }));
+  packs.hidden = false;
+}
+$("pack-add").addEventListener("click", () => packFile.click());
+packFile.addEventListener("change", async () => {
+  const files = Array.from(packFile.files ?? []);
+  packFile.value = "";
+  if (!files.length) return;
+  // Enter waits for the adds, so a pack is kept before the game reads the area.
+  const wasDisabled = button.disabled;
+  button.disabled = true;
+  try {
+    await loadGame();
+  } catch (error) {
+    button.disabled = wasDisabled;
+    say(error?.message ?? String(error), true);
+    return;
+  }
+  const line = addedLine(await addPacks(files, (name, bytes) => game.personal_pack_add(name, bytes)));
+  button.disabled = false;
+  showPacks();
+  say(line.text, line.error);
+});
 
 // ---- Enter ----------------------------------------------------------------------------------
 const NAME_KEY = `${STORE}name`;

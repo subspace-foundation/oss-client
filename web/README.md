@@ -153,6 +153,37 @@ A pack that fails its checks or its script is reported in the game's packs conso
 page: `start_preview` and `reload_pack` return before the game looks at it. The preview needs the
 scripts build (the WASI SDK) for anything but a pack without Lua.
 
+## Your packs
+
+The play page keeps the player's own packs (oss-client#628), as the desktop keeps them in its
+`personal-packs` folder ([docs/packs.md](../docs/packs.md#personal-packs)). Once the game has
+loaded, the sign-in card shows **Your packs**: the packs this browser keeps for the page, in
+the order the game reads them (byte order of their file names), each with **Remove**, and
+**Add a pack…**, which picks one or more `.zip` files. Each is kept under its own file name,
+replacing one of the same name, once the game has checked it as it checks a downloaded pack
+(at most 4 MiB, a valid pack); one that fails says why on the card and is not kept.
+
+They are kept in IndexedDB in the `personal-packs` area, beside `packs` and `pack-data`: the
+player's, so never dropped to make room, and never in the pack cache. The game reads the area
+as its personal-packs folder when it starts, and again each time the Packs menu opens, so the
+packs run, are held back for the zone's grant or a zone pack of the same id, and show under
+"Your packs" in the menu exactly as on the desktop. The Packs menu's choices (`packs.txt`) are
+kept in the `settings` area, so a pack turned off stays off on the next visit. What the browser
+keeps is up to it: a private window's storage lasts only as long as the window, and where the
+page has no storage at all the card says an added pack is kept for this visit only. The areas the
+game never drops (the settings, packs' data and these packs) count as the page's other use of
+the browser's room, so they leave less for the pack and map cache.
+
+A pack is written to IndexedDB behind the card's "Added": a write the browser then refuses (its
+quota, a full disk) is reported only in the console. Storage that answers too slowly when the
+page loads (see above) is skipped for that visit, so the card and the game show none of the packs
+kept earlier until the next visit.
+
+The page calls the game's `personal_pack_add(name, bytes)` (returns `""` once handed to the
+page's storage, or a note when it is kept for this visit only; throws with why a pack is refused), `personal_pack_remove(name)`
+and `personal_pack_names()`; `personal.mjs` is the page's side of it, tested without a browser
+in `tests/personal.test.mjs`. Builds before them don't have these: the card then stays hidden.
+
 ## Loading screen
 
 A page can keep a loading screen of its own over the game's canvas, from Enter until the arena is

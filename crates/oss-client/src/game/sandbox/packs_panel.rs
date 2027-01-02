@@ -37,8 +37,20 @@ impl Sandbox {
             self.pack_host
                 .set_data_store(crate::web::storage::pack_data());
         }
+        // And the choices themselves, kept between visits there too.
+        #[cfg(target_arch = "wasm32")]
+        let browser = data.is_none();
         self.pack_host.set_data_root(data);
         // A `--pack` HUD style here before the saved picks follows them.
+        #[cfg(target_arch = "wasm32")]
+        if browser {
+            let (area, key) = crate::web::storage::PACK_PREFS;
+            let choices = self
+                .pack_list
+                .use_prefs_store(crate::web::storage::area(area), key);
+            self.apply_switches(choices);
+            return;
+        }
         let choices = self.pack_list.use_prefs(path);
         self.apply_switches(choices);
     }
@@ -171,7 +183,24 @@ impl Sandbox {
             log::warn!("couldn't make {}: {e}", dir.display());
         }
         self.personal_dir = Some(dir.to_path_buf());
-        let stops = self.read_personal_packs(dir);
+        let stops = self.read_personal_packs(oss_session::personal::scan(dir));
+        self.apply_switches(stops);
+        let choices = self.pack_list.set_session(self.net.is_some(), None);
+        self.apply_switches(choices);
+    }
+
+    /// [`Self::load_personal_packs`] where there is no folder (a browser):
+    /// the player's packs are the `.zip` blobs in `store`, read as the folder
+    /// is ([`oss_session::personal::scan_store`]), so their order, duplicate
+    /// ids, the zone's grant and the Packs menu's "Your packs" work as they
+    /// do from a folder.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub fn load_personal_store(
+        &mut self,
+        store: std::sync::Arc<dyn oss_session::store::BlobStore>,
+    ) {
+        let stops = self.read_personal_packs(oss_session::personal::scan_store(store.as_ref()));
+        self.personal_store = Some(store);
         self.apply_switches(stops);
         let choices = self.pack_list.set_session(self.net.is_some(), None);
         self.apply_switches(choices);
@@ -181,22 +210,25 @@ impl Sandbox {
     /// put in starts if it may run here, one taken out stops, and one changed
     /// starts again as it is now. The zone's grant holds.
     pub(super) fn reread_personal_packs(&mut self) {
-        let Some(dir) = self.personal_dir.clone() else {
-            return;
+        let entries = match (&self.personal_dir, &self.personal_store) {
+            (Some(dir), _) => oss_session::personal::scan(dir),
+            (None, Some(store)) => oss_session::personal::scan_store(store.as_ref()),
+            (None, None) => return,
         };
-        let stops = self.read_personal_packs(&dir);
+        let stops = self.read_personal_packs(entries);
         self.apply_switches(stops);
         let choices = self.pack_list.settle_personal();
         self.apply_switches(choices);
     }
 
-    /// Scans `dir` into the menu and [`Self::personal_packs`]. A pack read
+    /// Puts the personal packs `entries` (the folder's or the store's, as
+    /// scanned) into the menu and [`Self::personal_packs`]. A pack read
     /// before and unchanged is left as it is; one changed or taken out that
     /// was running is returned, to stop before the menu settles again.
-    fn read_personal_packs(&mut self, dir: &std::path::Path) -> Vec<Choice> {
+    fn read_personal_packs(&mut self, entries: Vec<oss_session::personal::Entry>) -> Vec<Choice> {
         let mut stops = Vec::new();
         let mut seen = Vec::new();
-        for entry in oss_session::personal::scan(dir) {
+        for entry in entries {
             seen.push(entry.name.clone());
             let before = self
                 .pack_list
@@ -1970,6 +2002,111 @@ mod tests {
         s.pack_choice(choice);
         assert!(s.pack_host.is_running("example.arena-clock"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #628: in a browser the player's packs are a store, read as the
+    /// folder is: byte order of the names, a pack sharing an id with an
+    /// earlier one held back, a damaged one listed as failed, other blobs
+    /// left alone, the zone's grant followed, and the store read again
+    /// when the Packs menu opens.
+    #[cfg(feature = "scripts")]
+    #[test]
+    fn a_store_of_personal_packs_reads_as_the_folder_does() {
+        use std::sync::Arc;
+
+        use crate::game::input::InputState;
+        use oss_proto::ext::{Capabilities, Grant, personal_scope};
+        use oss_session::SessionEvent;
+        use oss_session::store::{BlobStore, MemoryStore};
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+        let clock = std::fs::read(examples.join("arena-clock.zip")).unwrap();
+        let id = "example.arena-clock";
+        let store = Arc::new(MemoryStore::new());
+        // "B-clock.ZIP" comes before "clock.zip" only in byte order, so it
+        // is the one of the two that runs.
+        store.insert("clock.zip", clock.clone(), 1);
+        store.insert("B-clock.ZIP", clock.clone(), 1);
+        store.insert("broken.zip", b"not a zip".to_vec(), 1);
+        store.insert("notes.txt", b"mine".to_vec(), 1);
+        let rows = |s: &super::Sandbox| -> Vec<(Option<String>, &'static str)> {
+            s.pack_list
+                .rows
+                .iter()
+                .map(|r| (r.entry.clone(), r.state_word()))
+                .collect()
+        };
+
+        let mut s = super::Sandbox::for_test();
+        s.load_personal_store(store.clone());
+        let mut input = InputState::default();
+        s.update(&mut input);
+        assert!(s.pack_host.is_running(id));
+        assert_eq!(
+            rows(&s),
+            vec![
+                (Some("B-clock.ZIP".to_string()), "on"),
+                (Some("broken.zip".to_string()), "failed"),
+                (Some("clock.zip".to_string()), "off here"),
+            ]
+        );
+        assert!(super::menu_lines(&s.pack_list).contains(&super::Line::Heading(super::PERSONAL)));
+        assert_eq!(
+            super::personal_heading(
+                s.personal_dir.as_deref(),
+                s.pack_list.personal_grant_text(),
+                200
+            ),
+            "Your packs: offline, all may run",
+            "no folder to name"
+        );
+
+        // Opening the menu reads the store again: the first is taken out,
+        // so the other runs, and a pack added since starts.
+        store.remove("B-clock.ZIP").unwrap();
+        store
+            .write(
+                "fx.zip",
+                &std::fs::read(examples.join("name-fx.zip")).unwrap(),
+            )
+            .unwrap();
+        s.open_packs();
+        assert_eq!(
+            rows(&s),
+            vec![
+                (Some("broken.zip".to_string()), "failed"),
+                (Some("clock.zip".to_string()), "on"),
+                (Some("fx.zip".to_string()), "on"),
+            ]
+        );
+        assert!(s.pack_host.is_running(id));
+        assert!(s.pack_host.is_running("foundation.name-fx"));
+
+        // In a session they wait for the zone's grant, as the folder's do.
+        let session = oss_session::Session::new(oss_session::SessionConfig::default(), 0, 1);
+        let mut net = crate::game::online::Online::detached(session);
+        net.set_server("a.example:5000");
+        let mut s = super::Sandbox::for_test();
+        s.net = Some(net);
+        s.load_personal_store(store.clone());
+        s.update(&mut input);
+        assert!(!s.pack_host.is_running(id), "no CAPS_ACK yet");
+        s.session_events(
+            vec![SessionEvent::ExtGranted {
+                grant: Grant {
+                    ext_protocol: 1,
+                    caps: Capabilities {
+                        personal_packs: vec![personal_scope::ALL],
+                        ..Capabilities::default()
+                    },
+                    max_frame: 1200,
+                },
+                packs: Vec::new(),
+            }],
+            0,
+            0,
+            &mut Vec::new(),
+        );
+        assert!(s.pack_host.is_running(id), "granted all");
     }
 
     /// #636 review: the grant wiring in a session. The folder's pack waits

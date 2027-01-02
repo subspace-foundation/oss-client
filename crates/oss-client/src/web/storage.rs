@@ -12,16 +12,19 @@
 //! and writes succeed without a word ([`crate::game::page_store`]).
 //!
 //! Entries are grouped into areas: `packs` (one for every zone the page
-//! reaches), `maps/<zone>`, `settings` and `pack-data` (packs' saved data,
-//! window places and the player's look overrides, by zone and pack). The
-//! caches check every entry they read, so a damaged one is a miss and is
-//! downloaded again; a damaged entry of `pack-data` is ignored with a log
-//! line, as a damaged file is on the desktop.
+//! reaches), `maps/<zone>`, `settings` (the settings file and the Packs
+//! menu's choices), `pack-data` (packs' saved data, window places and the
+//! player's look overrides, by zone and pack) and `personal-packs` (the
+//! player's own packs, one `.zip` an entry, which the page adds and
+//! removes). The caches check every entry they read, so a damaged one is a
+//! miss and is downloaded again; a damaged entry of `pack-data` is ignored
+//! with a log line, as a damaged file is on the desktop, and a damaged
+//! personal pack is listed in the Packs menu as failed, as on the desktop.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use oss_session::store::Stored;
+use oss_session::store::{BlobStore, Stored};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
@@ -103,6 +106,20 @@ pub(crate) fn pack_data() -> Arc<WebStore> {
 /// The settings area and the settings file's name in it.
 pub(crate) const SETTINGS: (&str, &str) = ("settings", "settings.toml");
 
+/// Where the Packs menu's choices are kept: `packs.txt` in the settings
+/// area, beside the settings file as on the desktop.
+pub(crate) const PACK_PREFS: (&str, &str) = (SETTINGS.0, "packs.txt");
+
+/// The player's own packs, in place of the desktop's personal-packs folder
+/// ([`oss_session::personal::FOLDER`]): the player's, so never evicted, and
+/// never the pack cache.
+pub(crate) const PERSONAL_PACKS: &str = oss_session::personal::FOLDER;
+
+/// The store for the player's own packs ([`PERSONAL_PACKS`]).
+pub(crate) fn personal_packs() -> Arc<WebStore> {
+    area(PERSONAL_PACKS)
+}
+
 /// Packs and maps unused for this long are dropped.
 const MAX_AGE_MS: u64 = 60 * 24 * 60 * 60 * 1000;
 
@@ -115,6 +132,7 @@ pub fn storage_areas() -> Vec<String> {
         "packs".to_owned(),
         SETTINGS.0.to_owned(),
         PACK_DATA.to_owned(),
+        PERSONAL_PACKS.to_owned(),
     ];
     if let Some(zone) = super::zone() {
         areas.push(maps_area(&zone.server));
@@ -137,7 +155,8 @@ pub fn storage_limit(allowed: f64) -> f64 {
 /// room the browser leaves for them (`allowed`, see [`storage_limit`]):
 /// indexes into those lists. Anything unused for 60 days goes, then the
 /// least recently used until packs and maps fit in 256 MiB, or what the
-/// browser allows. The settings and packs' data are never dropped.
+/// browser allows. The settings, packs' data and the player's own packs are
+/// never dropped.
 #[wasm_bindgen]
 pub fn storage_evictions(
     areas: Vec<String>,
@@ -156,7 +175,10 @@ pub fn storage_evictions(
     };
     let (mut index, mut entries) = (Vec::new(), Vec::new());
     for (i, (area, key)) in areas.iter().zip(&keys).enumerate() {
-        if area == SETTINGS.0 || area == PACK_DATA {
+        // Never dropped: the player's own. This skip has no test yet, since
+        // this module is wasm-only; oss-client#712 moves the plan into
+        // native code and tests it.
+        if area == SETTINGS.0 || area == PACK_DATA || area == PERSONAL_PACKS {
             continue;
         }
         index.push(i);
@@ -171,6 +193,43 @@ pub fn storage_evictions(
         .into_iter()
         .filter_map(|j| u32::try_from(index[j]).ok())
         .collect()
+}
+
+/// Adds one of the player's own packs, picked on the page: `bytes` of the
+/// file named `name`, kept under that name in [`PERSONAL_PACKS`] (replacing
+/// one of the same name) once it passes its checks
+/// ([`oss_session::personal::check_added`]). The game reads the area as its
+/// personal-packs folder when it starts, and again each time the Packs menu
+/// opens. Returns an empty string once it is kept, or a note when this
+/// browser keeps it for this visit only; a refused pack is an error saying
+/// why. Call it after the stored areas are handed in.
+#[wasm_bindgen]
+pub fn personal_pack_add(name: &str, bytes: &[u8]) -> Result<String, JsValue> {
+    let added = oss_session::personal::add_to_store(personal_packs().as_ref(), name, bytes)
+        .map_err(|e| JsValue::from_str(&e.to_string()))?;
+    log::info!(
+        "your pack {} {} added as {name}",
+        added.pack.manifest.name,
+        added.pack.manifest.version
+    );
+    Ok(match added.kept {
+        Ok(()) => String::new(),
+        Err(e) => format!("Added for this visit only: {e}."),
+    })
+}
+
+/// Removes the player's pack kept as `name` ([`personal_pack_add`]).
+/// Removing one that is not there does nothing.
+#[wasm_bindgen]
+pub fn personal_pack_remove(name: &str) {
+    let _ = personal_packs().remove(name);
+}
+
+/// The names of the player's own packs kept in this browser: those the
+/// game reads, in its order ([`oss_session::personal::store_names`]).
+#[wasm_bindgen]
+pub fn personal_pack_names() -> Vec<String> {
+    oss_session::personal::store_names(personal_packs().as_ref())
 }
 
 /// Hands the game one entry the page kept: `bytes` under `key` in `area`,
