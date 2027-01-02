@@ -1089,18 +1089,44 @@ impl PackList {
         }
     }
 
-    /// The pack that lights the zone (spec page `lighting`): of the packs
-    /// loaded and enabled, the first in the zone's order with a `[lighting]`
-    /// table. A pack whose script stopped is still loaded and enabled. A HUD
-    /// style never lights it: a style reaches the player's HUD only.
-    pub fn lighting_pack<'a>(&self, packs: &'a [Pack]) -> Option<&'a Pack> {
+    /// The pack that lights the zone for the player (spec page `lighting`):
+    /// first the player's personal packs `personal` that run here (offline,
+    /// or under the zone's `all` grant) and have a `[lighting]` table, in the
+    /// byte order of their entry names, as their stock sheets come ahead of
+    /// the zone's; then, of the zone's packs loaded and enabled, the first in
+    /// the zone's order with the table. A pack whose script stopped is still
+    /// loaded and enabled. A HUD style never lights it: a style reaches the
+    /// player's HUD only, so a zone granting `hud_style` alone keeps its own
+    /// lighting. A personal pack the zone doesn't run, the player turned off,
+    /// or that failed lights nothing.
+    pub fn lighting_pack<'a>(
+        &self,
+        packs: &'a [Pack],
+        personal: &'a [(String, Pack)],
+    ) -> Option<&'a Pack> {
+        let mut own: Vec<(&'a str, &'a Pack)> = self
+            .rows
+            .iter()
+            .filter(|r| r.is_running() && !r.hud_style)
+            .filter_map(|r| {
+                let entry = r.entry.as_deref()?;
+                let (name, pack) = personal.iter().find(|(name, _)| name == entry)?;
+                pack.manifest
+                    .lighting
+                    .is_some()
+                    .then_some((name.as_str(), pack))
+            })
+            .collect();
+        own.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        if let Some((_, pack)) = own.first() {
+            return Some(pack);
+        }
         self.rows
             .iter()
             .filter(|r| matches!(r.state, State::On | State::Stopped(_) | State::ScriptsHeld))
             .filter(|r| !r.hud_style)
-            // Only the zone's packs (and `--pack`s): a personal pack's art
-            // isn't loaded yet (#638), and a running personal row mustn't
-            // match a zone pack left in `packs` under its id.
+            // The zone's packs (and `--pack`s) here: a running personal row
+            // mustn't match a zone pack left in `packs` under its id.
             .filter(|r| r.entry.is_none())
             .filter_map(|r| {
                 let pack = packs
@@ -1576,7 +1602,7 @@ mod tests {
         assert_eq!(list.rows[2].state, State::ScriptsHeld);
         let packs = [scripted.clone()];
         assert_eq!(
-            list.lighting_pack(&packs).map(|p| &p.manifest.pack_id),
+            list.lighting_pack(&packs, &[]).map(|p| &p.manifest.pack_id),
             Some(&scripted.manifest.pack_id),
             "its lighting still applies"
         );
@@ -2103,10 +2129,10 @@ mod tests {
         list.local(&packs[0], 1);
         list.pick_style(Some("example.big-hud".into()));
         assert_eq!(list.rows[0].state, State::On);
-        assert!(list.lighting_pack(&packs).is_none());
+        assert!(list.lighting_pack(&packs, &[]).is_none());
         list.local(&packs[1], 5);
         assert_eq!(
-            list.lighting_pack(&packs)
+            list.lighting_pack(&packs, &[])
                 .map(|p| p.manifest.pack_id.as_str()),
             Some("example.zone")
         );
@@ -2150,12 +2176,15 @@ mod tests {
             lit("example.late"),
             lit("example.early"),
         ];
-        assert!(list.lighting_pack(&packs).is_none(), "no rows, no lighting");
+        assert!(
+            list.lighting_pack(&packs, &[]).is_none(),
+            "no rows, no lighting"
+        );
         list.local(&packs[0], 1);
         list.local(&packs[1], 5);
         assert!(list.local(&packs[2], 3));
         let id = |list: &PackList| {
-            list.lighting_pack(&packs)
+            list.lighting_pack(&packs, &[])
                 .map(|p| p.manifest.pack_id.clone())
         };
         assert_eq!(id(&list).as_deref(), Some("example.early"));
@@ -2166,7 +2195,7 @@ mod tests {
         list.row_mut("example.early").unwrap().state = State::Off;
         assert_eq!(id(&list).as_deref(), Some("example.late"));
         list.row_mut("example.late").unwrap().state = State::Off;
-        assert!(list.lighting_pack(&packs).is_none());
+        assert!(list.lighting_pack(&packs, &[]).is_none());
     }
 
     #[test]
@@ -2920,8 +2949,52 @@ mod tests {
         assert_eq!(personal_row(&list, "b.zip").state, State::On);
     }
 
+    /// #638: a running personal pack with `[lighting]` lights the zone for
+    /// the player ahead of the zone's packs, the first by entry name; only
+    /// while it runs: offline, or under the zone's `all` grant. A zone with
+    /// no grant, or granting HUD styles only, keeps its own lighting, and so
+    /// does the player's "off".
+    #[test]
+    fn a_running_personal_pack_lights_the_zone_ahead_of_the_zones_packs() {
+        use oss_session::personal::Scope;
+        let mut list = PackList::default();
+        let packs = [lit("example.zone")];
+        list.local(&packs[0], 1);
+        let personal = [
+            ("b-lights".to_string(), lit("example.b")),
+            ("a-lights".to_string(), lit("example.a")),
+            ("plain".to_string(), pack("example.plain")),
+        ];
+        for (name, p) in &personal {
+            list.personal(name, Ok(p));
+        }
+        let turn_off = |list: &mut PackList, entry: &str| {
+            let row = list
+                .rows
+                .iter_mut()
+                .find(|r| r.entry.as_deref() == Some(entry));
+            row.unwrap().state = State::Off;
+        };
+        let id = |list: &PackList| {
+            list.lighting_pack(&packs, &personal)
+                .map(|p| p.manifest.pack_id.clone())
+        };
+        list.set_session(false, None);
+        assert_eq!(id(&list).as_deref(), Some("example.a"), "offline");
+        list.set_session(true, None);
+        assert_eq!(id(&list).as_deref(), Some("example.zone"), "no grant");
+        list.set_session(true, Some(Scope::HudStyle));
+        assert_eq!(id(&list).as_deref(), Some("example.zone"), "styles only");
+        list.set_session(true, Some(Scope::All));
+        assert_eq!(id(&list).as_deref(), Some("example.a"), "all");
+        turn_off(&mut list, "a-lights");
+        assert_eq!(id(&list).as_deref(), Some("example.b"), "the next by name");
+        turn_off(&mut list, "b-lights");
+        assert_eq!(id(&list).as_deref(), Some("example.zone"), "all off");
+    }
+
     /// #636 re-check: a running personal pack lights nothing and gives no
-    /// sheets, even with a zone pack of its id still in the zone's packs.
+    /// sheets from a zone pack of its id still in the zone's packs.
     #[test]
     fn a_running_personal_pack_takes_no_art_from_a_zone_pack_of_its_id() {
         let mut list = PackList::default();
@@ -2929,7 +3002,7 @@ mod tests {
         list.set_session(false, None);
         assert_eq!(personal_row(&list, "mine").state, State::On);
         let packs = [with_sheets(lit("example.lights"))];
-        assert!(list.lighting_pack(&packs).is_none());
+        assert!(list.lighting_pack(&packs, &[]).is_none());
         assert!(list.sheet_packs(&packs).is_empty());
     }
 
