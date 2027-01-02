@@ -2832,8 +2832,9 @@ impl Api for ClientApi {
         i.shown.clear();
         i.grant = false;
         // A reload is no move of the HUD: the new version's first call
-        // compares nothing.
+        // compares nothing, and no grace carries over from the old one.
         i.looked.clear();
+        i.hud_moved = 0;
     }
 
     /// A pack that starts or reloads inside an arena is told it entered.
