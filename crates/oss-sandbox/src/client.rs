@@ -944,10 +944,16 @@ struct Inner {
     places: BTreeMap<String, Place>,
     /// The HUD's size at the last `on_draw_hud` call.
     hud: (f64, f64),
+    /// What a window may be anchored to besides the HUD's edges, as it
+    /// stood at the last `on_draw_hud` call: how many times the `ui.ref`
+    /// points had changed ([`hud_refs_changes`]), and the pack's slot
+    /// board (`ui.slot`, [`crate::hud_slots::Board::changes`]).
+    anchors: (u64, u64),
     /// `on_draw_hud` calls left in which a window asked somewhere new keeps
-    /// the player's drop: the one where the HUD's size changed (a window
-    /// resize, fullscreen or a UI-scale change), and the one after it.
-    resized: u8,
+    /// the player's drop: the one where the HUD moved under the pack (its
+    /// size changed with a window resize, fullscreen or a UI-scale change,
+    /// or a `ui.ref` point or a slot moved), and the one after it.
+    hud_moved: u8,
     /// A drop changed `state.windows`.
     places_changed: bool,
     /// The text field that has focus, by `id`.
@@ -959,12 +965,13 @@ struct Inner {
     keys_down: BTreeSet<String>,
 }
 
-/// `on_draw_hud` calls, from the one where the HUD's size changed, in which
-/// a window the pack asks somewhere new keeps the player's drop: a pack
-/// anchored to an edge asks anew in the call that sees the new size, and
-/// one that lays out from the last call's size in the call after.
+/// `on_draw_hud` calls, from the one where the HUD moved under the pack
+/// (its size, a `ui.ref` point or a slot), in which a window the pack asks
+/// somewhere new keeps the player's drop: a pack anchored to an edge, a
+/// point or a slot asks anew in the call that sees it move, and one that
+/// lays out from what it read in the last call asks in the call after.
 #[cfg_attr(not(feature = "lua"), allow(dead_code))]
-const RESIZE_GRACE: u8 = 2;
+const HUD_MOVED_GRACE: u8 = 2;
 
 /// A window's place: where the pack drew it, and where it is.
 #[derive(Clone, Copy, Debug, Default)]
@@ -3417,7 +3424,7 @@ fn build_widget(
             let dropped = i.state.windows.get(&id).is_some();
             let kept = match i.places.get(&id) {
                 Some(p) if p.asked == (x, y) => dropped.then_some(p.at),
-                Some(p) if i.resized > 0 && dropped => Some(p.at),
+                Some(p) if i.hud_moved > 0 && dropped => Some(p.at),
                 Some(_) => {
                     if i.state.windows.forget(&id) {
                         i.places_changed = true;
@@ -3973,12 +3980,15 @@ impl Script<ClientApi> {
             let mut i = inner.borrow_mut();
             let grant = std::mem::take(&mut i.grant);
             let hud = (screen.width, screen.height);
-            i.resized = if i.hud != hud {
-                RESIZE_GRACE
+            let slots = i.slots.as_ref().map_or(0, |(board, _)| board.changes());
+            let anchors = (hud_refs_changes(), slots);
+            i.hud_moved = if i.hud != hud || i.anchors != anchors {
+                HUD_MOVED_GRACE
             } else {
-                i.resized.saturating_sub(1)
+                i.hud_moved.saturating_sub(1)
             };
             i.hud = hud;
+            i.anchors = anchors;
             i.drawing = Some(Drawing {
                 grant,
                 ..Drawing::default()
