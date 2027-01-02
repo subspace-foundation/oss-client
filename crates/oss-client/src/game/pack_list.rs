@@ -443,7 +443,9 @@ pub struct PackList {
     zone_listed: BTreeSet<String>,
     /// A HUD style picked for this visit only, ahead of the saved pick and
     /// never saved: the pack a browser preview is trying
-    /// ([`Self::pick_style_for_visit`]). The player's own pick clears it.
+    /// ([`Self::pick_style_for_visit`]). The player's own pick clears it, as
+    /// do a zone change and the pack ceasing to be a style
+    /// ([`Self::end_style_visit`]).
     visit_style: Option<String>,
 }
 
