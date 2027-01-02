@@ -910,9 +910,11 @@ fn a_long_list_the_window_does_not_reach_leaves_it_as_it_is() {
     }
 }
 
-/// #708's review: a player list moved into the lower half of the screen,
-/// or hidden, leaves the window as it is with no list above it; one at its
-/// home that the window reaches still moves it down.
+/// #708's review: a player list moved down the screen (into the lower
+/// half, or starting below the quarter line the window's top stops at, so
+/// the window couldn't clear it anyway), or hidden, leaves the window as it
+/// is with no list above it; one at its home that the window reaches still
+/// moves it down.
 #[test]
 fn a_list_moved_down_or_hidden_leaves_the_window_as_it_is() {
     for style in ["classic", "modern"] {
@@ -931,6 +933,16 @@ fn a_list_moved_down_or_hidden_leaves_the_window_as_it_is() {
             assert_eq!(
                 down, clear,
                 "{style} at {screen:?}: the list in the lower half"
+            );
+            let middle = bounds_with_list(
+                style,
+                screen,
+                (116.0, (h / 4.0 + 43.0) as f32),
+                Some(Some([0.0, h / 4.0 + 10.0, 116.0, 33.0])),
+            );
+            assert_eq!(
+                middle, clear,
+                "{style} at {screen:?}: the list starting below the quarter line"
             );
             let right = bounds_with_list(
                 style,

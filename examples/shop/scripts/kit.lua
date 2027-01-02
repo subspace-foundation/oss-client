@@ -65,14 +65,15 @@ end
 
 -- The top of the space a window from `left` to `right` across may use:
 -- below the player list where the list is above the window and level with
--- it (its top in the upper half of the screen, and overlapping the window
+-- it (its top in the upper quarter of the screen, and overlapping the window
 -- sideways), but never lower than a quarter of the way down, so a long list
 -- doesn't squeeze the window away; a window over a long list is the price.
--- A list the window doesn't reach, or one the player has moved down or
--- hidden, leaves the window where it would be without one.
+-- A list the window doesn't reach, one starting lower than it could clear,
+-- or one the player has hidden, leaves the window where it would be without
+-- one.
 function kit.window_top(ui, left, right)
   local x, y, w, h = kit.list_box(ui)
-  if not x or y >= ui.height / 2 or x + w <= left or x >= right then return 6 end
+  if not x or y >= ui.height / 4 or x + w <= left or x >= right then return 6 end
   return math.max(6, math.min(math.floor(y + h) + 4, math.floor(ui.height / 4)))
 end
 
