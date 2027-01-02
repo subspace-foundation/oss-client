@@ -170,8 +170,10 @@ The arrows and Space draw from the keyboard, Tab steps through the frames, `,` a
 colour and `[` and `]` the hold. L sends your banner's file again
 and shows it, and says in the chat whether it went. B (From pack) loads a banner from one of
 your own packs (a cosmetic pack with banners in the `personal-packs` folder; see
-[playing.md](playing.md#your-own-packs)), its frames and hold, in place of your drawing; each
-B loads the next. Ctrl+S then makes it your own banner, as if you had drawn it. Ctrl+S saves: the editor first refuses a
+[playing.md](playing.md#your-own-packs)), its frames and hold, in place of your drawing (over
+unsaved changes it warns first, as L does, and undo takes it back); each B loads the next. The
+browser has no such folder, so it shows no From pack. Ctrl+S saves what the editor shows, drawn or
+from a pack, as your own banner: the editor first refuses a
 banner that flashes, naming the frames at fault, and warns about one much of whose colour is the
 yellow or blue of team names. The banner then goes to the zone at once, and is kept as
 `oss-banner.png` beside the settings file, which `banner` and `banner_hold` then name. The editor

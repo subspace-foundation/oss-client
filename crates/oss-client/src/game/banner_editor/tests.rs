@@ -838,10 +838,10 @@ fn pack_banner(name: &str, n: usize, index: u8, hold: u8) -> PackBanner {
 }
 
 /// From pack (B, or its button) loads a personal pack's banner, frames and
-/// hold, in place of the drawing; undo takes back the frames (the hold, as
-/// the slider's, it never does). Each press
-/// loads the next, round again after the last. Saving it runs the art rules
-/// and hands the game the sequence, as a drawing's.
+/// hold, in place of the drawing; undo takes both back, and redo puts them
+/// again. Each press loads the next, round again after the last, with no
+/// warning between them. Saving it runs the art rules and hands the game the
+/// sequence, as a drawing's.
 #[test]
 fn from_pack_loads_a_personal_pack_banner() {
     let mut ed = editor();
@@ -863,16 +863,46 @@ fn from_pack_loads_a_personal_pack_banner() {
         "round again"
     );
     ctrl(&mut ed, KeyCode::KeyZ);
-    assert_eq!(
-        ed.sequence().frames,
-        vec![[4; BANNER_BYTES]],
-        "undo takes it back"
-    );
+    assert_eq!(ed.sequence().frames, vec![[4; BANNER_BYTES]], "undone");
+    assert_eq!(ed.hold(), 20, "with its hold");
+    ctrl(&mut ed, KeyCode::KeyY);
+    assert_eq!(ed.hold(), 40, "redone, with its hold");
+    ctrl(&mut ed, KeyCode::KeyZ);
     let Action::Save(seq, None) = ctrl(&mut ed, KeyCode::KeyS) else {
         panic!("a banner within the art rules saves");
     };
-    assert_eq!(seq.hold, 40, "the hold, as the slider's, isn't undone");
+    assert_eq!(seq.hold, 20);
     assert_eq!(seq.frames, vec![[4; BANNER_BYTES]]);
+    // A change that sets no hold leaves the slider's alone on undo.
+    press(&mut ed, &[ch(']')]);
+    press(&mut ed, &[ch(' ')]);
+    ctrl(&mut ed, KeyCode::KeyZ);
+    assert_eq!(ed.hold(), 30, "the slider's change stays");
+}
+
+/// B over an unsaved drawing warns first, as L does, and a second B loads;
+/// any other key between starts the warning again. Over a saved banner it
+/// loads at once.
+#[test]
+fn from_pack_warns_over_a_drawing() {
+    let mut ed = editor();
+    ed.offer_pack_banners(vec![pack_banner("Star", 1, 1, 40)]);
+    press(&mut ed, &[ch(' ')]);
+    press(&mut ed, &[ch('b')]);
+    assert!(ed.status().unwrap().contains("B again"));
+    assert_ne!(ed.sequence().frames, vec![[1; BANNER_BYTES]], "not loaded");
+    press(&mut ed, &[key(KeyCode::ArrowLeft), ch('b')]);
+    assert!(ed.status().unwrap().contains("B again"), "warned again");
+    press(&mut ed, &[ch('b')]);
+    assert_eq!(ed.sequence().frames, vec![[1; BANNER_BYTES]], "loaded");
+    let mut ed = editor();
+    ed.offer_pack_banners(vec![pack_banner("Star", 1, 1, 40)]);
+    tap(&mut ed, Foot::FromPack);
+    assert_eq!(
+        ed.sequence().frames,
+        vec![[1; BANNER_BYTES]],
+        "nothing to lose"
+    );
 }
 
 /// A pack's banner that flashes loads but isn't saved: the art rules hold
@@ -965,15 +995,9 @@ fn personal_pack_banners_come_from_cosmetic_packs_in_name_order() {
     );
 }
 
-/// The start-up screen reads the personal-packs folder itself: a cosmetic
-/// pack there offers its banners, a missing folder none.
-#[test]
-fn the_folder_offers_its_packs_banners() {
-    let dir = std::env::temp_dir().join(format!(
-        "oss-banner-folder-{}-{:?}",
-        std::process::id(),
-        std::thread::current().id()
-    ));
+/// Writes a cosmetic pack folder `mine` into the personal-packs folder
+/// `dir`, with the banner "Star" of two frames (index 1, then 2) at hold 30.
+pub(crate) fn write_folder_pack(dir: &std::path::Path) {
     let pack = dir.join("mine");
     std::fs::create_dir_all(pack.join("assets")).unwrap();
     std::fs::write(
@@ -984,6 +1008,18 @@ fn the_folder_offers_its_packs_banners() {
     )
     .unwrap();
     std::fs::write(pack.join("assets/star.png"), strip_png(2)).unwrap();
+}
+
+/// The start-up screen reads the personal-packs folder itself: a cosmetic
+/// pack there offers its banners, a missing folder none.
+#[test]
+fn the_folder_offers_its_packs_banners() {
+    let dir = std::env::temp_dir().join(format!(
+        "oss-banner-folder-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    write_folder_pack(&dir);
     for e in oss_session::personal::scan(&dir) {
         e.pack.as_ref().expect("the pack loads");
     }

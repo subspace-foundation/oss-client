@@ -963,7 +963,9 @@ A cosmetic personal pack's banners (`[[banner]]` tables) are offered to the
 banner editor's From pack, whether the pack runs or not and whatever the zone grants (spec
 page `banners`, "A player's own sequence from a personal pack"): the banner the player saves
 is their own sequence, checked by the art rules and the zone's limits as a drawing is, and
-sent as one, so every player sees it and nothing about the pack goes to the zone. A personal
+sent as one, so every player sees it and nothing about the pack goes to the zone. A pack
+that is both a HUD style and cosmetic offers its banners too: taking one is the player's own
+choice. A personal
 pack's ship visuals and ready-made (worn) banners are never used. A personal HUD style
 is listed but not started until the HUD menu offers it (oss-client#624).
 

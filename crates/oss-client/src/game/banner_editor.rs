@@ -81,6 +81,22 @@ pub struct PackBanner {
     pub frames: Vec<Frame>,
 }
 
+/// What From pack says with no banner to offer. The browser has no
+/// personal-packs folder, so there it never has one, and no button shows.
+#[cfg(not(target_arch = "wasm32"))]
+const NO_PACK_BANNERS: &str = "None of your own packs has a banner: a cosmetic pack with \
+    [[banner]] tables in your personal-packs folder adds its banners here";
+#[cfg(target_arch = "wasm32")]
+const NO_PACK_BANNERS: &str =
+    "The browser has no personal-packs folder, so there are no pack banners here";
+
+/// The file buttons on the left, in the drawing mode: From pack only where
+/// there is a personal-packs folder (not the browser).
+#[cfg(not(target_arch = "wasm32"))]
+const LEFT_FEET: &[Foot] = &[Foot::Import, Foot::LoadFile, Foot::FromPack];
+#[cfg(target_arch = "wasm32")]
+const LEFT_FEET: &[Foot] = &[Foot::Import, Foot::LoadFile];
+
 /// The banners From pack offers, from the player's personal packs given as
 /// (entry name, pack) (spec page `banners`, "A player's own sequence from a
 /// personal pack"). Taking one is the player's choice of their own art, so a
@@ -591,6 +607,11 @@ enum Drag {
     Slider,
 }
 
+/// The frames and picked frame before a change, for undo; and the hold
+/// before it, for a change that set the hold (From pack). Other changes
+/// leave the hold alone, as the slider's are never undone.
+type Snapshot = (Vec<Frame>, usize, Option<u8>);
+
 /// The banner editor's state.
 pub struct BannerEditor {
     palette: Box<Palette>,
@@ -620,11 +641,14 @@ pub struct BannerEditor {
     warned: Option<Foot>,
     /// The frames (and picked frame) before each change, for undo; and
     /// those undone, for redo.
-    undo: Vec<(Vec<Frame>, usize)>,
-    redo: Vec<(Vec<Frame>, usize)>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
     /// The frames before the change under way (a key, a click, a whole
     /// drag), kept for undo once it ends, if it changed them.
-    before: Option<(Vec<Frame>, usize)>,
+    before: Option<Snapshot>,
+    /// What From pack last loaded, so B steps on through the banners
+    /// without a warning, and warns only over a drawing.
+    pack_loaded: Option<Sequence>,
     drag: Option<Drag>,
     /// The banners of the player's personal packs, for From pack, and the
     /// one it loads next.
@@ -672,6 +696,7 @@ impl BannerEditor {
             undo: Vec::new(),
             redo: Vec::new(),
             before: None,
+            pack_loaded: None,
             drag: None,
             pack_banners: Vec::new(),
             next_pack_banner: 0,
@@ -791,10 +816,7 @@ impl BannerEditor {
         // The file buttons: the first ones from the left, Save and Close (or
         // the import line's own) from the right.
         let (left, right): (&[Foot], &[Foot]) = match self.mode {
-            Mode::Draw => (
-                &[Foot::Import, Foot::LoadFile, Foot::FromPack],
-                &[Foot::Save, Foot::Close],
-            ),
+            Mode::Draw => (LEFT_FEET, &[Foot::Save, Foot::Close]),
             Mode::Import(_) => (&[], &[Foot::Accept, Foot::Back]),
         };
         let width = |f: Foot| f.label().map_or(0, str::len) as f32 * CHAR_W + 12.0;
@@ -856,8 +878,8 @@ impl BannerEditor {
     }
 
     fn draw_key(&mut self, stroke: Stroke, shift: bool, ctrl: bool) -> Action {
-        let warn_key =
-            stroke.key == Some(KeyCode::Escape) || matches!(stroke.text, Some('l' | 'L'));
+        let warn_key = stroke.key == Some(KeyCode::Escape)
+            || matches!(stroke.text, Some('l' | 'L' | 'b' | 'B'));
         if !warn_key {
             self.warned = None;
         }
@@ -1090,7 +1112,18 @@ impl BannerEditor {
                     return Action::LoadFile;
                 }
             }
-            Foot::FromPack => self.next_from_pack(),
+            Foot::FromPack => {
+                let drawn = self.changed() && self.pack_loaded.as_ref() != Some(&self.sequence());
+                if drawn && !self.pack_banners.is_empty() && warned != Some(foot) {
+                    self.warned = Some(foot);
+                    self.tell(
+                        "Not saved: B again loads a pack's banner over your drawing, Ctrl+S saves",
+                        color::YELLOW,
+                    );
+                } else {
+                    self.next_from_pack();
+                }
+            }
             Foot::Save => return self.save(),
             Foot::Close => {
                 if self.changed() && warned != Some(foot) {
@@ -1117,7 +1150,7 @@ impl BannerEditor {
     /// keeps them for undo once the change ends.
     fn remember(&mut self) {
         if self.before.is_none() {
-            self.before = Some((self.frames.clone(), self.current));
+            self.before = Some((self.frames.clone(), self.current, None));
         }
     }
 
@@ -1132,7 +1165,7 @@ impl BannerEditor {
         let Some(before) = self.before.take() else {
             return;
         };
-        if before.0 != self.frames {
+        if before.0 != self.frames || before.2.is_some_and(|hold| hold != self.hold) {
             self.undo.push(before);
             if self.undo.len() > UNDO_DEPTH {
                 self.undo.remove(0);
@@ -1151,7 +1184,7 @@ impl BannerEditor {
         } else {
             (&mut self.redo, &mut self.undo)
         };
-        let Some((frames, current)) = from.pop() else {
+        let Some((frames, current, hold)) = from.pop() else {
             let text = if back {
                 "Nothing to undo"
             } else {
@@ -1160,7 +1193,12 @@ impl BannerEditor {
             self.tell(text, color::YELLOW);
             return;
         };
-        to.push((std::mem::replace(&mut self.frames, frames), self.current));
+        let now_hold = hold.map(|hold| std::mem::replace(&mut self.hold, hold));
+        to.push((
+            std::mem::replace(&mut self.frames, frames),
+            self.current,
+            now_hold,
+        ));
         self.current = current.min(self.frames.len() - 1);
     }
 
@@ -1204,17 +1242,12 @@ impl BannerEditor {
     }
 
     /// From pack: loads the next banner of the player's personal packs in
-    /// place of all the frames and the hold, or says why not. Undo takes back
-    /// the frames (never the hold, as for the slider). Nothing is saved until
-    /// the player saves it.
+    /// place of all the frames and the hold, or says why not; undo takes both
+    /// back. Nothing is saved until the player saves it.
     fn next_from_pack(&mut self) {
         let n = self.pack_banners.len();
         if n == 0 {
-            self.tell(
-                "None of your own packs has a banner: a cosmetic pack with [[banner]] \
-                 tables in your personal-packs folder adds its banners here",
-                color::YELLOW,
-            );
+            self.tell(NO_PACK_BANNERS, color::YELLOW);
             return;
         }
         let at = self.next_pack_banner % n;
@@ -1233,9 +1266,13 @@ impl BannerEditor {
             return;
         }
         self.remember();
+        if let Some(before) = self.before.as_mut() {
+            before.2 = Some(self.hold);
+        }
         self.frames = b.frames;
         self.hold = b.hold;
         self.current = 0;
+        self.pack_loaded = Some(self.sequence());
         self.tell(
             format!("{which}. Ctrl+S makes it your own banner, B shows the next"),
             color::GREEN,
