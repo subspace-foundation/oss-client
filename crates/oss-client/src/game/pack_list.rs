@@ -657,9 +657,10 @@ impl PackList {
             .collect()
     }
 
-    /// The HUD style the player picked for this zone, if any: a pack the
-    /// list knows as a style. A saved pick whose pack is here but no longer
-    /// a style, or isn't here, names none.
+    /// The HUD style picked here, if any: a preview's pick for the visit,
+    /// else the player's for this zone, and a pack the list knows as a
+    /// style. A pick whose pack is here but no longer a style, or isn't
+    /// here, names none.
     pub fn picked_style(&self) -> Option<&str> {
         // The player's own styles can't be picked yet (#624): a personal
         // copy under the id is no style of the zone's.
@@ -719,6 +720,17 @@ impl PackList {
             return Vec::new();
         }
         self.visit_style = Some(pick);
+        self.settle_styles()
+    }
+
+    /// The pack picked for the visit is no longer a style: the pick in
+    /// force goes back to the saved one. Returns the packs to stop and
+    /// start; none if `pack_id` isn't the visit's pick.
+    pub fn end_style_visit(&mut self, pack_id: &str) -> Vec<Choice> {
+        if self.visit_style.as_deref() != Some(pack_id) {
+            return Vec::new();
+        }
+        self.visit_style = None;
         self.settle_styles()
     }
 
@@ -828,6 +840,8 @@ impl PackList {
         self.scripts_noticed = false;
         self.zone = address.unwrap_or("offline").to_string();
         self.zone_listed.clear();
+        // A pick for the visit doesn't follow the game to a zone.
+        self.visit_style = None;
         self.settle_styles()
     }
 
@@ -846,6 +860,7 @@ impl PackList {
         self.zone = zone.to_string();
         self.granted = None;
         self.zone_listed.clear();
+        self.visit_style = None;
         let mut out = self.settle_styles();
         out.extend(self.settle_personal());
         out
