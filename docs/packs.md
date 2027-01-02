@@ -870,6 +870,10 @@ emissive = { tiles = "assets/tiles.glow.png" }
 The [Lighting](../examples/lighting) example writes out the client's own look.
 [lighting.md](lighting.md) has the look file's keys, the mask rules and the player's caps.
 
+Which pack lights the zone: a running [personal pack](#personal-packs) with the table first,
+the first by entry name, and only for the player; then the first of the zone's packs, in the
+zone's order, that is loaded and enabled. A HUD style never lights it.
+
 ## Stock sheets
 
 A pack can replace the game's standard images (the ships, bombs, explosions, flag and so
@@ -953,8 +957,16 @@ The folder is read again each time the Packs menu opens, so you can try a change
 personal pack without restarting: save it in the folder and open the menu. A personal
 pack's [stock sheets](#stock-sheets) are drawn while it runs, ahead of the zone's packs,
 on the player's screen only: no zone or other player sees them, and the pack is never
-listed in `CAPS`. Its ship visuals, banners and lighting aren't loaded yet
-(oss-client#638). A personal HUD style
+listed in `CAPS`. A personal pack's [lighting](#lighting) lights the zone for the player
+while it runs, ahead of the zone's packs; a zone that grants `hud_style` only keeps its own.
+A cosmetic personal pack's banners (`[[banner]]` tables) are offered to the
+banner editor's From pack, whether the pack runs or not and whatever the zone grants (spec
+page `banners`, "A player's own sequence from a personal pack"): the banner the player saves
+is their own sequence, checked by the art rules and the zone's limits as a drawing is, and
+sent as one, so every player sees it and nothing about the pack goes to the zone. A pack
+that is both a HUD style and cosmetic offers its banners too: taking one is the player's own
+choice. A personal
+pack's ship visuals and ready-made (worn) banners are never used. A personal HUD style
 is listed but not started until the HUD menu offers it (oss-client#624).
 
 ## Limits

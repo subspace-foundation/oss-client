@@ -51,6 +51,15 @@ impl FrontBanner {
                 .ok()
         });
         let mut editor = BannerEditor::new(palette, own.as_ref(), MAX_FRAMES);
+        // From pack offers the personal-packs folder's banners, as in game.
+        if let Some(dir) = options
+            .settings_path
+            .as_deref()
+            .and_then(Path::parent)
+            .map(|d| d.join(oss_session::personal::FOLDER))
+        {
+            editor.offer_pack_banners(banner_editor::personal_folder_banners(&dir));
+        }
         if let Some(e) = problem {
             editor.tell(e, color::YELLOW);
         }
@@ -210,7 +219,9 @@ impl FrontBanner {
             );
         }
         *held = None;
+        let offers = self.editor.take_pack_banners();
         self.editor = BannerEditor::new(&self.palette, Some(&seq), MAX_FRAMES);
+        self.editor.offer_pack_banners(offers);
         (
             "Banner loaded from its file. It goes to each zone you join".into(),
             color::GREEN,
