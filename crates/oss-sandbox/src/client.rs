@@ -747,7 +747,8 @@ pub struct ClientState {
     /// [`ClientApi::take_window_places`] to store.
     pub windows: widgets::Places,
     /// The chat line is open, with text on it: `focus = true` gives no
-    /// field focus, and `oss.capture_keys` returns false.
+    /// field focus, and `oss.capture_keys` returns false to a pack that
+    /// doesn't hold the capture already.
     pub chat_open: bool,
     /// Another pack's text field has focus: `oss.capture_keys` returns
     /// false.
@@ -2714,10 +2715,12 @@ impl Api for ClientApi {
                 }
                 // A text field, or another pack's capture, has the keys; or
                 // the player is writing a message, whose letters these are.
+                // A pack already holding the capture keeps it: calling again
+                // returns true.
                 if i.focus.is_some()
                     || i.state.focus_elsewhere
                     || i.state.capture_elsewhere
-                    || i.state.chat_open
+                    || (i.state.chat_open && !i.capture)
                 {
                     return Ok(false);
                 }

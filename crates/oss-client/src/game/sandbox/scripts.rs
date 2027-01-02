@@ -3684,11 +3684,13 @@ mod action_keys {
         pack.manifest.pack_id = "test.capture".into();
         pack.files = BTreeMap::from([(
             "scripts/main.lua".to_string(),
-            b"function on_load() assert(oss.bind_key('F8')) end
+            b"function on_load() assert(oss.bind_key('F8')) assert(oss.bind_key('F9')) end
               function on_ui_event(ev)
-                if ev.kind == 'key' and ev.down then
+                if ev.kind == 'key' and ev.down and ev.key == 'F8' then
                   print('captured ' .. tostring(oss.capture_keys()))
                   oss.release_keys()
+                elseif ev.kind == 'key' and ev.down and ev.key == 'F9' then
+                  print('captured ' .. tostring(oss.capture_keys()))
                 end
               end"
             .to_vec(),
@@ -3730,6 +3732,17 @@ mod action_keys {
             said(&s)
         );
 
+        // A key that types, in the same frame.
+        let h = Stroke::press(KeyCode::KeyH).typing('h');
+        assert_eq!(s.route_pack_keys(vec![h, f8]).len(), 1);
+        assert!(
+            said(&s)
+                .last()
+                .is_some_and(|l| l.ends_with("captured false")),
+            "{:?}",
+            said(&s)
+        );
+
         // An empty line: the capture is the pack's.
         assert!(s.route_pack_keys(vec![f8]).is_empty());
         assert!(
@@ -3739,6 +3752,22 @@ mod action_keys {
             "{:?}",
             said(&s)
         );
+
+        // A pack holding the capture when text reaches the line (another
+        // pack put it there) keeps it: calling again returns true.
+        let f9 = Stroke::press(KeyCode::F9);
+        assert!(s.route_pack_keys(vec![f9]).is_empty());
+        assert!(s.pack_host.capture_held());
+        s.chat.input = "from another pack".into();
+        assert!(s.route_pack_keys(vec![f9]).is_empty());
+        assert!(
+            said(&s)
+                .last()
+                .is_some_and(|l| l.ends_with("captured true")),
+            "{:?}",
+            said(&s)
+        );
+        assert!(s.pack_host.capture_held());
     }
 
     /// While Settings is up the game runs on an idle input with the player's
