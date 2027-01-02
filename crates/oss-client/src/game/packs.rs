@@ -1896,6 +1896,12 @@ impl Packs {
     /// the chat line.
     pub fn release_capture_typing(&mut self) -> Vec<Request> {
         self.settle_clock();
+        // The key goes on to the chat line: the player is writing a message,
+        // so the pack can't take the capture back in its `release`. Only
+        // for the release: the host says what the line holds after it.
+        let was = std::mem::replace(&mut self.chat_open, true);
+        self.mark_capture_elsewhere();
+        self.chat_open = was;
         self.release_capture_for(Release::Typing)
     }
 
