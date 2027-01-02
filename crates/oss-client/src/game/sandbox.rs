@@ -7494,7 +7494,9 @@ mod level_file_swap_tests {
     }
 
     /// Settings whose ship type 0 starts with `energy` and `recharge`, within
-    /// maxima of 2000 and 1000.
+    /// maxima of 2000 and 1000, and with rotation, thrust and speed that
+    /// follow `energy` (a fifth, a fiftieth and twice it), within maxima of
+    /// 1000, 100 and 5000.
     fn ship_settings(energy: u16, recharge: u16) -> oss_proto::settings::ClientSettings {
         let mut cs = oss_proto::settings::ClientSettings::default();
         let ship = &mut cs.ships[0];
@@ -7502,7 +7504,20 @@ mod level_file_swap_tests {
         ship.set_initial_energy(energy);
         ship.set_maximum_recharge(1000);
         ship.set_initial_recharge(recharge);
+        ship.set_maximum_rotation(1000);
+        ship.set_initial_rotation(energy / 5);
+        ship.set_maximum_thrust(100);
+        ship.set_initial_thrust(energy / 50);
+        ship.set_maximum_speed(5000);
+        ship.set_initial_speed(energy * 2);
         cs
+    }
+
+    /// The stats of the player's ship that settings in play raise:
+    /// maximum energy, recharge, rotation, thrust and speed.
+    fn raised(s: &Sandbox) -> (u32, u32, u32, u32, u32) {
+        let st = s.me().stats;
+        (st.max_energy, st.recharge, st.rotation, st.thrust, st.speed)
     }
 
     /// oss-client#705: settings that arrive in play, after a shop buy's
@@ -7530,6 +7545,10 @@ mod level_file_swap_tests {
         ship.kind = 0;
         ship.stats = oss_sim::ShipStats::initial(&s.world.settings.ships[0]);
         assert_eq!(ship.stats.max_energy, 1000, "the entry's settings");
+        assert_eq!(
+            (ship.stats.rotation, ship.stats.thrust, ship.stats.speed),
+            (200, 20, 2000)
+        );
         ship.energy = 600;
         ship.items.repels = 2;
         ship.guns = 2;
@@ -7558,6 +7577,12 @@ mod level_file_swap_tests {
         let me = s.me();
         assert_eq!(me.stats.max_energy, 1100, "the HUD's energy cap, at once");
         assert_eq!(me.stats.recharge, 450);
+        assert_eq!(
+            raised(&s),
+            (1100, 450, 220, 22, 2200),
+            "every stat, at once"
+        );
+        let me = s.me();
         // Energy is in thousandths of a point: not refilled to the new cap,
         // only recharged a little over the ticks run since.
         assert!(
@@ -7571,10 +7596,7 @@ mod level_file_swap_tests {
         zone.send(&ship_settings(900, 300));
         pump(&mut s, &mut zone, &mut now, 500);
         s.update(&mut input);
-        assert_eq!(
-            (s.me().stats.max_energy, s.me().stats.recharge),
-            (1100, 450)
-        );
+        assert_eq!(raised(&s), (1100, 450, 220, 22, 2200));
 
         // A spectator's placeholder ship is not raised: the player goes to
         // spectator mode as the client does on the zone's word.
