@@ -709,9 +709,10 @@ effects, ship auras). For the player that means:
   Packs menu can turn it off like any optional pack;
 - Settings, Video, **Show cosmetics** (on by default; `[effects] show_cosmetics` in the
   settings file) turns off all of them at once, along with ship skins. With it off, no
-  cosmetic pack of the zone's runs, ones that arrive later don't start, and the Packs menu shows them
-  as "off: Show cosmetics is off". Turning it back on starts them again, except any the
-  player turned off one by one.
+  cosmetic pack from the zone (or a `--pack`) runs, ones that arrive later don't start,
+  and the Packs menu shows them as "off: Show cosmetics is off". Turning it back on starts
+  them again, except any the player turned off one by one. The player's own personal
+  packs aren't affected.
 
 The flag is the pack's own claim; it gives the pack no extra trust.
 

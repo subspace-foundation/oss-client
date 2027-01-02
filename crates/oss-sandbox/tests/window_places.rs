@@ -138,7 +138,8 @@ fn a_move_without_a_resize_forgets_the_drop() {
     assert_eq!(r.stored(), Some((300.0, 200.0)));
     r.moved(true);
     assert_eq!(r.draw(screen(1024.0, 768.0)), (764.0, 40.0));
-    assert!(r.stored().is_none_or(|p| p != (300.0, 200.0)));
+    let stored = r.script.api().take_window_places().expect("forgotten");
+    assert_eq!(stored.get("w"), None, "the stored place is forgotten");
     let places = {
         r.drop_at((50.0, 60.0));
         r.draw(screen(1024.0, 768.0));
@@ -146,8 +147,7 @@ fn a_move_without_a_resize_forgets_the_drop() {
     };
     assert_eq!(places, Some((50.0, 60.0)));
 
-    // A resize, two quiet calls, then a move: forgotten.
-    r.draw(screen(800.0, 600.0));
+    // A resize and the call after it, then a move: forgotten.
     r.draw(screen(800.0, 600.0));
     r.draw(screen(800.0, 600.0));
     r.moved(false);
@@ -206,4 +206,19 @@ fn an_undragged_window_follows_a_resize() {
     assert_eq!(r.draw(screen(640.0, 480.0)), (430.0, 40.0));
     assert_eq!(r.draw(screen(640.0, 480.0)), (430.0, 40.0));
     assert_eq!(r.stored(), None);
+}
+
+/// A window the player never moved is drawn exactly where the pack asks,
+/// frame after frame, even partly off screen or narrower than the part the
+/// client keeps on screen for a dropped one.
+#[test]
+fn an_undragged_window_stays_where_asked() {
+    const EDGE: &str = "function on_draw_hud(ui)
+  ui.window('w', ui.width - 20, ui.height - 8, 200, 100, { title = 'Peek' })
+  ui.window('badge', 0, 0, 20, 20)
+end";
+    let mut r = Run::with(EDGE, Places::default());
+    for _ in 0..3 {
+        assert_eq!(r.draw(screen(1024.0, 768.0)), (1004.0, 760.0));
+    }
 }

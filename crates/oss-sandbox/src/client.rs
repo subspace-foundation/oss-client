@@ -3407,17 +3407,16 @@ fn build_widget(
             let h = finite(&arg(a, 4), &f("h"))?;
             let title = opt_capped(&opts, "title", widgets::MAX_LABEL)?;
             let collapsed = flag("collapsed")?;
-            // A place kept while the pack draws the same x, y, or, for a
-            // place the player dropped it at, asks somewhere new only
-            // because the HUD's size just changed; the one
-            // the client remembers when it first draws the window. A kept
-            // place is drawn held on screen, and kept as it was, so the
-            // window goes back to it when the screen grows again.
+            // The player's place for it: kept while the pack draws the same
+            // x, y, or asks somewhere new only because the HUD's size just
+            // changed; the one the client remembers when it first draws the
+            // window. It is drawn held on screen, and kept as it was, so the
+            // window goes back to it when the screen grows again. A window
+            // the player never moved is drawn where the pack asks, as it was.
+            let dropped = i.state.windows.get(&id).is_some();
             let kept = match i.places.get(&id) {
-                Some(p) if p.asked == (x, y) => Some(p.at),
-                // Only a place the player dropped it at: a window they never
-                // moved follows the pack, as it did.
-                Some(p) if i.resized > 0 && i.state.windows.get(&id).is_some() => Some(p.at),
+                Some(p) if p.asked == (x, y) => dropped.then_some(p.at),
+                Some(p) if i.resized > 0 && dropped => Some(p.at),
                 Some(_) => {
                     if i.state.windows.forget(&id) {
                         i.places_changed = true;

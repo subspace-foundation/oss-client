@@ -1,5 +1,5 @@
 pack_id = "example.player-card"
-version = "1.0.0"
+version = "1.0.1"
 api_version = 2
 name = "Player Card"
 description = "Click a ship for its pilot's card: titles, ratings and record, with PM and Add friend."
