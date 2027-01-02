@@ -433,7 +433,20 @@ impl Sandbox {
         // version of it runs: its sheets change as it starts or reloads.
         self.preview_sheets_of
             .get_or_insert_with(|| pack.manifest.pack_id.clone());
+        let (id, hud_style) = (pack.manifest.pack_id.clone(), pack.manifest.hud_style);
         self.swap_in_pack(pack, quiet);
+        // A HUD style is tried as the style, picked for the visit (not
+        // saved), so it runs as it would as the player's pick: the HUD part
+        // of the API only, its HUD sheets ahead of every other source. The
+        // pick comes after the swap, so a style that isn't running yet
+        // starts from the files just handed over. One that stops being a
+        // style gives the pick back.
+        let choices = if hud_style {
+            self.pack_list.pick_style_for_visit(id)
+        } else {
+            self.pack_list.end_style_visit(&id)
+        };
+        self.apply_switches(choices);
     }
 
     /// The ship sheets skins are tried from (`try_skin`), called whenever
@@ -3009,6 +3022,176 @@ end";
         s.run_preview(vec![Command::Pack(versioned(3))]);
         assert_eq!(said(&s, "running")[2], "running 3");
         assert_eq!(reloaded_lines(&s), 1, "{:?}", s.pack_host.console_text());
+    }
+
+    /// A pack for the style tests: `test.style` version `1.0.<v>`, a HUD
+    /// style if `hud_style`, whose script prints what `oss.send` is and
+    /// whose `[stock_sheets]` give an all-red `hlthbar`.
+    fn style_pack(hud_style: bool, v: u32) -> Vec<u8> {
+        named_style_pack("test.style", hud_style, v)
+    }
+
+    /// [`style_pack`] under `pack_id`; its script prints the id too, unless
+    /// it is `test.style`.
+    fn named_style_pack(pack_id: &str, hud_style: bool, v: u32) -> Vec<u8> {
+        let img = oss_assets::Image::filled(232, 28, [200, 0, 0, 255]).unwrap();
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 232, 28);
+            enc.set_color(png::ColorType::Rgba);
+            enc.write_header()
+                .unwrap()
+                .write_image_data(&img.rgba)
+                .unwrap();
+        }
+        let who = match pack_id {
+            "test.style" => String::new(),
+            other => format!("{other} "),
+        };
+        let script = format!("print('send {who}{v} ' .. type(oss.send))").into_bytes();
+        let hash = |d: &[u8]| oss_session::pack::hex(&oss_session::pack::sha256(d));
+        let manifest = format!(
+            "pack_id = \"{pack_id}\"\nversion = \"1.0.{v}\"\napi_version = 2\n\
+             name = \"Test\"\ndescription = \"A test.\"\nauthors = [\"Tester\"]\n\
+             license = \"MIT\"\nhud_style = {hud_style}\n\n\
+             [stock_sheets]\nhlthbar = \"assets/img/hlthbar.png\"\n\n\
+             [files]\n\"assets/img/hlthbar.png\" = \"{}\"\n\"scripts/main.lua\" = \"{}\"\n",
+            hash(&png),
+            hash(&script)
+        );
+        zip(&[
+            ("manifest.toml", manifest.into_bytes()),
+            ("assets/img/hlthbar.png", png),
+            ("scripts/main.lua", script),
+        ])
+    }
+
+    /// The `hlthbar` the HUD is drawn with now, if a pack gives one: its
+    /// top left pixel.
+    fn hlthbar(s: &mut Sandbox) -> Option<[u8; 4]> {
+        s.note_sheet_packs();
+        let (sheets, _) = s.sheet_overrides();
+        sheets.get("hlthbar").map(|i| i.pixel(0, 0).unwrap())
+    }
+
+    /// oss-client#673: a HUD style handed to the preview runs as the style,
+    /// picked for the visit: the HUD part of the API only (`oss.send` is
+    /// nil), its HUD sheet drawn. The pick isn't saved, and a new version
+    /// handed over runs as the style too.
+    #[test]
+    fn a_previewed_hud_style_runs_as_the_style() {
+        let mut s = Sandbox::for_test();
+        assert_eq!(hlthbar(&mut s), None);
+        s.run_preview(vec![Command::Pack(style_pack(true, 1))]);
+        assert_eq!(said(&s, "send"), ["send 1 nil"]);
+        assert_eq!(s.pack_list.picked_style(), Some("test.style"));
+        assert!(s.pack_list.prefs.styles.is_empty(), "not saved");
+        assert_eq!(hlthbar(&mut s), Some([200, 0, 0, 255]));
+
+        s.run_preview(vec![Command::Pack(style_pack(true, 2))]);
+        assert_eq!(said(&s, "send"), ["send 1 nil", "send 2 nil"]);
+        assert_eq!(hlthbar(&mut s), Some([200, 0, 0, 255]));
+    }
+
+    /// The player's saved pick stays as it was while the preview tries a
+    /// style, and the player's own pick in the HUD menu replaces the
+    /// visit's: picking none stops the tried style.
+    #[test]
+    fn a_previewed_hud_style_leaves_the_saved_pick() {
+        let mut s = Sandbox::for_test();
+        s.pack_list
+            .prefs
+            .styles
+            .insert("offline".into(), "test.other".into());
+        s.run_preview(vec![Command::Pack(style_pack(true, 1))]);
+        assert_eq!(said(&s, "send"), ["send 1 nil"]);
+        assert_eq!(s.pack_list.picked_style(), Some("test.style"));
+        assert_eq!(
+            s.pack_list.prefs.styles.get("offline").map(String::as_str),
+            Some("test.other")
+        );
+
+        let choices = s.pack_list.pick_style(None);
+        s.apply_switches(choices);
+        assert_eq!(s.pack_list.picked_style(), None);
+        assert!(!s.pack_host.any_running("test.style"));
+        assert_eq!(hlthbar(&mut s), None);
+    }
+
+    /// A style the preview tried before, handed over again after another
+    /// style, starts once, from the new files: the old version never runs
+    /// again. The other style stops.
+    #[test]
+    fn a_style_tried_again_starts_from_its_new_files() {
+        let mut s = Sandbox::for_test();
+        s.run_preview(vec![
+            Command::Pack(named_style_pack("test.one", true, 1)),
+            Command::Pack(named_style_pack("test.two", true, 1)),
+            Command::Pack(named_style_pack("test.one", true, 2)),
+        ]);
+        assert_eq!(
+            said(&s, "send"),
+            [
+                "send test.one 1 nil",
+                "send test.two 1 nil",
+                "send test.one 2 nil"
+            ]
+        );
+        assert_eq!(s.pack_list.picked_style(), Some("test.one"));
+        assert!(!s.pack_host.any_running("test.two"));
+    }
+
+    /// A previewed pack that becomes a HUD style in a new version runs as
+    /// the style from then on, in place of the player's saved style, and as
+    /// an ordinary pack again when it stops being one: the pick for the
+    /// visit goes with it, and the saved style runs again.
+    #[test]
+    fn a_previewed_pack_becoming_a_style_and_back() {
+        use oss_session::pack::{API_VERSION, validate_archive};
+        let mut s = Sandbox::for_test();
+        // The player's own style here, already running.
+        let saved = validate_archive(
+            &named_style_pack("test.saved", true, 1),
+            API_VERSION,
+            oss_proto::ext::PROTO,
+        )
+        .unwrap();
+        s.pack_list
+            .prefs
+            .styles
+            .insert("offline".into(), "test.saved".into());
+        s.packs.push(saved.clone());
+        assert!(s.pack_list.local(&saved, super::LOCAL_PACK_IDX));
+        s.start_pack(&saved, super::LOCAL_PACK_IDX);
+
+        s.run_preview(vec![Command::Pack(style_pack(false, 1))]);
+        assert!(s.pack_host.any_running("test.saved"));
+        s.run_preview(vec![Command::Pack(style_pack(true, 2))]);
+        assert_eq!(s.pack_list.picked_style(), Some("test.style"));
+        assert!(!s.pack_host.any_running("test.saved"));
+        s.run_preview(vec![Command::Pack(style_pack(false, 3))]);
+        assert_eq!(
+            said(&s, "send"),
+            [
+                "send test.saved 1 nil",
+                "send 1 function",
+                "send 2 nil",
+                "send 3 function",
+                "send test.saved 1 nil"
+            ]
+        );
+        assert_eq!(s.pack_list.picked_style(), Some("test.saved"));
+        assert!(s.pack_host.any_running("test.saved"));
+    }
+
+    /// A pack that isn't a HUD style runs in the preview as before: the
+    /// whole API, and no style is picked.
+    #[test]
+    fn a_previewed_pack_that_isnt_a_style_runs_as_before() {
+        let mut s = Sandbox::for_test();
+        s.run_preview(vec![Command::Pack(style_pack(false, 1))]);
+        assert_eq!(said(&s, "send"), ["send 1 function"]);
+        assert_eq!(s.pack_list.picked_style(), None);
     }
 }
 
