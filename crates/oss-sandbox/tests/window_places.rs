@@ -254,8 +254,15 @@ end";
 /// Publishes the `ui.ref` points with the radar's at `radar`, the rest at
 /// the origin, as the client does before each HUD frame.
 fn radar_at(radar: (f32, f32)) {
+    points(radar, (0.0, 0.0));
+}
+
+/// As [`radar_at`], with the radar text's point (which the test packs
+/// never read) at `text`.
+fn points(radar: (f32, f32), text: (f32, f32)) {
     let mut points = [(0.0, 0.0); 12];
     points[8] = radar;
+    points[9] = text;
     publish_hud_refs(points, 0.0);
 }
 
@@ -304,11 +311,34 @@ fn unchanged_ref_points_dont_keep_a_drop_the_pack_moves() {
     assert_eq!(places.get("w"), None);
 }
 
+/// A point the pack doesn't read moving is nothing to its window: the
+/// radar text's point moves as its clock ticks over, and the pack moving
+/// its window in that very call still takes it back from the player.
+#[test]
+fn a_point_the_pack_doesnt_read_doesnt_keep_the_drop() {
+    let mut r = Run::with(REF_SOURCE, Places::default());
+    let s = screen(1024.0, 768.0);
+    points((900.0, 600.0), (820.0, 580.0));
+    r.draw(s);
+    r.drop_at((100.0, 100.0));
+    for _ in 0..3 {
+        points((900.0, 600.0), (820.0, 580.0));
+        assert_eq!(r.draw(s), (100.0, 100.0));
+    }
+    r.moved(true);
+    points((900.0, 600.0), (812.0, 580.0));
+    assert_eq!(r.draw(s), (640.0, 490.0));
+    let places = r.script.api().take_window_places().expect("forgotten");
+    assert_eq!(places.get("w"), None);
+}
+
 /// The classic HUD on a 1024 x 768 screen with the radar at the bottom
-/// right, 120 square; the other slots are empty and play no part here.
+/// right, 120 square, and the chat at the bottom left; the other slots are
+/// empty and play no part here.
 fn classic() -> Classic {
     let mut rects = [Rect::default(); 10];
     rects[Slot::Radar as usize] = Rect::new(898, 642, 120, 120);
+    rects[Slot::Chat as usize] = Rect::new(0, 684, 516, 80);
     Classic {
         screen: (1024, 768),
         rects,
@@ -319,8 +349,13 @@ fn classic() -> Classic {
 
 /// The player's pins: the radar at the top left, or none.
 fn radar_pinned(pinned: bool) -> State {
+    pinned_at_top_left(if pinned { &["radar"] } else { &[] })
+}
+
+/// The player's pins: each of `slots` at the top left.
+fn pinned_at_top_left(slots: &[&str]) -> State {
     let mut state = State::default();
-    if pinned {
+    for slot in slots {
         let pin = Pin {
             place: Some(Place {
                 anchor: Anchor::TL,
@@ -329,33 +364,62 @@ fn radar_pinned(pinned: bool) -> State {
             }),
             ..Pin::default()
         };
-        state.pins.insert("radar".to_string(), pin);
+        state.pins.insert(slot.to_string(), pin);
     }
     state
 }
+
+/// A window beside the radar's slot; in the arena named "moved" the pack
+/// moves it 50 further left.
+const SLOT_SOURCE: &str = "function on_draw_hud(ui)
+  local r = ui.slot('radar')
+  local moved = oss.arena_name() == 'moved'
+  ui.window('w', r.x - 210 - (moved and 50 or 0), r.y, 200, 100,
+    { title = 'Test', draggable = true })
+end";
 
 /// oss-client#685: a window placed beside the radar's slot, read with
 /// `ui.slot`, keeps the player's drop when the player moves the radar in
 /// the HUD editor.
 #[test]
 fn a_moved_slot_keeps_the_drop() {
-    const SOURCE: &str = "function on_draw_hud(ui)
-  local r = ui.slot('radar')
-  ui.window('w', r.x - 210, r.y, 200, 100, { title = 'Test', draggable = true })
-end";
     let board = Board::default();
     board.set_view(classic(), &radar_pinned(false));
-    let mut r = Run::joined(SOURCE, Places::default(), Some(&board));
+    let mut r = Run::joined(SLOT_SOURCE, Places::default(), Some(&board));
     let s = screen(1024.0, 768.0);
     assert_eq!(r.draw(s), (688.0, 642.0));
     r.drop_at((100.0, 100.0));
     assert_eq!(r.draw(s), (100.0, 100.0));
     assert_eq!(r.draw(s), (100.0, 100.0));
+    assert_eq!(r.stored(), Some((100.0, 100.0)));
 
     // The player pins the radar at the top left: the pack asks elsewhere.
     board.set_view(classic(), &radar_pinned(true));
     assert_eq!(r.draw(s), (100.0, 100.0));
     assert_eq!(r.draw(s), (100.0, 100.0));
     assert_eq!(r.draw(s), (100.0, 100.0), "and after");
-    assert_eq!(r.stored(), Some((100.0, 100.0)));
+    assert_eq!(r.stored(), None, "nothing to store again");
+}
+
+/// A slot the pack doesn't read moving is nothing to its window: the
+/// player moves the chat, and the pack moving its window in that very call
+/// still takes it back from the player.
+#[test]
+fn a_slot_the_pack_doesnt_read_doesnt_keep_the_drop() {
+    let board = Board::default();
+    board.set_view(classic(), &pinned_at_top_left(&[]));
+    let mut r = Run::joined(SLOT_SOURCE, Places::default(), Some(&board));
+    let s = screen(1024.0, 768.0);
+    r.draw(s);
+    r.drop_at((100.0, 100.0));
+    for _ in 0..3 {
+        assert_eq!(r.draw(s), (100.0, 100.0));
+    }
+    let changes = board.changes();
+    board.set_view(classic(), &pinned_at_top_left(&["chat"]));
+    assert_ne!(board.changes(), changes, "the board moved");
+    r.moved(true);
+    assert_eq!(r.draw(s), (638.0, 642.0));
+    let places = r.script.api().take_window_places().expect("forgotten");
+    assert_eq!(places.get("w"), None);
 }
