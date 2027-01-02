@@ -30,6 +30,80 @@ function kit.icon(item)
   return 'assets/icons/ability.png'
 end
 
+-- `ui.ref(name)` (lua-client-api 0.16.0): where a part of the client's own
+-- HUD is, or nil where the client hasn't it or doesn't say. It is newer
+-- than the editor stubs, so it is read by name.
+local REF = 'ref'
+function kit.ref(ui, name)
+  local f = ui[REF]
+  if type(f) ~= 'function' then return nil end
+  local ok, x, y = pcall(f, name)
+  if ok and type(x) == 'number' and type(y) == 'number' then return x, y end
+  return nil
+end
+
+-- The player list's box (the client's stat box), `x, y, w, h`:
+-- `ui.slot("stat_box")` (API 2) where the client has it, and nil while the
+-- list is hidden; otherwise at its home in the top left, down to
+-- `ui.ref("stat_box")`, its bottom right corner; otherwise the list with one
+-- player in it, 116 by 33. `ui.slot` is read by name, like `ui.ref`.
+local SLOT = 'slot'
+function kit.list_box(ui)
+  local f = ui[SLOT]
+  if type(f) == 'function' then
+    local ok, s = pcall(f, 'stat_box')
+    if ok and type(s) == 'table' and type(s.x) == 'number' and type(s.y) == 'number'
+      and type(s.w) == 'number' and type(s.h) == 'number' then
+      if s.shown == false then return nil end
+      return s.x, s.y, s.w, s.h
+    end
+  end
+  local x, y = kit.ref(ui, 'stat_box')
+  if x then return 0, 0, x, y end
+  return 0, 0, 116, 33
+end
+
+-- The top of the space a window from `left` to `right` across may use:
+-- below the player list where the list is above the window and level with
+-- it (its top in the upper quarter of the screen, and overlapping the window
+-- sideways), but never lower than a quarter of the way down, so a long list
+-- doesn't squeeze the window away; a window over a long list is the price.
+-- A list the window doesn't reach, one starting lower than it could clear,
+-- or one the player has hidden, leaves the window where it would be without
+-- one.
+function kit.window_top(ui, left, right)
+  local x, y, w, h = kit.list_box(ui)
+  if not x or y >= ui.height / 4 or x + w <= left or x >= right then return 6 end
+  return math.max(6, math.min(math.floor(y + h) + 4, math.floor(ui.height / 4)))
+end
+
+-- The top of the line of text over the client's radar, from
+-- `ui.ref("radar_text")` where the client has it; otherwise where the client
+-- draws it: the radar is a square `floor(width / 24) * 4` across, 6 in from
+-- the bottom right corner, with its text line 16 above it. A window keeps
+-- 4 units above it.
+function kit.radar_text_top(ui)
+  local _, y = kit.ref(ui, 'radar_text')
+  return y or ui.height - math.floor(ui.width / 24) * 4 - 6 - 16
+end
+
+-- The lowest a window from `top` whose right edge is at `right` may reach:
+-- above the chat (72 units), and above the radar's line of text where the
+-- radar lies below such a window (its text leaves at least half the room
+-- above the chat, and its left edge, `ui.ref("radar")`, is left of the
+-- window's right edge). A radar the player or a pack has moved up or out
+-- of the way doesn't squeeze the window.
+function kit.window_bottom(ui, top, right)
+  local bottom = ui.height - 72
+  local text = kit.radar_text_top(ui) - 4
+  local left = kit.ref(ui, 'radar')
+  left = left or ui.width - 6 - math.floor(ui.width / 24) * 4
+  if text - top >= (bottom - top) / 2 and left < right then
+    bottom = math.min(bottom, text)
+  end
+  return bottom
+end
+
 function kit.signed(n)
   return string.format('%+.0f', n)
 end

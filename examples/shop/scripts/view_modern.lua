@@ -154,12 +154,30 @@ end
 -- Rows per page of each list, for `main.lua`'s paging.
 modern.pages = { items = 3, categories = 7 }
 
+-- The window's size in its own units: its frame, which everything is drawn
+-- inside.
+local FW, FH = 784, 446
+
 function modern.draw(ui, S, style_label)
-  local scale = math.min(1, (ui.width - 20) / 792, (ui.height - 72) / 604)
+  -- Its size and centring leave room for the HUD's side columns and radar
+  -- (hence more room than its frame needs); it is moved down to clear the
+  -- player list, and scaled down further only where the room between the
+  -- list and the chat (72 units) or the radar's text is too short for it.
+  -- The list and the radar are weighed against the window at its widest,
+  -- as if neither were there.
+  local widest = math.min(1, (ui.width - 20) / 792, (ui.height - 72) / 604,
+    (ui.height - 78) / FH)
+  local left = (ui.width - FW * widest) / 2
+  local top = kit.window_top(ui, left, ui.width - left)
+  widest = math.min(widest, (ui.height - 72 - top) / FH)
+  local bottom = kit.window_bottom(ui, top, (ui.width + FW * widest) / 2)
+  local scale = math.min(widest, (bottom - top) / FH)
   if scale <= 0 then return end
+  local y = math.max(top, (ui.height - 620 * scale - 58) / 2)
+  y = math.min(y, bottom - FH * scale)
   local inv = S.inventory
-  local C = kit.canvas(ui, (ui.width - 784 * scale) / 2, (ui.height - 620 * scale - 58) / 2, scale)
-  C.image('frame', 0, 0, 784, 446)
+  local C = kit.canvas(ui, (ui.width - FW * scale) / 2, y, scale)
+  C.image('frame', 0, 0, FW, FH)
   C.text(24, 20, 'ORBITAL EXCHANGE', 2.4, ink)
   C.text(26, 55, inv and (inv.ship < 8 and hull_names[inv.ship + 1] or 'Spectating') or 'Awaiting arena telemetry', 1, muted, 280)
   if inv then C.text(306, 55, 'This visit ' .. signed_credits(S.earned) .. ' cr', 1, muted, 180) end
