@@ -2368,7 +2368,8 @@ fn wanted_scale(chosen: Option<u32>, display_factor: f64, size: (u32, u32)) -> u
 /// one last worked out, and `game` the game's, if one is running. The game
 /// follows the new scale unless the player has zoomed it (with Ctrl +/-) away
 /// from the last one, in which case the zoom is theirs and kept. A chosen
-/// scale changes nothing here.
+/// scale changes nothing here. Known limit: a zoom equal to the last scale
+/// can't be told from no zoom, so it follows the next refit.
 fn refit_scale(
     chosen: Option<u32>,
     display_factor: f64,

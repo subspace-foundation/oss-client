@@ -269,8 +269,10 @@ suits you without zooming the game. `--scale <n>` sets the integer pixel scale f
 display"), the scale comes from the display's DPI, lowered where needed so that the interface
 keeps at least 640x480 of its own units, the smallest Continuum mode, for which the HUD and
 the windows that packs draw are laid out. So on a high-DPI display an 800x600 window is drawn
-at scale 1, and the scale moves up again as the window grows. A scale you choose is used as
-chosen. `--vsync` caps the frame rate to the display refresh; `--mute` turns the sound off.
+at scale 1, and the scale moves up again as the window grows. The floor is worked out before
+`ui_scale`, which is added on top, so a larger `ui_scale` still makes the interface larger,
+as you asked. A scale you choose is used as chosen. `--vsync` caps the frame rate to the
+display refresh; `--mute` turns the sound off.
 
 The client opens with a short title (about four seconds; any key or click skips it) and plays
 its own music on the start-up screen, fading it out on the way into a zone. `--no-intro` goes
