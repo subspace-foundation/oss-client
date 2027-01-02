@@ -579,7 +579,7 @@ fn stock_sheets_vectors() {
             &zone_src,
             &personal_src,
             style_src.as_ref(),
-            |_, _| false,
+            |_, _, _| false,
         );
         let sheets: serde_json::Map<String, Value> = r
             .sheets

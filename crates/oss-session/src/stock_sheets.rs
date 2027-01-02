@@ -108,7 +108,7 @@ impl StockSheetsDecl {
 }
 
 /// Where a replacement comes from, in the order they win.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Origin {
     Style,
     Personal,
@@ -156,9 +156,11 @@ pub struct ShipArt {
 }
 
 /// An entry that broke a rule, and is ignored. `sheet` is `None` when the
-/// whole table is not a table.
+/// whole table is not a table. `from` and `source` together name the pack:
+/// a personal pack's entry name may be a zone pack's id too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ignored {
+    pub from: Origin,
     pub source: String,
     pub sheet: Option<String>,
     pub code: &'static str,
@@ -185,11 +187,14 @@ fn sheet_path_ok(path: &str) -> bool {
 }
 
 /// A pack's entries that hold, each sheet with its path, and those that
-/// don't. `style`: the pack is the player's HUD style.
-fn check(src: &Source<'_>, style: bool) -> (BTreeMap<String, String>, Vec<Ignored>) {
+/// don't. `from`: where the pack comes from; a HUD style's entries may
+/// replace only HUD sheets.
+fn check(src: &Source<'_>, from: Origin) -> (BTreeMap<String, String>, Vec<Ignored>) {
+    let style = from == Origin::Style;
     let mut valid = BTreeMap::new();
     let mut ignored = Vec::new();
     let bad = |sheet: Option<&str>, code: &'static str, message: String| Ignored {
+        from,
         source: src.source.to_string(),
         sheet: sheet.map(str::to_string),
         code,
@@ -271,15 +276,18 @@ fn check(src: &Source<'_>, style: bool) -> (BTreeMap<String, String>, Vec<Ignore
 /// the running personal packs, in any order. `style`: the HUD style while it
 /// runs.
 ///
-/// `refused(source, path)` says the client won't load that image (image
-/// limits): such an entry replaces nothing and isn't reported, and the next
-/// source is drawn. The spec's operation is this with nothing refused.
+/// `refused(from, source, path)` says the client won't load that image
+/// (image limits) from the pack `source` of origin `from`: such an entry
+/// replaces nothing and isn't reported, and the next source is drawn. The
+/// origin keeps a personal pack apart from a zone pack whose id is the
+/// personal pack's entry name. The spec's operation is this with nothing
+/// refused.
 pub fn resolve(
     zone_files: &BTreeSet<String>,
     zone_packs: &[Source<'_>],
     personal: &[Source<'_>],
     style: Option<&Source<'_>>,
-    refused: impl Fn(&str, &str) -> bool,
+    refused: impl Fn(Origin, &str, &str) -> bool,
 ) -> Resolution {
     let mut personal: Vec<&Source<'_>> = personal.iter().collect();
     personal.sort_by(|a, b| a.source.as_bytes().cmp(b.source.as_bytes()));
@@ -294,11 +302,11 @@ pub fn resolve(
     // Each source's usable entries, in winning order; the level files last.
     let mut layers: Vec<(Choice, BTreeMap<String, String>)> = Vec::new();
     for (from, src) in order {
-        let (valid, ignored) = check(src, from == Origin::Style);
+        let (valid, ignored) = check(src, from);
         out.ignored.extend(ignored);
         let usable = valid
             .into_iter()
-            .filter(|(_, path)| !refused(src.source, path))
+            .filter(|(_, path)| !refused(from, src.source, path))
             .collect();
         let choice = Choice {
             from,
@@ -411,14 +419,89 @@ mod tests {
             },
         ];
         let files = BTreeSet::from(["bombs".to_string()]);
-        let r = resolve(&files, &packs, &[], None, |src, _| src == "zone.a");
+        let r = resolve(&files, &packs, &[], None, |_, src, _| src == "zone.a");
         assert_eq!(r.sheets["bombs"].source.as_deref(), Some("zone.b"));
         assert!(
             r.ignored.is_empty(),
             "a refused image is not a broken entry"
         );
-        let r = resolve(&files, &packs, &[], None, |_, _| true);
+        let r = resolve(&files, &packs, &[], None, |_, _, _| true);
         assert_eq!(r.sheets["bombs"].from, Origin::ZoneFiles);
+    }
+
+    /// #682: a personal pack's entry name that is also a zone pack's id.
+    /// Refusing one side's image refuses only that side: the next source in
+    /// the spec's order is drawn, in each direction.
+    #[test]
+    fn a_refusal_is_by_origin_when_a_personal_entry_is_named_like_a_zone_pack() {
+        let decl = table(&[("bombs", "assets/b.png")]);
+        let img = images(&[("assets/b.png", 160, 208)]);
+        let same = Source {
+            source: "same.name",
+            decl: &decl,
+            images: &img,
+        };
+        let files = BTreeSet::from(["bombs".to_string()]);
+
+        // The personal copy refused: the zone pack's is drawn.
+        let r = resolve(&files, &[same], &[same], None, |from, _, _| {
+            from == Origin::Personal
+        });
+        assert_eq!(r.sheets["bombs"].from, Origin::ZonePack);
+        assert_eq!(r.sheets["bombs"].source.as_deref(), Some("same.name"));
+        assert!(
+            r.ignored.is_empty(),
+            "a refused image is not a broken entry"
+        );
+
+        // The zone pack's copy refused, and the personal pack, holding the
+        // same path, replaces another sheet: the level files are drawn.
+        let other = table(&[("wall", "assets/w.png")]);
+        let other_img = images(&[("assets/b.png", 160, 208), ("assets/w.png", 160, 32)]);
+        let personal = Source {
+            source: "same.name",
+            decl: &other,
+            images: &other_img,
+        };
+        let r = resolve(&files, &[same], &[personal], None, |from, _, _| {
+            from == Origin::ZonePack
+        });
+        assert_eq!(r.sheets["bombs"].from, Origin::ZoneFiles);
+        assert_eq!(r.sheets["wall"].from, Origin::Personal);
+        assert!(r.ignored.is_empty());
+    }
+
+    /// #682: a broken entry names where its pack comes from, so a personal
+    /// pack's is told from a zone pack's of the same name.
+    #[test]
+    fn an_ignored_entry_names_its_origin() {
+        let decl = table(&[("bombs", "assets/b.png")]);
+        let good = images(&[("assets/b.png", 160, 208)]);
+        let wrong = images(&[("assets/b.png", 16, 16)]);
+        let zone = Source {
+            source: "same.name",
+            decl: &decl,
+            images: &good,
+        };
+        let personal = Source {
+            images: &wrong,
+            ..zone
+        };
+        let r = resolve(&BTreeSet::new(), &[zone], &[personal], None, |_, _, _| {
+            false
+        });
+        assert_eq!(r.sheets["bombs"].from, Origin::ZonePack);
+        let named: Vec<_> = r
+            .ignored
+            .iter()
+            .map(|i| (i.from, i.source.as_str(), i.code))
+            .collect();
+        assert_eq!(named, [(Origin::Personal, "same.name", "sheet_size")]);
+        let r = resolve(&BTreeSet::new(), &[personal], &[zone], None, |_, _, _| {
+            false
+        });
+        assert_eq!(r.sheets["bombs"].from, Origin::Personal);
+        assert_eq!(r.ignored[0].from, Origin::ZonePack);
     }
 
     #[test]
