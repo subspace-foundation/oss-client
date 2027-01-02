@@ -16,11 +16,7 @@ local ref = kit.ref
 -- `floor(width / 24) * 4` across, 6 in from the bottom right corner, with
 -- its text line 16 above it.
 local function above_radar(ui)
-  local top
-  local _, y = ref(ui, 'radar_text')
-  if y then top = y end
-  top = top or ui.height - math.floor(ui.width / 24) * 4 - 6 - 16
-  return ui.width - 6, top - 4
+  return ui.width - 6, kit.radar_text_top(ui) - 4
 end
 
 -- The client's weapon and toggle column down the right edge (guns, bombs,

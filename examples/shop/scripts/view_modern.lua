@@ -162,12 +162,13 @@ function modern.draw(ui, S, style_label)
   -- Its size and centring leave room for the HUD's side columns and radar
   -- (hence more room than its frame needs); it is moved down to clear the
   -- player list, and scaled down further only where the room between the
-  -- list and the chat (72 units) is too short for it.
+  -- list and the chat (72 units) or the radar's text is too short for it.
   local top = kit.window_top(ui)
-  local scale = math.min(1, (ui.width - 20) / 792, (ui.height - 72) / 604, (ui.height - 72 - top) / FH)
+  local bottom = math.min(ui.height - 72, kit.radar_text_top(ui) - 4)
+  local scale = math.min(1, (ui.width - 20) / 792, (ui.height - 72) / 604, (bottom - top) / FH)
   if scale <= 0 then return end
   local y = math.max(top, (ui.height - 620 * scale - 58) / 2)
-  y = math.min(y, ui.height - 72 - FH * scale)
+  y = math.min(y, bottom - FH * scale)
   local inv = S.inventory
   local C = kit.canvas(ui, (ui.width - FW * scale) / 2, y, scale)
   C.image('frame', 0, 0, FW, FH)

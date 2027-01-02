@@ -26,10 +26,14 @@ end
 
 local function frame(ui)
   local x0 = math.floor((ui.width - W) / 2)
-  -- Centred above the chat (72 units) and below the player list; above the
-  -- chat before below the list, and on screen before either.
+  -- Centred above the chat (72 units) and the radar, and below the player
+  -- list. Its size is fixed, so where there isn't room for all of that (at
+  -- 640x480 with more than about two players in the list) it covers the
+  -- list's bottom rather than the radar or the chat; it stays on screen
+  -- before either.
+  local bottom = math.min(ui.height - 72, kit.radar_text_top(ui) - 4)
   local y0 = math.max(kit.window_top(ui), math.floor((ui.height - 72 - H) / 2))
-  y0 = math.max(6, math.min(y0, ui.height - 72 - H))
+  y0 = math.max(6, math.min(y0, bottom - H))
   local F = {}
   function F.text(x, y, s, color, opts)
     local o = opts or {}

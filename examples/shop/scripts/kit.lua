@@ -53,6 +53,16 @@ function kit.window_top(ui)
   return math.max(6, math.min(math.floor(list_bottom) + 4, math.floor(ui.height / 4)))
 end
 
+-- The top of the line of text over the client's radar, from
+-- `ui.ref("radar_text")` where the client has it; otherwise where the client
+-- draws it: the radar is a square `floor(width / 24) * 4` across, 6 in from
+-- the bottom right corner, with its text line 16 above it. A window keeps
+-- 4 units above it.
+function kit.radar_text_top(ui)
+  local _, y = kit.ref(ui, 'radar_text')
+  return y or ui.height - math.floor(ui.width / 24) * 4 - 6 - 16
+end
+
 function kit.signed(n)
   return string.format('%+.0f', n)
 end

@@ -740,18 +740,20 @@ fn window_bounds(r: &mut Run) -> [f64; 4] {
 }
 
 /// #704: in both styles, with the catalogue in and without it, the window
-/// lies wholly on screen at 640x480 and 800x600, above the chat and between
-/// the HUD's side columns. It is below the player list with one player in it
-/// and with about six; with the list past a quarter of the screen it may
-/// cover the list, but not the chat. With one player it also clears the
-/// radar and the line of text over it.
+/// lies wholly on screen at 640x480 and 800x600, above the chat and the
+/// radar's line of text and between the HUD's side columns, with the player
+/// list ending after one player (33), about six (100), about eight (130) and
+/// past a quarter of the screen (160). It is below the list too wherever that leaves room: the
+/// modern window scales down to fit; the classic window, a fixed 290 high,
+/// covers the list's bottom where the room between the list and the radar
+/// is shorter than that.
 #[test]
 fn the_window_lies_on_screen_below_the_player_list() {
     for style in ["classic", "modern"] {
         for screen in [(640.0, 480.0), (800.0, 600.0)] {
             for (catalogue, list) in [false, true]
                 .into_iter()
-                .flat_map(|c| [(c, 33.0), (c, 100.0), (c, 160.0)])
+                .flat_map(|c| [(c, 33.0), (c, 100.0), (c, 130.0), (c, 160.0)])
             {
                 let mut r = Run::with(move |s| {
                     s.store
@@ -776,15 +778,14 @@ fn the_window_lies_on_screen_below_the_player_list() {
                     "{what}: {x0}..{x1} across, between the columns at 26 and {columns_left}"
                 );
                 assert!(y0 >= 6.0 && y1 <= h - 72.0, "{what}: {y0}..{y1} down");
-                if list < h / 4.0 {
+                let (radar_text, _) = radar_text_top(w, h);
+                assert!(
+                    y1 <= radar_text - 4.0,
+                    "{what}: {y1} down, the radar's text at {radar_text}"
+                );
+                let room = radar_text - 4.0 - (list + 4.0);
+                if list < h / 4.0 && (style == "modern" || room >= 290.0) {
                     assert!(y0 > list, "{what}: {y0} down, the list ending at {list}");
-                }
-                if list == 33.0 {
-                    let (radar_text, _) = radar_text_top(w, h);
-                    assert!(
-                        y1 <= radar_text,
-                        "{what}: {y1} down, the radar's text at {radar_text}"
-                    );
                 }
             }
         }
