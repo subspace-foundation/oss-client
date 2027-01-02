@@ -14,7 +14,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
 | [Zone Commands](zone-commands) | `example.zone-commands` | 1.0.1 | `3bca5c3b3bdd13dc3919805fc9cf4fad9aa4dcd8ad57577498758d25330dd588` |
 | [Lighting](lighting) | `example.lighting` | 1.0.0 | `f97897a1e3200df6b9d85f0d5cc5f876cf464622ae59fa2ba9beac1be6a6a3c4` |
 | [Skins](skins) | `example.skins` | 1.0.0 | `dd4a2567cce42e5d50d97634d41db5e3a1afa5a69b5bb3bfb44826fd0402901c` |
-| [Time Trial](time-trial) | `foundation.time-trial` | 1.5.0 | `170af657c94a30f9e9ef8b37371190631db69bd3b8299cb944e3bc664dd1d445` |
+| [Time Trial](time-trial) | `foundation.time-trial` | 1.5.0 | `7abe4c69b2c5f704b67a554daba8adde4af23b837108121aff97b20080134c0e` |
 | [Hill](hill) | `foundation.hill` | 1.1.0 | `5ae2edd570a3da4b474e2c29b75f0409af877b93015f6c53626356c2b2fcf967` |
 | [Neon HUD](neon-hud) | `foundation.neon-hud` | 1.0.2 | `87c17dedc4d592a59387c6e3d44792e5b00cf0cda2fef1d7cce91d4eaf4e96be` |
 | [Name Effects](name-fx) | `foundation.name-fx` | 1.4.1 | `a548d1c3bf1589472027b56a00fdaff46482665cf70e3546db295203b41e6dc5` |
@@ -83,7 +83,7 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   and, at each gate, how far ahead (green) or behind (red) of your best lap you are, and your
   best lap flies beside you as a ghost. An arrow by your ship points to the next gate while it is far.
   Best times, splits and the ghost are kept per zone with `oss.save`. Courses come from the
-  zone first: staff the zone lets configure the pack press Setup (F8, F9 or F10, whichever the
+  zone first: staff the zone lets configure the pack press Setup (F8, F9 or F10, the first the
   editor key left), lay a course with the editor's letters, and it is saved in the zone's pack
   settings for everyone in the
   arena (oss-server's `packsettings` module; spec page `pack-settings`). From 1.4.0 an arena's
@@ -97,13 +97,16 @@ the pack's source; the zip beside it is the pack as a zone serves it, made with
   one you fly through is the one you race, each with its own best. A course may have a finish
   gate of its own instead of ending back at START. The editor key
   opens a course editor that lays one by flying it; your own course comes before the zone's.
-  The key is G, or F8, F9 or F10 when the letter is refused or another pack holds it (the
-  game's own keys are refused, and it says so once if none is free). While the editor is open it takes the keyboard's
-  letters, and flying and firing work as usual: A adds a gate where you are, D (or Backspace)
-  removes the last, S saves it for you alone and prints a line ready for `courses.lua`, and Esc
-  or the editor key closes it unsaved. A course needs at least two gates: saving fewer goes back
-  to the zone's course. The client hands the letters back after four seconds without one; the
-  editor stays open, and its key takes them again. It needs nothing from a zone. Its tones are made by `example-tones.py`,
+  The key is F8, or F9 or F10 when the player has bound the game to it (a key that types is
+  never used, so no chat message opens the editor; with none free the pack says so once). While
+  the editor is open it takes the keyboard's letters, and flying and firing work as usual: A
+  adds a gate where you are, D (or Backspace) removes the last, S then S again saves it for you
+  alone and prints a line ready for `courses.lua`, and Esc or the editor key closes it unsaved.
+  Saving resets your best lap on that course, and the panel says so before the second S. A
+  course needs at least two gates: saving fewer drops your own, and the arena's, the zone's or
+  `courses.lua`'s course is raced again. The client hands the letters back after four seconds
+  without one; the editor stays open, and its key takes them again. Any other letter or digit,
+  or Space, hands what was typed since then to the chat line as a message. It needs nothing from a zone. Its tones are made by `example-tones.py`,
   and its gate ring and arrow by `example-art.py`.
   It is cheap to run: it has no `on_tick`. A step 20 times a second (a timer) reads the ship
   and checks the gates, so its draw hooks run after a step or an event, not on every tick. The
